@@ -10,8 +10,30 @@ use tokio::sync::watch;
 
 const REQUEST_EVENT: &str = "node_tool_approval";
 const CONSUMED_EVENT: &str = "node_tool_approval_consumed";
+const INVALIDATED_EVENT: &str = "node_tool_approval_invalidated";
 const MAX_ARGUMENTS: usize = 56 * 1024;
 const MAX_TTL_MS: i64 = 300_000;
+
+/// The production connection and an isolated test connection execute the same
+/// authority/approval SQL. This seam never substitutes an authorizer or grants a
+/// fake session; no connection is held while a person or transport is awaited.
+pub(super) trait ConnectionSource: Send + Sync + 'static {
+    fn with_conn<T>(
+        &self,
+        operation: impl FnOnce(&Connection) -> Result<T, String>,
+    ) -> Result<T, String>;
+}
+
+pub(super) struct HostConnection;
+
+impl ConnectionSource for HostConnection {
+    fn with_conn<T>(
+        &self,
+        operation: impl FnOnce(&Connection) -> Result<T, String>,
+    ) -> Result<T, String> {
+        super::with_conn(operation)
+    }
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -52,6 +74,7 @@ struct Envelope {
     approval: NodeToolApproval,
 }
 
+#[derive(Debug)]
 struct Binding {
     task_id: String,
     plan_hash: String,
@@ -62,12 +85,54 @@ fn valid_id(value: &str) -> bool {
 }
 
 fn arguments_hash(tool: &str, arguments: &Value) -> Result<String, String> {
-    if !matches!(tool, "fs_write" | "fs_edit") {
+    let scoped = ["platform:", "mcp:", "terminal:"].iter().any(|prefix| {
+        tool.strip_prefix(prefix).is_some_and(|name| {
+            !name.is_empty()
+                && name.len() <= 512
+                && name
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b':' | b'.'))
+        })
+    });
+    if !matches!(tool, "fs_write" | "fs_edit") && !scoped {
         return Err("NODE_APPROVAL_TOOL_DENIED".into());
     }
     let object = arguments
         .as_object()
         .ok_or("NODE_APPROVAL_ARGUMENTS_INVALID")?;
+    if scoped {
+        // Canonicalize recursively even when serde_json uses preserve_order.
+        // The host supplies the target name; client arguments never select authority.
+        fn canonical(value: &Value, depth: usize) -> Result<Value, String> {
+            if depth > 32 {
+                return Err("NODE_APPROVAL_ARGUMENTS_TOO_DEEP".into());
+            }
+            Ok(match value {
+                Value::Object(map) => {
+                    let sorted = map.iter().collect::<std::collections::BTreeMap<_, _>>();
+                    let mut result = serde_json::Map::new();
+                    for (key, value) in sorted {
+                        result.insert(key.clone(), canonical(value, depth + 1)?);
+                    }
+                    Value::Object(result)
+                }
+                Value::Array(items) => Value::Array(
+                    items
+                        .iter()
+                        .map(|item| canonical(item, depth + 1))
+                        .collect::<Result<Vec<_>, _>>()?,
+                ),
+                other => other.clone(),
+            })
+        }
+        let serialized =
+            serde_json::to_vec(&json!({"tool":tool,"arguments":canonical(arguments, 0)?}))
+                .map_err(|_| "NODE_APPROVAL_ARGUMENTS_INVALID")?;
+        if serialized.len() > MAX_ARGUMENTS {
+            return Err("NODE_APPROVAL_ARGUMENTS_TOO_LARGE".into());
+        }
+        return Ok(store::hash(serialized));
+    }
     let required: &[&str] = if tool == "fs_write" {
         &["path", "content"]
     } else {
@@ -101,6 +166,15 @@ fn arguments_hash(tool: &str, arguments: &Value) -> Result<String, String> {
 }
 
 fn authorize(conn: &Connection, authority: &Authority, now: i64) -> Result<Binding, String> {
+    authorize_call(conn, authority, now, true)
+}
+
+fn authorize_call(
+    conn: &Connection,
+    authority: &Authority,
+    now: i64,
+    writes: bool,
+) -> Result<Binding, String> {
     if authority.node_attempt <= 0
         || [
             &authority.project_id,
@@ -141,16 +215,58 @@ fn authorize(conn: &Connection, authority: &Authority, now: i64) -> Result<Bindi
         })
         .and_then(|node| node.get("config"))
         .ok_or("NODE_APPROVAL_DEFINITION_INVALID")?;
-    if config["readOnly"] == true || config["permission"] == "plan" {
+    if writes
+        && (config
+            .get("readOnly")
+            .is_some_and(|value| value != &Value::Bool(false))
+            || matches!(
+                config["permission"].as_str(),
+                Some("plan" | "readonly" | "readOnly")
+            ))
+    {
         return Err("NODE_APPROVAL_READ_ONLY".into());
     }
     let plan_hash: String = conn.query_row(
         "SELECT p.planHash FROM execution_plan p WHERE p.projectId=?1 AND p.taskId=?2
-         AND EXISTS(SELECT 1 FROM execution_plan_authorization auth WHERE auth.projectId=p.projectId AND auth.planHash=p.planHash AND auth.revokedAt IS NULL AND (auth.expiresAt IS NULL OR auth.expiresAt>?3))
-         ORDER BY p.createdAt DESC,p.rowid DESC LIMIT 1",
-        params![authority.project_id,task_id,now],|row|row.get(0),
+         AND p.id=(SELECT latest.id FROM execution_plan latest WHERE latest.projectId=p.projectId AND latest.taskId=p.taskId ORDER BY latest.createdAt DESC,latest.rowid DESC LIMIT 1)
+         AND p.phase='implement' AND p.hashRuleVersion='orchestration-v1' AND p.capabilityManifestHash=?4
+         AND EXISTS(SELECT 1 FROM execution_plan_authorization auth WHERE auth.projectId=p.projectId AND auth.planHash=p.planHash AND auth.source=?5 AND length(auth.actorRef)>0 AND auth.revokedAt IS NULL AND (auth.expiresAt IS NULL OR auth.expiresAt>?3))",
+        params![authority.project_id,task_id,now,store::hash(config.to_string()),format!("orchestration_authorization:{}",authority.project_id)],|row|row.get(0),
     ).map_err(|_| "NODE_APPROVAL_PLAN_NOT_AUTHORIZED")?;
     Ok(Binding { task_id, plan_hash })
+}
+
+/// Revalidate the real execution attempt before every tool call, including reads.
+/// This is not a chat session grant and does not authorize a write by itself.
+pub(super) fn check_active(authority: &Authority, writes: bool) -> Result<(), String> {
+    check_active_with(&HostConnection, authority, writes)
+}
+
+pub(super) fn check_active_with<S: ConnectionSource>(
+    source: &S,
+    authority: &Authority,
+    writes: bool,
+) -> Result<(), String> {
+    source.with_conn(|conn| {
+        authorize_call(conn, authority, crate::models::now_ms(), writes).map(|_| ())
+    })
+}
+
+pub(super) fn check_configuration_with<S: ConnectionSource>(
+    source: &S,
+    authority: &Authority,
+    config: &Value,
+) -> Result<(), String> {
+    source.with_conn(|conn| {
+        let binding = authorize_call(conn, authority, crate::models::now_ms(), false)?;
+        let expected: String = conn.query_row("SELECT capabilityManifestHash FROM execution_plan WHERE projectId=?1 AND taskId=?2 AND planHash=?3",
+            params![authority.project_id,binding.task_id,binding.plan_hash], |row|row.get(0))
+            .map_err(|_| "NODE_APPROVAL_PLAN_NOT_AUTHORIZED")?;
+        if expected != store::hash(config.to_string()) {
+            return Err("NODE_APPROVAL_CONFIGURATION_CHANGED".into());
+        }
+        Ok(())
+    })
 }
 
 fn call_identity(authority: &Authority, rpc_id: &str, args_hash: &str) -> Result<String, String> {
@@ -220,6 +336,8 @@ fn projected(conn: &Connection, envelope: &Envelope, now: i64) -> Result<NodeToo
     let approval = ex::read_approval(conn, &item.project_id, &item.id)?;
     item.decision = if consumed(conn, &item.id)? {
         "consumed".into()
+    } else if let Some(state) = invalidated_state(conn, &item.id)? {
+        state
     } else if authorize(conn, &envelope.authority, now).is_err() {
         "cancelled".into()
     } else if now >= item.expires_at {
@@ -228,6 +346,30 @@ fn projected(conn: &Connection, envelope: &Envelope, now: i64) -> Result<NodeToo
         approval.decision
     };
     Ok(item)
+}
+
+fn target_invalidated(conn: &Connection, approval_id: &str) -> Result<bool, String> {
+    Ok(invalidated_state(conn, approval_id)?.is_some())
+}
+
+fn invalidated_state(conn: &Connection, approval_id: &str) -> Result<Option<String>, String> {
+    use rusqlite::OptionalExtension;
+    conn.query_row("SELECT json_extract(payloadJson,'$.state') FROM orchestration_event WHERE eventId=?1 AND eventType=?2",
+        params![format!("node-tool-invalidated-{approval_id}"), INVALIDATED_EVENT], |row|row.get::<_,String>(0)).optional()
+        .map_err(|_| "NODE_APPROVAL_INVALIDATION_UNAVAILABLE".into())
+}
+
+fn invalidate_target(
+    conn: &Connection,
+    authority: &Authority,
+    approval_id: &str,
+    state: &str,
+) -> Result<(), String> {
+    conn.execute("INSERT OR IGNORE INTO orchestration_event(eventId,projectId,runId,nodeRunId,eventType,payloadJson,createdAt) VALUES(?1,?2,?3,?4,?5,?6,?7)",
+        params![format!("node-tool-invalidated-{approval_id}"), authority.project_id, authority.run_id, authority.node_run_id, INVALIDATED_EVENT,
+            json!({"approvalId":approval_id,"executionAttemptId":authority.execution_attempt_id,"state":state}).to_string(), crate::models::now_ms()])
+        .map_err(|_| "NODE_APPROVAL_INVALIDATION_UNAVAILABLE")?;
+    Ok(())
 }
 
 pub(super) fn request(
@@ -359,6 +501,9 @@ pub(super) fn decide(
     if consumed(conn, approval_id)? {
         return Err("NODE_APPROVAL_ALREADY_CONSUMED".into());
     }
+    if target_invalidated(conn, approval_id)? {
+        return Err("NODE_APPROVAL_CONFIGURATION_CHANGED".into());
+    }
     ex::decide_approval(conn, pid, approval_id, decision, "local-user", now)?;
     projected(conn, &envelope, now)
 }
@@ -378,6 +523,9 @@ fn consume(
         return Err("NODE_APPROVAL_LEDGER_MISMATCH".into());
     }
     let current = ex::read_approval(conn, &authority.project_id, approval_id)?;
+    if target_invalidated(conn, approval_id)? {
+        return Err("NODE_APPROVAL_CONFIGURATION_CHANGED".into());
+    }
     if current.decision != "approved" || current.expires_at.is_none_or(|expires| expires <= now) {
         return Err("NODE_APPROVAL_NOT_APPROVED".into());
     }
@@ -421,6 +569,29 @@ pub(super) fn await_decision_with_check(
     cancel: watch::Receiver<bool>,
     live_check: &dyn Fn() -> Result<(), String>,
 ) -> Result<(), String> {
+    await_decision_with_source(
+        &HostConnection,
+        authority,
+        rpc_id,
+        tool_name,
+        args,
+        deadline,
+        cancel,
+        live_check,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn await_decision_with_source<S: ConnectionSource>(
+    source: &S,
+    authority: &Authority,
+    rpc_id: &str,
+    tool_name: &str,
+    args: &Value,
+    deadline: tokio::time::Instant,
+    cancel: watch::Receiver<bool>,
+    live_check: &dyn Fn() -> Result<(), String>,
+) -> Result<(), String> {
     let check = || {
         if *cancel.borrow() || cancel.has_changed().is_err() {
             return Err("cancelled：节点审批已取消".to_owned());
@@ -439,12 +610,23 @@ pub(super) fn await_decision_with_check(
             .as_millis()
             .min(i64::MAX as u128) as i64,
     );
-    let requested = super::with_conn(|conn| {
-        request(conn, authority, rpc_id, tool_name, args, now, deadline_ms)
-    })?;
+    let requested = source
+        .with_conn(|conn| request(conn, authority, rpc_id, tool_name, args, now, deadline_ms))?;
     loop {
-        check()?;
-        let state = super::with_conn(|conn| {
+        if let Err(error) = check() {
+            let state = if error.starts_with("NODE_MCP_CONFIGURATION_CHANGED")
+                || error.starts_with("NODE_MCP_SERVER_DISABLED_OR_MISSING")
+            {
+                "config_changed"
+            } else if error.starts_with("timeout") {
+                "expired"
+            } else {
+                "cancelled"
+            };
+            source.with_conn(|conn| invalidate_target(conn, authority, &requested.id, state))?;
+            return Err(error);
+        }
+        let state = source.with_conn(|conn| {
             let envelope = read_envelope(
                 conn,
                 &authority.project_id,
@@ -457,7 +639,7 @@ pub(super) fn await_decision_with_check(
         match state.0.as_str() {
             "approved" => {
                 check()?;
-                super::with_conn(|conn| {
+                source.with_conn(|conn| {
                     consume(conn, authority, &state.1, crate::models::now_ms())
                 })?;
                 check()?;
@@ -807,5 +989,104 @@ mod tests {
             })
             .unwrap();
         assert_eq!(count, 0);
+    }
+
+    #[test]
+    fn scoped_targets_canonical_parameters_ttl_and_tampering_bind_the_ledger() {
+        let (conn, auth) = setup();
+        let now = crate::models::now_ms();
+        let args = json!({"record":{"id":"record-1","status":"queued"},"tags":["a","b"]});
+        let mut reordered = serde_json::Map::new();
+        reordered.insert("tags".into(), json!(["a", "b"]));
+        reordered.insert("record".into(), json!({"status":"queued","id":"record-1"}));
+        let target = "mcp:server-a:update_record";
+        assert_eq!(
+            arguments_hash(target, &args).unwrap(),
+            arguments_hash(target, &Value::Object(reordered)).unwrap()
+        );
+        let first = request(
+            &conn,
+            &auth,
+            "mcp-call",
+            target,
+            &args,
+            now,
+            now + MAX_TTL_MS * 2,
+        )
+        .unwrap();
+        assert_eq!(first.expires_at, now + MAX_TTL_MS);
+        let replay = request(
+            &conn,
+            &auth,
+            "mcp-call",
+            target,
+            &args,
+            now + 1,
+            now + MAX_TTL_MS * 3,
+        )
+        .unwrap();
+        assert_eq!(first.id, replay.id);
+        assert_eq!(
+            first.expires_at, replay.expires_at,
+            "replay must not renew approval TTL"
+        );
+        let changed = request(
+            &conn,
+            &auth,
+            "mcp-call",
+            target,
+            &json!({"record":{"id":"record-1","status":"done"}}),
+            now,
+            now + 1000,
+        )
+        .unwrap();
+        let other = request(
+            &conn,
+            &auth,
+            "mcp-call",
+            "mcp:server-b:update_record",
+            &args,
+            now,
+            now + 1000,
+        )
+        .unwrap();
+        assert_ne!(first.id, changed.id);
+        assert_ne!(first.id, other.id);
+        decide(
+            &conn,
+            "p",
+            &auth.run_id,
+            &first.id,
+            &first.final_args_hash,
+            "approved",
+            now + 2,
+        )
+        .unwrap();
+        assert!(consume(&conn, &auth, &changed.id, now + 3).is_err());
+        assert!(consume(&conn, &auth, &other.id, now + 3).is_err());
+        assert!(arguments_hash(target, &json!({"body":"x".repeat(MAX_ARGUMENTS)})).is_err());
+    }
+
+    #[test]
+    fn a_new_unapproved_plan_cannot_fall_back_to_an_older_authorized_plan() {
+        let (conn, auth) = setup();
+        let now = crate::models::now_ms();
+        authorize(&conn, &auth, now).unwrap();
+        conn.execute("INSERT INTO execution_plan(id,projectId,taskId,phase,planHash,hashRuleVersion,requirementHash,designHash,acHash,authorizationRef,selectedCli,modelRef,effort,permissionPolicyHash,capabilityManifestHash,createdAt)
+            SELECT 'new-unapproved-plan',projectId,taskId,phase,'new-unapproved-hash',hashRuleVersion,requirementHash,designHash,acHash,authorizationRef,selectedCli,modelRef,effort,permissionPolicyHash,capabilityManifestHash,createdAt+1 FROM execution_plan LIMIT 1", []).unwrap();
+        assert_eq!(
+            authorize(&conn, &auth, now).unwrap_err(),
+            "NODE_APPROVAL_PLAN_NOT_AUTHORIZED"
+        );
+        assert!(request(
+            &conn,
+            &auth,
+            "rpc-new-plan",
+            "fs_write",
+            &args(),
+            now,
+            now + 1000
+        )
+        .is_err());
     }
 }

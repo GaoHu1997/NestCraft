@@ -1,7 +1,7 @@
 //! CR-118：同协议 loopback 转发。首个可观察输出是提交边界，之后永不重放。
 use crate::commands::{
     dispatch, model_route,
-    model_routing::{self, RouteGroup, RouteMember},
+    model_routing::{self, ResolvedRouteGroup, RouteGroup, RouteMember},
 };
 use crate::models::{ModelCandidate, Provider};
 use serde::Serialize;
@@ -50,12 +50,12 @@ enum RouteOwner {
 }
 
 impl RouteOwner {
-    fn state_scope(&self, fallback: &str) -> String {
+    fn state_scope(&self, _fallback: &str) -> String {
         match self {
             Self::ChatSession(id) => id.clone(),
             Self::CliSubagent { parent_session_id, agent_id, run_generation, .. } =>
                 format!("subagent:{parent_session_id}:{agent_id}:{run_generation}"),
-            #[cfg(test)] Self::Fixture => fallback.into(),
+            #[cfg(test)] Self::Fixture => _fallback.into(),
         }
     }
     fn cancelled(&self) -> bool {
@@ -269,12 +269,6 @@ fn start_connection_front(
 }
 impl GatewayTarget {
     fn stop(&self) {
-        let scope = self.owner.state_scope("");
-        if !scope.is_empty() {
-            if let Ok(mut state) = selector_state().lock() {
-                state.tier_holds.retain(|key, _| key.split('\0').next() != Some(scope.as_str()));
-            }
-        }
         if !self.cancelled.swap(true, Ordering::SeqCst) {
             self.generation.fetch_add(1, Ordering::SeqCst);
         }
@@ -291,12 +285,6 @@ impl GatewayTarget {
 
     pub(crate) fn register_model(&self, candidate: ModelCandidate) {
         if let Ok(mut models) = self.models.lock() {
-            if !models.contains_key(&candidate.model_id) {
-                let scope = self.owner.state_scope("");
-                if let Ok(mut state) = selector_state().lock() {
-                    state.tier_holds.retain(|key, _| key.split('\0').next() != Some(scope.as_str()));
-                }
-            }
             // 每次派发只公开本次选择，避免携带其它会话的模型清单。
             models.clear();
             models.insert(candidate.model_id.clone(), candidate);
@@ -320,10 +308,8 @@ struct SelectorState {
     cursors: HashMap<String, u64>,
     speeds: HashMap<String, (f64, i64)>,
     pinned: HashMap<String, (String, String)>,
-    /// CR-161：平滑加权轮询（SWRR）按 scope 维护各成员当前权重。
+    /// 平滑加权轮询（SWRR）按 scope 维护各成员当前权重。
     weighted_currents: HashMap<String, HashMap<String, i64>>,
-    /// CR-161：会话防抖滞回状态（key = session:group:protocol → (held_tier, remaining_turns, updated_ms)）。
-    tier_holds: HashMap<String, (String, u8, i64)>,
     pool_fingerprints: HashMap<String, String>,
 }
 fn selector_state() -> &'static Mutex<SelectorState> {
@@ -384,9 +370,6 @@ fn watch_subagent_cancel(target: &GatewayTarget) -> Result<(), String> {
     Ok(())
 }
 pub(crate) fn cancel_session(session: &str) {
-    if let Ok(mut state) = selector_state().lock() {
-        state.tier_holds.retain(|key, _| key.split('\0').next() != Some(session));
-    }
     if let Ok(map) = gateways().lock() {
         for (key, target) in map.iter() {
             if key == session {
@@ -591,7 +574,7 @@ fn serve_with<G, M>(
         &str,
     ) -> Result<
         (
-            RouteGroup,
+            ResolvedRouteGroup,
             Vec<Provider>,
             Vec<(RouteMember, ModelCandidate)>,
         ),
@@ -709,21 +692,12 @@ fn serve_with<G, M>(
                 || (p.api_mode == "Responses" && path.ends_with("/chat/completions")))
         })
     }).collect();
-    let pin = pin_key(&target.owner.state_scope(session), &group.id, protocol);
+    let pin = pin_key(&target.owner.state_scope(session), group.id(), protocol);
     let now = crate::models::now_ms();
     let mut attempts = if has_private_resume(&payload) {
         order_members(&group, &candidates, now)
     } else {
-        order_members_for_payload(
-            &group,
-            &candidates,
-            &providers,
-            &payload,
-            protocol,
-            &pin,
-            now,
-            &member_resolver,
-        )
+        order_members_for_payload(&group, &candidates, &payload, now)
     };
     if has_private_resume(&payload) {
         let previous = selector_state()
@@ -811,7 +785,6 @@ fn serve_with<G, M>(
         // 每次从原始请求克隆：只替换远端模型 ID，不裁剪历史、引用或工具结果。
         let mut outgoing = payload.clone();
         outgoing["model"] = json!(candidate.model_id);
-        if group.is_tiered() { apply_tier_effort(&mut outgoing, &candidate, protocol); }
         let builder = upstream_request(&url, protocol, &secret, &extra, request.headers());
         match builder.send_bytes(&serde_json::to_vec(&outgoing).unwrap_or_default()) {
             Ok(upstream) => {
@@ -927,7 +900,7 @@ fn resolve_group(
     protocol: &str,
 ) -> Result<
     (
-        RouteGroup,
+        ResolvedRouteGroup,
         Vec<Provider>,
         Vec<(RouteMember, ModelCandidate)>,
     ),
@@ -937,9 +910,8 @@ fn resolve_group(
     let guard = crate::db::conn()?;
     let conn = guard.as_ref().ok_or("db not initialized")?;
     let group = model_routing::config_for(conn)?
-        .groups
-        .into_iter()
-        .find(|g| g.id == id && g.enabled)
+        .find_group(&id)
+        .filter(|g| g.enabled())
         .ok_or("路由组不存在或已停用")?;
     let providers = crate::commands::providers::load_providers_inner(conn)?;
     let real = model_route::model_candidates_from(&providers);
@@ -961,12 +933,17 @@ fn resolve_group(
     Ok((group, providers, candidates))
 }
 fn order_members(
-    group: &RouteGroup,
+    group: &ResolvedRouteGroup,
     candidates: &[(RouteMember, ModelCandidate)],
     now: i64,
 ) -> Vec<(RouteMember, ModelCandidate)> {
-    let mut state = selector_state().lock().unwrap_or_else(|e| e.into_inner());
-    order_with_state(group, candidates, now, &mut state)
+    match group {
+        ResolvedRouteGroup::Auto(_) => candidates.to_vec(),
+        ResolvedRouteGroup::Custom(custom) => {
+            let mut state = selector_state().lock().unwrap_or_else(|e| e.into_inner());
+            order_with_state(custom, candidates, now, &mut state)
+        }
+    }
 }
 
 pub(crate) fn title_candidates(model: &str, protocol: &str) -> Result<Vec<ModelCandidate>, String> {
@@ -1089,213 +1066,66 @@ fn extract_signals_from_payload(payload: &Value) -> model_routing::RouteSignalIn
     }
 }
 
-/// CR-161：可选低置信度轻量小模型裁判（显式开启且带超时保护；失败或超时静默回落本地默认档）。
-fn try_llm_judge_tier<M>(
-    group: &RouteGroup,
-    providers: &[Provider],
-    signals: &model_routing::RouteSignalInput,
-    member_resolver: &M,
-) -> Option<String>
-where
-    M: Fn(
-        &Provider,
-        &str,
-        &str,
-    ) -> Result<(crate::models::ProviderEndpoint, String, Vec<(String, String)>), String>,
-{
-    let judge = &group.classifier.llm_judge;
-    if !judge.enabled || judge.provider_id.trim().is_empty() || judge.model_id.trim().is_empty() {
-        return None;
-    }
-    let provider = providers
-        .iter()
-        .find(|p| p.id == judge.provider_id && !p.disabled)?;
-    let protocol = if provider.protocol.to_ascii_lowercase().contains("anthropic") {
-        "anthropic"
-    } else {
-        "openai"
-    };
-    let credential_api = if protocol == "anthropic" { "anthropic" }
-        else if provider.api_mode == "Responses" { "openai-responses" } else { "openai-chat" };
-    let (endpoint, secret, extra) = member_resolver(provider, &judge.model_id, credential_api).ok()?;
-    let path = if protocol == "anthropic" {
-        "/v1/messages"
-    } else if provider.api_mode == "Responses" {
-        "/v1/responses"
-    } else {
-        "/v1/chat/completions"
-    };
-    let url = upstream_url(&endpoint.base_url, path).ok()?;
-    let snippet: String = signals.prompt.chars().take(600).collect();
-    let judge_prompt = format!(
-        "Classify the coding/AI task difficulty into exactly one word: low, medium, or high.\n\
-         Signals: estimated_tokens={}, has_image={}, has_tools={}, recent_tool_errors={}.\n\
-         User message:\n{}",
-        signals.estimated_tokens,
-        signals.has_image,
-        signals.has_tools,
-        signals.recent_tool_errors,
-        snippet
-    );
-    let body = if provider.api_mode == "Responses" && protocol != "anthropic" {
-        json!({"model":judge.model_id, "input":judge_prompt, "max_output_tokens":16})
-    } else { json!({
-        "model": judge.model_id,
-        "max_tokens": 12,
-        "temperature": 0,
-        "messages": [{"role": "user", "content": judge_prompt}]
-    }) };
-    let timeout = Duration::from_millis(judge.timeout_ms.clamp(500, 5000) as u64);
-    let agent = ureq::AgentBuilder::new()
-        .redirects(0)
-        .timeout_connect(timeout)
-        .timeout_read(timeout)
-        .timeout_write(timeout)
-        .build();
-    let mut req = agent.post(&url).timeout(timeout).set("Content-Type", "application/json");
-    if protocol == "anthropic" {
-        req = req
-            .set("x-api-key", &secret)
-            .set("anthropic-version", "2023-06-01");
-    } else {
-        req = req.set("Authorization", &format!("Bearer {secret}"));
-    }
-    for (k, v) in extra {
-        if header_allowed(&k) {
-            req = req.set(&k, &v);
-        }
-    }
-    let resp = req.send_json(body).ok()?;
-    let mut bytes = Vec::new();
-    resp.into_reader().take(65537).read_to_end(&mut bytes).ok()?;
-    if bytes.len() > 65536 { return None; }
-    let val: Value = serde_json::from_slice(&bytes).ok()?;
-    let raw_text = if protocol == "anthropic" {
-        val.pointer("/content/0/text").and_then(Value::as_str)
-    } else if provider.api_mode == "Responses" {
-        val.pointer("/output/0/content/0/text").and_then(Value::as_str)
-    } else {
-        val.pointer("/choices/0/message/content")
-            .and_then(Value::as_str)
-    }?;
-    let lower = raw_text.trim().trim_matches('"').to_ascii_lowercase();
-    matches!(lower.as_str(), "high" | "low" | "medium").then_some(lower)
-}
-
-#[allow(clippy::too_many_arguments)]
-fn order_members_for_payload<M>(
-    group: &RouteGroup,
+/// CR-174：极简双分支排序——自定义组按规则（顺序/流速/轮流/权重）排定故障切换链；
+/// 默认 Auto 组按离线高/中/低难度分发（同档按序，本档为空或开启向上顺延时依次升档）。
+fn order_members_for_payload(
+    group: &ResolvedRouteGroup,
     candidates: &[(RouteMember, ModelCandidate)],
-    providers: &[Provider],
     payload: &Value,
-    protocol: &str,
-    pin: &str,
     now: i64,
-    member_resolver: &M,
-) -> Vec<(RouteMember, ModelCandidate)>
-where
-    M: Fn(
-        &Provider,
-        &str,
-        &str,
-    ) -> Result<(crate::models::ProviderEndpoint, String, Vec<(String, String)>), String>,
-{
-    if !group.is_tiered() {
-        return order_members(group, candidates, now);
-    }
-    let signals = extract_signals_from_payload(payload);
-    let mut eval = model_routing::evaluate_group_difficulty(group, &signals);
-
-    if eval.matched_rule_id.is_none()
-        && eval.ambiguous_fallback
-        && group.classifier.llm_judge.enabled
-    {
-        if let Some(judged_tier) = try_llm_judge_tier(group, providers, &signals, member_resolver) {
-            eval.tier = judged_tier;
+) -> Vec<(RouteMember, ModelCandidate)> {
+    match group {
+        ResolvedRouteGroup::Custom(custom) => {
+            // 先过滤硬约束不合格的成员，避免不合格成员占用轮转/权重份额
+            let eligible: Vec<_> = candidates
+                .iter()
+                .filter(|(_, cand)| payload_compatible(payload, cand))
+                .cloned()
+                .collect();
+            let mut state = selector_state().lock().unwrap_or_else(|e| e.into_inner());
+            order_with_state(custom, &eligible, now, &mut state)
         }
-    }
-
-    let mut state = selector_state().lock().unwrap_or_else(|e| e.into_inner());
-    state
-        .tier_holds
-        .retain(|_, (_, _, updated)| now.saturating_sub(*updated) < SPEED_TTL);
-
-    let hold_turns = group.classifier.hold_turns_after_escalate;
-    if hold_turns > 0 {
-        if eval.tier == "high" {
-            state
-                .tier_holds
-                .insert(pin.to_string(), ("high".into(), hold_turns, now));
-        } else if let Some((held_tier, remaining, updated)) = state.tier_holds.get_mut(pin) {
-            if held_tier == "high" && *remaining > 0 {
-                eval.tier = "high".into();
-                *remaining = remaining.saturating_sub(1);
-                *updated = now;
+        ResolvedRouteGroup::Auto(auto) => {
+            let signals = extract_signals_from_payload(payload);
+            let target_tier = model_routing::evaluate_auto_difficulty(&signals);
+            let mut tier_order: Vec<&str> = vec![target_tier];
+            let target_empty = auto.tiers.tier(target_tier).is_empty();
+            if auto.escalate_on_exhausted || target_empty {
+                match target_tier {
+                    "low" => {
+                        tier_order.push("medium");
+                        tier_order.push("high");
+                    }
+                    "medium" => tier_order.push("high"),
+                    _ => {}
+                }
             }
-        }
-    }
 
-    let mut tier_order: Vec<&str> = vec![eval.tier.as_str()];
-    if group.fallback_policy.escalate_on_exhausted {
-        match eval.tier.as_str() {
-            "low" => {
-                tier_order.push("medium");
-                tier_order.push("high");
+            let mut seen = std::collections::HashSet::new();
+            let mut result = Vec::new();
+            let append_tier = |tid: &str,
+                               seen: &mut std::collections::HashSet<String>,
+                               result: &mut Vec<(RouteMember, ModelCandidate)>| {
+                for m in auto.tiers.tier(tid) {
+                    if let Some((_, cand)) = candidates.iter().find(|(cm, _)| cm.same_model(m)) {
+                        if payload_compatible(payload, cand) && seen.insert(member_key(m)) {
+                            result.push((m.clone(), cand.clone()));
+                        }
+                    }
+                }
+            };
+            for tid in tier_order {
+                append_tier(tid, &mut seen, &mut result);
             }
-            "medium" => tier_order.push("high"),
-            _ => {}
-        }
-    }
-    if group.fallback_policy.allow_downgrade && eval.tier == "high" {
-        tier_order.push("medium");
-    }
-
-    let mut seen = std::collections::HashSet::new();
-    let mut result = Vec::new();
-
-    let mut append_pool = |pool_members: &[RouteMember], strategy: &str, scope_suffix: &str| {
-        let matched: Vec<(RouteMember, ModelCandidate)> = pool_members
-            .iter()
-            .filter_map(|m| {
-                candidates
-                    .iter()
-                    .find(|(cm, _)| cm.same_model(m))
-                    .map(|(_, cand)| {
-                        let mut cand = cand.clone();
-                        cand.default_effort = if matches!(scope_suffix, "low" | "medium" | "high") {
-                            Some(group.tiers.pool(scope_suffix).default_effort.clone())
-                        } else { None };
-                        (m.clone(), cand)
-                    })
-            })
-            // 先排除硬约束不合格的成员，再计算轮转/权重，避免不合格成员占用负载份额。
-            .filter(|(_, cand)| {
-                let mut outgoing = payload.clone();
-                apply_tier_effort(&mut outgoing, cand, protocol);
-                payload_compatible(&outgoing, cand)
-            })
-            .collect();
-        let scope = format!("{}:{}:{}", group.id, protocol, scope_suffix);
-        let ordered = order_pool_with_state(&scope, strategy, &matched, now, &mut state);
-        for row in ordered {
-            let k = member_key(&row.0);
-            if seen.insert(k) {
-                result.push(row);
+            // 若目标档及更高档均未配置任何兼容模型（例如用户仅配了中/低档），平滑兜底到邻近档位
+            if result.is_empty() {
+                for fallback_tid in ["high", "medium", "low"] {
+                    append_tier(fallback_tid, &mut seen, &mut result);
+                }
             }
+            result
         }
-    };
-
-    if let Some(pinned) = &eval.pinned_member {
-        append_pool(std::slice::from_ref(pinned), "order", "pin");
     }
-    for tid in tier_order {
-        let pool = group.tiers.pool(tid);
-        append_pool(&pool.members, &pool.strategy, tid);
-    }
-    if !group.fallback_policy.fallback_members.is_empty() {
-        append_pool(&group.fallback_policy.fallback_members, "order", "fallback");
-    }
-    result
 }
 
 fn order_with_state(
@@ -1404,19 +1234,6 @@ fn order_pool_with_state(
     rows
 }
 
-/// 试算复用相同排序算法，克隆调度状态，不推进真实游标、权重或采样计数。
-pub(crate) fn preview_pool_order(
-    scope: &str, strategy: &str, candidates: &[(RouteMember, ModelCandidate)],
-    speeds: &[SpeedSample],
-) -> Vec<(RouteMember, ModelCandidate)> {
-    let mut snapshot = selector_state().lock().unwrap_or_else(|e| e.into_inner()).clone();
-    for sample in speeds {
-        snapshot.speeds.insert(format!("{}\0{}", sample.provider_id, sample.model_id),
-            (sample.tokens_per_second, sample.measured_at));
-    }
-    order_pool_with_state(scope, strategy, candidates, crate::models::now_ms(), &mut snapshot)
-}
-
 pub(crate) fn payload_compatible(payload: &Value, candidate: &ModelCandidate) -> bool {
     let output = payload
         .get("max_tokens")
@@ -1463,21 +1280,6 @@ pub(crate) fn payload_compatible(payload: &Value, candidate: &ModelCandidate) ->
     true
 }
 
-/// 只应用本档建议，保留客户端显式思考设置与私有续接；不支持建议档位则保持模型默认。
-pub(crate) fn apply_tier_effort(payload: &mut Value, candidate: &ModelCandidate, protocol: &str) {
-    if has_private_resume(payload) || payload.get("reasoning_effort").is_some()
-        || payload.get("reasoning").is_some() || payload.get("thinking").is_some() { return; }
-    let Some(level) = candidate.default_effort.as_deref().filter(|s| !s.is_empty()) else { return; };
-    let Some(Some(wire)) = candidate.efforts.get(level) else { return; };
-    if protocol == "anthropic" {
-        let budget = match level { "minimal" => 1024, "low" => 2048, "medium" => 8192, "high" => 16384, "xhigh" | "max" => 32768, _ => return };
-        if payload.get("max_tokens").and_then(Value::as_u64).unwrap_or(4096) > budget {
-            payload["thinking"] = json!({"type":"enabled", "budget_tokens":budget});
-        }
-    } else if payload.get("input").is_some() {
-        payload["reasoning"] = json!({"effort":wire});
-    } else { payload["reasoning_effort"] = json!(wire); }
-}
 fn contains_type(value: &Value, types: &[&str]) -> bool {
     match value {
         Value::Object(o) => {
@@ -1932,13 +1734,8 @@ mod tests {
             name: "测试组".into(),
             description: String::new(),
             enabled: true,
-            mode: "flat".into(),
             strategy: strategy.into(),
             members: rows.iter().map(|r| r.0.clone()).collect(),
-            tiers: model_routing::RouteTiers::default(),
-            fallback_policy: model_routing::RouteFallbackPolicy::default(),
-            classifier: model_routing::RouteClassifierConfig::default(),
-            rules: Vec::new(),
         }
     }
     fn event(v: Value) -> String {
@@ -2029,17 +1826,41 @@ mod tests {
         payload: Value,
         epoch: Arc<AtomicU64>,
     ) -> (u16, String) {
-        run_gateway_owned(group, rows, urls, payload, epoch, RouteOwner::Fixture)
+        run_gateway_resolved(
+            ResolvedRouteGroup::Custom(group),
+            rows,
+            urls,
+            payload,
+            epoch,
+            RouteOwner::Fixture,
+        )
     }
     fn run_gateway_owned(
         group: RouteGroup,
+        rows: Vec<(RouteMember, ModelCandidate)>,
+        urls: Vec<String>,
+        payload: Value,
+        epoch: Arc<AtomicU64>,
+        owner: RouteOwner,
+    ) -> (u16, String) {
+        run_gateway_resolved(
+            ResolvedRouteGroup::Custom(group),
+            rows,
+            urls,
+            payload,
+            epoch,
+            owner,
+        )
+    }
+    fn run_gateway_resolved(
+        group: ResolvedRouteGroup,
         rows: Vec<(RouteMember, ModelCandidate)>,
         urls: Vec<String>,
         mut payload: Value,
         epoch: Arc<AtomicU64>,
         owner: RouteOwner,
     ) -> (u16, String) {
-        payload["model"] = json!(format!("{}::openai", group.id));
+        payload["model"] = json!(format!("{}::openai", group.id()));
         let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
         let internal = server.server_addr().to_ip().unwrap();
         let front = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -2118,7 +1939,7 @@ mod tests {
         let g = group("rotate", &rows);
         let workers: Vec<_> = (0..30)
             .map(|_| {
-                let g = g.clone();
+                let g = ResolvedRouteGroup::Custom(g.clone());
                 let rows = rows.clone();
                 std::thread::spawn(move || order_members(&g, &rows, 0)[0].0.provider_id.clone())
             })
@@ -2527,7 +2348,7 @@ mod tests {
                 request,
                 "disconnect-test",
                 &target,
-                |_, _| Ok((g.clone(), providers.clone(), rows.clone())),
+                |_, _| Ok((ResolvedRouteGroup::Custom(g.clone()), providers.clone(), rows.clone())),
                 |p, _, _| Ok((p.endpoints[0].clone(), "fixture".into(), vec![])),
             );
         });
@@ -2821,7 +2642,7 @@ mod tests {
                             model_routing::parse_model_id(selected, protocol).unwrap(),
                             group.id
                         );
-                        Ok((group.clone(), providers.clone(), rows.clone()))
+                        Ok((ResolvedRouteGroup::Custom(group.clone()), providers.clone(), rows.clone()))
                     },
                     |p, _, _| Ok((p.endpoints[0].clone(), "fixture-not-real".into(), vec![])),
                 );
@@ -2974,147 +2795,125 @@ mod tests {
     }
 
     #[test]
-    fn cr161_tier_effort_preserves_explicit_parameters_and_private_resume() {
-        let mut candidate = row("effort").1;
-        candidate.default_effort = Some("high".into());
-        candidate.efforts.insert("high".into(), Some("high".into()));
-        let mut body = json!({"messages":[]});
-        apply_tier_effort(&mut body, &candidate, "openai");
-        assert_eq!(body["reasoning_effort"], "high");
-        let mut body = json!({"input":[]});
-        apply_tier_effort(&mut body, &candidate, "openai");
-        assert_eq!(body["reasoning"]["effort"], "high");
-        let mut body = json!({"reasoning_effort":"low"});
-        apply_tier_effort(&mut body, &candidate, "openai");
-        assert_eq!(body["reasoning_effort"], "low");
-        let mut body = json!({"previous_response_id":"private"});
-        apply_tier_effort(&mut body, &candidate, "openai");
-        assert!(body.get("reasoning_effort").is_none());
-    }
-
-    #[test]
-    fn cr161_weight_changes_reset_and_preview_does_not_advance_selector() {
-        let mut a = row("70"); a.0.weight = 70;
-        let mut b = row("30"); b.0.weight = 30;
+    fn cr174_weight_changes_reset_and_failover_exhausts_all_before_error() {
+        let mut a = row("w70");
+        a.0.weight = 70;
+        let mut b = row("w30");
+        b.0.weight = 30;
         let mut local = SelectorState::default();
         let first = order_pool_with_state("reset", "weight", &[a.clone(), b.clone()], 0, &mut local);
-        assert_eq!(first[0].0.provider_id, "70");
-        a.0.weight = 10; b.0.weight = 90;
+        assert_eq!(first[0].0.provider_id, "w70");
+        a.0.weight = 10;
+        b.0.weight = 90;
         let next = order_pool_with_state("reset", "weight", &[a.clone(), b.clone()], 0, &mut local);
-        assert_eq!(next[0].0.provider_id, "30");
-        let g = group("rotate", &[a.clone(), b.clone()]);
-        let scope = format!("{}:openai", g.id);
-        let first = preview_pool_order(&scope, "rotate", &[a.clone(), b.clone()], &[]);
-        let second = preview_pool_order(&scope, "rotate", &[a.clone(), b.clone()], &[]);
-        assert_eq!(first[0].0.provider_id, second[0].0.provider_id);
-        assert_eq!(order_members(&g, &[a,b], 0)[0].0.provider_id, first[0].0.provider_id);
+        assert_eq!(next[0].0.provider_id, "w30");
+
+        // 权重组首位 429 自动切换下一个，全失败才报错
+        let mut m1 = Mock::start(429, "limit".into(), None);
+        let mut m2 = Mock::start(200, stream(), None);
+        let epoch = Arc::new(AtomicU64::new(0));
+        let g = group("weight", &[a.clone(), b.clone()]);
+        let (code_ok, _) = run_gateway(
+            g.clone(),
+            vec![a.clone(), b.clone()],
+            vec![m1.url.clone(), m2.url.clone()],
+            json!({"messages":[{"role":"user","content":"hello"}],"stream":true}),
+            epoch.clone(),
+        );
+        assert_eq!(code_ok, 200);
+        m1.join();
+        m2.join();
+
+        let mut f1 = Mock::start(503, "down1".into(), None);
+        let mut f2 = Mock::start(502, "down2".into(), None);
+        let (code_fail, _) = run_gateway(
+            g,
+            vec![a, b],
+            vec![f1.url.clone(), f2.url.clone()],
+            json!({"messages":[{"role":"user","content":"hello"}],"stream":true}),
+            epoch,
+        );
+        assert_eq!(code_fail, 503);
+        assert_eq!(f1.received.lock().unwrap().len(), 1);
+        assert_eq!(f2.received.lock().unwrap().len(), 1);
+        f1.join();
+        f2.join();
     }
 
     #[test]
-    fn cr161_tiered_routing_dispatches_by_difficulty_escalates_and_holds() {
-        let low_row = row("low");
-        let med_row = row("med");
-        let high_row = row("high");
-        let mut low_mock = Mock::start(200, stream(), None);
-        let mut med_mock = Mock::start(200, stream(), None);
-        let mut high_mock = Mock::start(200, stream(), None);
+    fn cr174_auto_group_dispatches_high_med_low_and_fails_over_within_and_across_tiers() {
+        let low1 = row("low1");
+        let low2 = row("low2");
+        let med1 = row("med1");
+        let high1 = row("high1");
         let epoch = Arc::new(AtomicU64::new(0));
 
-        let mut g = group("order", &[]);
-        g.mode = "tiered".into();
-        g.tiers.low.members = vec![low_row.0.clone()];
-        g.tiers.medium.members = vec![med_row.0.clone()];
-        g.tiers.high.members = vec![high_row.0.clone()];
-        g.classifier.hold_turns_after_escalate = 2;
+        let mut auto = model_routing::AutoRouteGroup::default();
+        auto.tiers.low = vec![low1.0.clone(), low2.0.clone()];
+        auto.tiers.medium = vec![med1.0.clone()];
+        auto.tiers.high = vec![high1.0.clone()];
+        auto.escalate_on_exhausted = true;
 
-        let urls = vec![low_mock.url.clone(), med_mock.url.clone(), high_mock.url.clone()];
-        let candidates = vec![low_row.clone(), med_row.clone(), high_row.clone()];
-
-        // 1. 低难度请求 → 命中 low 上游
-        let low_payload = json!({
-            "messages": [{"role": "user", "content": "你好，什么是 HTTP 429？请用两句话解释一下。"}],
-            "stream": true
-        });
-        let (code1, _) = run_gateway(
-            g.clone(),
-            candidates.clone(),
-            urls.clone(),
-            low_payload.clone(),
+        // 1. 低难度：首位 429 自动切换同档第二个模型 low2
+        let mut low1_fail = Mock::start(429, "rate".into(), None);
+        let mut low2_ok = Mock::start(200, stream(), None);
+        let mut med_idle = Mock::start(200, stream(), None);
+        let mut high_idle = Mock::start(200, stream(), None);
+        let (code1, _) = run_gateway_resolved(
+            ResolvedRouteGroup::Auto(auto.clone()),
+            vec![low1.clone(), low2.clone(), med1.clone(), high1.clone()],
+            vec![low1_fail.url.clone(), low2_ok.url.clone(), med_idle.url.clone(), high_idle.url.clone()],
+            json!({"messages":[{"role":"user","content":"你好，什么是 HTTP 429？请用两句话解释一下。"}],"stream":true}),
             epoch.clone(),
+            RouteOwner::Fixture,
         );
         assert_eq!(code1, 200);
-        assert_eq!(low_mock.received.lock().unwrap().len(), 1);
-        assert_eq!(high_mock.received.lock().unwrap().len(), 0);
+        assert_eq!(low1_fail.received.lock().unwrap().len(), 1);
+        assert_eq!(low2_ok.received.lock().unwrap().len(), 1);
+        assert_eq!(med_idle.received.lock().unwrap().len(), 0);
+        low1_fail.join();
+        low2_ok.join();
 
-        // 2. 高难度并发排障请求 → 命中 high 上游并激活防抖保持
+        // 2. 高难度直达 high1
         let long_trace = "stack trace frame at sqlite3LockAndPrepare ".repeat(260);
-        let high_payload = json!({
-            "messages": [
-                {"role": "system", "content": long_trace},
-                {"role": "user", "content": "Rust SQLite 并发事务死锁，请分步骤根因分析：1. 对比锁升级路径；2. 给出零数据丢失的重构架构方案。\n```rust\nlet tx = conn.transaction()?;\n```"}
-            ],
-            "tools": [{"type": "function", "function": {"name": "read_file"}}],
-            "stream": true
-        });
-        let (code2, _) = run_gateway(
-            g.clone(),
-            candidates.clone(),
-            urls.clone(),
-            high_payload,
+        let (code2, _) = run_gateway_resolved(
+            ResolvedRouteGroup::Auto(auto.clone()),
+            vec![low1.clone(), low2.clone(), med1.clone(), high1.clone()],
+            vec![med_idle.url.clone(), med_idle.url.clone(), med_idle.url.clone(), high_idle.url.clone()],
+            json!({
+                "messages":[
+                    {"role":"system","content":long_trace},
+                    {"role":"user","content":"Rust SQLite 并发事务死锁，请分步骤根因分析：1. 对比锁升级路径；2. 给出零数据丢失的重构架构方案。\n```rust\nlet tx = conn.transaction()?;\n```"}
+                ],
+                "tools":[{"type":"function","function":{"name":"read_file"}}],
+                "stream":true
+            }),
             epoch.clone(),
+            RouteOwner::Fixture,
         );
         assert_eq!(code2, 200);
-        assert_eq!(high_mock.received.lock().unwrap().len(), 1);
-        high_mock.join();
+        assert_eq!(high_idle.received.lock().unwrap().len(), 1);
+        high_idle.join();
+        med_idle.join();
 
-        // 3. 同一会话防抖滞回：紧接着发一条短消息仍保持高档（hold_turns_after_escalate = 2）
-        let mut high_mock2 = Mock::start(200, stream(), None);
-        let urls_turn3 = vec![
-            low_mock.url.clone(),
-            med_mock.url.clone(),
-            high_mock2.url.clone(),
-        ];
-        let (code3, _) = run_gateway(
-            g.clone(),
-            candidates.clone(),
-            urls_turn3,
-            low_payload,
-            epoch.clone(),
+        // 3. 低档全部失败时自动向上顺延到中档 med1
+        let mut l1_down = Mock::start(503, "down".into(), None);
+        let mut l2_down = Mock::start(502, "down".into(), None);
+        let mut m_ok = Mock::start(200, stream(), None);
+        let (code3, _) = run_gateway_resolved(
+            ResolvedRouteGroup::Auto(auto),
+            vec![low1, low2, med1],
+            vec![l1_down.url.clone(), l2_down.url.clone(), m_ok.url.clone()],
+            json!({"messages":[{"role":"user","content":"你好，什么是 TCP？"}],"stream":true}),
+            epoch,
+            RouteOwner::Fixture,
         );
         assert_eq!(code3, 200);
-        assert_eq!(
-            high_mock2.received.lock().unwrap().len(),
-            1,
-            "防抖期内短消息应保持高档"
-        );
-
-        low_mock.join();
-        med_mock.join();
-        high_mock2.join();
-
-        // 4. 低档上游 503 时自动向上升档至中档
-        let mut fail_low = Mock::start(503, "busy".into(), None);
-        let mut ok_med = Mock::start(200, stream(), None);
-        let mut g2 = group("order", &[]);
-        g2.mode = "tiered".into();
-        g2.tiers.low.members = vec![low_row.0.clone()];
-        g2.tiers.medium.members = vec![med_row.0.clone()];
-        g2.fallback_policy.escalate_on_exhausted = true;
-        let urls2 = vec![fail_low.url.clone(), ok_med.url.clone()];
-        let (code4, _) = run_gateway(
-            g2.clone(),
-            vec![low_row, med_row],
-            urls2,
-            json!({
-                "messages": [{"role": "user", "content": "你好，什么是 TCP？"}],
-                "stream": true
-            }),
-            epoch,
-        );
-        assert_eq!(code4, 200);
-        assert_eq!(fail_low.received.lock().unwrap().len(), 1);
-        assert_eq!(ok_med.received.lock().unwrap().len(), 1);
-        fail_low.join();
-        ok_med.join();
+        assert_eq!(l1_down.received.lock().unwrap().len(), 1);
+        assert_eq!(l2_down.received.lock().unwrap().len(), 1);
+        assert_eq!(m_ok.received.lock().unwrap().len(), 1);
+        l1_down.join();
+        l2_down.join();
+        m_ok.join();
     }
 }

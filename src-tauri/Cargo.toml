@@ -15,6 +15,8 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 [features]
 # Explicitly opted-in isolated verifier; absent from ordinary/release builds.
 preview-verification = []
+# Explicitly opted-in native release-acceptance startup; ordinary builds remain unchanged.
+native-acceptance = []
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }

@@ -275,9 +275,7 @@ fn route_configuration_api(
 ) -> Result<ModelApi, String> {
     let group_id = model_routing::parse_model_id(model_id, protocol)?;
     let group = model_routing::config_for(conn)?
-        .groups
-        .into_iter()
-        .find(|group| group.id == group_id)
+        .find_group(&group_id)
         .ok_or("routeGroupMissing")?;
     let mut selected = None;
     for member in group.all_members() {
@@ -348,7 +346,7 @@ pub(crate) fn configuration_models(
             let Ok(config) = model_routing::config_for(conn) else {
                 continue;
             };
-            let Some(group) = config.groups.iter().find(|group| group.id == group_id) else {
+            let Some(group) = config.find_group(&group_id) else {
                 continue;
             };
             let possible: Vec<_> = group
@@ -893,9 +891,7 @@ fn resolve_model(
             let group_id =
                 model_routing::parse_model_id(&mapping.model_ref, mapping.model_api.protocol())?;
             let group = model_routing::config_for(conn)?
-                .groups
-                .into_iter()
-                .find(|group| group.id == group_id)
+                .find_group(&group_id)
                 .ok_or("routeGroupMissing")?;
             let mut compatible = Vec::new();
             for member in &group.all_members() {

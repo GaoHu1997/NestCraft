@@ -1,0 +1,32 @@
+/* UI-CR155-v2.3 本域增量；不改 440px drawer、原字段顺序、全局滚动或主题。 */
+.cr155-terminal-config{margin:16px 0 20px;padding-top:16px;border-top:1px solid var(--line);color:var(--ink);min-width:0}
+.cr155-terminal-head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:8px}
+.cr155-terminal-head h3{font-size:13px;font-weight:600;margin:0}.cr155-terminal-head .badge{font-size:11px}
+.cr155-terminal-status{font-size:12px;color:var(--muted);line-height:1.7;margin:0 0 14px}.cr155-terminal-error{color:#bc5860}
+.cr155-terminal-config .field{margin-bottom:14px}.cr155-terminal-config .field input[readonly]{background:var(--bg);font-size:12px}
+.cr155-terminal-config .field>small{line-height:1.7}.cr155-terminal-actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:4px}
+.cr155-terminal-actions button{font-size:12px}.cr155-terminal-installation{display:flex;flex-direction:column;gap:5px;font-size:11px;color:var(--muted)}
+.cr155-terminal-config code{font:11px/1.7 ui-monospace,Consolas,monospace;overflow-wrap:anywhere;white-space:normal}
+.cr155-terminal-config details{font-size:11px}.cr155-terminal-config details p{margin:5px 0 0}.cr155-terminal-config summary{cursor:pointer}
+.cr155-terminal-installation details,.cr155-terminal-program details{border:0;border-radius:0;padding:0;margin:3px 0 0;background:transparent}.cr155-terminal-config details>summary{padding:0;margin:0}
+.cr155-terminal-programs{max-height:178px;overflow:auto;overscroll-behavior:contain;border:1px solid var(--line);border-radius:6px;background:var(--surface)}
+.cr155-terminal-program{display:flex!important;gap:9px;align-items:flex-start;padding:10px 11px;border-bottom:1px solid var(--line);font-weight:400!important;cursor:pointer}
+.cr155-terminal-program:last-child{border-bottom:0}.cr155-terminal-program>input{width:14px!important;height:14px;margin:3px 0 0;flex:none;padding:0!important;accent-color:var(--primary)}
+.cr155-terminal-program>span{display:flex;flex-direction:column;gap:3px;min-width:0}.cr155-terminal-program b{font-size:12px;font-weight:600}.cr155-terminal-program small{line-height:1.7}
+.cr155-terminal-program:has(input:checked){background:color-mix(in srgb,var(--primary) 5%,var(--surface))}.cr155-terminal-program:has(input:disabled){cursor:default}.cr155-terminal-program:has(input:disabled)>span{color:var(--muted)}
+.cr155-terminal-register{border:1px solid var(--line);border-radius:6px;background:var(--bg);padding:12px;margin:0 0 14px;font-size:12px;line-height:1.7}.cr155-terminal-register p{margin:7px 0}
+.cr155-terminal-feedback{font-size:11px;color:var(--primary);line-height:1.7;min-height:18px}.cr155-terminal-design-note{font-size:11px;color:var(--muted);line-height:1.7;margin-top:8px}
+/* 审批四类目标的 v2.3 身份与回执；原 v2.2 卡片尺寸/色板继续继承。 */
+.cr155-approval-v23>dl{display:grid;grid-template-columns:104px minmax(0,1fr);gap:7px 12px;font-size:12px;line-height:1.6;margin:14px 0}
+.cr155-approval-v23>dl dt{min-width:0}.cr155-approval-v23>dl dd{min-width:0;overflow-wrap:anywhere}.cr155-approval-v23>dl code{font-size:11px}
+.cr155-approval-v23 .cr155-approval-authority{padding:12px;background:var(--bg);border-radius:6px}.cr155-approval-v23 h2 code{display:block;margin:3px 0 0}
+.cr155-approval-v23 .cr155-approval-status{font-size:12px;line-height:1.8}.cr155-approval-v23 .inline-error{margin:10px 0;line-height:1.7}
+.cr155-approval-param-tools{display:flex;align-items:flex-start;gap:12px;justify-content:space-between;margin-top:10px;font-size:11px}.cr155-approval-param-tools button{font-size:11px;flex:none}
+.cr155-approval-receipt{margin-top:14px;font-size:12px}.cr155-approval-receipt summary{cursor:pointer}.cr155-approval-receipt>p{font-size:11px;line-height:1.8;margin-top:10px}
+.cr155-approval-receipt pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:240px;overflow:auto;overscroll-behavior:contain;user-select:text;background:var(--bg);border:1px solid var(--line);border-radius:6px;font:11px/1.8 ui-monospace,Consolas,monospace;padding:12px}
+.cr155-approval-v23 .cr155-approval-params pre{overscroll-behavior:contain;background:var(--bg);color:var(--ink);border-color:var(--line)}.cr155-approval-feedback{font-size:11px;color:var(--primary);line-height:1.6;margin-top:8px;min-height:0}
+.cr155-approval-v23[data-approval-state="blocked"],.cr155-approval-v23[data-approval-state="failed"]{border-left-color:#c16a50}.cr155-approval-v23[data-approval-state="unknown"],.cr155-approval-v23[data-approval-state="config_changed"]{border-left-color:#c69135}
+.cr155-approval-v23[data-approval-state="completed"]{border-left-color:#259978}.cr155-approval-v23[data-approval-state="readonly"]{border-left-color:#8d95a1}
+.canvas-shell>.cr155-approval-stack{position:relative;z-index:1;flex:0 0 auto;max-height:50%;overflow:auto;min-height:0;overscroll-behavior:contain}.canvas-shell>.cr155-approval-stack>.cr155-approval-card{margin:12px 20px}
+.cr155-approval-query{font-size:12px;line-height:1.8;padding:18px 24px;color:var(--muted)}.session-body>.cr155-approval-stack>.cr155-approval-card{margin:0 0 22px}
+@media(max-width:600px){.cr155-approval-v23>dl{grid-template-columns:76px minmax(0,1fr);gap:6px 9px;font-size:11px}.cr155-approval-v23 .cr155-approval-authority{padding:10px}.cr155-approval-param-tools{flex-direction:column;gap:7px}.canvas-shell>.cr155-approval-stack{max-height:55%}.canvas-shell>.cr155-approval-stack>.cr155-approval-card{margin:10px 12px}.cr155-approval-v23>footer{gap:8px}.cr155-approval-v23>footer button{font-size:12px;padding:6px 10px}.cr155-terminal-programs{max-height:178px}}

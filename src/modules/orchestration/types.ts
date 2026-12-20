@@ -96,6 +96,76 @@ export interface NodeMessage {
   role: "user" | "assistant" | "tool_use" | "tool_result";
   content: string; meta: Record<string, unknown>; createdAt: number;
 }
+/** FEAT-031：宿主已登记的受控终端可信环境安全投影（不暴露本机绝对安装根）。 */
+export interface NodeCommandInstallation {
+  id: string;
+  identityHash: string;
+  version: string | null;
+  createdAt: number;
+  valid: boolean;
+  blockers: string[];
+}
+export interface NodeCommandProgramIdentity {
+  path: string;
+  sha256: string;
+  bytes: number;
+}
+/** FEAT-031：宿主发现并校验的常规构建／测试程序候选；program/identity.path 仅在宿主内部使用，前端只展示安全标识。 */
+export interface NodeCommandProgram {
+  alias: string;
+  label: string;
+  program: string | null;
+  identity: NodeCommandProgramIdentity | null;
+  valid: boolean;
+  blockers: string[];
+}
+export interface NodeCommandCapabilities {
+  projectId: string;
+  installations: NodeCommandInstallation[];
+  programs: NodeCommandProgram[];
+  canRegister: boolean;
+  selectedInstallationId: null;
+  trustedPrograms: [];
+  registryBlockers: string[];
+  workDirectory: string;
+  shellAllowed: boolean;
+  network: string;
+  permissionRequired: boolean;
+  automaticTrust: boolean;
+}
+/** 工具执行回执投影（终端与非终端按 toolType 区分规则，不混套 exitCode/进程树）。 */
+export interface NodeToolReceipt {
+  status: string;
+  phase?: string;
+  exitCode?: number | null;
+  stdout?: string;
+  stderr?: string;
+  outputComplete?: boolean;
+  outputTruncated?: boolean;
+  treeStopped?: boolean;
+  executed?: boolean;
+  isError?: boolean;
+  automaticReplayAllowed?: boolean;
+  unknownReason?: string | null;
+  cleanupComplete?: boolean;
+  cleanupError?: string | null;
+  content?: string;
+  toolType?: "file" | "platform" | "mcp" | "terminal";
+}
+export type NodeToolApprovalDecision =
+  | "pending"
+  | "approved"
+  | "rejected"
+  | "expired"
+  | "cancelled"
+  | "consumed"
+  | "blocked"
+  | "unknown"
+  | "config_changed"
+  | "completed"
+  | "failed"
+  | "error"
+  | "policy_allowed";
 /** 宿主绑定真实运行／节点尝试的工具审批；身份字段不可由客户端改写。 */
 export interface NodeToolApproval {
   id: string;
@@ -108,9 +178,17 @@ export interface NodeToolApproval {
   toolName: string;
   arguments: Record<string, unknown>;
   finalArgsHash: string;
-  decision: "pending" | "approved" | "rejected" | "expired" | "cancelled" | "consumed";
+  decision: NodeToolApprovalDecision;
   createdAt: number;
   expiresAt: number;
+  receipt?: NodeToolReceipt | null;
+  error?: string | null;
+  configurationChanged?: boolean;
+  permission?: string | null;
+  network?: string | null;
+  serverAlias?: string | null;
+  sensitiveRedacted?: boolean;
+  policyBypass?: boolean;
 }
 export interface AcceptanceIssue {
   issueId?: string; kind?: string; producerNodeId?: string; expectedChange?: string;

@@ -12,7 +12,7 @@ mod execution_tools;
 mod external_executor;
 mod tool_policy_gateway;
 mod tool_approvals;
-mod platform_tools;
+pub(crate) mod platform_tools;
 /// File tools served by the node-scoped MCP adapter instead of the platform catalog.
 pub(super) const EXECUTION_FILE_TOOLS: [&str; 5] = ["fs_read", "fs_glob", "fs_grep", "fs_write", "fs_edit"];
 pub mod files;

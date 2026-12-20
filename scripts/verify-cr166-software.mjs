@@ -6,16 +6,23 @@ import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { basename, extname, join, resolve } from "node:path";
+import { basename, extname, isAbsolute, join, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
 import { build } from "esbuild";
 import { createServer } from "vite";
 
 const root = resolve(".");
-const runId = "cr166-software-rework-eighth";
+const runId = process.env.CR166_RUN_ID || "cr166-software-rework-eighth";
+assert.match(runId, /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/, "CR166_RUN_ID must be a safe 1-80 character filename token");
+assert.notEqual(runId, ".", "CR166_RUN_ID cannot be a dot path segment");
+assert.notEqual(runId, "..", "CR166_RUN_ID cannot be a dot path segment");
 const outDir = resolve(`docs/Test/screenshots/${runId}`);
 const reportPath = resolve(`docs/Test/${runId}-results.json`);
+const screenshotsRoot = resolve("docs/Test/screenshots");
+const testRoot = resolve("docs/Test");
+assert.ok(!isAbsolute(relative(screenshotsRoot, outDir)) && !relative(screenshotsRoot, outDir).startsWith(`..${process.platform === "win32" ? "\\" : "/"}`), "CR166_RUN_ID screenshot path must remain inside docs/Test/screenshots");
+assert.ok(!isAbsolute(relative(testRoot, reportPath)) && !relative(testRoot, reportPath).startsWith(`..${process.platform === "win32" ? "\\" : "/"}`), "CR166_RUN_ID report path must remain inside docs/Test");
 const edgePath = [
   "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe",
   "C:/Program Files/Microsoft/Edge/Application/msedge.exe",
@@ -32,6 +39,10 @@ const tracked = [
   "src/modules/chat/SubagentPanel.tsx",
   "src/modules/chat/AgentStatsMenu.tsx",
   "src/modules/chat/Composer.tsx",
+  "src/modules/chat/StatsBar.tsx",
+  "src/modules/chat/SessionMemoryMenu.tsx",
+  "src/modules/chat/ModelPicker.tsx",
+  "src/modules/chat/SessionList.tsx",
   "src/modules/chat/MessageList.bug052.test.mjs",
   "src/modules/chat/ComposerHat.tsx",
   "src/modules/chat/composer-hat.css",
@@ -49,7 +60,14 @@ const tracked = [
   "docs/UI/chat-thinking-subagent-cr166/chat-cr166.js",
   "docs/UI/文档/UI-CR166-AI思考过程与子智能体侧栏优化.md",
   "docs/UI/文档/UI-CR049-滚动条按需显示.md",
+  "docs/Test/REPORT-CR166-v1.2.1-设计校正.md",
 ];
+
+const EXPECTED_DESIGN_HASHES = {
+  "docs/UI/chat-thinking-subagent-cr166/index.html": "79166E406432EDF949FF6917C18E394C6CF4EBD4BE42A76562D3FDD1A1F6805F",
+  "docs/UI/chat-thinking-subagent-cr166/chat-cr166.css": "0481AA37D2C5D912FB2A3F7F72E5DC9AF857C09172173122187C77E75357C28E",
+  "docs/UI/chat-thinking-subagent-cr166/chat-cr166.js": "9273C7C5DFC908F229CA31C0720B61A783F54845669B8638DAD9442E9CDF233C",
+};
 
 async function hashes() {
   const pairs = await Promise.all(tracked.map(async file => [
@@ -142,6 +160,19 @@ const CAP_BODY = '[data-testid="chat-capability-popover"]';
 const DETAIL = '.chat-agent-panel[aria-label="子智能体只读详情"]';
 const DETAIL_CAP = 'details[data-testid="chat-subagent-capabilities"]';
 const SIBLING = '[data-testid="chat-subagent-sibling-switcher"] button[aria-label="切换同轮子智能体"]';
+const MEM_TRIGGER = `${MAIN_PANEL} [data-chat-overlay-trigger="memory"]`;
+const MEM_POPOVER = `${MAIN_PANEL} [data-chat-overlay="memory"]`;
+const SEND_BTN = `${MAIN_PANEL} .chat-tools button.chat-send`;
+const STAT_SESSION = `${MAIN_PANEL} [data-chat-overlay-trigger="session"]`;
+const STAT_TOKENS = `${MAIN_PANEL} [data-chat-overlay-trigger="tokens"]`;
+const STAT_CONTEXT = `${MAIN_PANEL} [data-chat-overlay-trigger="context"]`;
+
+function attachErrorListeners(page, context) {
+  page.on("pageerror", error => errors.push({ ...context, kind: "pageerror", error: String(error) }));
+  page.on("console", message => {
+    if (message.type() === "error") errors.push({ ...context, kind: "console", error: message.text() });
+  });
+}
 
 async function screenshot(page, name, state, scope) {
   const file = `${name}.png`;
@@ -153,10 +184,7 @@ async function screenshot(page, name, state, scope) {
 async function openPage(browser, width, height, theme) {
   const page = await browser.newPage({ viewport: { width, height }, deviceScaleFactor: 1 });
   const context = { width, height, theme };
-  page.on("pageerror", error => errors.push({ ...context, kind: "pageerror", error: String(error) }));
-  page.on("console", message => {
-    if (message.type() === "error") errors.push({ ...context, kind: "console", error: message.text() });
-  });
+  attachErrorListeners(page, context);
   const url = `http://127.0.0.1:${vitePort}/?preview=design&theme=${theme}&fixture=cr166-software`;
   try {
     await page.goto(url, { waitUntil: "networkidle", timeout: 20000 });
@@ -205,7 +233,7 @@ async function layoutChecks(page, label, expectedTheme) {
   check(`${label}：消息区无横向溢出`, metrics.mainScrollWidth <= metrics.mainWidth + 1, metrics);
   check(`${label}：头部控件无几何碰撞`, !metrics.headerOverlap, metrics.headerControls);
   if (expectedTheme) check(`${label}：主题属性为 ${expectedTheme}`, metrics.theme === expectedTheme, metrics.theme);
-  if (metrics.viewport >= 900) check(`${label}：宽屏阅读列保留可读宽度（几何辅助）`, metrics.readingWidth >= 500 && metrics.readingWidth <= 820, metrics.readingWidth);
+  if (metrics.panelWidth >= 900) check(`${label}：宽屏阅读列保留可读宽度（几何辅助）`, metrics.readingWidth >= 500 && metrics.readingWidth <= 820, metrics.readingWidth);
   return metrics;
 }
 
@@ -344,6 +372,17 @@ async function verifyMainFlow(page, theme, width) {
 
   await screenshot(page, `software-${width}-${theme}-main-running`, "main-running");
   if (width !== 468 || theme !== "light") return;
+
+  // 终态（running=false）空草稿发送键唯一且禁用，输入草稿后可启用。
+  const idleSendState = await page.evaluate(sel => {
+    const buttons = [...document.querySelectorAll(sel)];
+    return {
+      count: buttons.length,
+      ariaLabel: buttons[0]?.getAttribute("aria-label") ?? "",
+      disabled: buttons[0] instanceof HTMLButtonElement ? buttons[0].disabled : null,
+    };
+  }, SEND_BTN);
+  check("468px 浅色（终态）：空草稿仅存在唯一禁用发送键", idleSendState.count === 1 && idleSendState.ariaLabel === "发送" && idleSendState.disabled === true, idleSendState);
 
   const msgsWrap = page.locator(`${MAIN_PANEL} .chat-msgs-wrap`).first();
   const mainMessages = page.locator(MAIN_MSGS).first();
@@ -504,19 +543,10 @@ async function verifyMainFlow(page, theme, width) {
 }
 
 async function verifyMatchedPairs(browser) {
-  // 设计可操作入口只读；软件匹配数据取自同一设计 DOM 的合成文字和状态。
+  // 设计可操作入口只读；软件匹配数据取自 UI-CR166-v1.2.1 同一设计 DOM 与 window.CR166_DESIGN_FIXTURE。
   // 面板截图裁掉设计评审条/背景语境，在报告登记实际浏览器 viewport 与 panel 尺寸。
-  const cases = [
-    { viewport: { width: 1440, height: 900 }, scene: "sidebar-running", width: 468 },
-    { viewport: { width: 390, height: 844 }, scene: "narrow", width: 360 },
-    { viewport: { width: 1440, height: 900 }, scene: "workbench-wide", width: 1440 },
-  ];
-  for (const item of cases) for (const theme of ["light", "dark"]) {
-    const design = await browser.newPage({ viewport: item.viewport, deviceScaleFactor: 1 });
-    const designUrl = pathToFileURL(resolve("docs/UI/仿真原型UI.html")).href + `?design=chat-thinking-cr166&scene=${item.scene}&theme=${theme}`;
-    await design.goto(designUrl, { waitUntil: "load" });
-    await design.waitForSelector("#chat-host");
-    const matched = await design.evaluate(() => {
+  const extractDesignBundle = async (design, scene) => {
+    const matched = await design.evaluate(currentScene => {
       const get = (node, selector) => node.querySelector(selector)?.textContent?.trim() ?? "";
       const getMd = (node, selector) => {
         const el = node.querySelector(selector);
@@ -531,29 +561,34 @@ async function verifyMatchedPairs(browser) {
         const match = text.match(/([\d.]+)s\b/);
         return match && Number.isFinite(Number(match[1])) ? Math.round(Number(match[1]) * 1000) : null;
       };
-      const tokenValue = text => {
-        const match = text.match(/([\d.]+)\s*([kKmM]?)/);
-        return match ? Number(match[1]) * (match[2].toLowerCase() === "k" ? 1000 : match[2].toLowerCase() === "m" ? 1000000 : 1) : null;
-      };
       const tools = node => [...node.querySelectorAll(".tool-item")].map(tool => ({
         name: get(tool, ".tool-summary-text").split(" · ")[0] || "workbench.fs_read",
         output: get(tool, ".tool-pre"),
       }));
       const host = document.querySelector("#chat-host").getBoundingClientRect();
-      const stats = get(document, ".stats-bar");
-      const counts = stats.match(/(\d+)\s*轮\s*·\s*(\d+)\s*步/);
-      const model = stats.match(/模型\s*([\d.]+)s/);
-      const context = stats.match(/上下文\s*([\d.]+[kKmM]?)\s*\/\s*([\d.]+[kKmM]?)/);
+      const stage = document.querySelector("#stage").getBoundingClientRect();
+      const backdrop = document.querySelector("#workspace-backdrop")?.getBoundingClientRect();
+      const fixture = window.CR166_DESIGN_FIXTURE ?? null;
+      const statsMode = currentScene === "stats-complete-synthetic" ? "complete-synthetic" : "partial-known";
+      const rawStats = statsMode === "complete-synthetic"
+        ? (fixture?.stats?.completeSynthetic ?? null)
+        : (fixture?.stats?.partialKnown ?? null);
+      const historySessions = [...document.querySelectorAll("#wb-history-panel .wb-session:not(.active)")]
+        .map((btn, index) => ({ id: btn.getAttribute("data-session") ?? `hist-${index + 1}`, title: btn.textContent?.trim() ?? "" }))
+        .filter(item => item.title.length > 0);
       return {
-        title: get(document, "#session-title"), hostWidth: Math.round(host.width), hostHeight: Math.round(host.height),
-        stats: {
-          rounds: counts ? Number(counts[1]) : null, steps: counts ? Number(counts[2]) : null,
-          modelMs: model ? Math.round(Number(model[1]) * 1000) : null,
-          contextUsed: context ? tokenValue(context[1]) : null,
-          contextLimit: context ? tokenValue(context[2]) : null,
-          cumulativeUsage: null, toolMs: null,
-          source: "UI-CR166-v1.1 .stats-bar 合成显示值；没有累计 usage 或工具计时回执",
-        },
+        title: get(document, "#session-title"),
+        hostWidth: Math.round(host.width),
+        hostHeight: Math.round(host.height),
+        shellWidth: Math.round(stage.width),
+        shellHeight: Math.round(stage.height),
+        leftRailWidth: backdrop ? Math.round(backdrop.width) : 260,
+        statsMode,
+        fixtureRuntime: fixture,
+        stats: rawStats
+          ? { ...rawStats, source: `UI-CR166-v1.2.1 window.CR166_DESIGN_FIXTURE.stats.${statsMode === "complete-synthetic" ? "completeSynthetic" : "partialKnown"}` }
+          : null,
+        historySessions,
         turns: [...document.querySelectorAll("#main-msgs > .chat-turn")].map(turn => ({
           user: get(turn, ".msg-user"), thinking: get(turn, ".think-body"), tools: tools(turn), final: getMd(turn, ".msg-final"),
           thinkingMs: duration(get(turn, ".think-dur")), workDurationMs: duration(get(turn, ".proc-label")),
@@ -563,7 +598,7 @@ async function verifyMatchedPairs(browser) {
           cli: card.classList.contains("is-done") ? "claude" : "codex", status: get(card, ".status-pill"), activity: get(card, ".sa-act-text"),
         })),
       };
-    });
+    }, scene);
     const agents = [];
     for (const card of matched.cards) {
       await design.locator(`[data-open-agent="${card.id}"]`).click();
@@ -606,25 +641,30 @@ async function verifyMatchedPairs(browser) {
     }
     matched.agents = agents;
     matched.clock = Date.UTC(2026, 11, 18, 0, 40, 18);
-    matchedFixtures.push({
-      scene: item.scene,
-      theme,
-      viewport: item.viewport,
-      designStats: matched.stats,
-      mappedStats: {
-        rounds: matched.stats.rounds,
-        steps: matched.stats.steps,
-        modelMs: matched.stats.modelMs,
-        contextLimit: matched.stats.contextLimit,
-      },
-      notMapped: { contextUsed: matched.stats.contextUsed, cumulativeUsage: null, toolMs: null },
-    });
-    check(`匹配夹具 ${item.width}/${theme}：统计映射来自设计DOM的轮次/步数/模型耗时`,
-      matched.stats.rounds === 2 && matched.stats.steps === 6 && matched.stats.modelMs === 18400,
-      matched.stats);
-    const software = await browser.newPage({ viewport: item.viewport, deviceScaleFactor: 1 });
-    await software.addInitScript(data => { window.__CR166_MATCH_DATA = data; Date.now = () => data.clock; }, matched);
-    await software.goto(`http://127.0.0.1:${vitePort}/?preview=design&theme=${theme}&fixture=match`, { waitUntil: "networkidle" });
+    return matched;
+  };
+
+  const pinScroll = async (page, selector, mode, userSelector) => page.locator(selector).evaluate(async (element, { pinMode, userSel }) => {
+    const priorBehavior = element.style.getPropertyValue("scroll-behavior");
+    const priorPriority = element.style.getPropertyPriority("scroll-behavior");
+    element.style.setProperty("scroll-behavior", "auto", "important");
+    element.scrollTop = pinMode === "bottom" ? element.scrollHeight : 0;
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    element.scrollTop = pinMode === "bottom" ? element.scrollHeight : 0;
+    const turns = element.querySelectorAll(":scope > .chat-turn");
+    const user = turns[turns.length - 1]?.querySelector(userSel);
+    const actualOffset = user ? user.getBoundingClientRect().top - element.getBoundingClientRect().top : null;
+    const bottomGap = Math.max(0, element.scrollHeight - element.scrollTop - element.clientHeight);
+    if (priorBehavior) element.style.setProperty("scroll-behavior", priorBehavior, priorPriority);
+    else element.style.removeProperty("scroll-behavior");
+    return { anchor: pinMode, text: user?.textContent?.trim() ?? null, offset: actualOffset, top: element.scrollTop, bottomGap };
+  }, { pinMode: mode, userSel: userSelector });
+
+  const openMatchedSoftware = async (viewport, theme, payload, tag) => {
+    const software = await browser.newPage({ viewport, deviceScaleFactor: 1 });
+    attachErrorListeners(software, { side: "software", tag, theme, viewport });
+    await software.addInitScript(data => { window.__CR166_MATCH_DATA = data; Date.now = () => data.clock; }, payload);
+    await software.goto(`http://127.0.0.1:${vitePort}/?preview=design&theme=${theme}&fixture=match-${tag}`, { waitUntil: "networkidle" });
     await software.waitForSelector(CARD);
     await software.waitForFunction(sel => {
       const text = document.querySelector(sel)?.textContent ?? "";
@@ -632,28 +672,85 @@ async function verifyMatchedPairs(browser) {
     }, CAP_TRIGGER, { timeout: 5000 });
     await software.locator(`${MAIN_PANEL} details.chat-turn-process`).last().evaluate(element => { element.open = true; });
     await software.locator(`${MAIN_PANEL} .chat-thinking-block`).last().evaluate(element => { element.open = true; });
-    const pinScroll = async (page, selector, mode, userSelector) => page.locator(selector).evaluate(async (element, { pinMode, userSel }) => {
-      const priorBehavior = element.style.getPropertyValue("scroll-behavior");
-      const priorPriority = element.style.getPropertyPriority("scroll-behavior");
-      element.style.setProperty("scroll-behavior", "auto", "important");
-      element.scrollTop = pinMode === "bottom" ? element.scrollHeight : 0;
-      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-      element.scrollTop = pinMode === "bottom" ? element.scrollHeight : 0;
-      const turns = element.querySelectorAll(":scope > .chat-turn");
-      const user = turns[turns.length - 1]?.querySelector(userSel);
-      const actualOffset = user ? user.getBoundingClientRect().top - element.getBoundingClientRect().top : null;
-      const bottomGap = Math.max(0, element.scrollHeight - element.scrollTop - element.clientHeight);
-      if (priorBehavior) element.style.setProperty("scroll-behavior", priorBehavior, priorPriority);
-      else element.style.removeProperty("scroll-behavior");
-      return { anchor: pinMode, text: user?.textContent?.trim() ?? null, offset: actualOffset, top: element.scrollTop, bottomGap };
-    }, { pinMode: mode, userSel: userSelector });
+    return software;
+  };
+
+  const verifyR2Controls = async (software, label) => {
+    const r2 = await software.evaluate(({ mainSel, sendSel, memSel }) => {
+      const main = document.querySelector(mainSel);
+      const composer = main?.querySelector(".chat-composer");
+      const composerRect = composer?.getBoundingClientRect();
+      const sends = [...(main?.querySelectorAll(sendSel) ?? [])];
+      const extraStops = [...(main?.querySelectorAll(".btn-stop, [data-stop-btn]") ?? [])];
+      const perm = main?.querySelector('.chat-ctl-chip.perm');
+      const model = main?.querySelector('.chat-ctl-chip.model');
+      const effort = model?.querySelector(".chat-model-effort");
+      const modelRect = model?.getBoundingClientRect();
+      const effortRect = effort?.getBoundingClientRect();
+      const sendRect = sends[0]?.getBoundingClientRect();
+      const sendBg = sends[0] ? getComputedStyle(sends[0]).backgroundColor : "";
+      const procSummary = [...(main?.querySelectorAll("details.chat-turn-process > summary") ?? [])].at(-1)?.textContent?.trim() ?? "";
+      const toolGroupSummaries = [...(main?.querySelectorAll("details.chat-tool-group > summary") ?? [])].map(el => el.textContent?.trim() ?? "");
+      const memBtn = document.querySelector(memSel);
+      const composerText = composer?.textContent ?? "";
+      return {
+        sendCount: sends.length,
+        extraStopCount: extraStops.length,
+        sendLabel: sends[0]?.getAttribute("aria-label") ?? "",
+        sendDisabled: sends[0] instanceof HTMLButtonElement ? sends[0].disabled : null,
+        sendBg,
+        sendInComposer: Boolean(composerRect && sendRect && sendRect.right <= composerRect.right + 1 && sendRect.left >= composerRect.left - 1),
+        permText: perm?.textContent?.trim() ?? "",
+        modelText: model?.textContent?.trim() ?? "",
+        effortText: effort?.textContent?.trim() ?? "",
+        effortVisible: Boolean(effortRect && modelRect && effortRect.width > 0 && effortRect.right <= modelRect.right + 1 && modelRect.right <= (composerRect?.right ?? 0) + 1),
+        modelNoOverflow: Boolean(model && model.scrollWidth <= model.clientWidth + 1),
+        hasRedundantComposerToolsBadge: /工具\s*\d+\s*·\s*子智能体\s*\d+/.test(composerText),
+        procSummary,
+        toolGroupSummaries,
+        hasMemoryTrigger: Boolean(memBtn && memBtn.getBoundingClientRect().width > 0),
+      };
+    }, { mainSel: MAIN_PANEL, sendSel: SEND_BTN, memSel: MEM_TRIGGER });
+    check(`${label}（R2）：运行空草稿仅存在唯一未禁用蓝色停止键`, r2.sendCount === 1 && r2.extraStopCount === 0 && r2.sendLabel === "停止" && r2.sendDisabled === false && r2.sendInComposer && r2.sendBg !== "rgba(0, 0, 0, 0)", r2);
+    check(`${label}（R2）：受限权限与模型标签完整可见（不挤丢 Medium）`, r2.permText.includes("受限") && r2.modelText.includes("Sonnet 4.6") && r2.effortText.includes("Medium") && r2.effortVisible, r2);
+    check(`${label}（R2）：输入框无多余「工具·子智能体」控件`, !r2.hasRedundantComposerToolsBadge, r2);
+    check(`${label}（R2）：过程头呈现真实思考/工具/子智能体计数与 summarizeTools 工具组`, /1 思考/.test(r2.procSummary) && /2 次工具/.test(r2.procSummary) && /2 个子智能体/.test(r2.procSummary) && r2.toolGroupSummaries.length >= 1, r2);
+    check(`${label}（R2）：CR-167 顶栏记忆入口条件存在`, r2.hasMemoryTrigger, r2);
+    return r2;
+  };
+
+  const cases = [
+    { viewport: { width: 1440, height: 900 }, scene: "stats-partial-known", width: 468 },
+    { viewport: { width: 390, height: 844 }, scene: "narrow", width: 360 },
+    { viewport: { width: 1440, height: 900 }, scene: "workbench-wide", width: 1440 },
+  ];
+  for (const item of cases) for (const theme of ["light", "dark"]) {
+    const design = await browser.newPage({ viewport: item.viewport, deviceScaleFactor: 1 });
+    attachErrorListeners(design, { side: "design", scene: item.scene, theme, viewport: item.viewport });
+    const designUrl = pathToFileURL(resolve("docs/UI/仿真原型UI.html")).href + `?design=chat-thinking-cr166&scene=${item.scene}&theme=${theme}`;
+    await design.goto(designUrl, { waitUntil: "load" });
+    await design.waitForSelector("#chat-host");
+    const matched = await extractDesignBundle(design, item.scene);
+    if (item.width === 1440) matched.workbenchShell = true;
+    matchedFixtures.push({
+      scene: item.scene,
+      theme,
+      viewport: item.viewport,
+      statsMode: matched.statsMode,
+      designStats: matched.stats,
+      mappedStats: { rounds: matched.stats?.rounds ?? null, steps: matched.stats?.steps ?? null },
+    });
+    check(`匹配夹具 ${item.width}/${theme}：从 UI-CR166-v1.2.1 同源读取 partialKnown 统计 raw`,
+      matched.stats?.rounds === 2 && matched.stats?.steps === 6 && matched.stats?.tokens == null && matched.stats?.context == null,
+      matched.stats);
+    const software = await openMatchedSoftware(item.viewport, theme, matched, `${item.width}-${item.scene}`);
     const anchors = {
       design: await pinScroll(design, "#main-msgs", "bottom", ".msg-user-wrap"),
       software: await pinScroll(software, MAIN_MSGS, "bottom", ".chat-msg.user"),
     };
     check(`匹配夹具 ${item.width}/${theme}：主消息流与设计同源贴底锚定`, anchors.design && anchors.software && anchors.design.bottomGap <= 2 && anchors.software.bottomGap <= 2, anchors);
     let currentAnchors = anchors;
-    const savePair = async state => {
+    const savePair = async (state, designScope = "#chat-host", softwareScope = ".cr166-software-harness") => {
       await design.mouse.move(0, 0);
       await software.mouse.move(0, 0);
       await design.waitForTimeout(820);
@@ -661,16 +758,74 @@ async function verifyMatchedPairs(browser) {
       const prefix = `${item.width}-${theme}-${state}`;
       const designFile = `pair-design-${prefix}.png`;
       const softwareFile = `pair-software-${prefix}.png`;
-      await design.locator("#chat-host").screenshot({ path: join(outDir, designFile) });
-      await software.locator(".cr166-software-harness").screenshot({ path: join(outDir, softwareFile) });
+      await design.locator(designScope).screenshot({ path: join(outDir, designFile) });
+      await software.locator(softwareScope).screenshot({ path: join(outDir, softwareFile) });
       screenshots.push({ file: designFile, state: `pair-design-${state}` }, { file: softwareFile, state: `pair-software-${state}` });
-      pairs.push({ state, theme, viewport: item.viewport, panel: { width: matched.hostWidth, height: matched.hostHeight }, design: designFile, software: softwareFile, fixture: "UI-CR166-v1.1 合成 DOM 映射为正式 IPC；缺累计 usage 保持未知", initialAnchors: currentAnchors, status: "pending-human-visual-review" });
+      pairs.push({ state, theme, viewport: item.viewport, panel: { width: designScope === "#stage" ? matched.shellWidth : matched.hostWidth, height: designScope === "#stage" ? matched.shellHeight : matched.hostHeight }, design: designFile, software: softwareFile, fixture: `UI-CR166-v1.2.1 ${matched.statsMode} 同源夹具映射到正式 React 组件`, initialAnchors: currentAnchors, status: "pending-human-visual-review" });
     };
     check(`匹配夹具 ${item.width}/${theme}：设计与软件主卡标题/活动同源`, await software.locator(CARD).first().textContent().then(text => text.includes(matched.agents[0].title) && text.includes(matched.agents[0].activity)));
     const liveSummary = await software.locator(`${MAIN_PANEL} .chat-thinking-block`).last().locator("summary").innerText();
     check(`匹配夹具 ${item.width}/${theme}：当前工作轮思考中摘要可见`, /思考中/.test(liveSummary) && await software.locator(`${MAIN_PANEL} .chat-thinking-block`).last().locator(".chat-think-live").count() === 1, liveSummary);
-    await savePair("main-running");
+    // V166-R1 partialKnown 校验：仅展示 2 轮 6 步，未知组整组省略。
+    const partialBar = await software.evaluate(({ sSel, tSel, cSel }) => ({
+      sessionText: document.querySelector(sSel)?.textContent?.trim() ?? "",
+      sessionCount: document.querySelectorAll(sSel).length,
+      tokensCount: document.querySelectorAll(tSel).length,
+      contextCount: document.querySelectorAll(cSel).length,
+    }), { sSel: STAT_SESSION, tSel: STAT_TOKENS, cSel: STAT_CONTEXT });
+    check(`匹配夹具 ${item.width}/${theme}（V166-R1 partial）：真实 StatsBar 仅呈现 2 轮 6 步且省略未知组`,
+      partialBar.sessionCount === 1 && partialBar.sessionText === "2 轮 6 步" && partialBar.tokensCount === 0 && partialBar.contextCount === 0,
+      partialBar);
+    await verifyR2Controls(software, `匹配夹具 ${item.width}/${theme}`);
+    await layoutChecks(software, `匹配夹具 ${item.width}/${theme}`, theme);
+    if (item.width === 1440) {
+      const wbCheck = await software.evaluate(mainSel => {
+        const hist = document.querySelector("aside.wb-hist .wb-history");
+        const head = document.querySelector(`${mainSel} > .chat-head`);
+        const newBtn = hist?.querySelector('button[aria-label="新会话"]');
+        const search = hist?.querySelector("#wb-history-q");
+        const rows = hist?.querySelectorAll(".chat-history-row, .chat-hist-item, .chat-session-row, li button") ?? [];
+        return {
+          hasLeftHistory: Boolean(hist && hist.getBoundingClientRect().width >= 200),
+          hasNewButton: Boolean(newBtn),
+          hasSearch: Boolean(search),
+          leftText: hist?.textContent?.trim().slice(0, 300) ?? "",
+          rowCount: rows.length,
+          chatHeadHasHistoryBtn: Boolean(head?.querySelector('button[aria-label="会话历史"]')),
+          chatHeadHasNewBtn: Boolean(head?.querySelector('button[aria-label="新会话"]')),
+          readingHandles: document.querySelectorAll(`${mainSel} .chat-col-handle`).length,
+        };
+      }, MAIN_PANEL);
+      check(`匹配夹具 1440/${theme}（R2 工作台继承）：左栏承载真实历史/新建/搜索且聊天顶栏不重复`,
+        wbCheck.hasLeftHistory && wbCheck.hasNewButton && wbCheck.hasSearch
+        && wbCheck.leftText.includes("复核本地 Worktree 搜索") && wbCheck.leftText.includes("整理工具调用结构")
+        && !wbCheck.chatHeadHasHistoryBtn && !wbCheck.chatHeadHasNewBtn && wbCheck.readingHandles === 2,
+        wbCheck);
+      await savePair("workbench-shell", "#stage", ".cr166-software-harness");
+      await savePair("main-running", "#chat-host", ".wb-conv");
+    } else {
+      await savePair(item.width === 468 ? "stats-partial-known" : "main-running");
+    }
     if (item.width === 468) {
+      // R2：运行态非空草稿切换唯一发送键（排队），清空恢复停止键。
+      const ta = software.locator(TEXTAREA).first();
+      await ta.fill("核对运行态非空草稿唯一发送键");
+      const queueState = await software.locator(SEND_BTN).evaluateAll(buttons => ({
+        count: buttons.length,
+        label: buttons[0]?.getAttribute("aria-label") ?? "",
+        title: buttons[0]?.getAttribute("title") ?? "",
+        disabled: buttons[0] instanceof HTMLButtonElement ? buttons[0].disabled : null,
+      }));
+      check(`匹配夹具 468/${theme}（R2）：运行态非空草稿切为唯一可发送键`, queueState.count === 1 && queueState.label === "发送" && queueState.disabled === false, queueState);
+      if (theme === "light") {
+        await design.locator("#composer-ta").fill("核对运行态非空草稿唯一发送键");
+        await savePair("queue-draft");
+        await design.locator("#composer-ta").fill("");
+      }
+      await ta.fill("");
+      const backToStop = await software.locator(SEND_BTN).first().getAttribute("aria-label");
+      check(`匹配夹具 468/${theme}（R2）：清空草稿恢复唯一停止键`, backToStop === "停止", backToStop);
+
       await design.locator('[data-open-agent="sa-codex-1"]').click();
       await design.locator("#sa-cap-bar").evaluate(element => { element.open = true; });
       await software.locator(`${CARD}[data-agent-id="sa-codex-1"]`).click();
@@ -716,6 +871,149 @@ async function verifyMatchedPairs(browser) {
     await design.close();
     await software.close();
   }
+
+  // V166-R1：独立 completeSynthetic 同源 raw 配对（468px 浅色 + 深色）
+  for (const theme of ["light", "dark"]) {
+    const viewport = { width: 1440, height: 900 };
+    const design = await browser.newPage({ viewport, deviceScaleFactor: 1 });
+    attachErrorListeners(design, { side: "design", scene: "stats-complete-synthetic", theme, viewport });
+    const designUrl = pathToFileURL(resolve("docs/UI/仿真原型UI.html")).href + `?design=chat-thinking-cr166&scene=stats-complete-synthetic&theme=${theme}`;
+    await design.goto(designUrl, { waitUntil: "load" });
+    await design.waitForSelector("#chat-host");
+    const matched = await extractDesignBundle(design, "stats-complete-synthetic");
+    const raw = matched.stats;
+    check(`完整合成统计 468/${theme}（V166-R1）：设计 raw 数据完全同源`,
+      raw && raw.rounds === 2 && raw.steps === 6 && raw.tokensIn === 7200 && raw.cacheRead === 33000
+      && raw.tokensOut === 1000 && raw.contextUsed === 41000 && raw.contextLimit === 200000
+      && raw.modelMs === 18400 && raw.toolMs === 9200,
+      raw);
+    matchedFixtures.push({ scene: "stats-complete-synthetic", theme, viewport, statsMode: "complete-synthetic", designStats: raw, mappedStats: raw });
+    const software = await openMatchedSoftware(viewport, theme, matched, `468-stats-complete-${theme}`);
+    await software.evaluate(() => window.__cr166Software?.rehydrateStats?.());
+    await software.waitForSelector(STAT_TOKENS, { timeout: 5000 });
+    await software.waitForSelector(STAT_CONTEXT, { timeout: 5000 });
+    const anchors = {
+      design: await pinScroll(design, "#main-msgs", "bottom", ".msg-user-wrap"),
+      software: await pinScroll(software, MAIN_MSGS, "bottom", ".chat-msg.user"),
+    };
+    const completeBar = await software.evaluate(({ sSel, tSel, cSel }) => {
+      const ctxBtn = document.querySelector(cSel);
+      const ringFill = ctxBtn?.querySelector("svg.chat-context-ring circle.chat-context-ring-value");
+      return {
+        sessionText: document.querySelector(sSel)?.textContent?.trim() ?? "",
+        tokensText: document.querySelector(tSel)?.textContent?.trim() ?? "",
+        contextText: ctxBtn?.textContent?.trim() ?? "",
+        hasRingSvg: Boolean(ctxBtn?.querySelector("svg.chat-context-ring")),
+        ringDasharray: ringFill?.getAttribute("stroke-dasharray") ?? "",
+      };
+    }, { sSel: STAT_SESSION, tSel: STAT_TOKENS, cSel: STAT_CONTEXT });
+    check(`完整合成统计 468/${theme}（V166-R1）：真实 StatsBar 自然算出 2 轮 6 步 / 41.2K tok · 缓存 82% / 动态圆环 21%`,
+      completeBar.sessionText === "2 轮 6 步"
+      && completeBar.tokensText === "41.2K tok · 缓存 82%"
+      && completeBar.contextText === "21%"
+      && completeBar.hasRingSvg
+      && completeBar.ringDasharray === "21 100",
+      completeBar);
+    await design.mouse.move(0, 0);
+    await software.mouse.move(0, 0);
+    await design.waitForTimeout(820);
+    await software.waitForTimeout(820);
+    const dMain = `pair-design-468-${theme}-stats-complete-synthetic.png`;
+    const sMain = `pair-software-468-${theme}-stats-complete-synthetic.png`;
+    await design.locator("#chat-host").screenshot({ path: join(outDir, dMain) });
+    await software.locator(".cr166-software-harness").screenshot({ path: join(outDir, sMain) });
+    screenshots.push({ file: dMain, state: "pair-design-stats-complete-synthetic" }, { file: sMain, state: "pair-software-stats-complete-synthetic" });
+    pairs.push({ state: "stats-complete-synthetic", theme, viewport, panel: { width: matched.hostWidth, height: matched.hostHeight }, design: dMain, software: sMain, fixture: "UI-CR166-v1.2.1 completeSynthetic 同源 raw 喂入真实 StatsBar", initialAnchors: anchors, status: "pending-human-visual-review" });
+
+    // 详情浮层验证：上下文 41K / 200K、会话模型用时 18.4s / 工具用时 9.2s、Token 明细。
+    await design.locator("#stats-bar details.stats-detail").evaluate(el => { el.open = true; });
+    const designDetailText = await design.locator("#stats-bar details.stats-detail").innerText();
+    check(`完整合成统计 468/${theme}：设计稿详情展示 41K / 200K 与模型/工具用时`, /41K \/ 200K/.test(designDetailText) && /18400ms/.test(designDetailText) && /9200ms/.test(designDetailText), designDetailText);
+    await software.locator(STAT_CONTEXT).click();
+    const ctxPopText = await software.locator('[data-chat-overlay="context"]').innerText();
+    check(`完整合成统计 468/${theme}（V166-R1）：上下文详情浮层展示 ~41K / 200K 与 21%`, /21%/.test(ctxPopText) && /41K \/ 200K/.test(ctxPopText) && /159K tok/.test(ctxPopText), ctxPopText);
+    const dDet = `pair-design-468-${theme}-stats-complete-detail.png`;
+    const sCtxDet = `pair-software-468-${theme}-stats-complete-context-detail.png`;
+    await design.locator("#chat-host").screenshot({ path: join(outDir, dDet) });
+    await software.locator(".cr166-software-harness").screenshot({ path: join(outDir, sCtxDet) });
+    screenshots.push({ file: dDet, state: "pair-design-stats-complete-detail" }, { file: sCtxDet, state: "pair-software-stats-complete-context-detail" });
+    pairs.push({ state: "stats-complete-detail", theme, viewport, panel: { width: matched.hostWidth, height: matched.hostHeight }, design: dDet, software: sCtxDet, fixture: "UI-CR166-v1.2.1 completeSynthetic 同源上下文详情浮层", initialAnchors: anchors, status: "pending-human-visual-review" });
+
+    await software.locator(STAT_SESSION).click();
+    const sesPopText = await software.locator('[data-chat-overlay="session"]').innerText();
+    check(`完整合成统计 468/${theme}（V166-R1）：会话统计详情浮层展示模型用时 18.4s 与工具用时 9.2s`, /2 轮/.test(sesPopText) && /6 步/.test(sesPopText) && /18\.4s/.test(sesPopText) && /9\.2s/.test(sesPopText), sesPopText);
+    const sSesDet = `pair-software-468-${theme}-stats-complete-session-detail.png`;
+    await software.locator(".cr166-software-harness").screenshot({ path: join(outDir, sSesDet) });
+    screenshots.push({ file: sSesDet, state: "pair-software-stats-complete-session-detail" });
+
+    await software.locator(STAT_TOKENS).click();
+    const tokPopText = await software.locator('[data-chat-overlay="tokens"]').innerText();
+    check(`完整合成统计 468/${theme}（V166-R1）：Token 详情浮层展示 41,200 tok / 82% / 7.2K / 33K / 1K`, /41,200 tok/.test(tokPopText) && /82%/.test(tokPopText) && /7\.2K tok/.test(tokPopText) && /33K tok/.test(tokPopText) && /1K tok/.test(tokPopText), tokPopText);
+    await software.keyboard.press("Escape");
+    await design.close();
+    await software.close();
+  }
+
+  // V166-R2：CR-167 顶栏三层记忆入口与浮层成对配对（468px 浅色 + 深色）
+  for (const theme of ["light", "dark"]) {
+    const viewport = { width: 1440, height: 900 };
+    const design = await browser.newPage({ viewport, deviceScaleFactor: 1 });
+    attachErrorListeners(design, { side: "design", scene: "memory-inherited", theme, viewport });
+    const designUrl = pathToFileURL(resolve("docs/UI/仿真原型UI.html")).href + `?design=chat-thinking-cr166&scene=memory-inherited&theme=${theme}`;
+    await design.goto(designUrl, { waitUntil: "load" });
+    await design.waitForSelector("#memory-popover:not([hidden])");
+    const matched = await extractDesignBundle(design, "memory-inherited");
+    const memoryItems = {};
+    for (const tier of ["session", "project", "personal"]) {
+      await design.locator(`.chat-mem-tab[data-tier="${tier}"]`).click();
+      memoryItems[tier] = await design.evaluate(() => [...document.querySelectorAll("#memory-tier-list .chat-mem-inherited-row")].map(row => ({
+        kind: row.querySelector(".chat-mem-kind")?.textContent?.trim() ?? "便签",
+        text: row.querySelector("span[title]")?.textContent?.trim() ?? "",
+      })).filter(item => item.text.length > 0));
+    }
+    await design.locator('.chat-mem-tab[data-tier="session"]').click();
+    matched.memoryItems = memoryItems;
+    const software = await openMatchedSoftware(viewport, theme, matched, `468-memory-${theme}`);
+    const anchors = {
+      design: await pinScroll(design, "#main-msgs", "bottom", ".msg-user-wrap"),
+      software: await pinScroll(software, MAIN_MSGS, "bottom", ".chat-msg.user"),
+    };
+    await software.waitForSelector(MEM_TRIGGER, { timeout: 5000 });
+    await software.locator(MEM_TRIGGER).click();
+    await software.waitForSelector(MEM_POPOVER, { timeout: 5000 });
+    await software.waitForTimeout(180);
+    const memCheck = await software.evaluate(({ popSel, mainSel }) => {
+      const pop = document.querySelector(popSel);
+      const host = document.querySelector(mainSel);
+      const pr = pop?.getBoundingClientRect();
+      const hr = host?.getBoundingClientRect();
+      const tabs = [...(pop?.querySelectorAll(".chat-mem-tab") ?? [])].map(el => el.textContent?.trim() ?? "");
+      const items = [...(pop?.querySelectorAll(".chat-mem-item") ?? [])].map(el => el.textContent?.trim() ?? "");
+      return {
+        text: pop?.textContent?.trim() ?? "",
+        tabs,
+        itemCount: items.length,
+        withinHost: Boolean(pr && hr && pr.left >= hr.left - 1 && pr.right <= hr.right + 1),
+      };
+    }, { popSel: MEM_POPOVER, mainSel: MAIN_PANEL });
+    check(`CR-167 记忆浮层 468/${theme}（R2）：三层页签、知识库边界文案、同源条目及边界无裁剪`,
+      memCheck.text.includes("三层记忆分流") && memCheck.text.includes("仅个人层写入知识库")
+      && memCheck.tabs.length === 3 && memCheck.itemCount === memoryItems.session.length
+      && memCheck.text.includes(memoryItems.session[0]?.text ?? "") && memCheck.withinHost,
+      memCheck);
+    await design.mouse.move(0, 0);
+    await software.mouse.move(0, 0);
+    await design.waitForTimeout(820);
+    await software.waitForTimeout(820);
+    const dMem = `pair-design-468-${theme}-memory-inherited.png`;
+    const sMem = `pair-software-468-${theme}-memory-inherited.png`;
+    await design.locator("#chat-host").screenshot({ path: join(outDir, dMem) });
+    await software.locator(".cr166-software-harness").screenshot({ path: join(outDir, sMem) });
+    screenshots.push({ file: dMem, state: "pair-design-memory-inherited" }, { file: sMem, state: "pair-software-memory-inherited" });
+    pairs.push({ state: "memory-inherited", theme, viewport, panel: { width: matched.hostWidth, height: matched.hostHeight }, design: dMem, software: sMem, fixture: "UI-CR166-v1.2.1 memory-inherited 同源隔离记忆夹具", initialAnchors: anchors, status: "pending-human-visual-review" });
+    await design.close();
+    await software.close();
+  }
 }
 
 async function verifyMatchedDynamicPairs(browser, design, item, theme, original) {
@@ -730,6 +1028,7 @@ async function verifyMatchedDynamicPairs(browser, design, item, theme, original)
   }
   data.agents[0].final += "\n" + extra;
   const software = await browser.newPage({ viewport: item.viewport, deviceScaleFactor: 1 });
+  attachErrorListeners(software, { side: "software-dynamic", theme, viewport: item.viewport });
   await software.addInitScript(value => { window.__CR166_MATCH_DATA = value; Date.now = () => value.clock; }, data);
   await software.goto(`http://127.0.0.1:${vitePort}/?preview=design&theme=${theme}&fixture=dynamic-match`, { waitUntil: "networkidle" });
   await software.waitForSelector(CARD);
@@ -745,7 +1044,7 @@ async function verifyMatchedDynamicPairs(browser, design, item, theme, original)
     await exerciseScroll(design, `设计${theme} ${scope}`, designSelector, designParent, left, "#chat-host");
     await exerciseScroll(software, `软件匹配${theme} ${scope}`, softwareSelector, softwareParent, right, ".cr166-software-harness");
     for (const state of ["idle", "active", "continuous", "stopped"]) {
-      dynamicPairs.push({ region: scope, state, theme, viewport: item.viewport, panel: { width: data.hostWidth, height: data.hostHeight }, design: `${left}-${state}.png`, software: `${right}-${state}.png`, fixture: "UI-CR166-v1.1 同源合成正文扩展；无CSS隐藏注入", status: "pending-human-visual-review" });
+      dynamicPairs.push({ region: scope, state, theme, viewport: item.viewport, panel: { width: data.hostWidth, height: data.hostHeight }, design: `${left}-${state}.png`, software: `${right}-${state}.png`, fixture: "UI-CR166-v1.2.1 同源合成正文扩展；无CSS隐藏注入", status: "pending-human-visual-review" });
     }
   };
   await runRegion("main-messages", "#main-msgs", MAIN_MSGS, null, null);
@@ -792,6 +1091,9 @@ async function verifyMatchedDynamicPairs(browser, design, item, theme, original)
 
 let vitePort = 0;
 const initialHashes = await hashes();
+for (const [file, expected] of Object.entries(EXPECTED_DESIGN_HASHES)) {
+  check(`设计基线 UI-CR166-v1.2.1 指纹锁定：${basename(file)}`, initialHashes[file] === expected, { expected, actual: initialHashes[file] });
+}
 assert.ok(!existsSync(outDir) && !existsSync(reportPath), `Evidence already exists for ${runId}; choose a new runId to preserve prior evidence`);
 await mkdir(outDir, { recursive: true });
 const tempRoot = await mkdtemp(join(tmpdir(), "cr166-software-vite-"));
@@ -870,7 +1172,8 @@ const report = {
   cr: "CR-166",
   feature: "FEAT-010 / STORY-124 + STORY-080",
   scope: "正式 React ChatPanel / MessageList / SubagentPanel 组件；隔离内存 IPC；Edge headless；不访问真实用户会话",
-  designBaseline: "UI-CR166-v1.1",
+  designBaseline: "UI-CR166-v1.2.1",
+  designSourceHashes: EXPECTED_DESIGN_HASHES,
   scrollBaseline: "UI-CR049-v1 / UI-SCROLL-001 / 700ms",
   executedAt: new Date().toISOString(),
   environment: { platform: process.platform, node: process.version, browser: browser ? browser.version() : "unknown", edgePath, vite: true, hideScrollbars: false, deviceScaleFactor: 1, browserZoom: "100% default", nativeWebView: false },
@@ -885,16 +1188,18 @@ const report = {
   dynamicPairs,
   sourceHashes: { initial: initialHashes, final: finalHashes },
   changed,
-  visualBoundary: "UI-CR166-v1.1 设计截图已生成，待与软件截图成对逐张目视审查；本脚本的结构/几何检查不能替代视觉判读，也不宣称像素一致。",
+  visualBoundary: "UI-CR166-v1.2.1 与正式 React 组件成对静态与动态截图已生成，待逐对人工目视审查；本脚本的结构/几何检查不能替代视觉判读，也不宣称像素一致。",
   fixtureMapping: {
     stress: "内存 IPC：4 个可信子运行态 + 能力未知行 + 启动失败/旧 native 无详情；长消息/思考/工具/能力/子详情/输入形成真实 overflow。所有时间、tokens、数目均为合成值。",
-    matched: "同一设计 DOM 的 2 轮主正文、思考/工作时长、工具、2 个子智能体标题/activity/耗时/tokens/详情思考时长映射为正式组件数据。设计 .stats-bar 的轮/步/模型耗时只通过既有统计API映射；没有累计usage字段，消息usage省略，不复制context为累计Token。上下文显示值只保留为设计来源记录，未伪造usage注入产品；工具耗时保持未知。",
+    matchedPartial: "从 UI-CR166-v1.2.1 window.CR166_DESIGN_FIXTURE.stats.partialKnown 同源读取仅已知 rounds=2, steps=6（其余为 null），验证真实 StatsBar 仅渲染 2 轮 6 步并省略未知组。",
+    matchedCompleteSynthetic: "从 UI-CR166-v1.2.1 window.CR166_DESIGN_FIXTURE.stats.completeSynthetic 同源读取合成 raw（rounds=2, steps=6, tokensIn=7200, cacheRead=33000, tokensOut=1000, contextUsed=41000, contextLimit=200000, modelMs=18400, toolMs=9200），通过正式 hydrateUsage/liveStatsFor/chat_session_stats 喂入真实 StatsBar，未修改 StatsBar 业务逻辑。",
+    matchedInherited: "1440px 工作台渲染正式 wb-shell（SessionHistoryList 左栏 + ChatPanel variant=workbench 中栏）；CR-167 顶栏三层记忆入口与浮层消费同源隔离内存记忆夹具。",
   },
   visualReview: {
-    status: "current-rework-awaiting-lead-visual-review",
-    previousFindings: ["V166-01 头缺简题", "V166-02 timeline/外CLI节点/状态点/蓝running/能力徽章", "V166-03 浮层分组徽章全宽", "V166-04 顶栏兄弟胶囊/能力布局", "V166-05 工作区帽栏/统计", "V166-06 间距强弱"],
-    notes: ["上一版匹配截图由 lead 逐图审查为视觉failed并退回FEAT-010；本版新截图须逐图审查，不继承历史功能或视觉结果。", "静态对照将双方最后回合用户消息定位到共同锚点：窄屏 y=16px、宽屏 y=48px；宽屏原型内容不足以滚到16px。", "设计 host 截图有亚像素取整造成约1px高度差异，不能据此宣称像素一致。"],
-    unresolved: ["StatsBar 主栏与 UI 原型不同：真实组件按可信数据分组，只展示已知片段；匹配夹具没有累计usage/工具计时源，Token、工具用时及当前上下文用量保持未知。F010 本轮不改 StatsBar 或 UI 设计。"],
+    status: "v1.2.1-software-pair-awaiting-visual-review",
+    previousFindings: ["V166-01 头缺简题", "V166-02 timeline/外CLI节点/状态点/蓝running/能力徽章", "V166-03 浮层分组徽章全宽", "V166-04 顶栏兄弟胶囊/能力布局", "V166-05/R1 统计口径配对", "V166-06/R2 存量控件继承配对"],
+    notes: ["本次基于已冻结登记的 UI-CR166-v1.2.1 基线补齐 partial/full 同源统计、CR-167 记忆浮层、1440px 工作台左栏历史/新建及唯一停止/发送键配对，所有新截图须逐对目视审查。"],
+    unresolved: [],
   },
   previousReworkRuns: [
     {

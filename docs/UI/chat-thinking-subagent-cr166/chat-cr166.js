@@ -1,4 +1,4 @@
-/* UI-CR166-v1.1 交互逻辑（纯合成设计夹具，不调用真实后端或模型） */
+  /* UI-CR166-v1.2.1 交互逻辑（纯合成设计夹具，不调用真实后端或模型） */
 (() => {
   "use strict";
 
@@ -30,6 +30,30 @@
     },
   };
 
+  // 设计夹具的唯一合成状态源；统计步骤不从工具数或可见卡片数推算。
+  // 该对象只服务可操作设计稿，不调用真实后端，也不代表用户真实会话记录。
+  const DEMO_RUNTIME = {
+    permission: { label: "受限", title: "当前权限上限：受限（写操作按策略审批）" },
+    model: { label: "Sonnet 4.6 · Medium", title: "模型：Claude Sonnet 4.6 · Medium" },
+    process: { thinking: 1, tools: 2, agents: 1 },
+    stats: {
+      partialKnown: { rounds: 2, steps: 6, tps: null, tokens: null, context: null },
+      // 完整合成态的主 bar 只展示 CR-101 三个可信组；模型/工具时长进入同源详情浮层。
+      completeSynthetic: {
+        rounds: 2,
+        steps: 6,
+        tokensIn: 7200,
+        cacheRead: 33000,
+        tokensOut: 1000,
+        contextUsed: 41000,
+        contextLimit: 200000,
+        modelMs: 18400,
+        toolMs: 9200,
+      },
+    },
+  };
+  Object.defineProperty(window, "CR166_DESIGN_FIXTURE", { value: DEMO_RUNTIME });
+
   const SUBAGENTS = {
     "sa-codex-1": {
       id: "sa-codex-1",
@@ -39,7 +63,7 @@
       statusLabel: "运行中",
       activity: "正在调用 workbench.fs_grep 检索 merge_built_in_workbench · 已执行 3 次工具",
       duration: "12s",
-      tokens: "4.8k",
+      tokens: "4.8K",
       capShort: ["2 Skill", "2 MCP", "搜索 Worktree+1"],
       capabilitiesSnapshot: {
         skills: "已内联 rust-ipc-audit；已注入索引 3 项（已过滤 1 项停用技能）",
@@ -65,7 +89,7 @@
       statusLabel: "已完成",
       activity: "已完成 · 共调用 4 次工具，产出 3 处样式对齐建议",
       duration: "9s",
-      tokens: "3.1k",
+      tokens: "3.1K",
       capShort: ["1 Skill", "1 MCP", "只读裁剪 14 工具"],
       capabilitiesSnapshot: {
         skills: "已内联 ui-craft-review；已挂载过滤后的启用技能视图目录（3 项）",
@@ -89,7 +113,7 @@
       statusLabel: "等待审批",
       activity: "等待主会话审批：workbench.ssh_exec（只读查看服务状态）",
       duration: "16s",
-      tokens: "2.2k",
+      tokens: "2.2K",
       capShort: ["3 Skill 索引", "1 MCP (跳过 1 HTTP)"],
       capabilitiesSnapshot: {
         skills: "已注入 3 项启用技能索引（Grok 无需 --add-dir，由清单直达）",
@@ -126,7 +150,7 @@
       statusLabel: "已停止",
       activity: "历史运行态已清理 · 本次重开会话后不再保留旧子会话进程记录",
       duration: "44s",
-      tokens: "11.2k",
+      tokens: "11.2K",
       noRuntime: true,
       unavailable: true,
       capShort: ["历史摘要"],
@@ -141,7 +165,33 @@
     capOpen: false,
     agentsMenuOpen: false,
     siblingMenuOpen: false,
+    runStatus: "running",
     savedScrollTop: 0,
+    memoryTier: "session",
+    memoryItems: {
+      session: [
+        { kind: "事件", text: "保留当前 Worktree 排查假设", action: "→ 项目" },
+        { kind: "偏好", text: "本轮先用只读核查", action: "→ 个人" },
+        { kind: "任务", text: "确认子智能体搜索范围不含父会话浏览器授权", action: "→ 项目" },
+        { kind: "线索", text: "复核 MCP 连接状态以本轮遥测为准", action: "→ 个人" },
+        { kind: "待办", text: "检查思考区摘要与工具过程间距", action: "→ 项目" },
+        { kind: "假设", text: "历史事件缺少能力快照时显示未上报", action: "→ 个人" },
+      ],
+      project: [
+        { kind: "规范", text: "项目默认使用 pnpm 与离线定向测试", action: "→ 个人" },
+        { kind: "架构", text: "前端和 Rust 命令按模块边界维护", action: "→ 个人" },
+        { kind: "决策", text: "需求事实以 PRD 和 Story 为准", action: "→ 个人" },
+        { kind: "环境", text: "桌面 UI 证据记录视口和主题", action: "→ 个人" },
+        { kind: "约定", text: "UI-SCROLL-001 使用真实滚轮验证", action: "→ 个人" },
+      ],
+      personal: [
+        { kind: "偏好", text: "技术协作说明使用简体中文", action: "降级" },
+        { kind: "偏好", text: "先验证依据再更新任务状态", action: "降级" },
+        { kind: "风格", text: "偏好简洁而可复核的交付说明", action: "降级" },
+        { kind: "习惯", text: "变更前先核对当前未提交改动", action: "降级" },
+        { kind: "偏好", text: "避免把未验证事项写成通过", action: "降级" },
+      ],
+    },
   };
 
   const $ = (id) => document.getElementById(id);
@@ -241,8 +291,10 @@
     const msgs = $("main-msgs");
     const isCompleted = state.scene === "sidebar-completed";
     const isEdge = state.scene === "subagent-edge";
-    const isRunning = !isCompleted && !isEdge;
+    const isRunning = !isCompleted && !isEdge && state.runStatus === "running";
     const procOpen = isCompleted ? "" : "open";
+    const process = DEMO_RUNTIME.process;
+    const processSummary = [`${process.thinking} 思考`, `${process.tools} 次工具`, `${process.agents} 个子智能体`].join(" · ");
 
     const turn1 = `
       <section class="chat-turn" data-turn-id="t1">
@@ -330,7 +382,7 @@
             <summary class="proc-summary">
               <span class="proc-dot ${isRunning ? "running" : ""}" aria-hidden="true"></span>
               <span class="proc-label">${isRunning ? "工作中 18s" : "已工作 29s"}</span>
-              <span class="proc-counts">1 思考 · 2 次工具 · 2 个子智能体</span>
+               <span class="proc-counts">${esc(processSummary)}</span>
               ${svgChev(14)}
             </summary>
             <div class="proc-body">
@@ -346,7 +398,7 @@
    - Codex：核查 Skill 启用资源视图、MCP 资格分类、ChildScope 搜索授权与逐调用撤权复核；
    - Claude：以 plan 只读档（自动裁剪写工具至 14 项）核对 4 份 chat CSS 的缩进与圆角冲突。
 2. 主会话思考区绝不内联倾倒子智能体对话长文，仅展示各子智能体当前在做什么（activity）与已传递能力数，点击卡片即可跳入 SubagentPanel 完整查看。
- 3. 核对完成后汇总统一 PRD / LLD 与 UI-CR166-v1.1 可操作设计稿，保证浅/深色与 360px 窄栏零重叠、零横向溢出。</div>
+ 3. 核对完成后汇总统一 PRD / LLD 与 UI-CR166-v1.2.1 可操作设计稿，保证浅/深色与 360px 窄栏零重叠、零横向溢出。</div>
               </details>
 
               <details class="tool-group">
@@ -387,8 +439,8 @@ search_scope: { worktree: "D:/worktrees/cr166-subagent", extraDirs: 1, web: ["Ta
                 <li><strong>能力传递</strong>：过滤停用 Skill，并提供内联正文与受控相对资源访问；缺少授权的默认 MCP 分类跳过；工具目录与调用共用 ChildScope 权限；本地搜索在每次调用时重验 Worktree 和额外目录授权。</li>
                 <li><strong>思考与子智能体 UI</strong>：思考区统一左侧时间轴与 <code>--proc-indent</code>，子智能体仅以紧凑跳转卡展示「他在干嘛」，点击卡片直达只读详情页核对完整对话与已传递能力快照。</li>
               </ul>
-            </div>` : `
-            <div class="msg-working-bar" role="status"><span class="spin" aria-hidden="true"></span><span>工作中 · 等待 Codex 子智能体返回最终核查…</span></div>`}
+            </div>` : isRunning ? `
+            <div class="msg-working-bar" role="status"><span class="spin" aria-hidden="true"></span><span>工作中 · 等待 Codex 子智能体返回最终核查…</span></div>` : `<div class="msg-working-bar" role="status">已停止本次生成</div>`}
         </section>`;
     }
 
@@ -401,6 +453,110 @@ search_scope: { worktree: "D:/worktrees/cr166-subagent", extraDirs: 1, web: ["Ta
 
     renderTurnNav();
     renderAgentsDropdown();
+  }
+
+  function formatStatsTokens(value) {
+    if (value >= 1000000) return `${(value / 1000000).toFixed(1).replace(/\.0$/, "")}M`;
+    if (value >= 1000) return `${(value / 1000).toFixed(1).replace(/\.0$/, "")}K`;
+    return String(value);
+  }
+
+  // CR-101：统计条只展示可信组/字段；完整态保留为明确标注的合成夹具，
+  // 不把固定样例倒灌成真实用户 usage。软件对照 harness 必须消费同一 fixture 记录。
+  function renderStatsBar() {
+    const bar = $("stats-bar");
+    if (!bar) return;
+    const complete = state.scene === "stats-complete-synthetic";
+    const stats = complete ? DEMO_RUNTIME.stats.completeSynthetic : DEMO_RUNTIME.stats.partialKnown;
+    bar.dataset.statsFixture = complete ? "complete-synthetic" : "partial-known";
+    bar.setAttribute("aria-label", complete ? "会话统计（合成夹具，非实际用户记录）" : "会话统计（仅展示可信字段）");
+    const segments = [];
+    const totalTokens = complete ? stats.tokensIn + stats.cacheRead + stats.tokensOut : null;
+    if (Number.isFinite(stats.rounds) && Number.isFinite(stats.steps)) segments.push({ group: "session", text: `${stats.rounds} 轮 ${stats.steps} 步` });
+    if (complete && Number.isFinite(stats.tokensIn) && Number.isFinite(stats.cacheRead) && Number.isFinite(stats.tokensOut)) {
+      const cachePercent = Math.round((stats.cacheRead / (stats.tokensIn + stats.cacheRead)) * 100);
+      segments.push({ group: "token", text: `${formatStatsTokens(totalTokens)} tok · 缓存 ${cachePercent}%` });
+    }
+    if (complete && Number.isFinite(stats.contextUsed) && Number.isFinite(stats.contextLimit) && stats.contextLimit > 0) {
+      const contextPercent = Math.min(100, Math.max(0, Math.round((stats.contextUsed / stats.contextLimit) * 100)));
+      segments.push({ group: "context", html: `<svg class="stats-context-ring" width="13" height="13" viewBox="0 0 12 12" aria-hidden="true"><circle class="stats-context-track" cx="6" cy="6" r="4.5" fill="none" stroke-width="1.5"/><circle data-context-fill cx="6" cy="6" r="4.5" fill="none" stroke="currentColor" stroke-width="1.5" pathLength="100" stroke-dasharray="${contextPercent} 100" transform="rotate(-90 6 6)"/></svg>${contextPercent}%` });
+    }
+    const detail = complete
+      ? `<details class="stats-detail"><summary>统计详情</summary><div>窗口 ${formatStatsTokens(stats.contextUsed)} / ${formatStatsTokens(stats.contextLimit)} · 模型 ${stats.modelMs}ms · 工具 ${stats.toolMs}ms</div><small>tokensIn ${stats.tokensIn} · cacheRead ${stats.cacheRead} · tokensOut ${stats.tokensOut} · total ${totalTokens} · 合成夹具</small></details>`
+      : "";
+    bar.innerHTML = `${segments.map((segment) => `<span data-stats-group="${segment.group}">${segment.html || segment.text}</span>`).join("")}<em class="stats-provenance">${complete ? "合成夹具 · 三组可信统计" : "partial fixture · 仅已知字段 · 未上报组省略"}</em>${detail}`;
+  }
+
+  function renderRuntimeState() {
+    const permissionChip = $("permission-chip");
+    const permissionLabel = $("permission-label");
+    const modelChip = $("model-chip");
+    const sendButton = $("btn-send");
+    if (permissionChip && permissionLabel) {
+      permissionLabel.textContent = DEMO_RUNTIME.permission.label;
+      permissionChip.title = DEMO_RUNTIME.permission.title;
+    }
+    if (modelChip) {
+      modelChip.textContent = DEMO_RUNTIME.model.label;
+      modelChip.title = DEMO_RUNTIME.model.title;
+    }
+    const hasDraft = Boolean($("composer-ta")?.value.trim());
+    const running = state.runStatus === "running";
+    const stop = running && !hasDraft;
+    sendButton.dataset.action = stop ? "stop" : "send";
+    sendButton.setAttribute("aria-label", stop ? "停止" : "发送");
+    sendButton.title = stop ? "停止当前生成" : running ? "按设定立即发送或排队" : "发送消息";
+    sendButton.disabled = !hasDraft && !running;
+    sendButton.innerHTML = stop
+      ? `<svg width="13" height="13" viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="1.5" fill="currentColor"/></svg>`
+      : `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="19" x2="12" y2="5"/><polyline points="5 12 12 5 19 12"/></svg>`;
+  }
+
+  function renderInheritedMemory(scene) {
+    const wrap = $("memory-wrap");
+    const pop = $("memory-popover");
+    const btn = $("btn-memory-pop");
+    if (!wrap || !pop || !btn) return;
+    const visible = scene === "memory-inherited";
+    wrap.hidden = !visible;
+    pop.hidden = !visible;
+    btn.setAttribute("aria-expanded", String(visible));
+    if (visible) renderMemoryTier(state.memoryTier);
+  }
+
+  function renderMemoryTier(tier) {
+    state.memoryTier = tier;
+    const labels = { session: "本会话", project: "本项目", personal: "全局个人" };
+    const rules = {
+      session: "临时工作便签：仅本会话可见，会话删除自动清理；不进入个人知识库。",
+      project: "项目长期记忆：仅本项目会话共享；不进入个人知识库。",
+      personal: "全局个人记忆：跨项目通用；仅此层同步个人记忆知识库。",
+    };
+    document.querySelectorAll(".chat-mem-tab").forEach(tab => {
+      const active = tab.dataset.tier === tier;
+      tab.classList.toggle("active", active);
+      tab.setAttribute("aria-selected", String(active));
+    });
+    const rows = state.memoryItems[tier];
+    $("memory-tier-rule").textContent = rules[tier];
+    $("memory-tier-list").innerHTML = rows.length ? rows.map((row, index) => `
+      <div class="chat-mem-inherited-row" data-memory-row="${index}">
+        <span class="chat-mem-kind">${esc(row.kind)}</span><span title="${esc(row.text)}">${esc(row.text)}</span>
+        <span class="chat-mem-row-actions">${row.action ? `<button type="button" data-memory-flow="${index}">${esc(row.action)}</button>` : ""}<button type="button" data-memory-delete="${index}" aria-label="删除记忆">删除</button></span>
+      </div>`).join("") : `<div class="chat-mem-empty">此范围暂无记忆</div>`;
+    document.querySelector(`.chat-mem-tab[data-tier="${tier}"] b`).textContent = String(rows.length);
+    $("memory-tier-list").querySelectorAll("[data-memory-flow]").forEach(button => button.addEventListener("click", () => {
+      const row = rows.splice(Number(button.dataset.memoryFlow), 1)[0];
+      const nextTier = tier === "session" ? (row.action.includes("个人") ? "personal" : "project") : tier === "project" ? "personal" : "project";
+      state.memoryItems[nextTier].push({ ...row, action: nextTier === "personal" ? "降级" : "→ 个人" });
+      renderMemoryTier(tier);
+      toast(`合成演示：已将便签移至${labels[nextTier]}`);
+    }));
+    $("memory-tier-list").querySelectorAll("[data-memory-delete]").forEach(button => button.addEventListener("click", () => {
+      rows.splice(Number(button.dataset.memoryDelete), 1);
+      renderMemoryTier(tier);
+      toast("合成演示：已从当前范围移除便签");
+    }));
   }
 
   function renderTurnNav() {
@@ -630,6 +786,7 @@ search_scope: { worktree: "D:/worktrees/cr166-subagent", extraDirs: 1, web: ["Ta
 
   function applyScene(scene) {
     state.scene = scene || "sidebar-running";
+    state.runStatus = state.scene === "sidebar-completed" ? "completed" : state.scene === "subagent-edge" ? "approval" : "running";
     $("scene-select").value = state.scene;
     const stage = $("stage");
 
@@ -648,6 +805,9 @@ search_scope: { worktree: "D:/worktrees/cr166-subagent", extraDirs: 1, web: ["Ta
     }
 
     renderMainMessages();
+    renderStatsBar();
+    renderRuntimeState();
+    renderInheritedMemory(state.scene);
     renderCapabilityPopover();
     syncScrollGutter();
 
@@ -673,6 +833,31 @@ search_scope: { worktree: "D:/worktrees/cr166-subagent", extraDirs: 1, web: ["Ta
   $("scene-select").addEventListener("change", (e) => applyScene(e.target.value));
   $("theme-toggle").addEventListener("click", () => applyTheme(state.theme === "dark" ? "light" : "dark"));
   $("btn-cap-pop").addEventListener("click", () => toggleCapPopover());
+  $("btn-memory-pop").addEventListener("click", () => {
+    const pop = $("memory-popover");
+    const btn = $("btn-memory-pop");
+    const next = pop.hidden;
+    pop.hidden = !next;
+    btn.setAttribute("aria-expanded", String(next));
+  });
+  document.querySelectorAll(".chat-mem-tab").forEach(tab => tab.addEventListener("click", () => renderMemoryTier(tab.dataset.tier)));
+  $("memory-compose").addEventListener("submit", event => {
+    event.preventDefault();
+    const input = $("memory-note-input");
+    const text = input.value.trim();
+    if (!text) { input.focus(); return; }
+    state.memoryItems[state.memoryTier].unshift({ kind: "便签", text, action: state.memoryTier === "personal" ? "降级" : "→ 个人" });
+    input.value = "";
+    renderMemoryTier(state.memoryTier);
+    toast(`合成演示：已记录到${{ session: "本会话", project: "本项目", personal: "全局个人" }[state.memoryTier]}`);
+  });
+  $("memory-extract").addEventListener("click", () => toast("合成演示：已分流本会话便签；不会写入真实记忆"));
+  $("memory-clear").addEventListener("click", () => {
+    if (!window.confirm("清空此合成夹具中的本会话临时便签？")) return;
+    state.memoryItems.session = [];
+    renderMemoryTier(state.memoryTier);
+    toast("合成演示：本会话临时便签已清空");
+  });
   $("btn-cap-close").addEventListener("click", () => toggleCapPopover(false));
   $("btn-agents-menu").addEventListener("click", () => toggleAgentsMenu());
   $("btn-sa-back").addEventListener("click", backToMain);
@@ -683,10 +868,26 @@ search_scope: { worktree: "D:/worktrees/cr166-subagent", extraDirs: 1, web: ["Ta
   $("btn-open-ability-settings").addEventListener("click", () => { toggleCapPopover(false); toast("示例：跳转「设置 → 能力管理」"); });
   $("btn-history").addEventListener("click", () => toast("示例：切换会话历史抽屉"));
   $("btn-new-session").addEventListener("click", () => toast("示例：新建 AI 会话"));
+  $("wb-new-session").addEventListener("click", () => toast("合成演示：新会话会出现在工作台左侧历史中"));
+  $("wb-history-search").addEventListener("input", event => {
+    const query = event.target.value.trim().toLocaleLowerCase();
+    document.querySelectorAll(".wb-session").forEach(row => { row.hidden = !row.textContent.toLocaleLowerCase().includes(query); });
+  });
+  document.querySelectorAll(".wb-session").forEach(row => row.addEventListener("click", () => {
+    document.querySelectorAll(".wb-session").forEach(item => item.classList.toggle("active", item === row));
+    toast(`合成演示：已选择会话「${row.textContent.trim()}」`);
+  }));
   $("btn-send").addEventListener("click", () => {
+    if ($("btn-send").dataset.action === "stop") {
+      state.runStatus = "stopped";
+      renderMainMessages();
+      renderRuntimeState();
+      return;
+    }
     const val = $("composer-ta").value.trim();
     toast(val ? `示例已接收草稿（${val.length} 字），设计稿不调用真实模型` : "请输入演示内容");
   });
+  $("composer-ta").addEventListener("input", () => renderRuntimeState());
 
   document.addEventListener("keydown", (e) => {
     if (e.key !== "Escape") return;

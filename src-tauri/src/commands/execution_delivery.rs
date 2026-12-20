@@ -20,6 +20,8 @@ const CHANGES_PATCH: &str = ".nestcraft-evidence/changes.patch";
 // have no proven business output contract and cannot use this fallback.
 const WORKTREE_PLAN_VERSION: &str = "cr107-managed-plan-v1";
 pub const FINAL_REVIEW: &str = "final-diff-review";
+#[path = "execution_managed_command.rs"]
+pub(crate) mod managed_command;
 #[path = "execution_verifier.rs"]
 pub(crate) mod verifier;
 fn hash(bytes: &[u8]) -> String {

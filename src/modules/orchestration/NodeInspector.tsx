@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { ModelCandidate, SdkState } from "@/api";
 import { CronEditor } from "./CronEditor";
+import { NodeTerminalConfig } from "./NodeTerminalConfig";
 import { ReviewInspector } from "./ReviewInspector";
 import { projectFiles } from "./api";
 import { executorLabel, findExecutor, findExecutorModel, modelIdentity, parseModelIdentity, selectionState } from "./executors";
@@ -216,6 +217,7 @@ export function NodeInspector({ projectId, node, edge, definition, onChange, onE
           {!permissions.some(item => item.id === permission) && <option value={permission} disabled>{permission}（不支持）</option>}
           {permissions.map(option => <option key={option.id} value={option.id}>{option.name}</option>)}
         </select>{selection.stalePermission && <span className="orch-error">当前执行器不支持所选权限，请选择可用范围。</span>}</div>
+          {node.type === "exec" && <NodeTerminalConfig projectId={projectId} node={node} definition={definition} permission={permission} disabled={disabled} onPatch={patch} />}
           <div className="orch-fields-row"><div className="orch-field"><label htmlFor="orch-timeout">超时（分钟）</label><input id="orch-timeout" type="number" min={1 / 60} max={1440} step="any" value={Number(config.timeoutSec ?? 1800) / 60} onChange={event => patch({ timeoutSec: Math.round(Number(event.target.value) * 60) })} /></div><div className="orch-field"><label htmlFor="orch-retries">失败重试次数</label><input id="orch-retries" type="number" min={0} max={3} value={Number(config.retries ?? 0)} onChange={event => patch({ retries: Number(event.target.value) })} /></div></div>
           <label className="orch-check"><input type="checkbox" checked={config.outputDraft === true} onChange={event => patch({ outputDraft: event.target.checked })} />输出存为新 Markdown 草稿</label>
           <p className="orch-hint">使用独立文件，不覆盖输入；未接纳的结果保持草稿状态。</p>

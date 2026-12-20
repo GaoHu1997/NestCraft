@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta http-equiv="Content-Security-Policy" content="connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
-  <title>UI-CR166-v1.1 · AI 思考过程、子智能体跳转卡与侧栏优化（设计稿）</title>
+  <title>UI-CR166-v1.2.1 · AI 思考过程、统计可信态与子智能体侧栏优化（设计稿）</title>
   <link rel="icon" type="image/png" href="../brand-assets-v2/favicon.png">
   <link rel="stylesheet" href="../workbench-v4/tokens.css">
   <link rel="stylesheet" href="chat-cr166.css">
@@ -12,15 +12,19 @@
 <body>
   <!-- 顶部设计评审条（仅用于原型演示，不属于正式软件界面） -->
   <header class="review-bar">
-    <strong>UI-CR166-v1.1 · AI 思考过程、子智能体能力传递与侧栏优化</strong>
-    <span class="review-pill">设计基准 · UI-CR166-v1.1</span>
+     <strong>UI-CR166-v1.2.1 · AI 思考过程、统计可信态与子智能体侧栏优化</strong>
+      <span class="review-pill">设计基准 · UI-CR166-v1.2.1</span>
+      <span class="review-meta" id="design-meta">覆盖 468 / 360 / 1440 · 浅/深 · UI-SCROLL-001</span>
     <label>
       场景
       <select id="scene-select" aria-label="切换设计场景">
         <option value="sidebar-running">AI 侧栏 (468px) · 思考中 + 双子智能体实时活动跳转卡</option>
+        <option value="stats-partial-known">统计可信态 · 当前对照（仅已知轮次/步骤）</option>
+        <option value="stats-complete-synthetic">统计完整态 · 合成夹具（非实际用户记录）</option>
         <option value="sidebar-completed">AI 侧栏 (468px) · 已完成过程收束与统一间距</option>
         <option value="subagent-detail">子智能体详情页 · 已传递能力快照 + 兄弟快速切换</option>
         <option value="capability-popover">AI 侧栏 · 输入框「当前能力」状态浮层</option>
+        <option value="memory-inherited">CR-167 继承场景 · 顶栏三层记忆入口与浮层</option>
         <option value="subagent-edge">异常与边界 · 等待审批 / 启动失败 / 记录不可用</option>
         <option value="workbench-wide">宽屏工作台 (1440px) · 780px 阅读列与 8px 拖宽线</option>
         <option value="dark">深色主题 · 对比度与层次校验</option>
@@ -33,7 +37,7 @@
 
   <main class="stage" id="stage" data-mode="sidebar">
     <!-- 左侧示意工作区背景（侧栏模式下作为空间语境，宽屏工作台模式下隐藏） -->
-    <aside class="workspace-backdrop" id="workspace-backdrop" aria-hidden="true">
+    <aside class="workspace-backdrop" id="workspace-backdrop" aria-label="工作台左侧会话历史">
       <div class="wb-top">
         <span class="wb-brand">
           <img src="../brand-assets-v2/logo-sail.png" alt="" width="18" height="18">
@@ -42,6 +46,13 @@
         <span class="wb-crumb">预约服务 / 编码工作区 / <code>src-tauri/src/commands/dispatch.rs</code></span>
         <span class="wb-branch-pill">worktree · feat/cr166-subagent</span>
       </div>
+      <section class="wb-history-panel" id="wb-history-panel" aria-label="工作台会话历史与新建">
+        <div class="wb-history-head"><strong>会话历史</strong><button type="button" id="wb-new-session" aria-label="新建会话">＋ 新会话</button></div>
+        <label class="wb-history-search"><span class="sr-only">搜索会话</span><input id="wb-history-search" type="search" placeholder="搜索当前项目会话"></label>
+        <div class="wb-history-group"><b>运行中</b><button type="button" class="wb-session active" data-session="active"><i class="wb-running-dot"></i><span>优化子智能体能力传递与搜索范围</span></button></div>
+        <div class="wb-history-group"><b>今天</b><button type="button" class="wb-session" data-session="today"><i></i><span>复核本地 Worktree 搜索</span></button><button type="button" class="wb-session" data-session="yesterday"><i></i><span>整理工具调用结构</span></button></div>
+        <div class="wb-history-foot">当前项目 · 共 3 个会话</div>
+      </section>
       <div class="wb-code-mock">
         <div class="wb-line"><span>576</span><code>pub(crate) fn resolve_cli_subagent_provider_config(</code></div>
         <div class="wb-line"><span>625</span><code>  let mut servers = qualified_mcp_servers(requested_mcps)?;</code></div>
@@ -70,6 +81,24 @@
                 <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m4 6 4 4 4-4"/></svg>
               </button>
               <div class="chat-drop" id="agents-dropdown" role="dialog" aria-label="子智能体列表" hidden></div>
+            </div>
+            <div class="chat-drop-wrap chat-memory-inherited" id="memory-wrap">
+              <button type="button" class="chat-iconbtn chat-mem-trigger" id="btn-memory-pop" aria-expanded="false" aria-haspopup="dialog" title="三层会话记忆" aria-label="三层会话记忆">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 3.5 7.5 12 12l8.5-4.5L12 3Z"/><path d="m3.5 12 8.5 4.5 8.5-4.5M3.5 16.5 12 21l8.5-4.5"/></svg>
+                <span class="chat-mem-dot">2</span>
+              </button>
+              <div class="chat-drop chat-mem-inherited" id="memory-popover" role="dialog" aria-label="三层会话记忆" hidden>
+                <div class="chat-drop-h"><b>三层记忆分流</b><span>仅个人层写入知识库</span></div>
+                <div class="chat-mem-tabs" role="tablist" aria-label="记忆范围">
+                  <button type="button" class="chat-mem-tab active" data-tier="session" role="tab" aria-selected="true">本会话 <b>2</b></button>
+                  <button type="button" class="chat-mem-tab" data-tier="project" role="tab" aria-selected="false">本项目 <b>4</b></button>
+                  <button type="button" class="chat-mem-tab" data-tier="personal" role="tab" aria-selected="false">全局个人 <b>7</b></button>
+                </div>
+                <div class="chat-mem-rule" id="memory-tier-rule">临时工作便签：仅本会话可见，会话删除自动清理；不进入个人知识库。</div>
+                <div class="chat-mem-list" id="memory-tier-list" role="tabpanel" aria-live="polite"></div>
+                <form class="chat-mem-compose" id="memory-compose"><input id="memory-note-input" aria-label="快速记录记忆" maxlength="120" placeholder="快速记录一条便签…"><button type="submit">记录</button></form>
+                <div class="chat-drop-f"><button type="button" id="memory-extract">分流抽取本会话</button><button type="button" id="memory-clear">清空临时便签</button></div>
+              </div>
             </div>
             <button type="button" class="chat-iconbtn" id="btn-new-session" title="新会话" aria-label="新会话">
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
@@ -126,13 +155,13 @@
                 <span class="ctl-chip runtime" title="栖造平台主代理">
                   <img src="../brand-assets-v2/logo-sail.png" alt="" width="14" height="14">
                 </span>
-                <span class="ctl-chip perm" title="有限读写权限（写操作按策略审批）">
+                <span class="ctl-chip perm" id="permission-chip" title="当前权限上限：受限（写操作按策略审批）">
                   <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
-                  <span>有限读写</span>
+                  <span id="permission-label">受限</span>
                 </span>
               </div>
               <div class="bar-right">
-                <span class="ctl-chip model ellipsis" title="模型：Claude Sonnet 4.6 · 中等思考">Sonnet 4.6 · 中</span>
+                <span class="ctl-chip model ellipsis" id="model-chip" title="模型：Claude Sonnet 4.6 · Medium">Sonnet 4.6 · Medium</span>
                 <button type="button" class="send-btn" id="btn-send" title="发送消息" aria-label="发送消息">
                   <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="19" x2="12" y2="5"/><polyline points="5 12 12 5 19 12"/></svg>
                 </button>
@@ -140,11 +169,7 @@
             </div>
           </div>
 
-          <div class="stats-bar">
-            <span>2 轮 · 6 步</span>
-            <span>模型 18.4s · 工具 9.2s</span>
-            <span>上下文 41k / 200k</span>
-          </div>
+           <div class="stats-bar" id="stats-bar" data-stats-fixture="partial-known" aria-label="会话统计（仅展示可信字段）"></div>
         </div>
       </div>
 

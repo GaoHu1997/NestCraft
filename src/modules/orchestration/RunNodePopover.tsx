@@ -13,6 +13,7 @@ const failures: Record<string, [string, string]> = {
   timeout: ["执行超时", "核对任务范围与超时设置后重试。"],
   exec_failed: ["执行失败", "查看实际失败原因与会话记录。"],
   review_rejected: ["评审不通过", "核对评审意见与退回节点。"],
+  tool_result_unknown: ["工具结果未知", "外部副作用状态无法确认，已禁止自动重放；请人工核对后再决定是否重试。"],
 };
 
 export function RunStatusBadge({ status }: { status: string }) {

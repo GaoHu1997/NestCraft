@@ -290,9 +290,8 @@ fn group_request_protocol(
     let id = model_routing::parse_model_id(model, protocol)
         .map_err(|_| "AI_PLAN_ROUTE：路由组与规划协议不兼容，请重新选择模型")?;
     let group = model_routing::config_for(conn)?
-        .groups
-        .into_iter()
-        .find(|group| group.id == id && group.enabled)
+        .find_group(&id)
+        .filter(|group| group.enabled())
         .ok_or("AI_PLAN_ROUTE：所选路由组已删除或停用，请重新选择模型")?;
     let mut chat = false;
     let mut responses = false;

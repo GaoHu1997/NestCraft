@@ -26,6 +26,13 @@ const stats: Record<string, StatsData> = {
   empty: {rounds:null,steps:null,msgs:0,modelMs:null,toolMs:null,ttftMs:null,tps:null,tokensIn:null,cacheRead:null,tokensOut:null,contextUsed:null,contextLimit:null},
   zero: {rounds:0,steps:0,msgs:0,modelMs:0,toolMs:0,ttftMs:0,tps:0,tokensIn:0,cacheRead:0,tokensOut:0,contextUsed:0,contextLimit:128000},
 };
+// CR-101 / CR-146 继承规则：按可信字段显示组；消息数、用时与窗口上限不凭空生成入口。
+Object.assign(stats, {
+  sessionOnly: {...stats.empty, rounds:4},
+  tokensOnly: {...stats.empty, tokensOut:7000},
+  contextOnly: {...stats.empty, contextUsed:38400},
+  metadataOnly: {...stats.empty, msgs:24, modelMs:18000, toolMs:9000, contextLimit:128000},
+});
 const branch = "feature/booking-idempotency";
 const models = [{providerId:"fixture",providerName:"示例",protocol:"openai",modelRowId:"fixture-model",modelId:"GPT-6.1",displayName:"GPT-6.1",vision:false,defaultEffort:"high",efforts:{high:"high"},contextWindow:128000,maxTokens:8192}];
 const branches = [branch,"main",...Array.from({length:24},(_,i)=>`feature/iteration-${i+1}`)].map((name,i)=>({name,current:i===0}));

@@ -37,7 +37,7 @@ impl TrustedMain {
 }
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct FileIdentity {
+pub(crate) struct FileIdentity {
     path: String,
     sha256: String,
     bytes: u64,
@@ -52,6 +52,19 @@ struct Installation {
     signature: String,
     package: FileIdentity,
     companions: Vec<FileIdentity>,
+}
+#[derive(Clone)]
+pub(crate) struct VerifiedInstallHandle {
+    installation_id: String,
+    installation: Installation,
+}
+impl VerifiedInstallHandle {
+    pub(crate) fn installation_id(&self) -> &str {
+        &self.installation_id
+    }
+    pub(crate) fn runner_path(&self) -> PathBuf {
+        PathBuf::from(&self.installation.runner.path)
+    }
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -85,6 +98,44 @@ pub(crate) fn ensure_schema(conn: &Connection) -> Result<(), String> {
     CREATE TABLE IF NOT EXISTS execution_verifier_authorization(id TEXT PRIMARY KEY,planHash TEXT NOT NULL,actorRef TEXT NOT NULL,source TEXT NOT NULL,createdAt INTEGER NOT NULL,expiresAt INTEGER NOT NULL,revokedAt INTEGER);
     CREATE TABLE IF NOT EXISTS execution_verifier_launch(id TEXT PRIMARY KEY,planHash TEXT NOT NULL,authorizationId TEXT NOT NULL,state TEXT NOT NULL CHECK(state IN ('started','passed','failed','unknown')),createdAt INTEGER NOT NULL,endedAt INTEGER,error TEXT,evidenceId TEXT);
     CREATE UNIQUE INDEX IF NOT EXISTS idx_verifier_launch_plan ON execution_verifier_launch(planHash);").map_err(|e|e.to_string())
+}
+
+/// Resolve an installation selected by trusted host configuration. The ID is never
+/// accepted from terminal/tool JSON; callers must obtain it from the host registry.
+pub(crate) fn verified_installation_handle(
+    conn: &Connection,
+    installation_id: &str,
+) -> Result<VerifiedInstallHandle, String> {
+    if installation_id.trim().is_empty() || installation_id.contains('\0') {
+        return Err("VERIFIER_CONFIGURATION_UNAVAILABLE:INSTALLATION_NOT_CONFIGURED".into());
+    }
+    let installation = read_installation(conn, installation_id)?;
+    Ok(VerifiedInstallHandle {
+        installation_id: installation_id.into(),
+        installation,
+    })
+}
+
+/// Runtime registry check for the same opaque installation. It does not create
+/// schema or register trust, and revocation/row mutation fails closed.
+pub(crate) fn installation_is_current(
+    conn: &Connection,
+    handle: &VerifiedInstallHandle,
+) -> Result<(), String> {
+    let (text, digest): (String, String) = conn
+        .query_row(
+            "SELECT identityJson,identityHash FROM execution_verifier_installation WHERE id=?1 AND revokedAt IS NULL AND length(actorRef)>0",
+            [&handle.installation_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .map_err(|_| "VERIFIER_INSTALLATION_NOT_CURRENT_TRUSTED")?;
+    if hash(text.as_bytes()) != digest
+        || digest != handle.installation_id
+        || json_hash(&handle.installation)? != digest
+    {
+        return Err("VERIFIER_INSTALLATION_CHANGED_OR_REVOKED".into());
+    }
+    Ok(())
 }
 fn identity(path: &Path) -> Result<FileIdentity, String> {
     if !path.is_absolute() {
@@ -325,6 +376,149 @@ fn environment(root: &Path) -> Result<BTreeMap<String, String>, String> {
         root.join("profile").to_string_lossy().into(),
     );
     Ok(env)
+}
+
+pub(crate) struct ManagedExecutionPlan {
+    pub(crate) installation: VerifiedInstallHandle,
+    pub(crate) program: FileIdentity,
+    pub(crate) args: Vec<String>,
+    pub(crate) cwd: PathBuf,
+    pub(crate) scratch: PathBuf,
+    pub(crate) profile: PathBuf,
+    pub(crate) profile_hash: String,
+    pub(crate) environment: BTreeMap<String, String>,
+    pub(crate) deadline: Instant,
+    pub(crate) max_output_bytes: usize,
+    pub(crate) network: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ManagedExecutionPhase {
+    Preflight,
+    LauncherStarted,
+    NotStarted,
+    WorkloadResumed,
+    TreeStopped,
+    Complete,
+}
+
+pub(crate) struct ManagedExecutionResult {
+    pub(crate) capture: CommandCapture,
+    pub(crate) phase: ManagedExecutionPhase,
+    pub(crate) workload_resumed: bool,
+    pub(crate) error: Option<String>,
+    pub(crate) output_truncated: bool,
+    pub(crate) reason: ManagedStopKind,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ManagedStopKind {
+    Exited,
+    NotStarted,
+    Cancelled,
+    TimedOut,
+    AuthorityChanged,
+    OutputBudget,
+    CaptureFailed,
+    SupervisorFailed,
+}
+
+pub(crate) fn managed_temp_root() -> Result<PathBuf, String> {
+    windows::ordinary_absolute(&std::env::temp_dir())
+}
+
+pub(crate) fn validate_managed_cwd(path: &Path) -> Result<PathBuf, String> {
+    let path = windows::ordinary_absolute(path)?;
+    checked_root(&path)
+}
+
+pub(crate) fn validate_managed_program(path: &Path) -> Result<FileIdentity, String> {
+    identity(path)
+}
+
+pub(crate) fn validate_managed_shell(path: &Path) -> Result<FileIdentity, String> {
+    let path = windows::ordinary_absolute(path)?;
+    let system = windows::system_root()?;
+    let expected = system.join("System32/WindowsPowerShell/v1.0/powershell.exe");
+    if path != windows::ordinary_absolute(&expected)? {
+        return Err("VERIFIER_SHELL_NOT_TRUSTED_FIXED_PATH".into());
+    }
+    identity(&path)
+}
+
+pub(crate) fn managed_config(
+    cwd: &Path,
+    program: &FileIdentity,
+    runner: &Path,
+    scratch: &Path,
+    profile: &Path,
+    network: bool,
+) -> Result<String, String> {
+    let quote = |path: &Path| {
+        format!(
+            "\"{}\"",
+            path.to_string_lossy()
+                .replace('\\', "\\\\")
+                .replace('"', "\\\"")
+        )
+    };
+    let runner = windows::ordinary_absolute(runner)?;
+    let program = windows::ordinary_absolute(Path::new(&program.path))?;
+    let cwd = windows::ordinary_absolute(cwd)?;
+    let scratch = windows::ordinary_absolute(scratch)?;
+    let profile = windows::ordinary_absolute(profile)?;
+    let network = if network { "true" } else { "false" };
+    Ok(format!(
+        "default_permissions = \"nestcraft-managed\"\nproject_root_markers = []\n[windows]\nsandbox = \"mxc\"\n[permissions.nestcraft-managed.filesystem]\n\":minimal\" = \"read\"\n{} = \"write\"\n{} = \"read\"\n{} = \"read\"\n{} = \"write\"\n{} = \"read\"\n[permissions.nestcraft-managed.network]\nenabled = {}\n",
+        quote(&cwd),
+        quote(&program),
+        quote(&runner),
+        quote(&scratch),
+        quote(&profile),
+        network
+    ))
+}
+
+pub(crate) fn managed_environment(root: &Path) -> Result<BTreeMap<String, String>, String> {
+    environment(root)
+}
+
+pub(crate) fn execute_managed(
+    plan: &ManagedExecutionPlan,
+    monitor: &(dyn Fn() -> Result<(), String> + Sync),
+    cancel: &(dyn Fn() -> bool + Sync),
+) -> Result<ManagedExecutionResult, String> {
+    if plan.installation.installation_id.trim().is_empty() {
+        return Err("VERIFIER_CONFIGURATION_UNAVAILABLE:INSTALLATION_NOT_CONFIGURED".into());
+    }
+    validate_identity(&plan.installation.installation.helper)?;
+    validate_identity(&plan.installation.installation.runner)?;
+    validate_identity(&plan.installation.installation.package)?;
+    if [
+        &plan.installation.installation.helper,
+        &plan.installation.installation.runner,
+    ]
+    .into_iter()
+    .chain(plan.installation.installation.companions.iter())
+    .any(|item| item.path.eq_ignore_ascii_case(&plan.program.path))
+    {
+        return Err("VERIFIER_WORKLOAD_IS_LAUNCHER".into());
+    }
+    for companion in &plan.installation.installation.companions {
+        validate_identity(companion)?;
+    }
+    validate_identity(&plan.program)?;
+    let config = fs::read(plan.profile.join("config.toml")).map_err(|e| e.to_string())?;
+    if hash(&config) != plan.profile_hash {
+        return Err("VERIFIER_MANAGED_PROFILE_CHANGED".into());
+    }
+    if plan.network {
+        if !String::from_utf8_lossy(&config).contains("enabled = true") {
+            return Err("VERIFIER_NETWORK_POLICY_UNSUPPORTED".into());
+        }
+    }
+    monitor()?;
+    windows::execute_managed(plan, monitor, cancel)
 }
 fn verify_copy(plan: &FrozenPlan) -> Result<(), String> {
     let workspace = Path::new(&plan.session_root).join("workspace");
@@ -770,6 +964,10 @@ pub(super) fn validate_settled_proof(
     let authorization:String=conn.query_row("SELECT l.authorizationId FROM execution_verifier_launch l JOIN execution_delivery_evidence e ON e.id=l.evidenceId WHERE l.planHash=?1 AND l.evidenceId=?2 AND l.state=e.outcome AND l.state IN ('passed','failed','unknown')",params![digest,evidence],|r|r.get(0)).map_err(|_|"VERIFIER_PROOF_NOT_SETTLED")?;
     validate_authorization(conn, digest, &authorization)
 }
+#[cfg(all(test, windows))]
+#[path = "execution_managed_process_tests.rs"]
+mod managed_process_tests;
+
 #[cfg(all(test, windows))]
 mod tests {
     use super::*;

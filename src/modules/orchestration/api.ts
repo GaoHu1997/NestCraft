@@ -1,8 +1,11 @@
 import { invoke } from "@tauri-apps/api/core";
-import type { NodeToolApproval } from "./types";
+import type { NodeCommandCapabilities, NodeToolApproval } from "./types";
 import type { AiDraftInput, AiDraftResult, Artifact, Capabilities, FlowDefinition, FlowDetail, FlowSummary, NodeMessage, PlanPrepare, ProjectFile, ReviewedFieldPlanInput, ReviewedFieldPlanView, ReverseDefaultDraft, ReverseReconcileDecision, ReverseReconcilePlan, ReverseReconcileReceipt, ReverseReconcileSnapshot, RunDetail, RunSummary, SaveFlowInput, SourceScope, ValidationIssue } from "./types";
 
 export const capabilities = (projectId: string) => invoke<Capabilities>("orchestration_capabilities", { projectId });
+export const nodeCommandCapabilities = (projectId: string) => invoke<NodeCommandCapabilities>("orchestration_node_command_capabilities", { projectId });
+export const registerNodeCommandInstallation = (projectId: string, root: string) => invoke<string>("orchestration_node_command_register", { projectId, root });
+export const pickNodeCommandInstallationDirectory = () => invoke<string | null>("pick_project_directory");
 export const reverseDefault = (projectId: string, legacy = false) => invoke<ReverseDefaultDraft>("orchestration_reverse_default", { projectId, legacy });
 export const authorize = (projectId: string, enabled: boolean, reason: string) => invoke<Capabilities>("orchestration_authorize", { projectId, enabled, reason });
 export const flowList = (projectId: string, scope: "code" | "work") => invoke<FlowSummary[]>("orchestration_flow_list", { projectId, scope });

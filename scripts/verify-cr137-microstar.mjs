@@ -8,12 +8,12 @@ const require = createRequire(import.meta.url);
 const { chromium } = require('C:/Users/gaohu/AppData/Local/npm-cache/_npx/e41f203b7505f1fb/node_modules/playwright');
 const esbuild = require('esbuild');
 const root = process.cwd();
-const out = path.join(root, 'docs/Test/cr137-microstar');
+const out = process.env.CR137_MICROSTAR_OUT_DIR ? path.resolve(process.env.CR137_MICROSTAR_OUT_DIR) : path.join(root, 'docs/Test/cr137-microstar');
 const lab = path.join(root, 'docs/tmp/cr137-microstar-browser');
 await fs.mkdir(out, { recursive: true });
 await fs.mkdir(lab, { recursive: true });
 await esbuild.build({ entryPoints: ['scripts/cr137-microstar-harness.tsx'], bundle: true, format: 'esm', jsx: 'automatic', outfile: path.join(lab, 'app.js'), sourcemap: true });
-await fs.writeFile(path.join(lab, 'index.html'), `<!doctype html><html lang="zh-CN"><meta charset="utf-8"><link rel="stylesheet" href="/src/theme/tokens.css"><link rel="stylesheet" href="app.css"><style>*{box-sizing:border-box}html,body,#root{height:100%;margin:0}body{font:13px/1.6 var(--font);color:var(--ink);background:var(--surface-2)}button,input,select,textarea{font:inherit;color:inherit;background:var(--surface);border:1px solid var(--line-strong);border-radius:6px;padding:4px 9px}button{cursor:pointer}.stage{height:100%;padding:16px}@media(max-width:640px){.stage{padding:10px}}</style><div id="root"></div><script type="module" src="app.js"></script></html>`);
+await fs.writeFile(path.join(lab, 'index.html'), `<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><link rel="stylesheet" href="/src/theme/tokens.css"><link rel="stylesheet" href="app.css"><style>*{box-sizing:border-box}html,body,#root{height:100%;margin:0}body{font:13px/1.6 var(--font);color:var(--ink);background:var(--surface-2)}button,input,select,textarea{font:inherit;color:inherit;background:var(--surface);border:1px solid var(--line-strong);border-radius:6px;padding:4px 9px}button{cursor:pointer}.stage{height:100%;padding:16px}@media(max-width:640px){.stage{padding:10px}}</style><div id="root"></div><script type="module" src="app.js"></script></html>`);
 
 const server = createServer(async (req, res) => {
   try {
@@ -49,35 +49,6 @@ const instrument = `(() => {
   P.createLinearGradient = function(...a) { window.__drawLog.push({ op: 'createLinearGradient' }); return linear.apply(this, a); };
 })();`;
 
-function hash(text) {
-  let value = 2166136261;
-  for (const ch of text) value = Math.imul(value ^ ch.charCodeAt(0), 16777619);
-  return value >>> 0;
-}
-function layout(cards) {
-  const hubs = cards.filter(card => card.cardType === 'method' || card.cardType === 'concept');
-  const hubIds = new Set(hubs.map(card => card.cardId));
-  const hubPosition = new Map();
-  hubs.forEach((hub, index) => {
-    if (index === 0) hubPosition.set(hub.cardId, [0, 18, 0]);
-    else {
-      const angle = -2.4 + (index - 1) * (Math.PI * 2 / Math.max(1, hubs.length - 1));
-      hubPosition.set(hub.cardId, [Math.cos(angle) * 138, Math.sin(angle) * 74 + 8, Math.sin(angle) * 92]);
-    }
-  });
-  const positions = new Map();
-  for (const card of cards) {
-    const fixed = hubPosition.get(card.cardId);
-    if (fixed) { positions.set(card.cardId, fixed); continue; }
-    const owner = card.hubIds.find(id => hubIds.has(id)) ?? hubs[0]?.cardId;
-    const base = owner ? hubPosition.get(owner) ?? [0, 0, 0] : [0, 0, 0];
-    const seed = hash(card.cardId);
-    const angle = (seed % 6283) / 1000;
-    const radius = 58 + (seed % 37);
-    positions.set(card.cardId, [base[0] + Math.cos(angle) * radius, base[1] + Math.sin(angle * 1.7) * radius * 0.72, base[2] + Math.sin(angle) * radius]);
-  }
-  return { positions, hubIds };
-}
 function project(point, view, width, height) {
   const cosY = Math.cos(view.yaw), sinY = Math.sin(view.yaw), cosP = Math.cos(view.pitch), sinP = Math.sin(view.pitch);
   let x = point[0] * cosY - point[2] * sinY;
@@ -85,7 +56,7 @@ function project(point, view, width, height) {
   let y = point[1] * cosP - z * sinP;
   z = point[1] * sinP + z * cosP;
   const depth = view.dist + z;
-  const factor = Math.min(width, height) * 1.16 / Math.max(60, depth);
+  const factor = Math.min(width, height) * 1.18 / Math.max(70, depth);
   return { x: width / 2 + x * factor, y: height / 2 - y * factor, depth };
 }
 
@@ -126,22 +97,20 @@ async function openSoftware(page, state = 'normal', theme = 'light') {
   await page.goto(`${software}?state=${state}&theme=${theme}`);
   await page.waitForSelector('canvas');
   await page.waitForFunction(() => window.__drawLog?.length > 0);
-  if (state === 'normal') {
-    await page.waitForFunction(() => {
-      const notice = document.querySelector('.cg-notice[data-kind="auto"]');
-      return !!notice && !/正在自动整理|正在取消/.test(notice.textContent || '');
-    });
-    const close = page.locator('.cg-notice[data-kind="auto"]').getByRole('button', { name: '关闭', exact: true });
-    if (await close.count()) await close.first().click();
-    await page.waitForFunction(() => !document.querySelector('.cg-notice[data-kind="auto"]'));
-  }
+  // CR-169 已移除旧常驻通知：以实际数据绘制／权限状态就绪为准，不模拟旧通知。
+  await page.waitForFunction(expectedState => {
+    if (expectedState === 'denied') return document.querySelector('.cg-state')?.textContent?.includes('当前无权');
+    const expected = expectedState === 'empty' ? 0 : window.__test.cards.length;
+    return document.querySelector('canvas')?.dataset.renderedNodes === String(expected) && !document.querySelector('.cg-sync-pill');
+  }, state);
   await page.waitForTimeout(80);
 }
 async function expectedCenters(page, frame) {
-  const cards = await page.evaluate(() => window.__test.cards);
+  // 布局归 CR-169 拓扑算法负责；本专项复用布局坐标，但独立投影并检查真实 Canvas 绘制与命中。
+  const { cards, positions: entries, hubIds: hubList, initialView: view } = await page.evaluate(() => window.__test);
   const box = await canvasBox(page);
-  const { positions, hubIds } = layout(cards);
-  const view = { yaw: -0.42, pitch: 0.24, dist: 430 };
+  const positions = new Map(entries);
+  const hubIds = new Set(hubList);
   const nodes = nodesOf(frame);
   const map = new Map();
   for (const [id, point] of positions) {
@@ -159,7 +128,7 @@ async function sheetTitle(page) {
 }
 async function closeSheet(page) {
   if (await page.locator('.cg-sheet').count()) {
-    await page.getByRole('button', { name: '关闭卡片详情' }).click();
+    await page.locator('.cg-sheet').getByRole('button', { name: '关闭', exact: true }).click();
     await page.waitForFunction(() => !document.querySelector('.cg-sheet'));
   }
 }
@@ -312,10 +281,10 @@ try {
 
   // 7. 既有空／无权限状态不回归。
   await openSoftware(page, 'empty');
-  check('空库仍显示空状态', (await page.locator('.card-graph').innerText()).includes('还没有卡片'), 'empty');
+  check('空库显示当前自动生成空状态且无运维按钮', (await page.locator('.cg-state').innerText()).includes('知识库暂无可展示的知识节点') && await page.locator('.card-graph button, .card-graph input').count() === 0, 'empty');
   check('空库不绘制节点', nodesOf(await frameOf(page)).length === 0, nodesOf(await frameOf(page)).length);
   await openSoftware(page, 'denied');
-  check('无权限仍不显示图与数量', (await page.locator('.card-graph').innerText()).includes('当前无权') && await page.locator('.cg-top').count() === 0, 'denied');
+  check('无权限不显示节点、图例、详情或数量', (await page.locator('.cg-state').innerText()).includes('当前无权') && nodesOf(await frameOf(page)).length === 0 && await page.locator('.cg-legend-readonly, .cg-sheet, .cg-sync-pill').count() === 0, 'denied');
 
   // 8. 深色主题：同一微星尺寸，截图留证。
   await openSoftware(page, 'normal', 'dark');
@@ -356,14 +325,13 @@ try {
   await touchPage.waitForSelector('.cg-sheet');
   check('触控中心外 15px 命中（22px 半径）', (await sheetTitle(touchPage)) === touchTitle, { actual: await sheetTitle(touchPage), expected: touchTitle });
   await touchPage.screenshot({ path: path.join(out, 'software-390-light-touch-selected.png') });
-  await touchPage.getByRole('button', { name: '关闭卡片详情' }).click();
-  await touchPage.waitForFunction(() => !document.querySelector('.cg-sheet'));
+  await closeSheet(touchPage);
   await touchPage.touchscreen.tap(touchTarget.pageX + 24, touchTarget.pageY);
   await touchPage.waitForTimeout(120);
   check('触控中心外 24px 不命中（22px 半径）', await touchPage.locator('.cg-sheet').count() === 0, await touchPage.locator('.cg-sheet').count());
   await touchContext.close();
 
-  // 10. 设计侧同视口截图（设计资源不变，仅作对照留证）。
+  // 10. v3 历史设计同视口截图：仅用于微星几何追溯，不作为 CR-169 整体 UI 视觉验收。
   const designContext = await browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 });
   const designPage = await designContext.newPage();
   await designPage.goto(design);
@@ -381,7 +349,7 @@ try {
   await designContext.close();
 
   check('页面无脚本异常', errors.length === 0, errors);
-  const result = { at: new Date().toISOString(), checks, errors, scope: '真实 CardGraph 组件 + 隔离合成 IPC；Edge headless；非 Tauri 桌面宿主、非真实知识库', design: 'UI-CR137-v3 21c2f873…' };
+  const result = { at: new Date().toISOString(), browser: await browser.version(), checks, errors, scope: '真实 CardGraph 组件 + 隔离合成 IPC；Edge headless；非 Tauri 桌面宿主、非真实知识库', design: 'UI-CR169-v1 继承 UI-CR137-v3 微星规格；历史设计截图仅追溯几何，不代表当前整体 UI 视觉验收' };
   await fs.writeFile(path.join(out, 'component-results.json'), JSON.stringify(result, null, 2));
   console.log(JSON.stringify({ checks: checks.length, failed: checks.filter(c => !c.pass).length, errors, out }));
 } catch (error) {

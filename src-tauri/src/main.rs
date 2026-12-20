@@ -1,7 +1,18 @@
 // Prevents additional console window on Windows in release, do not remove!
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+#[cfg(feature = "native-acceptance")]
+mod native_acceptance_startup;
+
 fn main() {
+    // This test-only build must prove its isolated root before any product or Tauri startup.
+    // Failure is terminal: never fall back to the normal product data root.
+    #[cfg(feature = "native-acceptance")]
+    if let Err(error) = native_acceptance_startup::prepare() {
+        eprintln!("native acceptance startup refused: {error}");
+        std::process::exit(78);
+    }
+
     /* CR-163：临时验证入口仅在 debug 构建存在；Release 二进制不再响应这个隐藏开关。 */
     #[cfg(debug_assertions)]
     if std::env::args().any(|arg| arg == "--ipc-goal-temp-v4") {

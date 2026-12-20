@@ -312,6 +312,85 @@ UI-SCROLL-001采用 UI-CR049-v1／700ms，规范hash见方案。图、列表、�
 - 当前采用基线 SHA-256：`cr155-approval.js`=`8D95B2972BEB8D8C7E78B7A05B94F46702C702A941CCAE0B69D78474C9939C69`，`cr155-approval.css`=`559E699A364F4112525255F1A6A7305A5B0E7FCE2371462B71232BF2908F18C5`，`index.html`=`AAD5FCEE0D230ECF31FA50AEA041BF49152BBBBEE7844774A90D09867787C89F`。最后仅关闭运行示例中原节点popover以免遮挡审批footer，并使run头尝试次数与审批卡一致；原session布局未变。
 - 实测设计矩阵25项通过、8图、0页面错误、0外部请求（Playwright1.64.1／Chrome159，1440浅／390深）；覆盖上述状态、run原画布保留／入口、完整参数、两项决定、参数实际滚动／连续续时／停止700ms。主代理已实看run待审批布局并批准对应软件实现，正式软件对照仍由实现包核验。运行详情只显示所属run/当前有效attempt的请求；每请求一张独立卡，绑定其节点和尝试，「查看节点会话」必须定位此卡所属nodeRun／attempt。历史/stale请求禁用且不随当前选择复活；不同节点、多请求纵向并列各自身份，不合并为一次全局批准。多请求视觉布局沿同卡纵向重复，本轮合成示例为单卡，多卡压力／完整嵌套隔离仍未单独实测。
 
+- 2026-12-20 早期 v2.3 资源曾在同一 `cr155-approval.js` 加入 `toolType=file|platform|mcp|terminal` 和状态名称，历史 SHA-256 为 `A2AEF5C30D717B55B3EE937F20180808BA37894EB3E1E15AA6492A5DA514074F`。该版遗漏 blocked/unknown 等原因及完整调用身份，不能据其状态名/hash声称已完成展示或放行软件；当前实际增补与验证见下方 §11.3.1，v2.2 的有效文件卡约束继续继承。
+
+### 11.3 UI-CR155-v2.3：统一节点工具目标与受控执行回执（设计增量，2026-12-20）
+
+- 来源：`WP-RELEASE-F031-20261220`、STORY-170 AC-52／54／56；沿用 UI-CR155-v2.2 的运行详情／节点会话审批卡与唯一入口，不新建页面或导航。
+- 目标类型：审批卡标题按目标类型显示「文件工具」「平台工具」「用户 MCP 工具」「受控终端／构建」。用户 MCP 显示宿主稳定别名、原始工具名、所属节点和第N次尝试；平台工具显示工具名与项目作用域；终端显示受管程序名、参数摘要、固定工作目录相对标识及网络策略（`Disabled`／宿主冻结的`Allowed`）。不显示凭据、MCP命令原文、绝对路径或可执行安装根。
+- 统一身份：卡片必须显示项目／任务、运行、节点、`executionAttemptId`、本次工具调用ID与参数hash；完整参数区允许复制并按原生滚动显示，不能截断后允许。审批只提供「允许一次」「拒绝」，`agent/full`跳过人审时仍显示宿主策略状态，不冒称已成功。
+- 终态与回执：等待、提交中、已允许一次、已使用、已拒绝、已过期、已取消、历史尝试、配置改变、受管底座不可用、已完成、真实失败、结果未知分别显示原因；`blocked/executed=false`（缺MXC／安装信任／network策略不支持）不能显示成功；只有真实`exitCode`和完整输出回执才显示终端完成。副作用已发出但取消无法判定时显示「结果未知，禁止自动重放」。
+- 失败与恢复：目录损坏、配置指纹改变、跨run／旧attempt、权限撤回和deadline失效均停在当前卡并可重试读取；不得回退旧CLI启动路径或恢复历史审批。卡片外的其它节点继续运行，单次工具等待不等于全运行暂停。
+- `UI-SCROLL-001`：采用 UI-CR049-v1，hash `A7CFE6449D07A76B0C83C9F3C6DB280A3F42EB4AFE00DEB4D3882AF7EA3FBD7C`；新增适用区域是完整参数、平台/MCP目标详情和终端输出回执。初始/静止透明，实际滚动显现，连续滚动重置700ms，停止隐藏；悬停/聚焦不唤醒，嵌套区域独立计时并保持复制、焦点、选区。软件成对动态证据由实现包和主代理执行，本设计增量不代签软件验收。
+
+#### 11.3.1 v2.3 实际补全：普通 exec 受控终端配置与逐调用身份（2026-12-20）
+
+- 执行身份：`AI_Delelovelop / FEAT-031 / STORY-170 AC-52～56 / approval031-design`。本小包**仅设计资源与设计验证**，不改正式 TSX/Rust、全局 `app.js/styles.css`、公开入口或主设计索引；现行用户编码授权由后续软件包另行消费，不能以本稿代替软件验证。
+- 来源与确认：主代理转达用户「优化到可发布／有问题直接编码处理」，并确认最小方案：沿原 440px 节点抽屉的「执行范围与重试」权限字段后加入适度「受控终端／构建」段；不重做画布、不新增权限产品。2026-12-20 与 `broker031-finish` 按真实只读源码及消息核对下表。只需新本域 partial/CSS，经既有审批脚本加载，唯一公开入口不变。
+- 当前状态：**本设计小包验证与图审完成，可供主代理总览登记**；新设计待正式实现，**总览登记完成前不放行对应软件 UI 编码**。最终记录统一见 [独立设计验证报告](../../Test/cr155-v2.3-design/REPORT.md)。按 [Node配置真实源](../../../src-tauri/src/commands/orchestration/node_command_config.rs)／[broker](../../../src-tauri/src/commands/orchestration/node_tool_broker.rs) 和责任代理消息同步 `programAlias` 最新合同、`identityHash=id` 安全标识；相关后端函数已写，最终核对 `lib.rs` 尚无这两个Tauri handler注册，界面未接线。本设计没有真实安装、IPC、软件配置回读、供应商或软件成对视觉证据，不声称 AC-52／56 或正式产品闭环通过。
+- 内部资源：[审批脚本](../orchestration-cr143/cr155-approval.js)、[终端配置 partial](../orchestration-cr143/cr155-terminal-config.js)、[本域增量 CSS](../orchestration-cr143/cr155-terminal-config.css)；原 [审批 CSS](../orchestration-cr143/cr155-approval.css)、[选择器](../orchestration-cr143/cr155.js) 与原字段排列保持。样例身份、项目资料、版本、hash、安装列表、程序列表和执行回执都是固定合成设计；没有仓库源码正文／真实用户数据伪装为执行夹具。
+
+##### A. 真实字段、宿主边界与待接线 API
+
+| 项目 | 已核事实／当前设计约定 | 不可误解为已实现 |
+| --- | --- | --- |
+| 普通 exec 的 Node config | `selectedInstallationId:string`、`trustedPrograms:string[]` 原样保存；broker从这两项读取 | 现 NodeInspector 没有选择／登记界面，本包不补正式软件 |
+| 安装来源 | 已登记 verifier installation 列表：版本、可用／失效及原因，无默认信任；选择保留 | FEAT-020 列表目前在已有 TaskVerification task 查询内，不能拿它冒充未创建 task 的 Node 能力 API |
+| 可信登记 | 正式软件由可信 `main` 用户打开原生目录选择器，选已安装 helper 根；复用 `TrustedMain → register_installation` 固定版本 Codex 0.166、签名/版本 hash 与应用旁置 runner 核验 | 不接收模型／工具 JSON 指定安装根，不下载安装；本稿只演示确认／取消／校验中／登记完成，不打开或读取真实目录 |
+| Node 查询／登记 | 真实后端函数 `orchestration_node_command_capabilities(window,project_id)` 返回 `installations[{id,identityHash,version,createdAt,valid,blockers}], programs[{alias,label,program,identity{path,sha256,bytes},valid,blockers}], canRegister,registryBlockers,workDirectory=node.root,shellAllowed=false,automaticTrust=false`；可信 `orchestration_node_command_register(window,project_id,root)` 返回登记ID | 后端函数已写，**尚未注册Tauri handler／未接界面**。program/identity.path仅宿主内部，界面只展示alias/label/hash/valid/blockers；installation identityHash=id为固定identity JSON摘要，invalid时只是旧标识，不能当有效安装。cap的selectedInstallationId=null/trustedPrograms=[]为未选择占位，不能覆盖当前Node.config或读取失败后的原选择 |
+| 程序 | 从宿主发现并校验的常规构建／测试绝对 `program` 候选中选择（Node.js/Git/dotnet等），保存值映射到 `trustedPrograms`；界面只展示名称、文件名、版本、稳定标识、完整 hash、可用态与失效原因 | PowerShell/cmd 本轮不可选并说明shell受限；没有自由路径输入，不由模型自填，不显示原始本机绝对敏感配置；候选校验不等于后续命令成功 |
+| 工作目录 | 固定 `node.root`，宿主从项目 `rootUri` 解析；只读显示项目根相对标识，审批参数带 `cwdHash` | 不接收工具提交 cwd，不提供编辑控件，不外显绝对 cwd |
+| 网络与权限 | 只有现有权限 `full` 继承 `Allowed`，default/auto/agent 等为 `Disabled`；plan/readOnly/readonly、reverse／受限材料不开放终端 | 不新增网络开关／权限档位。宿主不能证明 MXC 网络策略生效就 blocked，不用 Job 成功替代能力校验 |
+| 工具入参 | 最新仅 `{programAlias:string,args:string[]}`，programAlias enum仅含宿主发现／校验且当前Node已选择的可用alias；每次重读候选并核membership/identity；审批由宿主加 `programHash/installationId/cwdHash` | 拒绝program绝对路径及其它字段；工具 JSON 不能传 permission、network、cwd、installation 以升级权限。无已选候选不伪造空enum或能力，执行返回标准blocked |
+| 审批实际字段 | `id/projectId/runId/nodeRunId/attempt/executionAttemptId/toolCallId/toolName/arguments/finalArgsHash/decision/createdAt/expiresAt`；TTL=min(原 deadline,300000ms) | 模型不提交 authority；本稿身份/hash/TTL为合成，不是可执行 authorizer |
+| 实际目标名 | 文件 `fs_write/fs_edit`；平台 `platform:<original>`；用户 MCP `mcp:<serverId>:<original>`；终端 `terminal:managed_command` | MCP只展示宿主稳定别名／原始工具及安全参数，不显示 command/env/URL凭据或安装根 |
+
+##### B. 可操作场景与交互合同
+
+统一打开 [唯一原型入口](../仿真原型UI.html?design=orchestration&scene=cr155-terminal-selected&fresh=1)。下列均在相同入口使用 `scene` 后缀，不新增产品页／菜单。**公开入口现有白名单不转发 toolType/permission 等新参数**；首轮真实烟测已发现只写 query 会全部退回文件卡，本包不越界改入口，改用 `scene` 携带四类目标、权限、脱敏／不完整回执和多请求，旧 v2.2 场景仍兼容。内部运行资源直接接收 query 只是兼容，不作为第二公开入口。
+
+| 场景编号 | 入口／操作 | 可观察设计预期 |
+| --- | --- | --- |
+| SC-155-T01 | `scene=cr155-terminal-unconfigured` | 无默认环境／程序；手动选择已登记环境，再勾宿主程序；配置仅在本次内存草稿，不写软件/用户配置 |
+| SC-155-T02 | `cr155-terminal-selected` | 原抽屉中显示已选版本／可核标识、程序勾选、固定cwd及继承网络；仍说明每次启动需要重新校验 |
+| SC-155-T03 | `cr155-terminal-loading/empty/error` | 明确加载／暂无登记／读取失败，保留已有选择；失败仅重试读取，不静默取第一项或执行安装 |
+| SC-155-T04 | `cr155-terminal-invalid/no-program` | 失效环境原值保留，有具体原因和重新读取／登记入口；缺程序不宣称已具备终端能力 |
+| SC-155-T05 | `cr155-terminal-readonly/plan/reverse` | 原权限和业务边界清楚；环境／程序／登记禁用，不扩大评审或逆向冻结材料权限 |
+| SC-155-T06 | 「登记环境…」→取消／确认 | 内联可信目录选择说明（合成）→校验中禁重复→登记完成仍须用户手动选择；取消不改当前选择，不自动信任 |
+| SC-155-T07 | 原权限 default/auto/agent/full 改选 | 终端网络只读随原权限变 Disabled/Allowed，无独立开关；旧调用／审批不复活 |
+| SC-155-T08 | `cr155-terminal-no-register` | 非主窗口仍可选择已有登记环境，但canRegister=false，登记禁用并说明必须回可信主窗口；不伪造可信main动作 |
+| SC-155-A11 | `scene=cr155-approval-pending-session-file/platform/mcp/terminal`（分别取后缀） | 四类标题／稳定目标，项目、任务、运行、节点运行、执行尝试、本次调用ID、完整参数hash和期限逐调用显示；允许一次／拒绝独立 |
+| SC-155-A12 | 完整参数展开／复制 | 普通安全业务参数逐字段、全文可选／复制，无省略截断；终端完整审批参数显示programAlias/args及宿主programHash/installationId/cwdHash，原绝对program仅在宿主。复制的是完整**审批参数（含宿主字段），不是工具可提交的执行JSON**；hash绑定宿主参数，不由UI改写生成批准 |
+| SC-155-A13 | `scene=cr155-approval-pending-session-mcp-sensitive` | 凭据／项目外绝对路径不进 DOM/剪贴板，显示已脱敏／已隐藏；参数不可完整核对时**禁止批准**，不提供一键恢复旧请求；复制明确为脱敏显示值 |
+| SC-155-A14 | pending/submitting/allowed/consumed/denied/expired/cancelled/stale/error/config_changed | 全部有原因且无 undefined；提交中禁重复，已允许／消费不冒称成功；历史／跨尝试／配置改变不重放；读取失败只读同一身份/hash |
+| SC-155-A15 | blocked/unknown/completed/failed；`scene=cr155-approval-completed-session-terminal-incomplete` | blocked明确未启动/executed=false、非success非unknown；unknown明确可能已发副作用、禁止自动重放；只有 exitCode=0、完整输出、进程树停止、清理完成才完成；不完整回执转失败 |
+| SC-155-A16 | `scene=cr155-approval-pending-session-terminal-agent/full`（分别取后缀）、readonly、loading/empty | 宿主策略免人审仍展示约束，不当成执行成功；只读不能决定；读取中／无请求不伪造批准卡 |
+| SC-155-A17 | `scene=cr155-approval-pending-run-requests4` | 原运行图保留，四个同节点工具调用独立卡／hash／决定，在本域原生滚动栈内可达；批准一张不批准其它，「查看节点会话」定位所属节点。多节点真实流与软件列表过滤由后续软件包另验 |
+
+取消登记是取消**本地未提交选择流程**；取消审批是停止**该请求**；结果未知不承诺撤回远端副作用。审批记录／配置来源／显示投影由宿主权威持有；本稿只存内存，不承诺离开／关闭后持久保存。
+
+##### C. 完整回执、滚动与软件准入
+
+- 终端回执逐字段展示 `status/phase/exitCode/stdout/stderr/outputComplete/outputTruncated/treeStopped/executed/unknownReason/cleanupComplete/cleanupError`；非 succeeded、非0退出或输出／清理不完整均不能作为成功。只展示合成回执，不执行真实程序；没有「只要 Job 成功就终端可用」文案或门禁。
+- `UI-SCROLL-001` 采用 [UI-CR049-v1](UI-CR049-滚动条按需显示.md)／[CR-049](../../PRD/CR-049-滚动条仅在滚动时显示.md)，规范SHA-256 `A7CFE6449D07A76B0C83C9F3C6DB280A3F42EB4AFE00DEB4D3882AF7EA3FBD7C`。本包适用：原 drawer-body、内层宿主程序列表、原生提示词textarea、session-body、运行审批栈、完整参数pre、终端回执pre。沿原 `scrollbar.js` 700ms，不改正文宽度、原overflow/轨道宽度，不悬停唤醒，不重绘草稿／光标／选区。
+- 独立 [验证脚本](../../Test/cr155-v2.3-design/verify.mjs) 使用隔离无头 Chrome / 100% / deviceScaleFactor=1，浅深 1440×900、900×900、390×844；截图每次新唯一 run。动态使用**真实 mouse.wheel** 的 initial/active/continuous/末次滚动后800ms四帧，验证内外层隔离、正文宽度与草稿／焦点／选区；显式移除无头浏览器默认隐藏滚动条参数，不注入测试隐藏CSS，不用class/DOM断言代替实图审阅。
+- 后续软件落点仅为准入映射：[NodeInspector](../../../src/modules/orchestration/NodeInspector.tsx)、[NodeToolApprovals](../../../src/modules/orchestration/NodeToolApprovals.tsx) 及本域 Node 能力／可信登记 API 接线。主代理先核对本次最终 sourcehash/scenesroot 并登记设计总览；之后同主题、视口、合成数据、步骤取得设计／软件成对截图与动态序列。真实 Tauri main 原生目录选择／可信登记、安装列表和程序候选安全投影、实际配置保存回读、真实执行/取消/撤权/配置漂移、所有已开放CLI组合、软件多节点请求均仍须正式实现和逐项验证，本稿不代签。
+- 「合成设计／合成回执」是本原型的数据来源说明，不是正式软件对真实调用的业务文案；正式软件不得把真实请求标为合成。软件对照采用同一合成数据，开始验证前仅允许这类来源水印差异，不允许删减身份/hash/参数/状态、改变控件/布局或以水印差异掩盖视觉偏离。
+
+#### 11.3.2 v2.3 最终资源与总览登记材料
+
+- 当前唯一有效run：`run-2026-12-20T02-12-22-245Z-c075190c`；主矩阵 **475通过/0失败**、同源历史/底部字段补充 **22通过/0失败**、会话外层真实wheel补充 **11通过/0失败**，0页面异常/0外部请求。**157张实际截图均已逐张读取图审**；14组（56帧）实际wheel初始/活动/连续/700ms停止窗口后隐藏，嵌套隔离及草稿/焦点/选区保持在本设计范围通过。不是软件一致性或Story验收。
+- 主sourceHash（15项资源/继承规范/主验证源指纹）=`320c0f42a93514a4d2cc052f633eb833b318aa859803fb53b08e08c904c6aa40`；scenesRoot=`docs/Test/cr155-v2.3-design/run-2026-12-20T02-12-22-245Z-c075190c`。主 [checks](../../Test/cr155-v2.3-design/run-2026-12-20T02-12-22-245Z-c075190c/checks.json)／[scenes](../../Test/cr155-v2.3-design/run-2026-12-20T02-12-22-245Z-c075190c/scenes.json)，同源 [历史状态/底部字段](../../Test/cr155-v2.3-design/run-2026-12-20T02-12-22-245Z-c075190c/scenes.extra.json)／[会话外层滚动](../../Test/cr155-v2.3-design/run-2026-12-20T02-12-22-245Z-c075190c/scroll.session.json)；补充只追加同一run的新文件，未覆盖主131图/旧图/旧结果。
+
+| 当前资源 | SHA-256 |
+| --- | --- |
+| `cr155-approval.js` | `11816A7F852FB0E5834E5F726966661E40C026CF2A69563EFDB23284B36F059E` |
+| `cr155-terminal-config.js` | `E2E67834E4998867E0E531F4083B8341C3E964F02D098F4C37E012D42FDB88A6` |
+| `cr155-terminal-config.css` | `3FE95E85211A2DF729E757DC3D7293D5C271C68DC767068D36EAAF75D7E9D1D0` |
+| `verify.mjs` | `43B3C120143F5BE93955A78AC792D56A295B88E2D7687D08CA0B426BA35239A9` |
+
+总览仍由主代理登记，本包未改root设计索引或公开入口；软件包需从本节与REPORT接续，不能使用早期“只有类型字段”的v2.3 hash或旧失败图放行。历史6/1、465/7和被新alias合同替代的473/0均保留在REPORT。当前图审重点链接与未验证边界也见REPORT。
+
 ## 8. 2026-12-08 软件对照结论
 
 最后组合UI37／37、状态14／14、历史10／10通过；六组表单/结果弹窗及同源状态有实际图审，浅深七类滚动、输出弹窗和历史轨道有动态证据。原390返回4.8px、结果卡内部路径/卡内展开、窄头部、端点标识及同文横幅缺陷已按稿关闭。[最后组合验证](../../Test/REPORT-CR143-最后组合验证.md)记录源版本、普通/隔离候选、实际范围和限制；不将本范围结果外推为全软件或用户验收。

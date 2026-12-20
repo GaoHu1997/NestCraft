@@ -1,4 +1,4 @@
-/* UI-CR161-v1：设置中心 · 模型路由与难度分层（纯前端合成演示，不发起真实网络请求） */
+/* UI-CR161-v2：继承 UI-CR168-v1 设置壳的纯前端合成演示，不发起真实网络请求 */
 (() => {
   const esc = (s) => String(s ?? '')
     .replace(/&/g, '&amp;')
@@ -81,7 +81,7 @@
     {
       id: 'high',
       label: '高难 · 并发死锁排障',
-      prompt: '线上 Rust SQLite 连接池在知识库后台索引与供应商保存并发时出现 SQLITE_BUSY_SNAPSHOT 死锁。\n请分步骤进行根因分析：1. 对比 DEFERRED 与 IMMEDIATE 事务锁升级路径；2. 给出零数据丢失的重构架构方案与回归验证用例。```rust\nlet tx = conn.transaction()?;\n```',
+      prompt: '线上 Rust SQLite 连接池在知识库后台索引与供应商保存并发时出现 SQLITE_BUSY_SNAPSHOT 死锁。请分步骤进行根因分析：1. 对比 DEFERRED 与 IMMEDIATE 事务锁升级路径；2. 给出零数据丢失的重构架构方案与回归验证用例。```rust\nlet tx = conn.transaction()?;\n```',
       tokens: 18500,
       hasImage: false,
       hasTools: true,
@@ -328,225 +328,50 @@
       hasImage: false,
       hasTools: true,
       toolErrors: 0,
-      protocol: 'openai',
+      protocol: 'any',
     },
   };
 
   /* =========================================================
-     本地多维难度评分 & 路由试算内核（与 LLD-CR161 完全对齐）
+     设计预览只消费正式 Rust 回执；未覆盖输入明确显示未知，不仿算评分。
      ========================================================= */
-  function evaluateRule(rule, sim) {
-    if (!rule.enabled) return false;
-    const w = rule.when || {};
-    const text = (sim.prompt || '').toLowerCase();
-    switch (w.type) {
-      case 'token_gte':
-        return Number(sim.tokens || 0) >= Number(w.threshold || 0);
-      case 'has_image':
-        return Boolean(sim.hasImage);
-      case 'has_tools':
-        return Boolean(sim.hasTools);
-      case 'tool_errors_gte':
-        return Number(sim.toolErrors || 0) >= Number(w.threshold || 1);
-      case 'keyword_any': {
-        const words = String(w.value || '').split(/[,，\n]/).map((s) => s.trim().toLowerCase()).filter(Boolean);
-        return words.some((kw) => text.includes(kw));
-      }
-      case 'regex': {
-        const pat = String(w.value || '').trim();
-        if (!pat) return false;
-        try {
-          return new RegExp(pat.replace(/^\(\?i\)/, ''), 'i').test(sim.prompt || '');
-        } catch {
-          return false;
-        }
-      }
-      default:
-        return false;
-    }
-  }
-
-  function scorePrompt(sim) {
-    const raw = String(sim.prompt || '');
-    const lower = raw.toLowerCase();
-    const countMatches = (arr) => arr.reduce((acc, k) => acc + (lower.includes(k) ? 1 : 0), 0);
-
-    const reasoningHits = countMatches(['证明', '推导', '根因', '架构', '权衡', '死锁', '算法', 'prove', 'theorem', 'root cause', 'architecture', 'deadlock', 'tradeoff']);
-    const codeHits = countMatches(['```', 'function', 'class ', 'async', 'interface', 'select ', 'let ', 'const ', 'rust', 'typescript', 'sql', '单元测试', '重构']);
-    const multiHits = countMatches(['1.', '2.', '步骤', '首先', '然后', '最后', '分步', '完整', 'step 1', 'end-to-end', '阶段']);
-    const domainHits = countMatches(['并发', '事务', '分布式', '编译器', 'lsp', 'sqlite', '内存', '锁', '安全', 'kubernetes', 'concurrency', 'transaction']);
-    const constraintHits = countMatches(['严格', '零数据丢失', '兼容', '边界', 'o(', 'json', 'schema', '不超过', '必须']);
-    const simpleHits = countMatches(['什么是', '解释一下', '翻译', '润色', '你好', '怎么拼', 'what is', 'define', 'translate', 'hello']);
-
-    const tok = Number(sim.tokens || 0);
-    const tokenScore = tok < 800 ? -0.45 : tok < 6000 ? 0.15 : tok < 20000 ? 0.55 : 0.95;
-
-    const dims = [
-      { id: 'reasoning', label: '推理与深度分析', weight: 0.22, raw: Math.min(1, reasoningHits * 0.42) },
-      { id: 'code_density', label: '代码与工程密度', weight: 0.18, raw: Math.min(1, codeHits * 0.30) },
-      { id: 'multi_step', label: '多步规划与拆解', weight: 0.14, raw: Math.min(0.8, multiHits * 0.28) },
-      { id: 'token_scale', label: '输入与上下文规模', weight: 0.14, raw: tokenScore },
-      { id: 'agentic', label: '工具与代理复杂度', weight: 0.10, raw: sim.hasTools ? (sim.toolErrors > 0 ? 1.0 : 0.65) : 0 },
-      { id: 'constraints', label: '约束与格式严格度', weight: 0.08, raw: Math.min(0.7, constraintHits * 0.35) },
-      { id: 'domain_tech', label: '领域专业术语', weight: 0.06, raw: Math.min(0.8, domainHits * 0.32) },
-      { id: 'simple_signal', label: '简单问答抑制', weight: 0.08, raw: -Math.min(1, simpleHits * 0.55) },
-    ];
-
-    const total = dims.reduce((sum, d) => sum + d.weight * d.raw, 0);
-    return { total: Number(total.toFixed(3)), dims };
-  }
-
   function simulateRoute(group, sim) {
-    const requiredTokens = Math.ceil(Number(sim.tokens || 0) * 1.1);
-    const evaluateCandidates = (poolMembers, sourceTag) => {
-      const eligible = [];
-      const skipped = [];
-      for (const mem of poolMembers) {
-        const info = findModel(mem);
-        if (!info || !info.valid) {
-          skipped.push({ label: info ? `${info.providerName} · ${info.displayName}` : mem.modelId, reason: '模型已失效或供应商停用', sourceTag });
-          continue;
-        }
-        if (sim.protocol && sim.protocol !== 'any' && info.protocol !== sim.protocol) {
-          skipped.push({ label: `${info.providerName} · ${info.displayName}`, reason: `协议不匹配（${info.protocol}）`, sourceTag });
-          continue;
-        }
-        if (info.ctx < requiredTokens) {
-          skipped.push({ label: `${info.providerName} · ${info.displayName}`, reason: `上下文窗口不足（${Math.round(info.ctx / 1000)}K < ${Math.round(requiredTokens / 1000)}K）`, sourceTag });
-          continue;
-        }
-        if (sim.hasImage && !info.vision) {
-          skipped.push({ label: `${info.providerName} · ${info.displayName}`, reason: '不支持视觉附件', sourceTag });
-          continue;
-        }
-        if (sim.hasTools && !info.tools) {
-          skipped.push({ label: `${info.providerName} · ${info.displayName}`, reason: '不支持工具调用', sourceTag });
-          continue;
-        }
-        eligible.push({ ...mem, info, sourceTag });
-      }
-      return { eligible, skipped };
-    };
-
-    const sortPool = (list, strategy) => {
-      const copy = [...list];
-      if (strategy === 'speed') {
-        copy.sort((a, b) => (b.info.speed || 0) - (a.info.speed || 0));
-      } else if (strategy === 'weight') {
-        copy.sort((a, b) => (b.weight || 100) - (a.weight || 100));
-      }
-      return copy;
-    };
-
-    if (group.mode === 'flat') {
-      const { eligible, skipped } = evaluateCandidates(group.members || [], '基础池');
-      const ordered = sortPool(eligible, group.strategy);
-      return {
-        mode: 'flat',
-        tier: null,
-        strategy: group.strategy,
-        matchedRule: null,
-        scoreInfo: null,
-        confidence: 1,
-        ambiguousFallback: false,
-        selected: ordered[0] || null,
-        chain: ordered,
-        skipped,
-        holdNotice: null,
-      };
+    const evidence = window.__CR161_RUST_RECEIPTS__;
+    const stable = (value) => Array.isArray(value)
+      ? value.map(stable)
+      : value && typeof value === 'object'
+        ? Object.fromEntries(Object.keys(value).sort().map((key) => [key, stable(value[key])]))
+        : value;
+    const groupMatchesReceipt = evidence?.baselineGroup && JSON.stringify(stable(group)) === JSON.stringify(stable(evidence.baselineGroup));
+    const receipt = (groupMatchesReceipt ? evidence.receipts : [])?.find((item) =>
+      item.prompt === sim.prompt
+      && item.signals.estimatedTokens === Number(sim.tokens || 0)
+      && item.signals.hasImage === Boolean(sim.hasImage)
+      && item.signals.hasTools === Boolean(sim.hasTools)
+      && item.signals.recentToolErrors === Number(sim.toolErrors || 0)
+      && sim.protocol === 'any'
+      && item.signals.protocol === null
+    );
+    if (!receipt || group.mode !== 'tiered') {
+      return { mode: group.mode, unknown: true, explanation: '当前输入没有匹配的正式 Rust 试算回执；难度、评分和模型选择均未知。' };
     }
-
-    // 阶段 1：条件规则短路
-    const matchedRule = (group.rules || []).find((r) => evaluateRule(r, sim)) || null;
-    const scoreInfo = scorePrompt(sim);
-    const cls = group.classifier || PRESETS.balanced;
-    const presetCfg = PRESETS[cls.preset] || cls;
-    const tLow = cls.preset === 'custom' ? Number(cls.lowToMedium) : presetCfg.lowToMedium;
-    const tHigh = cls.preset === 'custom' ? Number(cls.mediumToHigh) : presetCfg.mediumToHigh;
-    const confThresh = Number(cls.confidenceThreshold ?? presetCfg.conf ?? 0.7);
-
-    let tier = 'medium';
-    let confidence = 0.96;
-    let ambiguousFallback = false;
-
-    if (matchedRule) {
-      tier = matchedRule.action?.tier || 'high';
-      confidence = 1.0;
-    } else {
-      const s = scoreInfo.total;
-      let rawTier = s < tLow ? 'low' : s >= tHigh ? 'high' : 'medium';
-      const dist = Math.min(Math.abs(s - tLow), Math.abs(s - tHigh));
-      confidence = Number((1 / (1 + Math.exp(-10 * dist))).toFixed(2));
-      if (confidence < confThresh) {
-        tier = cls.ambiguousDefaultTier || 'medium';
-        ambiguousFallback = true;
-      } else {
-        tier = rawTier;
-      }
-    }
-
-    // 阶段 2：按主档 + 跨档顺延 + 全局兜底组装候选链
-    const orderTiers = [tier];
-    const fp = group.fallbackPolicy || { escalateOnExhausted: true, allowDowngrade: false, fallbackMembers: [] };
-    if (fp.escalateOnExhausted) {
-      if (tier === 'low') orderTiers.push('medium', 'high');
-      else if (tier === 'medium') orderTiers.push('high');
-    }
-    if (fp.allowDowngrade && tier === 'high') {
-      orderTiers.push('medium');
-    }
-
-    const seen = new Set();
-    const chain = [];
-    const skipped = [];
-
-    for (const tId of orderTiers) {
-      const tCfg = group.tiers?.[tId];
-      if (!tCfg) continue;
-      const res = evaluateCandidates(tCfg.members || [], `${TIER_META[tId].label}档`);
-      const sorted = sortPool(res.eligible, tCfg.strategy);
-      for (const item of sorted) {
-        const k = modelKey(item);
-        if (!seen.has(k)) {
-          seen.add(k);
-          chain.push({ ...item, tierStrategy: tCfg.strategy, defaultEffort: tCfg.defaultEffort });
-        }
-      }
-      skipped.push(...res.skipped);
-    }
-
-    if ((fp.fallbackMembers || []).length) {
-      const res = evaluateCandidates(fp.fallbackMembers, '全局兜底');
-      for (const item of res.eligible) {
-        const k = modelKey(item);
-        if (!seen.has(k)) {
-          seen.add(k);
-          chain.push({ ...item, tierStrategy: 'order', defaultEffort: '' });
-        }
-      }
-      skipped.push(...res.skipped);
-    }
-
-    const holdNotice = tier === 'high' && Number(cls.holdTurnsAfterEscalate || 0) > 0
-      ? `命中高难度后将在当前会话防抖保持 ${cls.holdTurnsAfterEscalate} 轮，避免排障中途降回轻量模型`
-      : null;
-
+    const result = receipt.result;
+    const evaluation = result.evaluation;
+    const withInfo = (member) => member ? { ...member, info: findModel(member), tierStrategy: result.strategy, defaultEffort: result.defaultEffort } : null;
+    const rule = evaluation.matchedRuleId ? (group.rules || []).find((item) => item.id === evaluation.matchedRuleId) : null;
     return {
-      mode: 'tiered',
-      tier,
-      strategy: group.tiers?.[tier]?.strategy || 'order',
-      defaultEffort: group.tiers?.[tier]?.defaultEffort || '',
-      matchedRule,
-      scoreInfo,
-      confidence,
-      tLow,
-      tHigh,
-      confThresh,
-      ambiguousFallback,
-      selected: chain[0] || null,
-      chain,
-      skipped,
-      holdNotice,
+      ...result,
+      unknown: false,
+      receiptLabel: receipt.label,
+      selected: withInfo(result.selected),
+      chain: (result.chain || []).map(withInfo),
+      matchedRule: rule || null,
+      scoreInfo: evaluation ? { total: evaluation.totalScore, dims: evaluation.dims } : null,
+      confidence: evaluation?.confidence,
+      tLow: evaluation?.lowToMedium,
+      tHigh: evaluation?.mediumToHigh,
+      confThresh: evaluation?.confidenceThreshold,
+      ambiguousFallback: evaluation?.ambiguousFallback,
     };
   }
 
@@ -1051,7 +876,7 @@
     return `<section class="sec-block">
       <div class="sec-head">
         <h4>模拟任务输入（完全离线，不发起上游请求）</h4>
-        <span>一键切换典型样例或自由输入</span>
+          <span>仅匹配已验证 Rust 回执；其他输入显示未知</span>
       </div>
       <div class="sim-presets">
         ${SIM_SAMPLES.map((s) => `<button type="button" class="sim-chip" data-sim-sample="${s.id}">${s.label}</button>`).join('')}
@@ -1091,20 +916,21 @@
     <section class="sim-result" aria-label="路由试算决策轨迹">
       <div class="sim-result-head">
         <div class="sim-verdict">
-          ${res.tier ? `<span class="tier-tag ${res.tier}">判定：${TIER_META[res.tier].label}</span>` : '<span class="mode-badge flat">基础负载池</span>'}
-          <b>${res.selected ? `${esc(res.selected.info.providerName)} · ${esc(res.selected.info.displayName)}` : '无可用候选模型（将显式报错）'}</b>
+          ${res.unknown ? '<span class="mode-badge">结果未知</span>' : `<span class="tier-tag ${res.tier}">判定：${TIER_META[res.tier].label}</span>`}
+          <b>${res.unknown ? '没有匹配的 Rust 真实回执' : res.selected ? `${esc(res.selected.info.providerName)} · ${esc(res.selected.info.displayName)}` : '无可用候选模型（将显式报错）'}</b>
         </div>
-        <span class="sim-conf">${res.matchedRule ? '条件规则直达' : res.mode === 'tiered' ? `置信度 ${Math.round(res.confidence * 100)}%` : stratLabel}</span>
+        <span class="sim-conf">${res.unknown ? '评分/档位/候选未计算' : '正式 Rust simulate_with_candidates 回执'}</span>
       </div>
       <div class="sim-result-body">
-        ${res.mode === 'tiered' ? `<div class="trace-step ${res.matchedRule ? 'hit' : ''}">
+        ${res.unknown ? `<div class="trace-step"><h5>结果状态 · 未知</h5><p>${esc(res.explanation)}恢复任一已验证预设及其信号后，才显示对应回执。</p></div>` : ''}
+        ${!res.unknown && res.mode === 'tiered' ? `<div class="trace-step ${res.matchedRule ? 'hit' : ''}">
           <h5>第 1 步 · 条件覆写规则检查</h5>
           <p>${res.matchedRule
             ? `命中规则「<b>${esc(res.matchedRule.name)}</b>」，短路定向至 <b>${TIER_META[res.tier].label}档</b>。`
             : `已按序检查 ${(d.rules || []).filter((r) => r.enabled).length} 条启用规则，均未触发，进入本地多维难度评分。`}</p>
         </div>` : ''}
 
-        ${res.mode === 'tiered' && res.scoreInfo ? `<div class="trace-step ${!res.matchedRule ? 'hit' : ''}">
+        ${!res.unknown && res.mode === 'tiered' && res.scoreInfo ? `<div class="trace-step ${!res.matchedRule ? 'hit' : ''}">
           <h5>第 2 步 · 本地多维评分（综合得分 <span class="mono">${res.scoreInfo.total}</span> · 分界 ${res.tLow} / ${res.tHigh}）</h5>
           <p>${res.ambiguousFallback
             ? `置信度 ${Math.round(res.confidence * 100)}% 低于阈值 ${Math.round(res.confThresh * 100)}%，已安全回落至模糊默认档（<b>${TIER_META[res.tier].label}</b>）。`
@@ -1124,7 +950,7 @@
           </div>
         </div>` : ''}
 
-        <div class="trace-step hit">
+        ${!res.unknown ? `<div class="trace-step hit">
           <h5>第 ${res.mode === 'tiered' ? '3' : '1'} 步 · 候选过滤与故障回退链</h5>
           ${res.holdNotice ? `<p>${esc(res.holdNotice)}</p>` : ''}
           <div class="chain-list">
@@ -1133,7 +959,7 @@
               : '<span class="chain-node skipped">没有通过协议/窗口/能力校验的模型，请求将明确报错并保留草稿</span>'}
           </div>
           ${res.skipped.length ? `<p style="margin-top:4px;color:var(--set-warning)">已跳过 ${res.skipped.length} 个不满足硬约束的成员：${res.skipped.map((s) => `${esc(s.label)}（${esc(s.reason)}）`).join('；')}</p>` : ''}
-        </div>
+        </div>` : ''}
       </div>
     </section>`;
   }
@@ -1412,6 +1238,7 @@
         state.sim.hasImage = sample.hasImage;
         state.sim.hasTools = sample.hasTools;
         state.sim.toolErrors = sample.toolErrors;
+        state.sim.protocol = 'any';
         renderDrawer();
       }
       return;
@@ -1659,6 +1486,7 @@
      设计评审场景切换（URL 参数 & 顶部选择器）
      ========================================================= */
   function applyScene(scene) {
+    closeConfirm();
     document.getElementById('toast-host').innerHTML = '';
     state.groups = initialGroups();
     state.filter = 'all';
@@ -1682,13 +1510,21 @@
         hasImage: false,
         hasTools: true,
         toolErrors: 0,
-        protocol: 'openai',
+        protocol: 'any',
       };
       openDrawer(state.groups[0], { tab: 'simulator' });
     } else if (scene === 'drawer-flat') {
       openDrawer(state.groups[2], { tab: 'tiers' });
     } else if (scene === 'drawer-new') {
       openDrawer(createEmptyGroup(), { isNew: true, tab: 'tiers', tier: 'low' });
+    } else if (scene === 'unsaved') {
+      openDrawer(state.groups[0], { tab: 'tiers', tier: 'medium', dirty: true });
+      closeDrawer(false);
+    } else if (scene === 'drawer-error') {
+      openDrawer(state.groups[0], { tab: 'tiers', tier: 'medium', dirty: true });
+      state.draft.name = '日常编码智能路由（草稿）';
+      state.drawerError = '演示保存失败：当前编辑草稿仍保留，请检查后重试。';
+      renderDrawer();
     } else if (scene === 'invalid-state') {
       state.readError = true;
     } else if (scene === 'empty') {

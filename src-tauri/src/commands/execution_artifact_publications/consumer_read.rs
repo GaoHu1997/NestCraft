@@ -205,7 +205,7 @@ fn load_frozen(
     {
         return Err(INPUT_CHANGED.into());
     }
-    let v = validate_frozen_identity(c, b, &run.task_id, &run.plan_hash, &hash, &f)?;
+    let v = validate_frozen_identity_with_snapshot(c, b, &run.task_id, &run.plan_hash, &hash, &f, None)?;
     Ok((f, v))
 }
 

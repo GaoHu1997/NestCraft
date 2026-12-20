@@ -17,7 +17,10 @@ fn main() {
         use std::os::windows::process::CommandExt;
         let args: Vec<_> = std::env::args_os().skip(1).collect();
         if args.len() < 4
-            || args[0] != "--nestcraft-frozen-workload-v2"
+            || !matches!(
+                args[0].to_str(),
+                Some("--nestcraft-frozen-workload-v2") | Some("--nestcraft-managed-workload-v1")
+            )
             || !ordinary_directory(Path::new(&args[2]))
             || !ordinary_directory(Path::new(&args[3]))
         {

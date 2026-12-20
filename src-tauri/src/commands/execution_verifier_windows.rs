@@ -256,11 +256,35 @@ fn workload(job: &Job, plan: &FrozenPlan) -> Result<Option<Owned>, String> {
     }
     Ok(None)
 }
+
+#[cfg(windows)]
+fn managed_workload(job: &Job, plan: &ManagedExecutionPlan) -> Result<Option<Owned>, String> {
+    for pid in job.processes()? {
+        let handle = unsafe { OpenProcess(0x1000 | 0x00100000 | 0x0800, 0, pid as u32) };
+        if handle.is_null() {
+            continue;
+        }
+        let handle = Owned(handle);
+        let mut path = [0u16; 32768];
+        let mut len = path.len() as u32;
+        if unsafe { QueryFullProcessImageNameW(handle.0, 0, path.as_mut_ptr(), &mut len) } == 0 {
+            continue;
+        }
+        use std::os::windows::ffi::OsStringExt;
+        let path = PathBuf::from(std::ffi::OsString::from_wide(&path[..len as usize]));
+        if ordinary_absolute(&path)? == PathBuf::from(&plan.program.path) {
+            validate_identity(&plan.program)?;
+            return Ok(Some(handle));
+        }
+    }
+    Ok(None)
+}
 #[cfg(windows)]
 fn drain<T: Read + AsRawHandle>(
     pipe: &mut T,
     out: &mut Vec<u8>,
     eof: &mut bool,
+    budget: usize,
 ) -> Result<(), String> {
     if *eof {
         return Ok(());
@@ -297,7 +321,7 @@ fn drain<T: Read + AsRawHandle>(
             *eof = true;
             return Ok(());
         }
-        if out.len() + n > MAX_LOG {
+        if out.len() + n > budget {
             return Err("VERIFIER_OUTPUT_BUDGET_EXCEEDED".into());
         }
         out.extend_from_slice(&buf[..n]);
@@ -461,8 +485,8 @@ pub(super) fn execute(
                 }
                 break;
             }
-            if let Err(error) = drain(&mut stdout, &mut out, &mut out_eof)
-                .and_then(|_| drain(&mut stderr, &mut err, &mut err_eof))
+            if let Err(error) = drain(&mut stdout, &mut out, &mut out_eof, MAX_LOG)
+                .and_then(|_| drain(&mut stderr, &mut err, &mut err_eof, MAX_LOG))
             {
                 stopped_reason = Some(error);
                 break;
@@ -531,8 +555,8 @@ pub(super) fn execute(
         let _ = child.wait();
         let drain_deadline = Instant::now() + Duration::from_secs(3);
         while !out_eof || !err_eof {
-            drain(&mut stdout, &mut out, &mut out_eof)?;
-            drain(&mut stderr, &mut err, &mut err_eof)?;
+            drain(&mut stdout, &mut out, &mut out_eof, MAX_LOG)?;
+            drain(&mut stderr, &mut err, &mut err_eof, MAX_LOG)?;
             if Instant::now() >= drain_deadline {
                 return Err("VERIFIER_OUTPUT_DRAIN_UNKNOWN".into());
             }
@@ -584,6 +608,19 @@ pub(super) fn execute(
 }
 
 #[cfg(windows)]
+#[path = "execution_managed_windows.rs"]
+mod managed;
+
+#[cfg(windows)]
+pub(super) fn execute_managed(
+    plan: &ManagedExecutionPlan,
+    monitor: &(dyn Fn() -> Result<(), String> + Sync),
+    cancel: &(dyn Fn() -> bool + Sync),
+) -> Result<ManagedExecutionResult, String> {
+    managed::execute(plan, monitor, cancel)
+}
+
+#[cfg(windows)]
 fn lock_inputs(watched: &[PathStamp]) -> Result<Vec<fs::File>, String> {
     use std::os::windows::fs::OpenOptionsExt;
     let mut files = Vec::with_capacity(watched.len());
@@ -617,6 +654,14 @@ pub(super) fn execute(
     _: &(dyn Fn() -> Result<(), String> + Sync),
     _: &AtomicBool,
 ) -> Result<CommandCapture, String> {
+    Err("VERIFIER_REQUIRES_WINDOWS_MXC".into())
+}
+#[cfg(not(windows))]
+pub(super) fn execute_managed(
+    _: &ManagedExecutionPlan,
+    _: &(dyn Fn() -> Result<(), String> + Sync),
+    _: &(dyn Fn() -> bool + Sync),
+) -> Result<ManagedExecutionResult, String> {
     Err("VERIFIER_REQUIRES_WINDOWS_MXC".into())
 }
 #[cfg(windows)]

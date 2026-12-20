@@ -1,7 +1,10 @@
 //! Actual claim/plan/authorization/selection/install/Job entry, never a manual
 //! scope constructor. The subprocess uses the production CLI parser/admission.
 use super::{consumer_scope, cr107_tests::published_worker_case};
-use crate::commands::ai_tools::{run_stdio_server, ToolContext};
+use crate::commands::ai_tools::{
+    handle_scoped_line_for_test, parse_stdio_args, run_stdio_server,
+    set_scoped_return_fence_hook_for_test, ToolContext,
+};
 use rusqlite::{params, Connection};
 use serde_json::{json, Value};
 use std::{
@@ -14,6 +17,9 @@ use std::{
 thread_local! {
     static MODE: Cell<Option<&'static str>> = const {Cell::new(None)};
     static AUDITED: Cell<usize> = const {Cell::new(0)};
+}
+pub(super) fn needs_data_dir_store() -> bool {
+    MODE.with(Cell::get) == Some("proof-hot")
 }
 fn run(mode: &'static str) {
     MODE.with(|s| assert!(s.replace(Some(mode)).is_none()));
@@ -63,6 +69,10 @@ fn trusted_entry_rejects_revocation_replacement_and_plan_change() {
 #[test]
 fn trusted_entry_isolates_same_feature_tasks_projects_and_sessions() {
     run("isolation");
+}
+#[test]
+fn trusted_entry_request_material_proof_hot_rechecks_every_mutation() {
+    run("proof-hot");
 }
 #[test]
 fn trusted_entry_restart_closes_original_attempt_before_resume() {
@@ -132,6 +142,62 @@ fn child_probe(ctx: &ToolContext, ticket: Option<&str>, expected: bool) {
         "{stdout}"
     );
     assert!(!stdout.contains("must-not-write"));
+}
+
+fn scoped_line_proof_probe(ctx: &ToolContext, ticket: &str, cas_object: &Path) {
+    let mut command = Command::new(std::env::current_exe().unwrap());
+    command
+        .args([
+            "--exact",
+            "commands::execution::worker::consumer_scope_tests::stdio_scoped_line_proof_child_probe",
+            "--ignored",
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .env("NESTCRAFT_SCOPED_LINE_PROOF_CHILD", "1")
+        .env(consumer_scope::TICKET_ENV, ticket)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x08000000);
+    }
+    let mut child = command.spawn().unwrap();
+    let args = vec![
+        "nestcraft".to_string(),
+        "--app-mcp-stdio".into(),
+        "--app-data-dir".into(),
+        ctx.data_dir.to_string_lossy().into(),
+        "--project-id".into(),
+        ctx.project_id.clone().unwrap(),
+        "--execution-feature-id".into(),
+        ctx.execution_feature_id.clone().unwrap(),
+        "--session-id".into(),
+        ctx.session_id.clone().unwrap(),
+    ];
+    writeln!(
+        child.stdin.take().unwrap(),
+        "{}",
+        json!({
+            "args": args,
+            "casObject": cas_object.to_string_lossy()
+        })
+    )
+    .unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(
+        output.status.success(),
+        "stdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("scoped-line-proof-probe:passed"),
+        "{stdout}"
+    );
 }
 
 /// Real install before activation. The command is never spawned here; the
@@ -217,6 +283,210 @@ fn stdio_identity_child_probe() {
             "scope-refused"
         }
     );
+}
+
+#[test]
+#[ignore = "subprocess entry for handle_scoped_line P05/P08 regressions"]
+fn stdio_scoped_line_proof_child_probe() {
+    if std::env::var("NESTCRAFT_SCOPED_LINE_PROOF_CHILD").as_deref() != Ok("1") {
+        return;
+    }
+    let mut text = String::new();
+    std::io::stdin().lock().read_line(&mut text).unwrap();
+    let input: Value = serde_json::from_str(&text).unwrap();
+    let args: Vec<String> = serde_json::from_value(input["args"].clone()).unwrap();
+    let cas_object = PathBuf::from(input["casObject"].as_str().unwrap());
+    let ticket = std::env::var(consumer_scope::TICKET_ENV).unwrap();
+    let ctx = parse_stdio_args(&args).unwrap().unwrap();
+    let db_file = ctx.data_dir.join("db").join("workbench.db");
+    let conn =
+        Connection::open_with_flags(&db_file, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+    conn.busy_timeout(std::time::Duration::from_secs(5))
+        .unwrap();
+    consumer_scope::admit_stdio(&conn, &ctx, Some(&ticket)).unwrap();
+    crate::db::attach_consumer_stdio(conn).unwrap();
+
+    // P05: missing id / null id notifications return None with no TLS residue.
+    for line in [
+        json!({"jsonrpc":"2.0","method":"tools/call","params":{"name":"artifact_publication_list","arguments":{}}}).to_string(),
+        json!({"jsonrpc":"2.0","id":null,"method":"tools/call","params":{"name":"artifact_publication_list","arguments":{}}}).to_string(),
+        json!({"jsonrpc":"2.0","method":"tools/list"}).to_string(),
+        json!({"jsonrpc":"2.0","id":null,"method":"tools/list"}).to_string(),
+    ] {
+        assert!(handle_scoped_line_for_test(&ctx, &line).is_none(), "{line}");
+        assert!(!consumer_scope::has_request_material_proof_for_test(), "{line}");
+    }
+
+    // P05: after RequestMaterialProof::start succeeds, invalid/whitespace/case/non-read
+    // tool names must return early with EXECUTION_SCOPE_TOOL_DENIED and clear TLS via Drop.
+    for (idx, params) in [
+        json!({"arguments":{}}),
+        json!({"name":123,"arguments":{}}),
+        json!({"name":" artifact_publication_list","arguments":{}}),
+        json!({"name":"artifact_publication_list ","arguments":{}}),
+        json!({"name":"ARTIFACT_PUBLICATION_LIST","arguments":{}}),
+        json!({"name":"Artifact_Publication_List","arguments":{}}),
+        json!({"name":"create_project","arguments":{"name":"must-not-write","kind":"code"}}),
+        json!({"name":"fs_read","arguments":{"path":"README.md"}}),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let line = json!({
+            "jsonrpc": "2.0",
+            "id": 100 + idx,
+            "method": "tools/call",
+            "params": params
+        })
+        .to_string();
+        let resp = handle_scoped_line_for_test(&ctx, &line).unwrap();
+        assert_eq!(
+            resp.pointer("/result/isError"),
+            Some(&Value::Bool(true)),
+            "{resp}"
+        );
+        let err_text = resp
+            .pointer("/result/content/0/text")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        assert!(
+            err_text.contains("EXECUTION_SCOPE_TOOL_DENIED"),
+            "expected EXECUTION_SCOPE_TOOL_DENIED for {line}, got {resp}"
+        );
+        assert!(
+            !consumer_scope::has_request_material_proof_for_test(),
+            "TLS proof must be cleared after early return for {line}"
+        );
+    }
+
+    // Legal call after all early-return denials succeeds normally.
+    let list_call = json!({
+        "jsonrpc": "2.0",
+        "id": 200,
+        "method": "tools/call",
+        "params": {"name": "artifact_publication_list", "arguments": {}}
+    })
+    .to_string();
+    let ok_resp = handle_scoped_line_for_test(&ctx, &list_call).unwrap();
+    assert_eq!(
+        ok_resp.pointer("/result/isError"),
+        Some(&Value::Bool(false)),
+        "{ok_resp}"
+    );
+    let ok_text = ok_resp
+        .pointer("/result/content/0/text")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    assert!(ok_text.contains("report.final"), "{ok_resp}");
+    assert!(!consumer_scope::has_request_material_proof_for_test());
+
+    fn write_cas(path: &Path, bytes: &[u8]) {
+        if let Ok(meta) = std::fs::metadata(path) {
+            let mut perms = meta.permissions();
+            if perms.readonly() {
+                perms.set_readonly(false);
+                let _ = std::fs::set_permissions(path, perms);
+            }
+        }
+        std::fs::write(path, bytes).unwrap();
+    }
+    struct RestoreCas {
+        path: PathBuf,
+        bytes: Vec<u8>,
+    }
+    impl Drop for RestoreCas {
+        fn drop(&mut self) {
+            write_cas(&self.path, &self.bytes);
+        }
+    }
+
+    let original_cas = std::fs::read(&cas_object).unwrap();
+    assert!(!original_cas.is_empty());
+
+    // P08 (success body): tamper CAS strictly after drop(material_proof) and before
+    // the transport's final return fence. Full material validation must rerun and
+    // withhold the successful body.
+    {
+        let _restore = RestoreCas {
+            path: cas_object.clone(),
+            bytes: original_cas.clone(),
+        };
+        let tamper_path = cas_object.clone();
+        set_scoped_return_fence_hook_for_test(move || {
+            assert!(
+                !consumer_scope::has_request_material_proof_for_test(),
+                "proof must already be dropped before return fence"
+            );
+            consumer_scope::reset_scope_path_counts_for_test();
+            write_cas(&tamper_path, b"tampered-before-success-return-fence");
+        });
+        let blocked = handle_scoped_line_for_test(&ctx, &list_call).unwrap();
+        assert_eq!(
+            blocked.pointer("/result/isError"),
+            Some(&Value::Bool(true)),
+            "success body must be withheld by return fence: {blocked}"
+        );
+        let blocked_text = blocked
+            .pointer("/result/content/0/text")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        assert!(blocked_text.contains("PUBLICATION_CORRUPT"), "{blocked}");
+        assert!(!blocked_text.contains("report.final"), "{blocked}");
+        let (hot, full) = consumer_scope::scope_path_counts_for_test();
+        assert_eq!(hot, 0, "return fence must not reuse hot path");
+        assert!(full >= 1, "return fence must execute full material check");
+        assert!(!consumer_scope::has_request_material_proof_for_test());
+    }
+
+    // P08 (business error body): tamper CAS strictly after drop(material_proof) and
+    // before the else-branch return fence on an invalid-arguments tool error.
+    {
+        let _restore = RestoreCas {
+            path: cas_object.clone(),
+            bytes: original_cas.clone(),
+        };
+        let tamper_path = cas_object.clone();
+        set_scoped_return_fence_hook_for_test(move || {
+            assert!(!consumer_scope::has_request_material_proof_for_test());
+            consumer_scope::reset_scope_path_counts_for_test();
+            write_cas(&tamper_path, b"tampered-before-error-return-fence");
+        });
+        let bad_args_call = json!({
+            "jsonrpc": "2.0",
+            "id": 201,
+            "method": "tools/call",
+            "params": {"name": "artifact_publication_read", "arguments": {"publicationId": "missing"}}
+        })
+        .to_string();
+        let blocked = handle_scoped_line_for_test(&ctx, &bad_args_call).unwrap();
+        assert_eq!(
+            blocked.pointer("/result/isError"),
+            Some(&Value::Bool(true)),
+            "{blocked}"
+        );
+        let blocked_text = blocked
+            .pointer("/result/content/0/text")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        assert!(blocked_text.contains("PUBLICATION_CORRUPT"), "{blocked}");
+        let (hot, full) = consumer_scope::scope_path_counts_for_test();
+        assert_eq!(hot, 0, "error return fence must not reuse hot path");
+        assert!(
+            full >= 1,
+            "error return fence must execute full material check"
+        );
+        assert!(!consumer_scope::has_request_material_proof_for_test());
+    }
+
+    // After CAS restoration, a subsequent legal call works cleanly.
+    let recovered = handle_scoped_line_for_test(&ctx, &list_call).unwrap();
+    assert_eq!(
+        recovered.pointer("/result/isError"),
+        Some(&Value::Bool(false)),
+        "{recovered}"
+    );
+    assert!(!consumer_scope::has_request_material_proof_for_test());
+    println!("scoped-line-proof-probe:passed");
 }
 
 /// Install only the already-verified publication read arguments and bytes in
@@ -485,6 +755,248 @@ pub(super) fn audit_if_requested(
             );
             let other = Connection::open_in_memory().unwrap();
             assert!(ctx.execution_scope(&other).is_err());
+        }
+        "proof-hot" => {
+            // This starts from the actual activated worker identity and runs the
+            // initial full gate before exercising the request-local proof.
+            assert!(!consumer_scope::has_request_material_proof_for_test());
+            let proof = consumer_scope::RequestMaterialProof::start(conn, &ctx).unwrap();
+            assert!(consumer_scope::has_request_material_proof_for_test());
+            consumer_scope::reset_scope_path_counts_for_test();
+            assert!(ctx.execution_scope(conn).unwrap().is_some());
+            assert_eq!(consumer_scope::scope_path_counts_for_test(), (1, 0));
+            assert!(consumer_scope::RequestMaterialProof::start(conn, &ctx).is_err());
+            assert!(ctx.execution_scope(conn).unwrap().is_some());
+
+            let hot_refuse = |sql: &str, values: &[&dyn rusqlite::ToSql]| {
+                let tx = conn.unchecked_transaction().unwrap();
+                tx.execute(sql, values).unwrap();
+                assert!(
+                    ctx.execution_scope(&tx).is_err(),
+                    "warm proof must recheck: {sql}"
+                );
+                tx.rollback().unwrap();
+                assert!(ctx.execution_scope(conn).unwrap().is_some());
+            };
+            let authorization = run["authorizationId"].as_str().unwrap();
+            hot_refuse(
+                "UPDATE execution_plan_authorization SET revokedAt=1 WHERE id=?1",
+                &[&authorization],
+            );
+            hot_refuse(
+                "UPDATE execution_attempt SET leaseUntil=0 WHERE id=?1",
+                &[&attempt],
+            );
+            hot_refuse(
+                "UPDATE execution_task SET fencingToken=fencingToken+1 WHERE id=?1",
+                &[&task],
+            );
+            hot_refuse(
+                "UPDATE execution_attempt SET ownerId='held-proof-forged' WHERE id=?1",
+                &[&attempt],
+            );
+            hot_refuse(
+                "UPDATE execution_worker_receipt SET processIdentity='held-proof-forged' WHERE id=?1",
+                &[&receipt],
+            );
+            hot_refuse(
+                "UPDATE execution_worker_receipt SET stopRequested=1 WHERE id=?1",
+                &[&receipt],
+            );
+            hot_refuse(
+                "UPDATE execution_worker_receipt SET unknownSideEffects=1 WHERE id=?1",
+                &[&receipt],
+            );
+            hot_refuse(
+                "UPDATE execution_task SET stopPending=1 WHERE id=?1",
+                &[&task],
+            );
+            hot_refuse(
+                "UPDATE execution_attempt SET runnerEpoch='held-proof-forged' WHERE id=?1",
+                &[&attempt],
+            );
+            hot_refuse(
+                "UPDATE execution_plan_authorization SET expiresAt=1 WHERE id=?1",
+                &[&authorization],
+            );
+            // Warm proof must also reject original-authorization replacement.
+            {
+                let tx = conn.unchecked_transaction().unwrap();
+                tx.execute(
+                    "UPDATE execution_plan_authorization SET revokedAt=1 WHERE id=?1",
+                    [authorization],
+                )
+                .unwrap();
+                let plan: String = tx
+                    .query_row(
+                        "SELECT planId FROM execution_worker_receipt WHERE id=?1",
+                        [receipt],
+                        |r| r.get(0),
+                    )
+                    .unwrap();
+                super::authorize_plan(
+                    &tx,
+                    &super::AuthorizePlanInput {
+                        project_id: project.into(),
+                        plan_id: plan,
+                        actor_ref: "held-proof-replacement".into(),
+                        source: "user".into(),
+                        scope: "task".into(),
+                        expires_at: None,
+                    },
+                )
+                .unwrap();
+                assert!(ctx.execution_scope(&tx).is_err());
+                tx.rollback().unwrap();
+                assert!(ctx.execution_scope(conn).unwrap().is_some());
+            }
+
+            let mut mixed = ctx.clone();
+            mixed.project_id = Some("other-project".into());
+            assert!(consumer_scope::scope_for(conn, &mixed).is_err());
+            mixed = ctx.clone();
+            mixed.execution_feature_id = Some("other-feature".into());
+            assert!(consumer_scope::scope_for(conn, &mixed).is_err());
+            mixed = ctx.clone();
+            mixed.session_id = Some("other-session".into());
+            assert!(consumer_scope::scope_for(conn, &mixed).is_err());
+            let other_db = Connection::open_in_memory().unwrap();
+            assert!(ctx.execution_scope(&other_db).is_err());
+
+            // A replacement of Held A must not be accepted by a proof minted
+            // from A, and a fresh mint must fail while B is installed.
+            let previous = consumer_scope::replace_held_session_for_test(&ctx).unwrap();
+            assert!(consumer_scope::scope_for(conn, &ctx).is_err());
+            consumer_scope::restore_held_session_for_test(&ctx, previous).unwrap();
+            assert!(ctx.execution_scope(conn).unwrap().is_some());
+
+            // P07: two OS threads with real valid context keep TLS proofs strictly
+            // isolated: thread B must not share A's hot path, and dropping A's proof
+            // must not clear or affect B's active proof.
+            {
+                use std::sync::{Arc, Barrier};
+                let b_minted = Arc::new(Barrier::new(2));
+                let a_dropped = Arc::new(Barrier::new(2));
+                let ctx_b = ctx.clone();
+                let db_path = data.join("db/workbench.db");
+                let b_minted_child = Arc::clone(&b_minted);
+                let a_dropped_child = Arc::clone(&a_dropped);
+                let thread_b = std::thread::spawn(move || {
+                    let conn_b = Connection::open(&db_path).unwrap();
+                    conn_b
+                        .busy_timeout(std::time::Duration::from_secs(5))
+                        .unwrap();
+                    assert!(
+                        !consumer_scope::has_request_material_proof_for_test(),
+                        "thread B must not observe thread A's TLS proof"
+                    );
+                    consumer_scope::reset_scope_path_counts_for_test();
+                    assert!(ctx_b.execution_scope(&conn_b).unwrap().is_some());
+                    assert_eq!(
+                        consumer_scope::scope_path_counts_for_test(),
+                        (0, 1),
+                        "thread B must execute full scope while A holds proof"
+                    );
+                    let mut wrong = ctx_b.clone();
+                    wrong.project_id = Some("other-project-thread-b".into());
+                    assert!(consumer_scope::scope_for(&conn_b, &wrong).is_err());
+
+                    let proof_b =
+                        consumer_scope::RequestMaterialProof::start(&conn_b, &ctx_b).unwrap();
+                    assert!(consumer_scope::has_request_material_proof_for_test());
+                    b_minted_child.wait();
+                    a_dropped_child.wait();
+                    assert!(
+                        consumer_scope::has_request_material_proof_for_test(),
+                        "dropping thread A's proof must not clear thread B's proof"
+                    );
+                    consumer_scope::reset_scope_path_counts_for_test();
+                    assert!(ctx_b.execution_scope(&conn_b).unwrap().is_some());
+                    assert_eq!(consumer_scope::scope_path_counts_for_test(), (1, 0));
+                    drop(proof_b);
+                    assert!(!consumer_scope::has_request_material_proof_for_test());
+                    consumer_scope::reset_scope_path_counts_for_test();
+                    assert!(ctx_b.execution_scope(&conn_b).unwrap().is_some());
+                    assert_eq!(consumer_scope::scope_path_counts_for_test(), (0, 1));
+                });
+                b_minted.wait();
+                drop(proof);
+                assert!(!consumer_scope::has_request_material_proof_for_test());
+                a_dropped.wait();
+                thread_b.join().unwrap();
+            }
+
+            consumer_scope::reset_scope_path_counts_for_test();
+            assert!(ctx.execution_scope(conn).unwrap().is_some());
+            assert_eq!(
+                consumer_scope::scope_path_counts_for_test(),
+                (0, 1),
+                "after dropping proof, next scope must return to full validation"
+            );
+            let previous = consumer_scope::replace_held_session_for_test(&ctx).unwrap();
+            assert!(consumer_scope::RequestMaterialProof::start(conn, &ctx).is_err());
+            consumer_scope::restore_held_session_for_test(&ctx, previous).unwrap();
+
+            fn remint(conn: &Connection, ctx: &ToolContext) {
+                assert!(!consumer_scope::has_request_material_proof_for_test());
+                let proof = consumer_scope::RequestMaterialProof::start(conn, ctx).unwrap();
+                assert!(consumer_scope::has_request_material_proof_for_test());
+                assert!(ctx.execution_scope(conn).unwrap().is_some());
+                drop(proof);
+                assert!(!consumer_scope::has_request_material_proof_for_test());
+            }
+            fn return_error(conn: &Connection, ctx: &ToolContext) -> Result<(), String> {
+                let _proof = consumer_scope::RequestMaterialProof::start(conn, ctx)?;
+                Err("fixture-error-after-proof".into())
+            }
+            fn return_none(
+                conn: &Connection,
+                ctx: &ToolContext,
+            ) -> Option<consumer_scope::RequestMaterialProof> {
+                let _proof = consumer_scope::RequestMaterialProof::start(conn, ctx).unwrap();
+                None
+            }
+            assert!(return_error(conn, &ctx).is_err());
+            remint(conn, &ctx);
+            assert!(return_none(conn, &ctx).is_none());
+            remint(conn, &ctx);
+            let panic_result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let _proof = consumer_scope::RequestMaterialProof::start(conn, &ctx).unwrap();
+                panic!("fixture-panic-after-proof");
+            }));
+            assert!(panic_result.is_err());
+            remint(conn, &ctx);
+
+            // P05 + P08: exercise real managed handle_scoped_line (invalid tool names,
+            // missing/null ids, and post-drop full return fence on both success and
+            // business-error bodies) in a real admitted stdio subprocess.
+            conn.execute_batch(
+                "CREATE TABLE IF NOT EXISTS capability(kind TEXT,name TEXT,enabled INTEGER,PRIMARY KEY(kind,name));
+                 CREATE TABLE IF NOT EXISTS setting_default(scope TEXT,key TEXT,value TEXT,PRIMARY KEY(scope,key));",
+            )
+            .unwrap();
+            let consumption_json: String = conn
+                .query_row(
+                    "SELECT payloadJson FROM execution_published_artifact_consumption WHERE projectId=?1 AND consumerTaskId=?2 LIMIT 1",
+                    params![project, task],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            let consumption: Value = serde_json::from_str(&consumption_json).unwrap();
+            let file_sha = consumption["artifactEntries"][0]["sha256"]
+                .as_str()
+                .unwrap()
+                .trim_start_matches("sha256:");
+            let project_hex = {
+                use sha2::{Digest, Sha256};
+                format!("{:x}", Sha256::digest(project.as_bytes()))
+            };
+            let cas_object = PathBuf::from(identity["store_root"].as_str().unwrap())
+                .join(project_hex)
+                .join("objects")
+                .join(file_sha);
+            assert!(cas_object.is_file(), "missing CAS object: {cas_object:?}");
+            scoped_line_proof_probe(&ctx, lease.ticket(), &cas_object);
         }
         "restart" => {
             // Actual host recovery invalidates the real attempt. The subsequent

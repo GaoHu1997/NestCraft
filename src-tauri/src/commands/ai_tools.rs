@@ -536,6 +536,20 @@ fn stdio_ssh_runtime() -> Result<tokio::runtime::Runtime, String> {
         .map_err(|e| format!("无法创建 SSH 工具运行时：{e}"))
 }
 
+#[cfg(test)]
+thread_local! {
+    static SCOPED_RETURN_FENCE_HOOK: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+#[cfg(test)]
+pub(crate) fn set_scoped_return_fence_hook_for_test(hook: impl FnOnce() + 'static) {
+    SCOPED_RETURN_FENCE_HOOK.with(|slot| *slot.borrow_mut() = Some(Box::new(hook)));
+}
+#[cfg(test)]
+pub(crate) fn handle_scoped_line_for_test(ctx: &ToolContext, line: &str) -> Option<Value> {
+    handle_scoped_line(ctx, line)
+}
+
 /// Managed stdio is read-only at both the SQLite and dispatch boundary.
 /// The three existing tool definitions and handlers remain owned by FEAT-023.
 fn handle_scoped_line(ctx: &ToolContext, line: &str) -> Option<Value> {
@@ -544,21 +558,27 @@ fn handle_scoped_line(ctx: &ToolContext, line: &str) -> Option<Value> {
     };
     use crate::commands::execution::worker::consumer_scope::allows_managed_tool as allowed;
     let method = msg.get("method").and_then(Value::as_str).unwrap_or("");
+    let mut material_proof = None;
     if method == "tools/list" {
         let id = msg.get("id").filter(|value| !value.is_null())?;
         return Some(handle_scoped_tools_list(ctx, id));
     }
     if method == "tools/call" {
         let id = msg.get("id").filter(|v| !v.is_null())?;
-        let authorized = (|| -> Result<(), String> {
+        let authorized = (|| -> Result<_, String> {
             let guard = db::conn()?;
             let conn = guard.as_ref().ok_or("EXECUTION_SCOPE_NOT_AUTHORIZED")?;
-            ctx.execution_scope(conn)?
-                .map(|_| ())
-                .ok_or_else(|| "EXECUTION_SCOPE_NOT_AUTHORIZED".into())
+            let proof =
+                crate::commands::execution::worker::consumer_scope::RequestMaterialProof::start(
+                    conn, ctx,
+                )?;
+            Ok(proof)
         })();
-        if let Err(error) = authorized {
-            return Some(json!({"jsonrpc":"2.0","id":id,"result":tool_error(&error)}));
+        match authorized {
+            Ok(proof) => material_proof = Some(proof),
+            Err(error) => {
+                return Some(json!({"jsonrpc":"2.0","id":id,"result":tool_error(&error)}));
+            }
         }
         if !allowed(
             msg.pointer("/params/name")
@@ -571,11 +591,17 @@ fn handle_scoped_line(ctx: &ToolContext, line: &str) -> Option<Value> {
         }
     }
     let mut response = handle_message_value(ctx, &msg)?;
+    // Never reuse the request material at the full transport return fence.
+    drop(material_proof);
+    #[cfg(test)]
+    if let Some(hook) = SCOPED_RETURN_FENCE_HOOK.with(|slot| slot.borrow_mut().take()) {
+        hook();
+    }
     if method == "tools/call" {
         let final_scope = (|| -> Result<(), String> {
             let guard = db::conn()?;
             let conn = guard.as_ref().ok_or("EXECUTION_SCOPE_NOT_AUTHORIZED")?;
-            if response.pointer("/result/isError") == Some(&Value::Bool(false)) {
+            let checked = if response.pointer("/result/isError") == Some(&Value::Bool(false)) {
                 business_cr111::recheck_managed_publication(
                     conn,
                     ctx,
@@ -587,7 +613,8 @@ fn handle_scoped_line(ctx: &ToolContext, line: &str) -> Option<Value> {
                 ctx.execution_scope(conn)?
                     .map(|_| ())
                     .ok_or_else(|| "EXECUTION_SCOPE_NOT_AUTHORIZED".into())
-            }
+            };
+            checked
         })();
         if let Err(error) = final_scope {
             return Some(json!({"jsonrpc":"2.0","id":msg["id"],"result":tool_error(&error)}));
@@ -2214,6 +2241,14 @@ fn trusted_project_args(ctx: &ToolContext, name: &str, args: &Value) -> Result<V
             | "get_requirements"
             | "read_requirement_doc"
             | "write_requirement_doc"
+            | "knowledge_write"
+            | "knowledge_delete"
+            | "knowledge_publish"
+            | "knowledge_create"
+            | "knowledge_update"
+            | "knowledge_recycle"
+            | "knowledge_restore"
+            | "knowledge_operation_status"
             | "dispatch_work"
             | "fs_read"
             | "fs_grep"
@@ -2237,6 +2272,8 @@ enum ToolBoundary {
     /// The stdio MCP JSON-RPC boundary, which has no approval channel.
     Stdio,
     ApprovedCli,
+    /// Explicit node catalogue and host-owned per-call authority, never legacy trust.
+    ApprovedNode,
 }
 
 pub(crate) fn run_tool(ctx: &ToolContext, name: &str, args: &Value) -> Result<Value, String> {
@@ -2266,6 +2303,108 @@ pub(crate) fn readonly_platform_call(
         return Err("NODE_PLATFORM_WRITE_DENIED：普通执行节点只接入只读平台工具".into());
     }
     Ok(call_tool_with_state(ctx, name, args, None, None))
+}
+
+fn node_project_write(name: &str) -> bool {
+    matches!(name, "write_requirement_doc" | "knowledge_create" | "knowledge_update"
+        | "knowledge_recycle" | "knowledge_restore")
+}
+
+/// A node has a real project but no chat session. Expose only project-bound
+/// writes whose business handlers already validate grants and optimistic hashes.
+/// No authorization, arbitrary execution, server or global-management tools.
+pub(crate) fn node_platform_catalog(ctx: &ToolContext, readonly: bool) -> Result<Vec<Value>, String> {
+    if ctx.session_id.is_some() || ctx.project_id.as_deref().is_none_or(str::is_empty) {
+        return Err("NODE_PLATFORM_CONTEXT_INVALID".into());
+    }
+    Ok(list_tools(ctx)?.into_iter().filter(|tool| tool["name"].as_str().is_some_and(|name|
+        !is_write_tool(name) || (!readonly && node_project_write(name)))).collect())
+}
+
+pub(crate) fn node_platform_call(
+    ctx: &ToolContext,
+    name: &str,
+    args: &Value,
+    readonly: bool,
+    claim: &dyn Fn() -> Result<(), String>,
+) -> Result<Value, String> {
+    // Re-read settings/catalog at dispatch, not just at initial advertisement.
+    resolve_project_id(ctx, args)?;
+    if !node_platform_catalog(ctx, readonly)?.iter().any(|tool| tool["name"].as_str() == Some(name)) {
+        return Err("NODE_PLATFORM_TOOL_DENIED".into());
+    }
+    let external_validation_args = if !readonly
+        && node_project_write(name)
+        && args.get("projectId").is_some()
+    {
+        let mut internal = args.clone();
+        if let Some(object) = internal.as_object_mut() {
+            object.remove("projectId");
+        }
+        internal
+    } else {
+        args.clone()
+    };
+    validate_tool_arguments(name, &external_validation_args)?;
+    let trusted = trusted_project_args(ctx, name, args)?;
+    // Requirement handlers predate the node boundary. Pin their read inputs and
+    // enforce the owning library's write grant here; a project binding and a
+    // human approval do not grant access to an overlapping knowledge library.
+    let requirement = if name == "write_requirement_doc" {
+        let project = resolve_requirement_project_id(ctx, &trusted)?;
+        let mut inputs = RequirementReadGuard::load(ctx, &project)?;
+        inputs.capture_plan()?;
+        let target = if let Some(entity) = str_arg(&trusted, "entityId").filter(|value| !value.trim().is_empty()) {
+            let tree = crate::commands::projects::read_requirements(project.clone())?;
+            let mut nodes = Vec::new();
+            flatten_requirements(&tree, &mut nodes);
+            PathBuf::from(&unique_requirement_node(&nodes, entity)?.source_uri)
+        } else {
+            let (subdir, _) = kind_layout(&req_str(&trusted, "kind")?.to_lowercase())?;
+            inputs.policy.project_root().join("docs/Plan").join(subdir)
+        };
+        node_requirement_write_grant(ctx, &project, &target)?;
+        inputs.verify(ctx)?;
+        Some((inputs, project, target))
+    } else { None };
+    claim()?;
+    // The approval callback may wait. Re-read global/per-tool settings at the
+    // actual execution boundary instead of retaining the old enabled catalog.
+    if !node_platform_catalog(ctx, readonly)?.iter().any(|tool| tool["name"].as_str() == Some(name)) {
+        return Err("NODE_PLATFORM_TOOL_DENIED：审批期间工具已停用或能力目录已改变".into());
+    }
+    if let Some((inputs, project, target)) = requirement {
+        inputs.verify(ctx)?;
+        node_requirement_write_grant(ctx, &project, &target)?;
+        // Do not retain open file handles across the existing CAS publication.
+        drop(inputs);
+    }
+    let value = run_tool_with(ctx, name, &trusted, ToolBoundary::ApprovedNode)?;
+    let is_error = node_project_write(name) && name.starts_with("knowledge_")
+        && value["status"].as_str() != Some("succeeded");
+    Ok(json!({"content":crate::browser::images::content_at(&ctx.data_dir,&value),"isError":is_error,"structuredContent":value}))
+}
+
+fn node_requirement_write_grant(ctx: &ToolContext, project: &str, target: &Path) -> Result<(), String> {
+    if ctx.session_id.is_some() || ctx.project_id.as_deref() != Some(project) {
+        return Err("NODE_PLATFORM_CONTEXT_INVALID".into());
+    }
+    let target = file_scope::lexical_absolute(target)?;
+    let guard = db::conn()?;
+    let conn = guard.as_ref().ok_or("db not initialized")?;
+    let mut stmt = conn.prepare("SELECT l.sourceRef,l.enabled,l.sourceKind,COALESCE(g.readAllowed,0),COALESCE(g.writeAllowed,0)
+        FROM knowledge_library l LEFT JOIN project_library_grant g ON g.libraryId=l.id AND g.projectId=?1 ORDER BY l.id")
+        .map_err(|_| "NODE_PLATFORM_KNOWLEDGE_GRANT_UNAVAILABLE")?;
+    let rows = stmt.query_map([project], |row| Ok((row.get::<_,String>(0)?,row.get::<_,i64>(1)?,row.get::<_,String>(2)?,row.get::<_,i64>(3)?,row.get::<_,i64>(4)?)))
+        .map_err(|_| "NODE_PLATFORM_KNOWLEDGE_GRANT_UNAVAILABLE")?;
+    for row in rows {
+        let (source, enabled, kind, read, write) = row.map_err(|_| "NODE_PLATFORM_KNOWLEDGE_GRANT_INVALID")?;
+        let root = file_scope::lexical_absolute(Path::new(&source))?;
+        if file_scope::within(&target, &root) && (enabled != 1 || kind != "managed-directory" || read != 1 || write != 1) {
+            return Err("KNOWLEDGE_DENIED：需求目标属于停用或未获得本项目读写授权的知识库".into());
+        }
+    }
+    Ok(())
 }
 
 fn run_tool_with(
@@ -2345,7 +2484,23 @@ fn run_tool_with_scope(
     if name.starts_with("knowledge_") || name == "list_kbs" {
         knowledge_project_id(ctx, args)?;
     }
-    validate_tool_arguments(name, args)?;
+    // Approved Node calls receive a host-derived projectId after the external
+    // argument schema has already been checked. Validate the original client
+    // object before injection, then ignore only that internal binding field on
+    // this second business-dispatch validation.
+    let validation_args = if boundary == ToolBoundary::ApprovedNode
+        && node_project_write(name)
+        && args.get("projectId").is_some()
+    {
+        let mut internal = args.clone();
+        if let Some(object) = internal.as_object_mut() {
+            object.remove("projectId");
+        }
+        internal
+    } else {
+        args.clone()
+    };
+    validate_tool_arguments(name, &validation_args)?;
     if let Some(session) = ctx.session_id.as_deref() {
         let guard = db::conn()?;
         let conn = guard.as_ref().ok_or("db not initialized")?;
@@ -4324,6 +4479,67 @@ mod tests {
         assert!(count > 0 && readonly);
         assert!(parse_stdio_options(&["--tool-groups".into(),"basic".into()]).is_err());
         assert!(parse_stdio_options(&["--tool-groups".into(),"core,panel,files,media".into()]).is_ok());
+    }
+
+    #[test]
+    fn f019_handle_scoped_line_invalid_names_and_missing_id_leave_no_tls_proof() {
+        use crate::commands::execution::worker::consumer_scope::has_request_material_proof_for_test;
+        let db = TestDb::new("f019-scoped-line-invalid");
+        let mut scoped_ctx = ctx_exec(&db, None, None);
+        scoped_ctx.session_id = Some("consumer-session-f019-invalid".into());
+
+        // Missing id / null id notifications must return early without minting TLS proof.
+        for line in [
+            json!({"jsonrpc":"2.0","method":"tools/call","params":{"name":"artifact_publication_list","arguments":{}}}).to_string(),
+            json!({"jsonrpc":"2.0","id":null,"method":"tools/call","params":{"name":"artifact_publication_list","arguments":{}}}).to_string(),
+            json!({"jsonrpc":"2.0","method":"tools/list"}).to_string(),
+            json!({"jsonrpc":"2.0","id":null,"method":"tools/list"}).to_string(),
+        ] {
+            assert!(handle_scoped_line(&scoped_ctx, &line).is_none(), "{line}");
+            assert!(!has_request_material_proof_for_test(), "{line}");
+        }
+
+        // Missing/non-string/whitespace/case-variant/non-publication names must refuse
+        // with isError=true, perform no business mutation, and leave no TLS proof behind.
+        for (idx, params) in [
+            json!({"arguments":{}}),
+            json!({"name":123,"arguments":{}}),
+            json!({"name":" artifact_publication_list","arguments":{}}),
+            json!({"name":"artifact_publication_list ","arguments":{}}),
+            json!({"name":"ARTIFACT_PUBLICATION_LIST","arguments":{}}),
+            json!({"name":"Artifact_Publication_List","arguments":{}}),
+            json!({"name":"create_project","arguments":{"name":"must-not-run","kind":"code"}}),
+            json!({"name":"fs_read","arguments":{"path":"README.md"}}),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let line = json!({
+                "jsonrpc": "2.0",
+                "id": idx + 1,
+                "method": "tools/call",
+                "params": params
+            })
+            .to_string();
+            let resp = handle_scoped_line(&scoped_ctx, &line).expect("id-bearing call responds");
+            assert_eq!(
+                resp.pointer("/result/isError"),
+                Some(&Value::Bool(true)),
+                "{resp}"
+            );
+            assert!(!has_request_material_proof_for_test(), "{line}");
+        }
+
+        let projects: i64 = db::conn()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .query_row("SELECT count(*) FROM project", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(
+            projects, 0,
+            "denied scoped call must never execute create_project"
+        );
     }
 
     #[test]

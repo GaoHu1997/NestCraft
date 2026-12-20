@@ -10,11 +10,17 @@ const require = createRequire(import.meta.url);
 const esbuild = require('esbuild');
 
 const root = process.cwd();
-const outDir = path.resolve('docs/tmp/cr157-software-build');
-const shotDir = path.resolve('docs/Test/screenshots/cr157-software');
+// 每次独立保存，重复指定同一路径时拒绝覆盖历史证据。
+const runDir = path.resolve(process.env.CR157_RUN_DIR || `docs/Test/evidence-f013/cr157-${new Date().toISOString().replace(/[:.]/g, '-')}-${process.pid}`);
+if (fs.existsSync(runDir)) throw new Error('证据目录已存在，禁止覆盖: ' + runDir);
+const outDir = path.join(runDir, 'build');
+const shotDir = path.join(runDir, 'screenshots');
+const resultFile = path.join(runDir, 'results.json');
 fs.mkdirSync(outDir, { recursive: true });
 fs.mkdirSync(shotDir, { recursive: true });
 const checks = [];
+const scrollEvidence = [];
+let failure = null;
 const check = (name, ok) => { if (!ok) throw new Error('FAIL: ' + name); checks.push(name); };
 
 const harness = `
@@ -123,6 +129,14 @@ await page.addInitScript(() => {
     if (cmd === 'get_avatar_style') return 'b';
     if (cmd === 'kb_onlyoffice_state') return JSON.parse(JSON.stringify(S.onlyoffice));
     if (cmd === 'kb_semantic_model_state') return JSON.parse(JSON.stringify(S.model));
+    if (cmd === 'lsp_plugins_state') return [
+      { id: 'lsp-java', installed: false, running: false, managed: true, dir: '', version: '1.44.0', phase: 'missing', configurable: true, requiresConfig: true, configured: false, configValid: false, configSummary: '' },
+      { id: 'lsp-dotnet', installed: false, running: false, managed: true, dir: '', version: '5.0.0', phase: 'missing', configurable: true, requiresConfig: false, configured: false, configValid: true, configSummary: '' },
+      { id: 'lsp-web-ts', installed: false, running: false, managed: true, dir: '', version: '4.3.3', phase: 'missing', configurable: false, requiresConfig: false, configured: true, configValid: true, configSummary: '' },
+      { id: 'lsp-python', installed: false, running: false, managed: true, dir: '', version: '1.1.396', phase: 'missing', configurable: true, requiresConfig: false, configured: false, configValid: true, configSummary: '' },
+      { id: 'lsp-web-markup', installed: false, running: false, managed: true, dir: '', version: '4.10.0', phase: 'missing', configurable: false, requiresConfig: false, configured: true, configValid: true, configSummary: '' },
+      { id: 'lsp-clangd', installed: false, running: false, managed: true, dir: '', version: '19.1.2', phase: 'missing', configurable: true, requiresConfig: false, configured: false, configValid: true, configSummary: '' },
+    ];
     if (cmd === 'kb_onlyoffice_prepare') {
       S.onlyoffice = { installed: false, running: false, managed: true, dir: S.onlyoffice.dir, phase: 'downloading', error: '', progress: { phase: 'download', file: 'onlyoffice-documentserver.exe', done: 402.1 * 1048576, total: 873.8 * 1048576, speed: 19500000, url: 'https://github-proxy.lixxing.top/https://github.com/ONLYOFFICE/...' } };
       window.__cr157Emit('kb-onlyoffice-progress', { phase: 'download', file: 'onlyoffice-documentserver.exe', done: 402.1 * 1048576, total: 873.8 * 1048576, speed: 19500000, url: 'https://github-proxy.lixxing.top/https://github.com/ONLYOFFICE/...' });
@@ -151,6 +165,74 @@ await page.addInitScript(() => {
   };
 });
 
+// 只观察真实浏览器 scroll，不设置 scrollTop、不派发合成 scroll/hover 事件。
+async function verifyWheelScroll(selector, theme, label) {
+  const target = page.locator(selector);
+  const evidence = { selector, theme, label, states: [], wheels: [], screenshots: [] };
+  scrollEvidence.push(evidence);
+  const snapshot = () => target.evaluate(el => {
+    const r = el.getBoundingClientRect();
+    const child = el.firstElementChild?.getBoundingClientRect();
+    return { at: performance.now(), top: el.scrollTop, left: el.scrollLeft, height: el.clientHeight, scrollHeight: el.scrollHeight,
+      width: r.width, clientWidth: el.clientWidth, childWidth: child?.width,
+      active: el.classList.contains('scrollbar-active'), color: getComputedStyle(el).scrollbarColor,
+      others: [...document.querySelectorAll('.plug-scroll, .plug-drawer-scroll, .set-scroll, .set-nav-list')].filter(n => n !== el)
+        .map(n => ({ className: n.className.replace(/\s*scrollbar-active/g, ''), top: n.scrollTop, left: n.scrollLeft, active: n.classList.contains('scrollbar-active') })) };
+  });
+  const save = async state => {
+    const file = `${label}-${theme}-${state}.png`;
+    await page.screenshot({ path: path.join(shotDir, file) });
+    evidence.screenshots.push(file);
+  };
+  const box = await target.boundingBox();
+  assert(box, selector + ' 必须可见');
+  await page.mouse.move(box.x + box.width * 0.55, box.y + Math.min(90, box.height / 2));
+  // 通过真实滚轮回到顶部，复位产生的真实事件也等待自然停止。
+  await page.mouse.wheel(0, -100000);
+  await page.waitForTimeout(850);
+  const idle = await snapshot();
+  evidence.states.push({ state: 'idle', ...idle });
+  check(`${label}/${theme}：存在真实纵向溢出且静止透明隐藏`, idle.scrollHeight > idle.height + 10 && !idle.active && /transparent|rgba\(0, 0, 0, 0\)/.test(idle.color));
+  await save('idle');
+  await target.evaluate(el => {
+    el.__cr157ScrollEvents = [];
+    el.addEventListener('scroll', e => el.__cr157ScrollEvents.push({ at: performance.now(), top: el.scrollTop, trusted: e.isTrusted }), { passive: true });
+  });
+  // 真正悬停与原生 focus() 不能唤醒；聚焦现存控件，不给容器添加 tabindex。
+  await target.hover({ position: { x: box.width * 0.55, y: 70 } });
+  const focusControl = page.locator(selector === '.plug-scroll' ? '.plug-search' : '.plug-drawer-head .btn');
+  await focusControl.focus();
+  await page.waitForTimeout(200);
+  const focused = await snapshot();
+  evidence.states.push({ state: 'hover-focus', ...focused });
+  check(`${label}/${theme}：静止 hover/focus 不唤醒且位置不变`, !focused.active && focused.top === idle.top);
+  const start = await page.evaluate(() => performance.now());
+  for (let i = 0; i < 4; i++) {
+    const before = await snapshot();
+    const delta = i % 2 === 0 ? 80 : -50;
+    await page.mouse.wheel(0, delta);
+    await page.waitForFunction(({ selector, top }) => document.querySelector(selector).scrollTop !== top, { selector, top: before.top }, { timeout: 2500 });
+    await page.waitForTimeout(45);
+    const after = await snapshot();
+    evidence.wheels.push({ delta, before, after });
+    check(`${label}/${theme}：wheel ${i + 1} 实际位移且仅目标显示`, Math.sign(after.top - before.top) === Math.sign(delta) && after.active && after.others.every(n => !n.active));
+    if (i === 0) { evidence.states.push({ state: 'active', ...after }); await save('active'); }
+    if (i < 3) await page.waitForTimeout(250);
+  }
+  const continuous = await snapshot();
+  evidence.states.push({ state: 'continuous', ...continuous });
+  check(`${label}/${theme}：连续真实滚动跨越700ms仍保持显示`, continuous.at - start > 700 && continuous.active);
+  await save('continuous');
+  await page.waitForTimeout(800);
+  const stopped = await snapshot();
+  evidence.states.push({ state: 'stopped', ...stopped });
+  check(`${label}/${theme}：最后滚动700ms后隐藏且保留位置`, !stopped.active && stopped.top === continuous.top && /transparent|rgba\(0, 0, 0, 0\)/.test(stopped.color));
+  check(`${label}/${theme}：显隐不改内容宽度且父区/背景列表不滚动`, evidence.wheels.every(({ after }) => after.width === idle.width && after.clientWidth === idle.clientWidth && after.childWidth === idle.childWidth && after.others.every((n, i) => n.top === idle.others[i].top && n.left === idle.others[i].left)));
+  evidence.events = await target.evaluate(el => el.__cr157ScrollEvents);
+  check(`${label}/${theme}：滚动证据全为浏览器可信事件`, evidence.events.length >= 4 && evidence.events.every(e => e.trusted));
+  await save('stopped');
+}
+
 try {
   await page.goto(base, { waitUntil: 'load', timeout: 60000 });
   await page.waitForSelector('.set-modal .plug-card', { timeout: 20000 });
@@ -159,19 +241,21 @@ try {
   const navLabels = await page.locator('.set-nav-list .set-nav-btn').allInnerTexts();
   check('设置左栏为 7 项且含「插件」', navLabels.length === 7 && navLabels.some(t => t.trim() === '插件'));
   check('当前激活分类为插件', await page.locator('.set-nav-list .set-nav-btn.active').innerText().then(t => t.trim().startsWith('插件')));
-  check('插件页从 Tauri 读取状态并渲染两张卡片', await page.locator('.plug-card').count() === 2);
-  check('初始两插件均未安装', (await page.locator('.plug-tab').nth(0).innerText()).includes('0') && (await page.locator('.plug-tab').nth(1).innerText()).includes('2'));
+  check('插件页从 Tauri 读取状态并渲染 8 张卡片（2 知识库 + 6 代码分析）', await page.locator('.plug-card').count() === 8);
+  await page.waitForFunction(() => [...document.querySelectorAll('.plug-card[data-open-detail^="lsp-"] .plug-badge')].every(el => el.dataset.state === 'missing'));
+  check('6 个语言插件通过现行 lsp_plugins_state 契约读取为未安装（非初始checking）', ipcLog.some(v => v.cmd === 'lsp_plugins_state') && await page.locator('.plug-card[data-open-detail^="lsp-"] .plug-badge[data-state="missing"]').count() === 6);
+  check('初始 8 插件均未安装', (await page.locator('.plug-tab').nth(0).innerText()).includes('0') && (await page.locator('.plug-tab').nth(1).innerText()).includes('8'));
   check('ONLYOFFICE 官方三色叠片 logo 渲染', await page.locator('.plug-logo.onlyoffice svg path').count() === 3);
   check('BGE 向量 logo 渲染', await page.locator('.plug-logo.bge svg').count() === 1);
   await page.screenshot({ path: path.join(shotDir, '01-default-all-light.png') });
 
   // 2. Tab 筛选
   await page.locator('.plug-tab', { hasText: '未安装' }).click();
-  check('未安装 Tab 显示 2 个未安装插件', await page.locator('.plug-card').count() === 2);
+  check('未安装 Tab 显示 8 个未安装插件', await page.locator('.plug-card').count() === 8);
   await page.locator('.plug-tab', { hasText: '已安装' }).click();
   check('已安装 Tab 初始空态', await page.locator('.plug-empty').isVisible() && await page.locator('#plug-grid').isHidden());
   await page.locator('.plug-empty .btn').click();
-  check('空态按钮可跳转未安装 Tab', await page.locator('.plug-card').count() === 2);
+  check('空态按钮可跳转未安装 Tab', await page.locator('.plug-card').count() === 8);
   await page.locator('.plug-tab', { hasText: '全部' }).click();
   // 3. 立即安装 ONLYOFFICE → 调 kb_onlyoffice_prepare → 下载中 → ready
   await page.locator('.plug-card[data-open-detail="onlyoffice"] .plug-card-foot .btn.primary').click();
@@ -238,43 +322,24 @@ try {
   await page.locator('.plug-search').fill('不存在的插件名');
   check('搜索无匹配显示空态', await page.locator('.plug-empty').isVisible());
   await page.locator('.plug-empty .btn', { hasText: '清除搜索' }).click();
-  check('清除搜索恢复卡片', await page.locator('.plug-card').count() === 2);
+  check('清除搜索恢复卡片', await page.locator('.plug-card').count() === 8);
 
-  // 11. UI-SCROLL-001：打开 BGE 详情抽屉后验证滚动容器动态显隐
-  await page.locator('.plug-card[data-open-detail="model"] .plug-card-foot .btn', { hasText: '详情' }).click();
-  await page.waitForSelector('.plug-drawer-scroll');
-  const scrollProbe = await page.evaluate(async () => {
-    const el = document.querySelector('.plug-drawer-scroll') || document.querySelector('.plug-scroll');
-    el.scrollTop = 0;
-    await new Promise(r => setTimeout(r, 850));
-    const rest = { active: el.classList.contains('scrollbar-active'), color: getComputedStyle(el).scrollbarColor, overflow: el.scrollHeight > el.clientHeight };
-    el.scrollTop = 140;
-    el.dispatchEvent(new Event('scroll', { bubbles: false }));
-    await new Promise(r => setTimeout(r, 120));
-    const active = el.classList.contains('scrollbar-active');
-    el.dispatchEvent(new Event('scroll', { bubbles: false }));
-    await new Promise(r => setTimeout(r, 450));
-    const continuous = el.classList.contains('scrollbar-active');
-    await new Promise(r => setTimeout(r, 500));
-    const hiddenBeforeHover = el.classList.contains('scrollbar-active');
-    el.dispatchEvent(new Event('mouseenter', { bubbles: false }));
-    el.dispatchEvent(new Event('mouseover', { bubbles: false }));
-    await new Promise(r => setTimeout(r, 200));
-    const afterHover = el.classList.contains('scrollbar-active');
-    return { rest, active, continuous, hiddenBeforeHover, afterHover };
-  });
-  check('UI-SCROLL-001：列表容器静止隐藏', scrollProbe.rest.active === false && /transparent|rgba\(0, 0, 0, 0\)/.test(scrollProbe.rest.color));
-  check('UI-SCROLL-001：实际滚动显示', scrollProbe.active === true);
-  check('UI-SCROLL-001：连续滚动保持显示', scrollProbe.continuous === true);
-  check('UI-SCROLL-001：停止约 700ms 后隐藏且悬停不唤醒', scrollProbe.hiddenBeforeHover === false && scrollProbe.afterHover === false);
-  await page.locator('.plug-drawer-head .btn').click();
+  // 11. UI-SCROLL-001：列表/动态抽屉 × 浅深；四次真实 wheel 均须产生位移。
+  for (const theme of ['light', 'dark']) {
+    await page.evaluate(theme => { document.documentElement.dataset.theme = theme; }, theme);
+    await verifyWheelScroll('.plug-scroll', theme, 'list');
+    await page.locator('.plug-card[data-open-detail="model"] .plug-card-foot .btn', { hasText: '详情' }).click();
+    await page.waitForSelector('.plug-drawer-scroll');
+    await verifyWheelScroll('.plug-drawer-scroll', theme, 'drawer');
+    await page.locator('.plug-drawer-head .btn').click();
+  }
   await page.waitForTimeout(100);
 
   // 12. 深色主题 & 窄屏（列表视图，确认关闭抽屉后与设计稿同态对照）
   await page.evaluate(() => { document.documentElement.dataset.theme = 'dark'; });
   await page.waitForTimeout(150);
   await page.screenshot({ path: path.join(shotDir, '07-dark-light.png') });
-  check('深色主题下插件卡片可渲染', await page.locator('.plug-card').count() === 2);
+  check('深色主题下插件卡片可渲染', await page.locator('.plug-card').count() === 8);
   await page.evaluate(() => { document.documentElement.dataset.theme = 'light'; });
   await page.setViewportSize({ width: 390, height: 844 });
   await page.waitForTimeout(200);
@@ -293,15 +358,18 @@ try {
   await page.waitForSelector('.set-modal .plug-drawer', { timeout: 5000 });
   check('app:open-settings {tab:plugins, plugin:onlyoffice} 可直接打开插件详情', await page.locator('.plug-drawer').isVisible());
 
-  const report = { task: 'CR-157 软件组件与样式验证', time: new Date().toISOString(), browser: browser.version(), viewport: '1440x900; 390x844', scope: '真实 SettingsCenter + SettingsPlugins + pluginStore + CSS；esbuild 打包、Tauri IPC 与无关设置子页由隔离 harness 替代；未验证真实 Tauri 桌面窗口、真实下载链路与用户验收', checksPassed: checks.length, checks, pageErrors: errors };
-  fs.writeFileSync('docs/Test/cr157-software-results.json', JSON.stringify(report, null, 2) + '\n', 'utf8');
+  check('无页面或控制台错误', errors.length === 0);
   console.log(`CR-157 软件组件检查 ${checks.length}/${checks.length} 通过；pageErrors=${errors.length}`);
   if (errors.length) console.log(errors);
 } catch (error) {
+  failure = String(error?.stack || error);
   console.error('CR157_SOFTWARE_TEST_FAILED', error);
   try { await page.screenshot({ path: path.join(shotDir, 'failure.png') }); } catch {}
   process.exitCode = 1;
 } finally {
+  const report = { task: 'FEAT-013 / CR-157 软件组件与真实滚动验证', time: new Date().toISOString(), browser: browser.version(), runDir, viewport: '1440x900; 390x844', scope: '真实 SettingsCenter + SettingsPlugins + pluginStore + CSS；esbuild 打包、Tauri IPC 与无关设置子页由隔离 harness 替代；未验证真实 Tauri 桌面窗口、真实下载链路与用户验收', status: failure || errors.length ? 'failed' : 'passed', checksPassed: checks.length, checks, pageErrors: errors, failure, scrollEvidence, ipcLog };
+  fs.writeFileSync(resultFile, JSON.stringify(report, null, 2) + '\n', 'utf8');
+  console.log('CR157_RESULT', resultFile);
   await browser.close();
   await new Promise(resolve => server.close(resolve));
 }

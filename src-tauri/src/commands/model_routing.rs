@@ -1,5 +1,5 @@
-//! CR-118 / CR-161：模型路由组配置、高/中/低难度分层、条件规则引擎与虚拟模型候选。
-//! 组只保存真实 provider/model 引用与规则参数；不复制端点、凭证、上下文或模型配置。
+//! CR-118 / CR-122 / CR-174：精简模型路由配置（系统内置默认 Auto 难度分发组 + 用户自定义纯模型路由组）。
+//! 组只保存真实 provider/model 引用与精简规则参数；不复制端点、凭证、上下文或模型配置。
 
 use crate::{
     db,
@@ -10,20 +10,15 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 
 pub(crate) const ROUTE_PROVIDER_ID: &str = "__route_groups__";
+pub(crate) const AUTO_GROUP_ID: &str = "route-auto";
+pub(crate) const AUTO_GROUP_NAME: &str = "Auto";
 const ROUTE_SETTINGS_KEY: &str = "model.routing.v1";
 const MAX_GROUPS: usize = 64;
 const MAX_MEMBERS: usize = 32;
 const MAX_TIER_MEMBERS: usize = 16;
-const MAX_FALLBACK_MEMBERS: usize = 8;
-const MAX_RULES: usize = 24;
-const MAX_REGEX_LEN: usize = 256;
 
 fn default_weight() -> u32 {
     100
-}
-
-fn default_mode() -> String {
-    "flat".to_string()
 }
 
 fn default_strategy() -> String {
@@ -34,40 +29,12 @@ fn default_true() -> bool {
     true
 }
 
-fn default_preset() -> String {
-    "balanced".to_string()
+fn default_auto_id() -> String {
+    AUTO_GROUP_ID.to_string()
 }
 
-fn default_low_to_medium() -> f64 {
-    0.15
-}
-
-fn default_medium_to_high() -> f64 {
-    0.48
-}
-
-fn default_confidence_threshold() -> f64 {
-    0.70
-}
-
-fn default_ambiguous_tier() -> String {
-    "medium".to_string()
-}
-
-fn default_hold_turns() -> u8 {
-    2
-}
-
-fn default_judge_timeout_ms() -> u32 {
-    1500
-}
-
-fn default_rule_action_kind() -> String {
-    "set_tier".to_string()
-}
-
-fn default_rule_tier() -> String {
-    "high".to_string()
+fn default_auto_name() -> String {
+    AUTO_GROUP_NAME.to_string()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -94,62 +61,19 @@ impl RouteMember {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct RouteTierPool {
-    #[serde(default = "default_strategy")]
-    pub strategy: String,
+pub(crate) struct AutoRouteTiers {
     #[serde(default)]
-    pub default_effort: String,
+    pub low: Vec<RouteMember>,
     #[serde(default)]
-    pub members: Vec<RouteMember>,
+    pub medium: Vec<RouteMember>,
+    #[serde(default)]
+    pub high: Vec<RouteMember>,
 }
 
-impl Default for RouteTierPool {
-    fn default() -> Self {
-        Self {
-            strategy: default_strategy(),
-            default_effort: String::new(),
-            members: Vec::new(),
-        }
-    }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct RouteTiers {
-    #[serde(default)]
-    pub low: RouteTierPool,
-    #[serde(default)]
-    pub medium: RouteTierPool,
-    #[serde(default)]
-    pub high: RouteTierPool,
-}
-
-impl Default for RouteTiers {
-    fn default() -> Self {
-        Self {
-            low: RouteTierPool {
-                strategy: "speed".into(),
-                default_effort: "low".into(),
-                members: Vec::new(),
-            },
-            medium: RouteTierPool {
-                strategy: "order".into(),
-                default_effort: "medium".into(),
-                members: Vec::new(),
-            },
-            high: RouteTierPool {
-                strategy: "order".into(),
-                default_effort: "high".into(),
-                members: Vec::new(),
-            },
-        }
-    }
-}
-
-impl RouteTiers {
-    pub(crate) fn pool(&self, tier: &str) -> &RouteTierPool {
+impl AutoRouteTiers {
+    pub(crate) fn tier(&self, tier: &str) -> &[RouteMember] {
         match tier {
             "low" => &self.low,
             "high" => &self.high,
@@ -158,188 +82,42 @@ impl RouteTiers {
     }
 }
 
+/// 系统内置默认 Auto 路由组：固定 ID `route-auto`、名称 `Auto`，不可删除/改名，按任务高/中/低难度分发。
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct RouteFallbackPolicy {
+pub(crate) struct AutoRouteGroup {
+    #[serde(default = "default_auto_id")]
+    pub id: String,
+    #[serde(default = "default_auto_name")]
+    pub name: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
     #[serde(default = "default_true")]
     pub escalate_on_exhausted: bool,
     #[serde(default)]
-    pub allow_downgrade: bool,
-    #[serde(default)]
-    pub fallback_members: Vec<RouteMember>,
+    pub tiers: AutoRouteTiers,
 }
 
-impl Default for RouteFallbackPolicy {
+impl Default for AutoRouteGroup {
     fn default() -> Self {
         Self {
+            id: AUTO_GROUP_ID.into(),
+            name: AUTO_GROUP_NAME.into(),
+            enabled: true,
             escalate_on_exhausted: true,
-            allow_downgrade: false,
-            fallback_members: Vec::new(),
+            tiers: AutoRouteTiers::default(),
         }
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct RouteLlmJudgeConfig {
-    #[serde(default)]
-    pub enabled: bool,
-    #[serde(default = "default_true")]
-    pub only_when_ambiguous: bool,
-    #[serde(default)]
-    pub provider_id: String,
-    #[serde(default)]
-    pub model_id: String,
-    #[serde(default = "default_judge_timeout_ms")]
-    pub timeout_ms: u32,
-}
-
-impl Default for RouteLlmJudgeConfig {
-    fn default() -> Self {
-        Self {
-            enabled: false,
-            only_when_ambiguous: true,
-            provider_id: String::new(),
-            model_id: String::new(),
-            timeout_ms: default_judge_timeout_ms(),
-        }
-    }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct RouteClassifierConfig {
-    #[serde(default = "default_preset")]
-    pub preset: String,
-    #[serde(default = "default_low_to_medium")]
-    pub low_to_medium: f64,
-    #[serde(default = "default_medium_to_high")]
-    pub medium_to_high: f64,
-    #[serde(default = "default_confidence_threshold")]
-    pub confidence_threshold: f64,
-    #[serde(default = "default_ambiguous_tier")]
-    pub ambiguous_default_tier: String,
-    #[serde(default = "default_hold_turns")]
-    pub hold_turns_after_escalate: u8,
-    #[serde(default)]
-    pub llm_judge: RouteLlmJudgeConfig,
-}
-
-impl Default for RouteClassifierConfig {
-    fn default() -> Self {
-        Self {
-            preset: default_preset(),
-            low_to_medium: default_low_to_medium(),
-            medium_to_high: default_medium_to_high(),
-            confidence_threshold: default_confidence_threshold(),
-            ambiguous_default_tier: default_ambiguous_tier(),
-            hold_turns_after_escalate: default_hold_turns(),
-            llm_judge: RouteLlmJudgeConfig::default(),
-        }
-    }
-}
-
-impl RouteClassifierConfig {
-    pub(crate) fn effective_thresholds(&self) -> (f64, f64, f64) {
-        match self.preset.as_str() {
-            "eco" => (0.24, 0.62, 0.65),
-            "quality" => (0.06, 0.34, 0.75),
-            "custom" => (
-                self.low_to_medium,
-                self.medium_to_high,
-                self.confidence_threshold,
-            ),
-            _ => (0.15, 0.48, 0.70),
-        }
-    }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct RouteRuleWhen {
-    #[serde(rename = "type")]
-    pub kind: String,
-    #[serde(default)]
-    pub threshold: Option<u64>,
-    #[serde(default)]
-    pub value: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct RouteRuleAction {
-    #[serde(default = "default_rule_action_kind")]
-    pub kind: String,
-    #[serde(default = "default_rule_tier")]
-    pub tier: String,
-    #[serde(default)]
-    pub provider_id: Option<String>,
-    #[serde(default)]
-    pub model_id: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct RouteConditionRule {
-    pub id: String,
-    pub name: String,
-    #[serde(default = "default_true")]
-    pub enabled: bool,
-    pub when: RouteRuleWhen,
-    pub action: RouteRuleAction,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct RouteGroup {
-    pub id: String,
-    pub name: String,
-    #[serde(default)]
-    pub description: String,
-    pub enabled: bool,
-    #[serde(default = "default_mode")]
-    pub mode: String,
-    #[serde(default = "default_strategy")]
-    pub strategy: String,
-    #[serde(default)]
-    pub members: Vec<RouteMember>,
-    #[serde(default)]
-    pub tiers: RouteTiers,
-    #[serde(default)]
-    pub fallback_policy: RouteFallbackPolicy,
-    #[serde(default)]
-    pub classifier: RouteClassifierConfig,
-    #[serde(default)]
-    pub rules: Vec<RouteConditionRule>,
-}
-
-impl RouteGroup {
-    pub(crate) fn is_tiered(&self) -> bool {
-        self.mode == "tiered"
-    }
-
-    /// 按确定性优先级返回该路由组引用的全部成员（去重保留首次出现顺序），供候选派生、协议校验与失效检查共用。
+impl AutoRouteGroup {
+    /// 按确定性优先级返回 Auto 组三档引用的全部成员（去重保留首次出现位置）。
     pub(crate) fn all_members(&self) -> Vec<RouteMember> {
-        let mut out = Vec::new();
-        let mut seen = HashSet::new();
-        let mut push_list = |items: &[RouteMember]| {
-            for m in items {
-                let key = (m.provider_id.clone(), m.model_id.clone());
-                if seen.insert(key) {
-                    out.push(m.clone());
-                }
-            }
-        };
-        if self.is_tiered() {
-            // 中档优先于高/低档，保证平台默认协议偏好与主干模型一致
-            push_list(&self.tiers.medium.members);
-            push_list(&self.tiers.high.members);
-            push_list(&self.tiers.low.members);
-            push_list(&self.fallback_policy.fallback_members);
-        } else {
-            push_list(&self.members);
-        }
-        out
+        dedup_members([
+            self.tiers.medium.as_slice(),
+            self.tiers.high.as_slice(),
+            self.tiers.low.as_slice(),
+        ])
     }
 
     pub(crate) fn has_member(&self, member: &RouteMember) -> bool {
@@ -347,65 +125,145 @@ impl RouteGroup {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+/// 用户创建的自定义模型路由组：统一按顺序 / 流速 / 轮流 / 权重规则优先选模，失败自动换下一个，全失败再报错。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct RouteGroup {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    pub enabled: bool,
+    #[serde(default = "default_strategy")]
+    pub strategy: String,
+    #[serde(default)]
+    pub members: Vec<RouteMember>,
+}
+
+impl RouteGroup {
+    pub(crate) fn all_members(&self) -> Vec<RouteMember> {
+        dedup_members([self.members.as_slice()])
+    }
+
+    pub(crate) fn has_member(&self, member: &RouteMember) -> bool {
+        self.members.iter().any(|m| m.same_model(member))
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct RouteConfig {
     pub version: u32,
+    #[serde(default)]
+    pub auto_group: AutoRouteGroup,
+    #[serde(default)]
     pub groups: Vec<RouteGroup>,
 }
 
+impl Default for RouteConfig {
+    fn default() -> Self {
+        Self {
+            version: 3,
+            auto_group: AutoRouteGroup::default(),
+            groups: Vec::new(),
+        }
+    }
+}
+
+/// 供网关、候选校验、CLI 能力与编排规划统一消费的路由组视图（涵盖内置 Auto 组与自定义路由组）。
+#[derive(Debug, Clone, Serialize)]
+pub(crate) enum ResolvedRouteGroup {
+    Auto(AutoRouteGroup),
+    Custom(RouteGroup),
+}
+
+impl ResolvedRouteGroup {
+    pub(crate) fn id(&self) -> &str {
+        match self {
+            Self::Auto(g) => &g.id,
+            Self::Custom(g) => &g.id,
+        }
+    }
+
+    pub(crate) fn name(&self) -> &str {
+        match self {
+            Self::Auto(g) => &g.name,
+            Self::Custom(g) => &g.name,
+        }
+    }
+
+    pub(crate) fn enabled(&self) -> bool {
+        match self {
+            Self::Auto(g) => g.enabled,
+            Self::Custom(g) => g.enabled,
+        }
+    }
+
+    pub(crate) fn is_auto(&self) -> bool {
+        matches!(self, Self::Auto(_))
+    }
+
+    pub(crate) fn all_members(&self) -> Vec<RouteMember> {
+        match self {
+            Self::Auto(g) => g.all_members(),
+            Self::Custom(g) => g.all_members(),
+        }
+    }
+}
+
+impl RouteConfig {
+    pub(crate) fn find_group(&self, id: &str) -> Option<ResolvedRouteGroup> {
+        if id == AUTO_GROUP_ID {
+            return Some(ResolvedRouteGroup::Auto(self.auto_group.clone()));
+        }
+        self.groups
+            .iter()
+            .find(|g| g.id == id)
+            .cloned()
+            .map(ResolvedRouteGroup::Custom)
+    }
+}
+
+fn dedup_members<'a>(slices: impl IntoIterator<Item = &'a [RouteMember]>) -> Vec<RouteMember> {
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    for slice in slices {
+        for m in slice {
+            let key = (m.provider_id.clone(), m.model_id.clone());
+            if seen.insert(key) {
+                out.push(m.clone());
+            }
+        }
+    }
+    out
+}
+
 /* ============================================================================
-   CR-161：本地多维难度评分 & 条件覆写规则评估引擎（后端与试算器同源）
+   CR-174：默认 Auto 组本地轻量离线难度判定（< 1ms、零额外费用、零前端调参）
    ============================================================================ */
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, Default)]
 pub(crate) struct RouteSignalInput {
     pub prompt: String,
-    #[serde(default)]
     pub estimated_tokens: u64,
-    #[serde(default)]
+    #[allow(dead_code)]
     pub has_image: bool,
-    #[serde(default)]
     pub has_tools: bool,
-    #[serde(default)]
     pub recent_tool_errors: u32,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct RouteScoreDim {
-    pub id: String,
-    pub label: String,
-    pub weight: f64,
-    pub raw: f64,
-    pub contribution: f64,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct RouteDifficultyEvaluation {
-    pub tier: String,
-    pub raw_tier: String,
-    pub total_score: f64,
-    pub confidence: f64,
-    pub low_to_medium: f64,
-    pub medium_to_high: f64,
-    pub confidence_threshold: f64,
-    pub ambiguous_fallback: bool,
-    pub matched_rule_id: Option<String>,
-    pub matched_rule_name: Option<String>,
-    pub pinned_member: Option<RouteMember>,
-    pub dims: Vec<RouteScoreDim>,
 }
 
 fn count_matches(lower: &str, keywords: &[&str]) -> usize {
     keywords.iter().filter(|kw| lower.contains(**kw)).count()
 }
 
-pub(crate) fn score_prompt_signals(input: &RouteSignalInput) -> (f64, Vec<RouteScoreDim>) {
-    let lower = input.prompt.to_lowercase();
+/// 纯本地轻量高/中/低难度判定，专供默认 Auto 路由组在网关实时分发使用。
+pub(crate) fn evaluate_auto_difficulty(input: &RouteSignalInput) -> &'static str {
+    // 明确的高复杂运行信号：超长上下文或工具连续出错直接走高难度档
+    if input.estimated_tokens >= 64_000 || input.recent_tool_errors >= 2 {
+        return "high";
+    }
 
+    let lower = input.prompt.to_lowercase();
     let reasoning_hits = count_matches(
         &lower,
         &[
@@ -472,188 +330,192 @@ pub(crate) fn score_prompt_signals(input: &RouteSignalInput) -> (f64, Vec<RouteS
         0.0
     };
 
-    let raw_specs: [(&str, &str, f64, f64); 8] = [
-        (
-            "reasoning",
-            "推理与深度分析",
-            0.22,
-            (reasoning_hits as f64 * 0.42).min(1.0),
-        ),
-        (
-            "code_density",
-            "代码与工程密度",
-            0.18,
-            (code_hits as f64 * 0.30).min(1.0),
-        ),
-        (
-            "multi_step",
-            "多步规划与拆解",
-            0.14,
-            (multi_hits as f64 * 0.28).min(0.8),
-        ),
-        ("token_scale", "输入与上下文规模", 0.14, token_raw),
-        ("agentic", "工具与代理复杂度", 0.10, agentic_raw),
-        (
-            "constraints",
-            "约束与格式严格度",
-            0.08,
-            (constraint_hits as f64 * 0.35).min(0.7),
-        ),
-        (
-            "domain_tech",
-            "领域专业术语",
-            0.06,
-            (domain_hits as f64 * 0.32).min(0.8),
-        ),
-        (
-            "simple_signal",
-            "简单问答抑制",
-            0.08,
-            -(simple_hits as f64 * 0.55).min(1.0),
-        ),
-    ];
+    let total = 0.22 * (reasoning_hits as f64 * 0.42).min(1.0)
+        + 0.18 * (code_hits as f64 * 0.30).min(1.0)
+        + 0.14 * (multi_hits as f64 * 0.28).min(0.8)
+        + 0.14 * token_raw
+        + 0.10 * agentic_raw
+        + 0.08 * (constraint_hits as f64 * 0.35).min(0.7)
+        + 0.06 * (domain_hits as f64 * 0.32).min(0.8)
+        - 0.08 * (simple_hits as f64 * 0.55).min(1.0);
 
-    let mut total = 0.0;
-    let dims = raw_specs
-        .into_iter()
-        .map(|(id, label, weight, raw)| {
-            let contribution = (weight * raw * 1000.0).round() / 1000.0;
-            total += weight * raw;
-            RouteScoreDim {
-                id: id.into(),
-                label: label.into(),
-                weight,
-                raw,
-                contribution,
-            }
-        })
-        .collect();
-
-    let total_rounded = (total * 1000.0).round() / 1000.0;
-    (total_rounded, dims)
-}
-
-pub(crate) fn evaluate_condition_rule(rule: &RouteConditionRule, input: &RouteSignalInput) -> bool {
-    if !rule.enabled {
-        return false;
-    }
-    match rule.when.kind.as_str() {
-        "token_gte" => input.estimated_tokens >= rule.when.threshold.unwrap_or(0),
-        "has_image" => input.has_image,
-        "has_tools" => input.has_tools,
-        "tool_errors_gte" => {
-            (input.recent_tool_errors as u64) >= rule.when.threshold.unwrap_or(1)
-        }
-        "keyword_any" => {
-            let lower = input.prompt.to_lowercase();
-            rule.when
-                .value
-                .as_deref()
-                .unwrap_or("")
-                .split(|c| c == ',' || c == '，' || c == '\n')
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .any(|kw| lower.contains(&kw.to_lowercase()))
-        }
-        "regex" => {
-            let pat = rule.when.value.as_deref().unwrap_or("").trim();
-            if pat.is_empty() || pat.len() > MAX_REGEX_LEN {
-                return false;
-            }
-            regex::RegexBuilder::new(pat)
-                .size_limit(1 << 18)
-                .build()
-                .is_ok_and(|re| re.is_match(&input.prompt))
-        }
-        _ => false,
-    }
-}
-
-pub(crate) fn evaluate_group_difficulty(
-    group: &RouteGroup,
-    input: &RouteSignalInput,
-) -> RouteDifficultyEvaluation {
-    let (t_low, t_high, conf_thresh) = group.classifier.effective_thresholds();
-    let (total_score, dims) = score_prompt_signals(input);
-
-    for rule in &group.rules {
-        if evaluate_condition_rule(rule, input) {
-            let pinned_member = if rule.action.kind == "pin_model" {
-                match (&rule.action.provider_id, &rule.action.model_id) {
-                    (Some(p), Some(m)) if !p.trim().is_empty() && !m.trim().is_empty() => {
-                        Some(RouteMember {
-                            provider_id: p.trim().to_string(),
-                            model_id: m.trim().to_string(),
-                            weight: default_weight(),
-                        })
-                    }
-                    _ => None,
-                }
-            } else {
-                None
-            };
-            let tier = if matches!(rule.action.tier.as_str(), "low" | "medium" | "high") {
-                rule.action.tier.clone()
-            } else {
-                "high".to_string()
-            };
-            return RouteDifficultyEvaluation {
-                tier: tier.clone(),
-                raw_tier: tier,
-                total_score,
-                confidence: 1.0,
-                low_to_medium: t_low,
-                medium_to_high: t_high,
-                confidence_threshold: conf_thresh,
-                ambiguous_fallback: false,
-                matched_rule_id: Some(rule.id.clone()),
-                matched_rule_name: Some(rule.name.clone()),
-                pinned_member,
-                dims,
-            };
-        }
-    }
-
-    let raw_tier = if total_score < t_low {
+    if total < 0.15 {
         "low"
-    } else if total_score >= t_high {
+    } else if total >= 0.48 {
         "high"
     } else {
         "medium"
-    };
-    let dist = (total_score - t_low).abs().min((total_score - t_high).abs());
-    // Sigmoid 置信度校准（steepness = 12）：距离边界 ≥ 0.08 即达到 ≥ 0.72 置信度，仅紧贴分界线的模糊请求才回落默认档。
-    let confidence = ((1.0 / (1.0 + (-12.0 * dist).exp())) * 100.0).round() / 100.0;
-    let ambiguous_fallback = confidence < conf_thresh;
-    let tier = if ambiguous_fallback {
-        match group.classifier.ambiguous_default_tier.as_str() {
-            "low" => "low",
-            "high" => "high",
-            _ => "medium",
-        }
-    } else {
-        raw_tier
-    };
-
-    RouteDifficultyEvaluation {
-        tier: tier.into(),
-        raw_tier: raw_tier.into(),
-        total_score,
-        confidence,
-        low_to_medium: t_low,
-        medium_to_high: t_high,
-        confidence_threshold: conf_thresh,
-        ambiguous_fallback,
-        matched_rule_id: None,
-        matched_rule_name: None,
-        pinned_member: None,
-        dims,
     }
 }
 
 /* ============================================================================
-   配置读写与校验（v1 自动内存升格至 v2，写回 v2）
+   配置读写、v1/v2 → v3 无损内存升格与校验
    ============================================================================ */
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LegacyTierPool {
+    #[serde(default)]
+    members: Vec<RouteMember>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct LegacyTiers {
+    #[serde(default)]
+    low: Option<LegacyTierPool>,
+    #[serde(default)]
+    medium: Option<LegacyTierPool>,
+    #[serde(default)]
+    high: Option<LegacyTierPool>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct LegacyFallbackPolicy {
+    #[serde(default = "default_true")]
+    escalate_on_exhausted: bool,
+    #[serde(default)]
+    fallback_members: Vec<RouteMember>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LegacyRouteGroupV1V2 {
+    id: String,
+    name: String,
+    #[serde(default)]
+    description: String,
+    enabled: bool,
+    #[serde(default)]
+    mode: String,
+    #[serde(default = "default_strategy")]
+    strategy: String,
+    #[serde(default)]
+    members: Vec<RouteMember>,
+    #[serde(default)]
+    tiers: LegacyTiers,
+    #[serde(default)]
+    fallback_policy: LegacyFallbackPolicy,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LegacyRouteConfigV1V2 {
+    version: u32,
+    #[serde(default)]
+    groups: Vec<LegacyRouteGroupV1V2>,
+}
+
+fn sanitize_member(m: RouteMember) -> RouteMember {
+    RouteMember {
+        provider_id: m.provider_id,
+        model_id: m.model_id,
+        weight: m.weight.clamp(1, 100),
+    }
+}
+
+fn dedup_and_cap(members: Vec<RouteMember>, cap: usize) -> Vec<RouteMember> {
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    for m in members {
+        if out.len() >= cap {
+            break;
+        }
+        let m = sanitize_member(m);
+        if seen.insert((m.provider_id.clone(), m.model_id.clone())) {
+            out.push(m);
+        }
+    }
+    out
+}
+
+fn migrate_v1_v2_to_v3(legacy: LegacyRouteConfigV1V2) -> Result<RouteConfig, String> {
+    if !matches!(legacy.version, 1 | 2) || legacy.groups.len() > MAX_GROUPS {
+        return Err("模型路由配置版本或数量无效".into());
+    }
+    let mut auto_group = AutoRouteGroup::default();
+    let mut migrated_auto = false;
+    let mut used_names = HashSet::<String>::new();
+    let mut groups = Vec::with_capacity(legacy.groups.len());
+
+    for g in legacy.groups {
+        let is_tiered = legacy.version == 2 && g.mode == "tiered";
+        if is_tiered && !migrated_auto {
+            let low = dedup_and_cap(
+                g.tiers.low.as_ref().map(|p| p.members.clone()).unwrap_or_default(),
+                MAX_TIER_MEMBERS,
+            );
+            let medium = dedup_and_cap(
+                g.tiers.medium.as_ref().map(|p| p.members.clone()).unwrap_or_default(),
+                MAX_TIER_MEMBERS,
+            );
+            let high = dedup_and_cap(
+                g.tiers.high.as_ref().map(|p| p.members.clone()).unwrap_or_default(),
+                MAX_TIER_MEMBERS,
+            );
+            if !low.is_empty() || !medium.is_empty() || !high.is_empty() {
+                auto_group.tiers = AutoRouteTiers { low, medium, high };
+                auto_group.escalate_on_exhausted = g.fallback_policy.escalate_on_exhausted;
+                migrated_auto = true;
+            }
+        }
+
+        // 若历史记录恰好命名为 Auto，避让系统保留名，同时保留原稳定 id 防止已绑定会话断链
+        let trimmed = g.name.trim();
+        let mut safe_name = if trimmed.eq_ignore_ascii_case(AUTO_GROUP_NAME) {
+            format!("{trimmed}（自定义）")
+        } else {
+            trimmed.to_string()
+        };
+        if used_names.contains(&safe_name.to_lowercase()) {
+            let mut n = 2usize;
+            loop {
+                let candidate = format!("{safe_name} {n}");
+                if !used_names.contains(&candidate.to_lowercase()) {
+                    safe_name = candidate;
+                    break;
+                }
+                n += 1;
+            }
+        }
+        used_names.insert(safe_name.to_lowercase());
+
+        let (strategy, members) = if is_tiered {
+            let merged = dedup_members([
+                g.tiers.medium.as_ref().map(|p| p.members.as_slice()).unwrap_or(&[]),
+                g.tiers.high.as_ref().map(|p| p.members.as_slice()).unwrap_or(&[]),
+                g.tiers.low.as_ref().map(|p| p.members.as_slice()).unwrap_or(&[]),
+                g.fallback_policy.fallback_members.as_slice(),
+            ]);
+            ("order".to_string(), dedup_and_cap(merged, MAX_MEMBERS))
+        } else {
+            let st = if matches!(g.strategy.as_str(), "order" | "rotate" | "speed" | "weight") {
+                g.strategy
+            } else {
+                return Err("路由组规则无效".into());
+            };
+            (st, g.members)
+        };
+
+        groups.push(RouteGroup {
+            id: g.id,
+            name: safe_name,
+            description: g.description.trim().to_string(),
+            enabled: g.enabled,
+            strategy,
+            members,
+        });
+    }
+
+    let config = RouteConfig {
+        version: 3,
+        auto_group,
+        groups,
+    };
+    validate_config_shape(&config)?;
+    Ok(config)
+}
 
 fn read_config(conn: &rusqlite::Connection) -> Result<RouteConfig, String> {
     let raw: Option<Option<String>> = conn
@@ -665,25 +527,31 @@ fn read_config(conn: &rusqlite::Connection) -> Result<RouteConfig, String> {
         .optional()
         .map_err(|e| e.to_string())?;
     let Some(Some(raw)) = raw else {
-        return Ok(RouteConfig {
-            version: 2,
-            groups: Vec::new(),
-        });
+        return Ok(RouteConfig::default());
     };
-    let mut config: RouteConfig =
+    let value: serde_json::Value =
         serde_json::from_str(&raw).map_err(|_| "模型路由配置格式损坏，请修复后重试".to_string())?;
-    if !matches!(config.version, 1 | 2) || config.groups.len() > MAX_GROUPS {
-        return Err("模型路由配置版本或数量无效".into());
-    }
-    // v1 历史数据在内存中自动兼容为 flat 模式，不修改数据库直到用户主动保存
-    if config.version == 1 {
-        for group in &mut config.groups {
-            group.mode = "flat".into();
+    let version = value
+        .get("version")
+        .and_then(|v| v.as_u64())
+        .ok_or("模型路由配置版本无效")?;
+
+    match version {
+        1 | 2 => {
+            let legacy: LegacyRouteConfigV1V2 = serde_json::from_value(value)
+                .map_err(|_| "模型路由配置格式损坏，请修复后重试".to_string())?;
+            migrate_v1_v2_to_v3(legacy)
         }
-        config.version = 2;
+        3 => {
+            let mut config: RouteConfig = serde_json::from_value(value)
+                .map_err(|_| "模型路由配置格式损坏，请修复后重试".to_string())?;
+            config.auto_group.id = AUTO_GROUP_ID.into();
+            config.auto_group.name = AUTO_GROUP_NAME.into();
+            validate_config_shape(&config)?;
+            Ok(config)
+        }
+        _ => Err("模型路由配置版本或数量无效".into()),
     }
-    validate_config_shape(&config)?;
-    Ok(config)
 }
 
 fn validate_member_list(
@@ -722,13 +590,27 @@ fn validate_strategy(strategy: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn validate_config_shape(config: &RouteConfig) -> Result<(), String> {
-    if !matches!(config.version, 1 | 2) || config.groups.len() > MAX_GROUPS {
-        return Err("路由组最多可配置 64 个且版本必须为 1 或 2".into());
+fn validate_auto_group(auto: &AutoRouteGroup) -> Result<(), String> {
+    if auto.id != AUTO_GROUP_ID || auto.name != AUTO_GROUP_NAME {
+        return Err("系统默认 Auto 分组标识或名称不可更改".into());
     }
+    validate_member_list(AUTO_GROUP_NAME, "低难度档", &auto.tiers.low, MAX_TIER_MEMBERS)?;
+    validate_member_list(AUTO_GROUP_NAME, "中难度档", &auto.tiers.medium, MAX_TIER_MEMBERS)?;
+    validate_member_list(AUTO_GROUP_NAME, "高难度档", &auto.tiers.high, MAX_TIER_MEMBERS)?;
+    Ok(())
+}
+
+fn validate_config_shape(config: &RouteConfig) -> Result<(), String> {
+    if config.version != 3 || config.groups.len() > MAX_GROUPS {
+        return Err("路由组最多可配置 64 个且版本必须为 3".into());
+    }
+    validate_auto_group(&config.auto_group)?;
     let mut ids = HashSet::new();
     let mut names = HashSet::new();
     for group in &config.groups {
+        if group.id == AUTO_GROUP_ID {
+            return Err("路由组编号不能占用系统默认 Auto 标识".into());
+        }
         if !group.id.starts_with("route-")
             || group.id.len() > 80
             || !group
@@ -740,152 +622,17 @@ fn validate_config_shape(config: &RouteConfig) -> Result<(), String> {
             return Err("路由组编号无效或重复".into());
         }
         let name = group.name.trim();
+        if name.eq_ignore_ascii_case(AUTO_GROUP_NAME) {
+            return Err("「Auto」为系统保留默认分组名称，请使用其他名称".into());
+        }
         if name.is_empty() || name.chars().count() > 80 || !names.insert(name.to_lowercase()) {
             return Err("路由组名称为空、过长或重复".into());
         }
-        if !matches!(group.mode.as_str(), "flat" | "tiered") {
-            return Err("路由组模式必须为 flat 或 tiered".into());
+        validate_strategy(&group.strategy)?;
+        if group.members.is_empty() || group.members.len() > MAX_MEMBERS {
+            return Err(format!("路由组「{name}」成员数量须为 1～{MAX_MEMBERS}"));
         }
-        if group.is_tiered() {
-            validate_strategy(&group.tiers.low.strategy)?;
-            validate_strategy(&group.tiers.medium.strategy)?;
-            validate_strategy(&group.tiers.high.strategy)?;
-            validate_member_list(name, "低难度档", &group.tiers.low.members, MAX_TIER_MEMBERS)?;
-            validate_member_list(
-                name,
-                "中难度档",
-                &group.tiers.medium.members,
-                MAX_TIER_MEMBERS,
-            )?;
-            validate_member_list(
-                name,
-                "高难度档",
-                &group.tiers.high.members,
-                MAX_TIER_MEMBERS,
-            )?;
-            validate_member_list(
-                name,
-                "全局兜底池",
-                &group.fallback_policy.fallback_members,
-                MAX_FALLBACK_MEMBERS,
-            )?;
-            let total_tier_members = group.tiers.low.members.len()
-                + group.tiers.medium.members.len()
-                + group.tiers.high.members.len();
-            if total_tier_members == 0 {
-                return Err(format!(
-                    "路由组「{name}」的高/中/低三档合计至少需要添加 1 个模型"
-                ));
-            }
-            if !matches!(
-                group.classifier.preset.as_str(),
-                "eco" | "balanced" | "quality" | "custom"
-            ) {
-                return Err("难度判定灵敏度预设无效".into());
-            }
-            if !matches!(
-                group.classifier.ambiguous_default_tier.as_str(),
-                "low" | "medium" | "high"
-            ) {
-                return Err("模糊默认档无效".into());
-            }
-            if group.classifier.hold_turns_after_escalate > 5 {
-                return Err("防抖保持轮次须在 0～5 之间".into());
-            }
-            if group.classifier.preset == "custom" {
-                let low = group.classifier.low_to_medium;
-                let high = group.classifier.medium_to_high;
-                if !low.is_finite()
-                    || !high.is_finite()
-                    || low < -0.5
-                    || high > 1.5
-                    || low >= high
-                {
-                    return Err("自定义阈值无效：低→中分界必须小于中→高分界且在合法区间内".into());
-                }
-            }
-            let conf = group.classifier.confidence_threshold;
-            if !conf.is_finite() || !(0.5..=0.95).contains(&conf) {
-                return Err("置信度阈值须在 0.50～0.95 之间".into());
-            }
-            if group.classifier.llm_judge.enabled {
-                if group.classifier.llm_judge.provider_id.trim().is_empty()
-                    || group.classifier.llm_judge.model_id.trim().is_empty()
-                {
-                    return Err("已开启小模型裁判，请选择一个可用的文本模型".into());
-                }
-                if !(500..=5000).contains(&group.classifier.llm_judge.timeout_ms) {
-                    return Err("小模型裁判超时时间须在 500～5000ms 之间".into());
-                }
-            }
-            if group.rules.len() > MAX_RULES {
-                return Err(format!("路由组「{name}」条件规则最多 {MAX_RULES} 条"));
-            }
-            for rule in &group.rules {
-                if rule.id.trim().is_empty() || rule.name.trim().is_empty() {
-                    return Err("条件规则必须有稳定编号和非空名称".into());
-                }
-                if group.rules.iter().filter(|r| r.id == rule.id).count() != 1 {
-                    return Err("条件规则编号重复".into());
-                }
-                if !matches!(
-                    rule.when.kind.as_str(),
-                    "token_gte"
-                        | "has_image"
-                        | "has_tools"
-                        | "tool_errors_gte"
-                        | "keyword_any"
-                        | "regex"
-                ) {
-                    return Err(format!("规则「{}」条件类型无效", rule.name));
-                }
-                if !matches!(rule.action.kind.as_str(), "set_tier" | "pin_model") {
-                    return Err(format!("规则「{}」动作类型无效", rule.name));
-                }
-                if !matches!(rule.action.tier.as_str(), "low" | "medium" | "high") {
-                    return Err(format!("规则「{}」目标难度档无效", rule.name));
-                }
-                if rule.enabled && matches!(rule.when.kind.as_str(), "token_gte" | "tool_errors_gte")
-                    && rule.when.threshold.is_none_or(|v| v == 0)
-                {
-                    return Err(format!("规则「{}」需要正整数阈值", rule.name));
-                }
-                if rule.enabled && rule.when.kind == "keyword_any"
-                    && !rule.when.value.as_deref().unwrap_or("").split([',', '，', '\n']).any(|v| !v.trim().is_empty())
-                {
-                    return Err(format!("规则「{}」关键词不能为空", rule.name));
-                }
-                if rule.action.kind == "pin_model" {
-                    let member = RouteMember {
-                        provider_id: rule.action.provider_id.clone().unwrap_or_default(),
-                        model_id: rule.action.model_id.clone().unwrap_or_default(),
-                        weight: 100,
-                    };
-                    if !group.has_member(&member) {
-                        return Err(format!("规则「{}」指定模型必须属于本组模型池", rule.name));
-                    }
-                }
-                if rule.enabled && rule.when.kind == "regex" {
-                    let pat = rule.when.value.as_deref().unwrap_or("").trim();
-                    if pat.is_empty() || pat.len() > MAX_REGEX_LEN {
-                        return Err(format!(
-                            "规则「{}」正则为空或超过 {} 字符",
-                            rule.name, MAX_REGEX_LEN
-                        ));
-                    }
-                    regex::RegexBuilder::new(pat)
-                        .size_limit(1 << 18)
-                        .build()
-                        .map_err(|_| format!("规则「{}」的正则表达式语法无效", rule.name))?;
-                }
-            }
-        } else {
-            validate_strategy(&group.strategy)?;
-            if group.members.is_empty() || group.members.len() > MAX_MEMBERS {
-                return Err(format!("路由组「{name}」成员数量须为 1～{MAX_MEMBERS}"));
-            }
-            validate_member_list(name, "", &group.members, MAX_MEMBERS)?;
-        }
+        validate_member_list(name, "", &group.members, MAX_MEMBERS)?;
     }
     Ok(())
 }
@@ -906,10 +653,51 @@ fn validate_new_member(conn: &rusqlite::Connection, member: &RouteMember) -> Res
     Ok(())
 }
 
+fn write_config_tx(tx: &rusqlite::Transaction<'_>, config: &RouteConfig) -> Result<(), String> {
+    tx.execute(
+        "INSERT INTO setting_default(scope,key,value,updatedAt) VALUES('global',?1,?2,?3) ON CONFLICT(scope,key) DO UPDATE SET value=excluded.value,updatedAt=excluded.updatedAt",
+        rusqlite::params![
+            ROUTE_SETTINGS_KEY,
+            serde_json::to_string(config).map_err(|e| e.to_string())?,
+            crate::models::now_ms()
+        ],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
 #[tauri::command]
 pub fn model_routing_list() -> Result<RouteConfig, String> {
     let guard = db::conn()?;
     read_config(guard.as_ref().ok_or("db not initialized")?)
+}
+
+#[tauri::command]
+pub fn model_routing_save_auto(auto_group: AutoRouteGroup) -> Result<RouteConfig, String> {
+    let mut guard = db::conn()?;
+    let conn = guard.as_mut().ok_or("db not initialized")?;
+    save_auto_group(conn, auto_group)
+}
+
+fn save_auto_group(
+    conn: &mut rusqlite::Connection,
+    mut auto_group: AutoRouteGroup,
+) -> Result<RouteConfig, String> {
+    let tx = conn.transaction().map_err(|e| e.to_string())?;
+    let mut config = read_config(&tx)?;
+    config.version = 3;
+    auto_group.id = AUTO_GROUP_ID.into();
+    auto_group.name = AUTO_GROUP_NAME.into();
+    for member in auto_group.all_members() {
+        if !config.auto_group.has_member(&member) {
+            validate_new_member(&tx, &member)?;
+        }
+    }
+    config.auto_group = auto_group;
+    validate_config_shape(&config)?;
+    write_config_tx(&tx, &config)?;
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok(config)
 }
 
 #[tauri::command]
@@ -925,25 +713,11 @@ fn save_group(
 ) -> Result<RouteConfig, String> {
     let tx = conn.transaction().map_err(|e| e.to_string())?;
     let mut config = read_config(&tx)?;
-    config.version = 2;
+    config.version = 3;
     let previous = config.groups.iter().find(|g| g.id == route_group.id);
     for member in route_group.all_members() {
         if previous.is_none_or(|old| !old.has_member(&member)) {
             validate_new_member(&tx, &member)?;
-        }
-    }
-    if route_group.is_tiered() && route_group.classifier.llm_judge.enabled {
-        let judge_member = RouteMember {
-            provider_id: route_group.classifier.llm_judge.provider_id.clone(),
-            model_id: route_group.classifier.llm_judge.model_id.clone(),
-            weight: 100,
-        };
-        let judge_unchanged = previous.is_some_and(|old| {
-            old.classifier.llm_judge.provider_id == judge_member.provider_id
-                && old.classifier.llm_judge.model_id == judge_member.model_id
-        });
-        if !judge_unchanged {
-            validate_new_member(&tx, &judge_member)?;
         }
     }
     let mut next = route_group;
@@ -956,10 +730,7 @@ fn save_group(
         config.groups.push(next);
     }
     validate_config_shape(&config)?;
-    tx.execute(
-        "INSERT INTO setting_default(scope,key,value,updatedAt) VALUES('global',?1,?2,?3) ON CONFLICT(scope,key) DO UPDATE SET value=excluded.value,updatedAt=excluded.updatedAt",
-        rusqlite::params![ROUTE_SETTINGS_KEY, serde_json::to_string(&config).map_err(|e| e.to_string())?, crate::models::now_ms()],
-    ).map_err(|e| e.to_string())?;
+    write_config_tx(&tx, &config)?;
     tx.commit().map_err(|e| e.to_string())?;
     Ok(config)
 }
@@ -972,310 +743,20 @@ pub fn model_routing_delete(id: String) -> Result<RouteConfig, String> {
 }
 
 fn delete_group(conn: &mut rusqlite::Connection, id: &str) -> Result<RouteConfig, String> {
+    if id == AUTO_GROUP_ID {
+        return Err("默认 Auto 路由组为系统内置分组，不可删除".into());
+    }
     let tx = conn.transaction().map_err(|e| e.to_string())?;
     let mut config = read_config(&tx)?;
-    config.version = 2;
+    config.version = 3;
     config.groups.retain(|g| g.id != id);
-    tx.execute(
-        "INSERT INTO setting_default(scope,key,value,updatedAt) VALUES('global',?1,?2,?3) ON CONFLICT(scope,key) DO UPDATE SET value=excluded.value,updatedAt=excluded.updatedAt",
-        rusqlite::params![ROUTE_SETTINGS_KEY, serde_json::to_string(&config).map_err(|e| e.to_string())?, crate::models::now_ms()],
-    ).map_err(|e| e.to_string())?;
+    write_config_tx(&tx, &config)?;
     tx.commit().map_err(|e| e.to_string())?;
     Ok(config)
 }
 
 /* ============================================================================
-   CR-161：离线路由试算 IPC（完全本地演算，零网络请求）
-   ============================================================================ */
-
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct RouteSimulateRequest {
-    pub group_draft: RouteGroup,
-    pub prompt: String,
-    #[serde(default)]
-    pub estimated_tokens: u64,
-    #[serde(default)]
-    pub has_image: bool,
-    #[serde(default)]
-    pub has_tools: bool,
-    #[serde(default)]
-    pub recent_tool_errors: u32,
-    #[serde(default)]
-    pub protocol: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct RouteSimCandidate {
-    pub provider_id: String,
-    pub provider_name: String,
-    pub model_id: String,
-    pub display_name: String,
-    pub protocol: String,
-    pub source_tag: String,
-    pub weight: u32,
-    pub context_window: Option<u64>,
-}
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct RouteSimSkipped {
-    pub label: String,
-    pub reason: String,
-    pub source_tag: String,
-}
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct RouteSimulateResult {
-    pub mode: String,
-    pub tier: Option<String>,
-    pub strategy: String,
-    pub default_effort: String,
-    pub evaluation: Option<RouteDifficultyEvaluation>,
-    pub hold_notice: Option<String>,
-    pub selected: Option<RouteSimCandidate>,
-    pub chain: Vec<RouteSimCandidate>,
-    pub skipped: Vec<RouteSimSkipped>,
-}
-
-#[tauri::command]
-pub fn model_routing_simulate(request: RouteSimulateRequest) -> Result<RouteSimulateResult, String> {
-    if request.prompt.len() > 128 * 1024 {
-        return Err("试算提示词不能超过 128KiB".into());
-    }
-    validate_config_shape(&RouteConfig { version: 2, groups: vec![request.group_draft.clone()] })?;
-    let guard = db::conn()?;
-    let conn = guard.as_ref().ok_or("db not initialized")?;
-    let providers = crate::commands::providers::load_providers_inner(conn)?;
-    let real = crate::commands::model_route::model_candidates_from(&providers);
-    let speeds = crate::commands::model_routing_gateway::model_routing_speeds();
-    Ok(simulate_with_candidates(&request, &providers, &real, &speeds))
-}
-
-pub(crate) fn simulate_with_candidates(
-    request: &RouteSimulateRequest,
-    providers: &[Provider],
-    real: &[ModelCandidate],
-    speeds: &[crate::commands::model_routing_gateway::SpeedSample],
-) -> RouteSimulateResult {
-    let group = &request.group_draft;
-    let required_tokens = request.estimated_tokens.saturating_mul(11).div_ceil(10).saturating_add(4096);
-    let protocol_filter = request
-        .protocol
-        .as_deref()
-        .filter(|p| matches!(*p, "openai" | "anthropic"))
-        .or_else(|| {
-            group.all_members().iter().find_map(|m| real.iter().find(|c| c.provider_id == m.provider_id && c.model_id == m.model_id))
-                .map(|c| c.protocol.as_str())
-        });
-
-    let display_label = |m: &RouteMember| -> String {
-        if let Some(p) = providers.iter().find(|p| p.id == m.provider_id) {
-            if let Some(model) = p.models.iter().find(|x| x.model_id == m.model_id) {
-                return format!("{} · {}", p.name, model.display_name);
-            }
-            return format!("{} · {}", p.name, m.model_id);
-        }
-        m.model_id.clone()
-    };
-
-    let eval_pool = |members: &[RouteMember],
-                     strategy: &str,
-                     source_tag: &str|
-     -> (Vec<RouteSimCandidate>, Vec<RouteSimSkipped>) {
-        let mut eligible = Vec::new();
-        let mut pairs = Vec::new();
-        let mut skipped = Vec::new();
-        for mem in members {
-            let matching: Vec<&ModelCandidate> = real
-                .iter()
-                .filter(|c| c.provider_id == mem.provider_id && c.model_id == mem.model_id)
-                .collect();
-            if matching.is_empty() {
-                skipped.push(RouteSimSkipped {
-                    label: display_label(mem),
-                    reason: "模型已失效或供应商未启用".into(),
-                    source_tag: source_tag.into(),
-                });
-                continue;
-            }
-            let picked = if let Some(proto) = protocol_filter {
-                match matching.iter().find(|c| c.protocol == proto) {
-                    Some(c) => *c,
-                    None => {
-                        skipped.push(RouteSimSkipped {
-                            label: display_label(mem),
-                            reason: format!("协议不兼容（需 {proto}）"),
-                            source_tag: source_tag.into(),
-                        });
-                        continue;
-                    }
-                }
-            } else {
-                matching[0]
-            };
-            let ctx = picked.context_window.filter(|n| *n > 0).unwrap_or(32768) as u64;
-            if required_tokens > 0 && ctx < required_tokens {
-                skipped.push(RouteSimSkipped {
-                    label: format!("{} · {}", picked.provider_name, picked.display_name),
-                    reason: format!(
-                        "上下文窗口不足（{}K < {}K）",
-                        ctx / 1000,
-                        required_tokens.div_ceil(1000)
-                    ),
-                    source_tag: source_tag.into(),
-                });
-                continue;
-            }
-            if request.has_image && !picked.vision {
-                skipped.push(RouteSimSkipped {
-                    label: format!("{} · {}", picked.provider_name, picked.display_name),
-                    reason: "不支持视觉附件".into(),
-                    source_tag: source_tag.into(),
-                });
-                continue;
-            }
-            let mut effective = picked.clone();
-            let tier = match source_tag { "低难度档" => Some("low"), "中难度档" => Some("medium"), "高难度档" => Some("high"), _ => None };
-            effective.default_effort = tier.map(|t| group.tiers.pool(t).default_effort.clone());
-            let mut body = serde_json::json!({"max_tokens":4096});
-            crate::commands::model_routing_gateway::apply_tier_effort(&mut body, &effective, &picked.protocol);
-            if !crate::commands::model_routing_gateway::payload_compatible(&body, &effective) {
-                skipped.push(RouteSimSkipped { label: display_label(mem), reason:"输出上限或思考档位不兼容".into(), source_tag:source_tag.into() });
-                continue;
-            }
-            pairs.push((mem.clone(), effective));
-            eligible.push(RouteSimCandidate {
-                provider_id: picked.provider_id.clone(),
-                provider_name: picked.provider_name.clone(),
-                model_id: picked.model_id.clone(),
-                display_name: picked.display_name.clone(),
-                protocol: picked.protocol.clone(),
-                source_tag: source_tag.into(),
-                weight: mem.weight,
-                context_window: picked.context_window.map(|n| n as u64),
-            });
-        }
-        let proto = pairs.first().map(|(_, c)| c.protocol.as_str()).unwrap_or("openai");
-        let suffix = match source_tag { "低难度档" => "low", "中难度档" => "medium", "高难度档" => "high", "全局兜底" => "fallback", "规则指定" => "pin", _ => "" };
-        let scope = if group.is_tiered() { format!("{}:{}:{}", group.id, proto, suffix) } else { format!("{}:{}", group.id, proto) };
-        let ordered = crate::commands::model_routing_gateway::preview_pool_order(&scope, strategy, &pairs, speeds);
-        let result = ordered.into_iter().filter_map(|(m, _)| eligible.iter().find(|c| c.provider_id == m.provider_id && c.model_id == m.model_id).cloned()).collect();
-        (result, skipped)
-    };
-
-    if !group.is_tiered() {
-        let (chain, skipped) = eval_pool(&group.members, &group.strategy, "基础池");
-        let selected = chain.first().cloned();
-        return RouteSimulateResult {
-            mode: "flat".into(),
-            tier: None,
-            strategy: group.strategy.clone(),
-            default_effort: String::new(),
-            evaluation: None,
-            hold_notice: None,
-            selected,
-            chain,
-            skipped,
-        };
-    }
-
-    let signals = RouteSignalInput {
-        prompt: request.prompt.clone(),
-        estimated_tokens: request.estimated_tokens,
-        has_image: request.has_image,
-        has_tools: request.has_tools,
-        recent_tool_errors: request.recent_tool_errors,
-    };
-    let eval = evaluate_group_difficulty(group, &signals);
-    let tier_label = |t: &str| match t {
-        "low" => "低难度档",
-        "high" => "高难度档",
-        _ => "中难度档",
-    };
-
-    let mut tier_order = vec![eval.tier.as_str()];
-    if group.fallback_policy.escalate_on_exhausted {
-        match eval.tier.as_str() {
-            "low" => {
-                tier_order.push("medium");
-                tier_order.push("high");
-            }
-            "medium" => tier_order.push("high"),
-            _ => {}
-        }
-    }
-    if group.fallback_policy.allow_downgrade && eval.tier == "high" {
-        tier_order.push("medium");
-    }
-
-    let mut seen = HashSet::new();
-    let mut chain = Vec::new();
-    let mut skipped = Vec::new();
-
-    if let Some(pinned) = &eval.pinned_member {
-        let (items, sk) = eval_pool(std::slice::from_ref(pinned), "order", "规则指定");
-        for item in items {
-            if seen.insert((item.provider_id.clone(), item.model_id.clone())) {
-                chain.push(item);
-            }
-        }
-        skipped.extend(sk);
-    }
-
-    for tid in tier_order {
-        let pool = group.tiers.pool(tid);
-        let (items, sk) = eval_pool(&pool.members, &pool.strategy, tier_label(tid));
-        for item in items {
-            if seen.insert((item.provider_id.clone(), item.model_id.clone())) {
-                chain.push(item);
-            }
-        }
-        skipped.extend(sk);
-    }
-
-    if !group.fallback_policy.fallback_members.is_empty() {
-        let (items, sk) = eval_pool(
-            &group.fallback_policy.fallback_members,
-            "order",
-            "全局兜底",
-        );
-        for item in items {
-            if seen.insert((item.provider_id.clone(), item.model_id.clone())) {
-                chain.push(item);
-            }
-        }
-        skipped.extend(sk);
-    }
-
-    let primary_pool = group.tiers.pool(&eval.tier);
-    let hold_notice = if eval.tier == "high" && group.classifier.hold_turns_after_escalate > 0 {
-        Some(format!(
-            "命中高难度后将在当前会话防抖保持 {} 轮，避免排障中途降回轻量模型",
-            group.classifier.hold_turns_after_escalate
-        ))
-    } else {
-        None
-    };
-
-    let selected = chain.first().cloned();
-    RouteSimulateResult {
-        mode: "tiered".into(),
-        tier: Some(eval.tier.clone()),
-        strategy: primary_pool.strategy.clone(),
-        default_effort: primary_pool.default_effort.clone(),
-        evaluation: Some(eval),
-        hold_notice,
-        selected,
-        chain,
-        skipped,
-    }
-}
-
-/* ============================================================================
-   虚拟模型候选、协议验证与子代理继承（CR-118 / CR-122 / CR-161）
+   虚拟模型候选、协议验证与子代理继承（CR-118 / CR-122 / CR-174）
    ============================================================================ */
 
 pub(crate) fn config_for(conn: &rusqlite::Connection) -> Result<RouteConfig, String> {
@@ -1311,12 +792,10 @@ fn validate_selection_from(
 ) -> Result<ModelCandidate, String> {
     let group_id = parse_model_id(model, protocol)?;
     let group = read_config(conn)?
-        .groups
-        .into_iter()
-        .find(|g| g.id == group_id)
+        .find_group(&group_id)
         .ok_or("路由组已删除，请重新选择模型")?;
-    if !group.enabled {
-        return Err(format!("路由组「{}」已停用", group.name));
+    if !group.enabled() {
+        return Err(format!("路由组「{}」已停用", group.name()));
     }
     let real = crate::commands::model_route::model_candidates_from(providers);
     let candidate = candidates(conn, &real)?
@@ -1342,12 +821,16 @@ fn validate_selection_from(
                 })
                 .take(4)
                 .collect();
-            format!(
-                "路由组「{}」存在，但没有可用的 {} 成员；{}",
-                group.name,
-                protocol,
-                reasons.join("；")
-            )
+            if reasons.is_empty() {
+                format!("路由组「{}」尚未配置可用的 {} 模型", group.name(), protocol)
+            } else {
+                format!(
+                    "路由组「{}」存在，但没有可用的 {} 成员；{}",
+                    group.name(),
+                    protocol,
+                    reasons.join("；")
+                )
+            }
         })?;
     if effort.is_some_and(|e| !e.is_empty() && !candidate.efforts.contains_key(e)) {
         return Err("路由组成员不共同支持当前思考档位，请重新选择档位".into());
@@ -1378,59 +861,86 @@ fn inherited_model_id(parent_model: &str, cli_id: &str) -> Result<String, String
     Ok(format!("{id}::{protocol}"))
 }
 
+fn push_group_candidates(
+    group: &ResolvedRouteGroup,
+    real: &[ModelCandidate],
+    output: &mut Vec<ModelCandidate>,
+) {
+    if !group.enabled() {
+        return;
+    }
+    let all = group.all_members();
+    let members: Vec<&ModelCandidate> = all
+        .iter()
+        .flat_map(|member| {
+            real.iter().filter(move |m| {
+                m.provider_id == member.provider_id && m.model_id == member.model_id
+            })
+        })
+        .collect();
+    if members.is_empty() {
+        return;
+    }
+    // 保留组成员顺序及真实候选的上游协议偏好，不按协议名称排序。
+    let mut protocols = Vec::new();
+    for member in &members {
+        if !protocols.contains(&member.protocol) {
+            protocols.push(member.protocol.clone());
+        }
+    }
+    let is_auto = group.is_auto();
+    for protocol in protocols {
+        let compatible: Vec<&&ModelCandidate> =
+            members.iter().filter(|m| m.protocol == protocol).collect();
+        if compatible.is_empty() {
+            continue;
+        }
+        let compatible_refs: Vec<&ModelCandidate> = compatible.iter().map(|m| **m).collect();
+        output.push(ModelCandidate {
+            provider_id: ROUTE_PROVIDER_ID.into(),
+            provider_name: "路由组".into(),
+            protocol: protocol.clone(),
+            model_row_id: format!("{}:{}:{}", ROUTE_PROVIDER_ID, group.id(), protocol),
+            model_id: format!("{}::{}", group.id(), protocol),
+            display_name: group.name().to_string(),
+            // Auto 按档位运行时逐候选过滤，不让低档模型能力封死高档入口；自定义组保持保守交集。
+            vision: if is_auto {
+                compatible.iter().any(|m| m.vision)
+            } else {
+                compatible.iter().all(|m| m.vision)
+            },
+            default_effort: common_default(&compatible),
+            efforts: common_efforts(&compatible_refs),
+            context_window: if is_auto {
+                compatible
+                    .iter()
+                    .map(|m| m.context_window.filter(|n| *n > 0).unwrap_or(32768))
+                    .max()
+            } else {
+                compatible
+                    .iter()
+                    .map(|m| m.context_window.filter(|n| *n > 0).unwrap_or(32768))
+                    .min()
+            },
+            max_tokens: if is_auto {
+                compatible.iter().filter_map(|m| m.max_tokens).max()
+            } else {
+                compatible.iter().filter_map(|m| m.max_tokens).min()
+            },
+        });
+    }
+}
+
 pub(crate) fn candidates(
     conn: &rusqlite::Connection,
     real: &[ModelCandidate],
 ) -> Result<Vec<ModelCandidate>, String> {
     let config = read_config(conn)?;
     let mut output = Vec::new();
-    for group in config.groups.iter().filter(|g| g.enabled) {
-        let all = group.all_members();
-        let members: Vec<&ModelCandidate> = all
-            .iter()
-            .flat_map(|member| {
-                real.iter().filter(move |m| {
-                    m.provider_id == member.provider_id && m.model_id == member.model_id
-                })
-            })
-            .collect();
-        // 保留组成员顺序及真实候选的上游协议偏好，不按协议名称排序。
-        let mut protocols = Vec::new();
-        for member in &members {
-            if !protocols.contains(&member.protocol) {
-                protocols.push(member.protocol.clone());
-            }
-        }
-        if members.is_empty() {
-            continue;
-        }
-        for protocol in protocols {
-            let compatible: Vec<&&ModelCandidate> =
-                members.iter().filter(|m| m.protocol == protocol).collect();
-            if compatible.is_empty() {
-                continue;
-            }
-            let compatible_refs: Vec<&ModelCandidate> = compatible.iter().map(|m| **m).collect();
-            output.push(ModelCandidate {
-                provider_id: ROUTE_PROVIDER_ID.into(),
-                provider_name: "路由组".into(),
-                protocol: protocol.clone(),
-                model_row_id: format!("{}:{}:{}", ROUTE_PROVIDER_ID, group.id, protocol),
-                model_id: format!("{}::{}", group.id, protocol),
-                display_name: group.name.clone(),
-                // 分层组运行时逐候选过滤，不再用低档模型能力把高档入口提前封死。
-                vision: if group.is_tiered() { compatible.iter().any(|m| m.vision) } else { compatible.iter().all(|m| m.vision) },
-                default_effort: common_default(&compatible),
-                // 客户端显式档位仅公开共同 wire 映射，避免跨成员错误转译；各档建议仍由网关按实际成员应用。
-                efforts: common_efforts(&compatible_refs),
-                context_window: if group.is_tiered() {
-                    compatible.iter().map(|m| m.context_window.filter(|n| *n > 0).unwrap_or(32768)).max()
-                } else {
-                    compatible.iter().map(|m| m.context_window.filter(|n| *n > 0).unwrap_or(32768)).min()
-                },
-                max_tokens: if group.is_tiered() { compatible.iter().filter_map(|m| m.max_tokens).max() } else { compatible.iter().filter_map(|m| m.max_tokens).min() },
-            });
-        }
+    // 系统默认 Auto 组（当配置了至少 1 个有效成员且启用时）排在首位
+    push_group_candidates(&ResolvedRouteGroup::Auto(config.auto_group), real, &mut output);
+    for group in config.groups {
+        push_group_candidates(&ResolvedRouteGroup::Custom(group), real, &mut output);
     }
     Ok(output)
 }
@@ -1464,185 +974,117 @@ fn common_default(members: &[&&ModelCandidate]) -> Option<String> {
 mod tests {
     use super::*;
 
-    fn flat_group(id: &str, name: &str, strategy: &str, members: Vec<RouteMember>) -> RouteGroup {
+    fn custom_group(id: &str, name: &str, strategy: &str, members: Vec<RouteMember>) -> RouteGroup {
         RouteGroup {
             id: id.into(),
             name: name.into(),
             description: String::new(),
             enabled: true,
-            mode: "flat".into(),
             strategy: strategy.into(),
             members,
-            tiers: RouteTiers::default(),
-            fallback_policy: RouteFallbackPolicy::default(),
-            classifier: RouteClassifierConfig::default(),
-            rules: Vec::new(),
         }
     }
 
     #[test]
-    fn route_config_rejects_duplicate_and_nested_members() {
-        let group = flat_group(
+    fn route_config_rejects_duplicate_nested_auto_name_and_bad_weight() {
+        let dup = custom_group(
             "route-1",
             "组",
             "rotate",
             vec![RouteMember::simple("p", "m"), RouteMember::simple("p", "m")],
         );
         assert!(validate_config_shape(&RouteConfig {
-            version: 1,
-            groups: vec![group]
+            version: 3,
+            auto_group: AutoRouteGroup::default(),
+            groups: vec![dup],
         })
         .unwrap_err()
         .contains("重复"));
+
+        let reserved_name = custom_group("route-2", "auto", "order", vec![RouteMember::simple("p", "m")]);
+        assert!(validate_config_shape(&RouteConfig {
+            version: 3,
+            auto_group: AutoRouteGroup::default(),
+            groups: vec![reserved_name],
+        })
+        .unwrap_err()
+        .contains("系统保留"));
+
+        let mut bad_weight = custom_group("route-3", "权重组", "weight", vec![RouteMember::simple("p", "m")]);
+        bad_weight.members[0].weight = 0;
+        assert!(validate_config_shape(&RouteConfig {
+            version: 3,
+            auto_group: AutoRouteGroup::default(),
+            groups: vec![bad_weight],
+        })
+        .unwrap_err()
+        .contains("权重"));
     }
 
     #[test]
     fn route_config_rejects_invalid_strategy() {
-        let group = flat_group("route-1", "组", "auto", vec![RouteMember::simple("p", "m")]);
+        let group = custom_group("route-1", "组", "unknown", vec![RouteMember::simple("p", "m")]);
         assert!(validate_config_shape(&RouteConfig {
-            version: 1,
-            groups: vec![group]
+            version: 3,
+            auto_group: AutoRouteGroup::default(),
+            groups: vec![group],
         })
         .unwrap_err()
         .contains("规则"));
     }
 
     #[test]
-    fn cr161_tiered_group_validation_and_difficulty_scoring() {
-        let mut group = flat_group("route-tiered-1", "编码分层", "order", vec![]);
-        group.mode = "tiered".into();
-        group.tiers.low.strategy = "speed".into();
-        group.tiers.low.members = vec![RouteMember::simple("p1", "fast-mini")];
-        group.tiers.medium.strategy = "weight".into();
-        group.tiers.medium.members = vec![
-            RouteMember {
-                provider_id: "p1".into(),
-                model_id: "mid-a".into(),
-                weight: 70,
-            },
-            RouteMember {
-                provider_id: "p1".into(),
-                model_id: "mid-b".into(),
-                weight: 30,
-            },
-        ];
-        group.tiers.high.strategy = "order".into();
-        group.tiers.high.members = vec![RouteMember::simple("p1", "flagship")];
-        group.rules = vec![
-            RouteConditionRule {
-                id: "r1".into(),
-                name: "超长上下文升档".into(),
-                enabled: true,
-                when: RouteRuleWhen {
-                    kind: "token_gte".into(),
-                    threshold: Some(64000),
-                    value: None,
-                },
-                action: RouteRuleAction {
-                    kind: "set_tier".into(),
-                    tier: "high".into(),
-                    provider_id: None,
-                    model_id: None,
-                },
-            },
-            RouteConditionRule {
-                id: "r2".into(),
-                name: "工具连错升档".into(),
-                enabled: true,
-                when: RouteRuleWhen {
-                    kind: "tool_errors_gte".into(),
-                    threshold: Some(2),
-                    value: None,
-                },
-                action: RouteRuleAction {
-                    kind: "set_tier".into(),
-                    tier: "high".into(),
-                    provider_id: None,
-                    model_id: None,
-                },
-            },
-        ];
-
-        validate_config_shape(&RouteConfig {
-            version: 2,
-            groups: vec![group.clone()],
-        })
-        .expect("合法分层组应通过校验");
-
-        // 1. 简单问答 → 低难度
-        let low_eval = evaluate_group_difficulty(
-            &group,
-            &RouteSignalInput {
+    fn cr174_auto_difficulty_classifies_low_medium_high() {
+        assert_eq!(
+            evaluate_auto_difficulty(&RouteSignalInput {
                 prompt: "你好，什么是 HTTP 429？请用一句话解释一下。".into(),
                 estimated_tokens: 180,
                 has_image: false,
                 has_tools: false,
                 recent_tool_errors: 0,
-            },
+            }),
+            "low"
         );
-        assert_eq!(low_eval.tier, "low");
-        assert!(low_eval.matched_rule_id.is_none());
-
-        // 2. 复杂排障 → 高难度
-        let high_eval = evaluate_group_difficulty(
-            &group,
-            &RouteSignalInput {
+        assert_eq!(
+            evaluate_auto_difficulty(&RouteSignalInput {
+                prompt: "请帮我用 TypeScript 写一个带防抖的 fetch 封装函数并补单元测试。".into(),
+                estimated_tokens: 3200,
+                has_image: false,
+                has_tools: true,
+                recent_tool_errors: 0,
+            }),
+            "medium"
+        );
+        assert_eq!(
+            evaluate_auto_difficulty(&RouteSignalInput {
                 prompt: "Rust SQLite 并发事务出现死锁，请分步骤根因分析：1. 对比锁升级路径；2. 给出零数据丢失的重构架构方案。\n```rust\nlet tx = conn.transaction()?;\n```".into(),
                 estimated_tokens: 16000,
                 has_image: false,
                 has_tools: true,
                 recent_tool_errors: 0,
-            },
+            }),
+            "high"
         );
-        assert_eq!(high_eval.tier, "high");
-
-        // 3. 条件规则短路命中（工具连错 2 次，即便提示词很短也直升高档）
-        let rule_eval = evaluate_group_difficulty(
-            &group,
-            &RouteSignalInput {
-                prompt: "重试".into(),
+        assert_eq!(
+            evaluate_auto_difficulty(&RouteSignalInput {
+                prompt: "继续".into(),
                 estimated_tokens: 120,
                 has_image: false,
                 has_tools: true,
                 recent_tool_errors: 2,
-            },
+            }),
+            "high"
         );
-        assert_eq!(rule_eval.tier, "high");
-        assert_eq!(rule_eval.matched_rule_id.as_deref(), Some("r2"));
-
-        // 4. 非法正则与无效权重必须拒绝
-        let mut bad_regex = group.clone();
-        bad_regex.rules.push(RouteConditionRule {
-            id: "r-bad".into(),
-            name: "坏正则".into(),
-            enabled: true,
-            when: RouteRuleWhen {
-                kind: "regex".into(),
-                threshold: None,
-                value: Some("[unclosed(".into()),
-            },
-            action: RouteRuleAction {
-                kind: "set_tier".into(),
-                tier: "high".into(),
-                provider_id: None,
-                model_id: None,
-            },
-        });
-        assert!(validate_config_shape(&RouteConfig {
-            version: 2,
-            groups: vec![bad_regex]
-        })
-        .unwrap_err()
-        .contains("正则"));
-
-        let mut bad_weight = group.clone();
-        bad_weight.tiers.medium.members[0].weight = 0;
-        assert!(validate_config_shape(&RouteConfig {
-            version: 2,
-            groups: vec![bad_weight]
-        })
-        .unwrap_err()
-        .contains("权重"));
+        assert_eq!(
+            evaluate_auto_difficulty(&RouteSignalInput {
+                prompt: "总结".into(),
+                estimated_tokens: 72000,
+                has_image: false,
+                has_tools: false,
+                recent_tool_errors: 0,
+            }),
+            "high"
+        );
     }
 }
 
@@ -1655,20 +1097,16 @@ mod persistence_tests {
             name: "测试组".into(),
             description: String::new(),
             enabled: true,
-            mode: "flat".into(),
             strategy: "order".into(),
             members: vec![RouteMember::simple("deleted-provider", "removed-model")],
-            tiers: RouteTiers::default(),
-            fallback_policy: RouteFallbackPolicy::default(),
-            classifier: RouteClassifierConfig::default(),
-            rules: Vec::new(),
         }
     }
     fn fixture() -> rusqlite::Connection {
         let conn = rusqlite::Connection::open_in_memory().unwrap();
         conn.execute_batch("CREATE TABLE setting_default(scope TEXT,key TEXT,value TEXT,updatedAt INTEGER,PRIMARY KEY(scope,key));").unwrap();
         let config = RouteConfig {
-            version: 1,
+            version: 3,
+            auto_group: AutoRouteGroup::default(),
             groups: vec![group()],
         };
         conn.execute(
@@ -1678,41 +1116,73 @@ mod persistence_tests {
         .unwrap();
         conn
     }
+
     #[test]
-    fn persists_edits_invalid_references_and_deletion() {
+    fn persists_edits_invalid_references_and_deletion_and_protects_auto() {
         let mut conn = fixture();
+        assert!(delete_group(&mut conn, AUTO_GROUP_ID)
+            .unwrap_err()
+            .contains("不可删除"));
         let mut g = group();
         g.name = " 改名 ".into();
         g.enabled = false;
-        g.strategy = "speed".into();
+        g.strategy = "weight".into();
+        g.members[0].weight = 65;
         let saved = save_group(&mut conn, g).unwrap();
-        assert_eq!(saved.version, 2);
+        assert_eq!(saved.version, 3);
         assert_eq!(saved.groups[0].name, "改名");
-        assert_eq!(
-            read_config(&conn).unwrap().groups[0].members,
-            group().members
-        );
+        assert_eq!(saved.groups[0].strategy, "weight");
+        assert_eq!(saved.groups[0].members[0].weight, 65);
         assert!(delete_group(&mut conn, "route-test")
             .unwrap()
             .groups
             .is_empty());
         assert!(read_config(&conn).unwrap().groups.is_empty());
     }
+
     #[test]
-    fn v1_json_reads_cleanly_as_v2_flat() {
+    fn v1_and_v2_configs_migrate_losslessly_to_v3() {
         let conn = fixture();
+        // v1 → v3
         conn.execute(
             "UPDATE setting_default SET value=?1",
             [r#"{"version":1,"groups":[{"id":"route-legacy","name":"旧组","enabled":true,"strategy":"rotate","members":[{"providerId":"p1","modelId":"m1"}]}]}"#],
         )
         .unwrap();
         let loaded = read_config(&conn).unwrap();
-        assert_eq!(loaded.version, 2);
+        assert_eq!(loaded.version, 3);
+        assert_eq!(loaded.auto_group.id, AUTO_GROUP_ID);
+        assert!(loaded.auto_group.all_members().is_empty());
         assert_eq!(loaded.groups.len(), 1);
-        assert_eq!(loaded.groups[0].mode, "flat");
         assert_eq!(loaded.groups[0].strategy, "rotate");
         assert_eq!(loaded.groups[0].members[0].weight, 100);
+
+        // v2（含 CR-161 tiered 组 + weight flat 组 + 重名 auto 组）→ v3
+        conn.execute(
+            "UPDATE setting_default SET value=?1",
+            [r#"{"version":2,"groups":[
+                {"id":"route-old-tier","name":"auto","enabled":true,"mode":"tiered","strategy":"order","members":[],
+                 "tiers":{"low":{"members":[{"providerId":"p1","modelId":"fast"}]},"medium":{"members":[{"providerId":"p1","modelId":"mid"}]},"high":{"members":[{"providerId":"p1","modelId":"pro"}]}},
+                 "fallbackPolicy":{"escalateOnExhausted":false,"fallbackMembers":[{"providerId":"p2","modelId":"fb"}]}},
+                {"id":"route-old-weight","name":"权重池","enabled":true,"mode":"flat","strategy":"weight","members":[{"providerId":"p1","modelId":"mid","weight":70},{"providerId":"p1","modelId":"pro","weight":30}]}
+            ]}"#],
+        )
+        .unwrap();
+        let v3 = read_config(&conn).unwrap();
+        assert_eq!(v3.version, 3);
+        assert_eq!(v3.auto_group.tiers.low[0].model_id, "fast");
+        assert_eq!(v3.auto_group.tiers.medium[0].model_id, "mid");
+        assert_eq!(v3.auto_group.tiers.high[0].model_id, "pro");
+        assert!(!v3.auto_group.escalate_on_exhausted);
+        assert_eq!(v3.groups.len(), 2);
+        assert_eq!(v3.groups[0].id, "route-old-tier");
+        assert_eq!(v3.groups[0].name, "auto（自定义）");
+        assert_eq!(v3.groups[0].members.len(), 4);
+        assert_eq!(v3.groups[1].strategy, "weight");
+        assert_eq!(v3.groups[1].members[0].weight, 70);
+        assert_eq!(v3.groups[1].members[1].weight, 30);
     }
+
     #[test]
     fn failed_save_rolls_back_and_shape_limits_are_checked() {
         let mut conn = fixture();
@@ -1721,7 +1191,8 @@ mod persistence_tests {
         assert!(save_group(&mut conn, g).is_err());
         assert_eq!(read_config(&conn).unwrap().groups[0].name, "测试组");
         let mut config = RouteConfig {
-            version: 2,
+            version: 3,
+            auto_group: AutoRouteGroup::default(),
             groups: (0..65)
                 .map(|i| {
                     let mut g = group();
@@ -1736,6 +1207,7 @@ mod persistence_tests {
         config.groups[0].members[0].provider_id = ROUTE_PROVIDER_ID.into();
         assert!(validate_config_shape(&config).unwrap_err().contains("嵌套"));
     }
+
     #[test]
     fn damaged_and_unknown_version_configs_are_reported() {
         let conn = fixture();
@@ -1743,16 +1215,17 @@ mod persistence_tests {
             .unwrap();
         assert!(read_config(&conn).is_err());
         conn.execute(
-            r#"UPDATE setting_default SET value='{"version":3,"groups":[]}'"#,
+            r#"UPDATE setting_default SET value='{"version":4,"groups":[]}'"#,
             [],
         )
         .unwrap();
         assert!(read_config(&conn).is_err());
     }
+
     #[test]
-    fn virtual_candidates_keep_protocol_and_conservative_capacity() {
+    fn virtual_candidates_hide_empty_auto_and_put_configured_auto_first() {
         let conn = fixture();
-        let mut first = ModelCandidate {
+        let first = ModelCandidate {
             provider_id: "deleted-provider".into(),
             provider_name: "提供者".into(),
             protocol: "openai".into(),
@@ -1768,22 +1241,34 @@ mod persistence_tests {
         let mut second = first.clone();
         second.protocol = "anthropic".into();
         second.context_window = Some(200000);
+        // Auto 为空时不出现在候选中
         let rows = candidates(&conn, &[first.clone(), second.clone()]).unwrap();
         assert_eq!(rows.len(), 2);
-        assert_eq!(rows[0].protocol, "openai", "遵循上游偏好，不按协议字母排序");
         assert!(rows.iter().all(|r| r.display_name == "测试组"));
-        let reversed = candidates(&conn, &[second, first.clone()]).unwrap();
-        assert_eq!(reversed[0].protocol, "anthropic");
-        assert!(rows
-            .iter()
-            .any(|r| r.model_id == "route-test::openai" && r.context_window == Some(32768)));
+        assert_eq!(rows[0].protocol, "openai", "遵循上游偏好，不按协议字母排序");
+
+        // 配置 Auto 低档后，Auto 排在候选最前且显示名为 Auto
+        let mut config = read_config(&conn).unwrap();
+        config.auto_group.tiers.low.push(RouteMember::simple("deleted-provider", "removed-model"));
+        conn.execute(
+            "UPDATE setting_default SET value=?1",
+            [serde_json::to_string(&config).unwrap()],
+        )
+        .unwrap();
+        let rows_with_auto = candidates(&conn, &[first.clone(), second]).unwrap();
+        assert_eq!(rows_with_auto[0].model_id, "route-auto::openai");
+        assert_eq!(rows_with_auto[0].display_name, "Auto");
+        assert_eq!(rows_with_auto[1].model_id, "route-auto::anthropic");
+        assert_eq!(rows_with_auto[2].model_id, "route-test::openai");
+
         assert_eq!(
-            parse_model_id("route-test::openai", "openai").unwrap(),
-            "route-test"
+            parse_model_id("route-auto::openai", "openai").unwrap(),
+            "route-auto"
         );
-        assert!(parse_model_id("route-test::anthropic", "openai").is_err());
-        first.provider_id = "other".into();
-        assert!(candidates(&conn, &[first]).unwrap().is_empty());
+        assert!(parse_model_id("route-auto::anthropic", "openai").is_err());
+        let mut other = first;
+        other.provider_id = "other".into();
+        assert!(candidates(&conn, &[other]).unwrap().is_empty());
     }
 
     #[test]
@@ -1824,7 +1309,6 @@ mod persistence_tests {
         second.vision = false;
         let mut first_anthropic = first.clone();
         first_anthropic.protocol = "anthropic".into();
-        // 全部候选可按供应商顺序排列，组内首成员仍决定协议偏好。
         let real = vec![second, first, first_anthropic];
         let rows = candidates(&conn, &real).unwrap();
         assert_eq!(
@@ -1880,17 +1364,10 @@ mod persistence_tests {
             validate(&provider, "claude", None).unwrap().model_id,
             "route-test::anthropic"
         );
-        assert_eq!(
-            provider.keys.len(),
-            1,
-            "同一条通用密钥满足两类端点，不复制凭证"
-        );
+        assert_eq!(provider.keys.len(), 1, "同一条通用密钥满足两类端点，不复制凭证");
         provider.keys[0].protocol = "Responses".into();
         let error = validate(&provider, "claude", None).unwrap_err();
-        assert!(
-            error.contains("端点已启用") && error.contains("显式协议"),
-            "{error}"
-        );
+        assert!(error.contains("端点已启用") && error.contains("显式协议"), "{error}");
         assert_eq!(
             validate(&provider, "codex", None).unwrap().model_id,
             "route-test::openai"

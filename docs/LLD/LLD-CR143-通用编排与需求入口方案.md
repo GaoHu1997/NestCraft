@@ -186,3 +186,7 @@
 已实现：普通 ACP 执行节点在 `nc-execution` 网关中注入平台策略判定为只读的工作台工具（`ai_tools::readonly_platform_catalog`）；写入与未知工具在调用时由 `readonly_platform_call` 拒绝，节点文件写入仍走 `fs_write/fs_edit` 的逐次审批。新增模块 `orchestration/platform_tools.rs` 与 2 项拒绝用例，编排回归 461/461。
 
 仍未完成：已启用 MCP 服务器、原生终端／构建、Kimi/MiMo 真实链，以及以真实 project/run/node/attempt 身份执行平台写工具的审批契约。评审工具限制继续保持，不能扩到普通执行后声称所有 CLI 行为等价；下一步复用现有工具准备／驱动并补真实节点权限边界与审批，不制造普通 session 身份，不重做另一套 CLI 或模型客户端。该项属于当前 Story 未达 AC，不作为可忽略的未来优化。
+
+### 2026-12-19～20 验收发现的最小安全修复
+
+用户明确授权验收及问题直接编码后，FEAT-031 独立上下文按 [WP-F031-20261219](WP-F031-20261219.md)实施 BUG-STORY170-04～06。只修改 runtime 的用户 MCP 资格、审批纯函数、Grok 可信名单与普通 Claude/Codex 空 MCP 投影及相邻测试；不改数据库、UI、共享会话驱动或原文件审批。仅显式 agent/full 且非 readOnly／评审／逆向／受限 gateway 可挂未知副作用用户 MCP；默认／自动／只读等在真实节点逐次审批契约完整前 fail-closed。Claude 不合格普通节点显式空 strict MCP，Codex 显式空服务器且忽略用户配置，防止仅跳过平台注入仍继承原生来源。此方案是安全收紧，不完成 BUG-STORY170-03 或 AC-52／56；静默省略错误、完整工具能力、真实运行与视觉仍保留未验证／未实现状态。最后源码、测试、构建及恢复边界见[正式版验收报告](../Test/REPORT-RELEASE-20261219-正式版验收与安全修复.md)。

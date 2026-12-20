@@ -32,6 +32,8 @@ const code = `module.exports = function(env) {
   const ReadingHtml = ({html}) => React.createElement('div', {className:'req-markdown', dangerouslySetInnerHTML:{__html:html}});
   const showTree = true, isMap = false, isPreview = mode === 'preview';
   const treePane = {visible:true}, tocPane = {visible:true}, restoreRest = null;
+  const appCtx = null;
+  const project = { id: 'demo-proj', name: '演示项目' };
   const ${declarations.get('kindNames').getText(source)};
   const ${declarations.get('PREVIEW_HEADING').getText(source)};
   const ${declarations.get('document').getText(source)};
@@ -45,7 +47,8 @@ function check(label, actual, expected) { assert.deepEqual(actual, expected, lab
 function make(kind, state = 'ready', body = '# 源文档标题\n\n原始正文') {
   const source = {key:'selected', kind, entityId:'DEMO-ID', sourceUri:'/demo/source.md', title:'索引标题', node:{kind, status:'completed'}, warning:null, error:null};
   const text = `---\nid: DEMO-ID\nstatus: completed\n---\n${body}`;
-  const reads = {selected:{state, text, html:body ? '<h1>源文档标题</h1><p>原始正文</p>' : '', error:'模拟读取错误'}};
+  const split = splitReadingFrontMatter(text);
+  const reads = {selected:{state, text, body: split.body, metadata: split.metadata, html:body ? '<h1>源文档标题</h1><p>原始正文</p>' : '', error:'模拟读取错误'}};
   const dispatches = [];
   const env = {mode:'document', reads, current:source, dispatching:false, onDispatch:(...args) => dispatches.push(args), onEdit:() => {}};
   return {source, reads, env, dispatches};

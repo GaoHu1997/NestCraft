@@ -198,6 +198,33 @@ fn readable(q: &PublicationSummary) -> PubResult<()> {
         _ => Ok(()),
     }
 }
+/// Single-call validated consumer package/manifest passed down a synchronous
+/// host check. Never persisted, never stored in globals or TLS, and never
+/// reused across polls or requests.
+pub(crate) struct ValidatedConsumerSnapshot<'a> {
+    pub(crate) project_id: &'a str,
+    pub(crate) task_id: &'a str,
+    pub(crate) package_id: &'a str,
+    pub(crate) package_revision: i64,
+    pub(crate) manifest: &'a crate::commands::projects::RequirementFeatureManifest,
+}
+fn verify_readable_archive(
+    c: &Connection,
+    s: &PublicationStore,
+    b: &BoundProject,
+    v: &SavedPublication,
+) -> PubResult<()> {
+    if revoked(c, b, &v.identity.publication_id)?.is_some() {
+        return Err("PUBLICATION_REVOKED".into());
+    }
+    match s.verify(&b.project_id, &v.entries) {
+        Ok(()) => Ok(()),
+        Err(e) if e.contains("CORRUPT") || e.contains("LINK") || e.contains("REPARSE") => {
+            Err("PUBLICATION_CORRUPT".into())
+        }
+        Err(_) => Err("PUBLICATION_UNAVAILABLE".into()),
+    }
+}
 
 fn database_version(c: &Connection) -> PubResult<i64> {
     c.query_row("PRAGMA data_version", [], |r| r.get(0))
@@ -845,6 +872,17 @@ pub(super) fn check_consumer(
     a: &ConsumerAuthorization,
     selection: &PublishedInputSelection,
 ) -> PubResult<String> {
+    check_consumer_inner(c, b, x, a, selection, None, None)
+}
+fn check_consumer_inner(
+    c: &Connection,
+    b: &BoundProject,
+    x: &ConsumerContext,
+    a: &ConsumerAuthorization,
+    selection: &PublishedInputSelection,
+    verified_package: Option<(&str, i64)>,
+    verified_manifest: Option<&crate::commands::projects::RequirementFeatureManifest>,
+) -> PubResult<String> {
     bound(c, b)?;
     if x.project_id != b.project_id {
         return Err("PUBLICATION_NOT_FOUND_OR_NOT_AUTHORIZED".into());
@@ -863,13 +901,22 @@ pub(super) fn check_consumer(
     {
         return Err("CONSUMER_PLAN_STALE".into());
     }
-    let package = crate::commands::execution::delivery::publication_consumer_package(
-        c,
-        &b.project_id,
-        &x.consumer_task_id,
-    )?;
-    if package.0 != x.package_id || package.1 != x.package_revision {
-        return Err("CONSUMER_PLAN_STALE".into());
+    match verified_package {
+        Some((id, revision)) => {
+            if id != x.package_id || revision != x.package_revision {
+                return Err("CONSUMER_PLAN_STALE".into());
+            }
+        }
+        None => {
+            let package = crate::commands::execution::delivery::publication_consumer_package(
+                c,
+                &b.project_id,
+                &x.consumer_task_id,
+            )?;
+            if package.0 != x.package_id || package.1 != x.package_revision {
+                return Err("CONSUMER_PLAN_STALE".into());
+            }
+        }
     }
     let prepared:String=c.query_row("SELECT s.payloadJson FROM execution_published_input_selection s JOIN execution_task t ON t.projectId=s.projectId AND t.batchId=s.batchId AND t.storyId=s.successorStoryId WHERE t.projectId=?1 AND t.id=?2 AND s.predecessorStoryId=?3 AND s.artifactKey=?4",params![b.project_id,x.consumer_task_id,selection.predecessor_story_id,selection.artifact_key],|r|r.get(0)).map_err(|_|"CONSUMER_PLAN_STALE")?;
     if strict::<PublishedInputSelection>(&prepared)? != *selection {
@@ -879,8 +926,16 @@ pub(super) fn check_consumer(
     if !w {
         return Err("CONSUMER_PLAN_STALE".into());
     }
-    let root = crate::commands::execution::authority::project_root(c, &b.project_id)?;
-    let live = crate::commands::projects::compile_feature_manifest(&root, &x.consumer_feature_id)?;
+    let owned_manifest;
+    let live = match verified_manifest {
+        Some(manifest) => manifest,
+        None => {
+            let root = crate::commands::execution::authority::project_root(c, &b.project_id)?;
+            owned_manifest =
+                crate::commands::projects::compile_feature_manifest(&root, &x.consumer_feature_id)?;
+            &owned_manifest
+        }
+    };
     if !live.complete || !live.ready || live.manifest_hash != x.source_manifest_hash {
         return Err("CONSUMER_SOURCE_CHANGED".into());
     }
@@ -996,13 +1051,14 @@ pub(crate) fn freeze_published_consumption(
     t.commit().map_err(|e| e.to_string())?;
     Ok(f)
 }
-fn validate_frozen_identity(
+pub(crate) fn validate_frozen_identity_with_snapshot(
     c: &Connection,
     b: &BoundProject,
     task: &str,
     plan: &str,
     hash: &str,
     f: &FrozenPublishedInput,
+    snapshot: Option<&ValidatedConsumerSnapshot<'_>>,
 ) -> PubResult<SavedPublication> {
     if f.schema_version != 1
         || f.input_kind != "publishedRevision"
@@ -1013,14 +1069,72 @@ fn validate_frozen_identity(
     {
         return Err("PUBLICATION_CORRUPT".into());
     }
-    let x = host_consumer_context(c, b, task, plan)?;
+    let (x, verified_manifest) = match snapshot {
+        Some(snap) => {
+            bound(c, b)?;
+            if snap.project_id != b.project_id || snap.task_id != task {
+                return Err("CONSUMER_PLAN_STALE".into());
+            }
+            let (feature, requirement, ac, design, stop_pending, final_blocked): (
+                String,
+                String,
+                String,
+                String,
+                bool,
+                bool,
+            ) = c
+                .query_row(
+                    "SELECT t.featureId,p.requirementHash,p.acHash,p.designHash,t.stopPending<>0,t.finalBlocked<>0 FROM execution_task t JOIN execution_plan p ON p.projectId=t.projectId AND p.taskId=t.id WHERE t.projectId=?1 AND t.id=?2 AND p.planHash=?3",
+                    params![b.project_id, task, plan],
+                    |r| {
+                        Ok((
+                            r.get(0)?,
+                            r.get(1)?,
+                            r.get(2)?,
+                            r.get(3)?,
+                            r.get(4)?,
+                            r.get(5)?,
+                        ))
+                    },
+                )
+                .map_err(|_| "CONSUMER_PLAN_STALE")?;
+            if stop_pending || final_blocked {
+                return Err("CONSUMER_PLAN_STALE".into());
+            }
+            (
+                ConsumerContext {
+                    project_id: b.project_id.clone(),
+                    consumer_task_id: task.into(),
+                    consumer_feature_id: feature,
+                    consumer_plan_hash: plan.into(),
+                    package_id: snap.package_id.into(),
+                    package_revision: snap.package_revision,
+                    source_manifest_hash: requirement.clone(),
+                    requirement_hash: requirement,
+                    ac_hash: ac,
+                    design_hash: design,
+                },
+                Some(snap.manifest),
+            )
+        }
+        None => (host_consumer_context(c, b, task, plan)?, None),
+    };
     if x.consumer_feature_id != f.consumer_feature_id {
         return Err("CONSUMER_PLAN_STALE".into());
     }
     let a = ConsumerAuthorization {
         authorization_id: f.consumer_authorization_id.clone(),
     };
-    if check_consumer(c, b, &x, &a, &f.selection)? != f.source_declaration_hash {
+    if check_consumer_inner(
+        c,
+        b,
+        &x,
+        &a,
+        &f.selection,
+        Some((x.package_id.as_str(), x.package_revision)),
+        verified_manifest,
+    )? != f.source_declaration_hash
+    {
         return Err("CONSUMER_SOURCE_CHANGED".into());
     }
     let mut canonical = f.clone();
@@ -1054,15 +1168,23 @@ pub(crate) fn validate_published_consumption(
     plan: &str,
     hash: &str,
 ) -> PubResult<CurrentInputStatus> {
+    validate_published_consumption_with_snapshot(c, s, b, task, plan, hash, None)
+}
+pub(crate) fn validate_published_consumption_with_snapshot(
+    c: &Connection,
+    s: &PublicationStore,
+    b: &BoundProject,
+    task: &str,
+    plan: &str,
+    hash: &str,
+    snapshot: Option<&ValidatedConsumerSnapshot<'_>>,
+) -> PubResult<CurrentInputStatus> {
     bound(c, b)?;
     let text:Option<String>=c.query_row("SELECT payloadJson FROM execution_published_artifact_consumption WHERE projectId=?1 AND consumerTaskId=?2 AND consumerPlanHash=?3 AND frozenInputHash=?4",params![b.project_id,task,plan,hash],|r|r.get(0)).optional().map_err(|e|e.to_string())?;
     let f: FrozenPublishedInput = strict(&text.ok_or("PUBLICATION_NOT_FOUND_OR_NOT_AUTHORIZED")?)?;
     let check = (|| -> PubResult<()> {
-        let v = validate_frozen_identity(c, b, task, plan, hash, &f)?;
-        readable(&summary(c, Some(s), b, &v)?)?;
-        if revoked(c, b, &v.identity.publication_id)?.is_some() {
-            return Err("PUBLICATION_REVOKED".into());
-        }
+        let v = validate_frozen_identity_with_snapshot(c, b, task, plan, hash, &f, snapshot)?;
+        verify_readable_archive(c, s, b, &v)?;
         Ok(())
     })();
     let error = check.err();

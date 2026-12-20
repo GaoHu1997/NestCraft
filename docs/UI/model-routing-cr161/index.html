@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta http-equiv="Content-Security-Policy" content="connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
-  <title>UI-CR161-v1 · 设置中心 · 模型路由与难度分层（设计稿）</title>
+  <title>UI-CR161-v2 · 设置中心 · 模型路由与难度分层（设计稿）</title>
   <link rel="icon" type="image/png" href="../brand-assets-v2/favicon.png">
   <link rel="stylesheet" href="../workbench-v4/tokens.css">
   <link rel="stylesheet" href="routing.css">
@@ -12,8 +12,8 @@
 <body>
   <!-- 顶部设计评审工具栏（仅设计原型使用，不属于正式软件界面） -->
   <header class="review-bar">
-    <strong>UI-CR161-v1 · 设置 → 模型路由（难度分层与规则调度）</strong>
-    <span class="review-pill">仅需求与页面设计 · 未授权编码</span>
+    <strong>UI-CR161-v2 · 设置 → 模型路由（继承 CR168 设置壳）</strong>
+    <span class="review-pill">UI-CR161-v2 · 继承 UI-CR168-v1 · 设计基准</span>
     <label>
       场景
       <select id="scene-select" aria-label="切换设计场景">
@@ -23,6 +23,8 @@
         <option value="drawer-simulator">编辑抽屉 · 离线路由试算（高难排障命中）</option>
         <option value="drawer-flat">编辑抽屉 · 兼容 CR-118 基础负载组（可一键升格）</option>
         <option value="drawer-new">新建路由组 · 默认难度分层向导</option>
+        <option value="unsaved">未保存关闭保护</option>
+        <option value="drawer-error">抽屉保存失败 · 草稿保留</option>
         <option value="invalid-state">异常态 · 失效成员告警 + 读取失败重试</option>
         <option value="empty">空态 · 尚无路由组</option>
         <option value="narrow">窄屏 390px 自适应</option>
@@ -216,6 +218,7 @@
   </main>
 
   <script src="../workbench-v4/scrollbar.js"></script>
+  <script src="rust-receipts.js"></script>
   <script src="routing.js"></script>
 </body>
 </html>

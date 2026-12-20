@@ -29,7 +29,7 @@ export async function invoke<T = unknown>(cmd: string, args?: Record<string, unk
     throw new Error("未在 Tauri 环境中运行（未找到 __TAURI_INTERNALS__）。请使用 npm run tauri dev 启动。");
   }
   const raw = await _invoke(cmd, args);
-  if (/^(set_setting|set_theme|provider_(save|delete|set_disabled)|model_routing_(save|delete)|sdk_(set_enabled|run_job)|skill_(save|delete|set_enabled|import_folder)|mcp_(save|delete|set_enabled|import_source)|tool_set_enabled)$/.test(cmd)) {
+  if (/^(set_setting|set_theme|provider_(save|delete|set_disabled)|model_routing_(save|save_auto|delete)|sdk_(set_enabled|run_job)|skill_(save|delete|set_enabled|import_folder)|mcp_(save|delete|set_enabled|import_source)|tool_set_enabled)$/.test(cmd)) {
     window.dispatchEvent(new CustomEvent("app:settings-changed", { detail: { command: cmd } }));
   }
   if (/^(create_project|update_project|delete_project)$/.test(cmd)) {
@@ -583,54 +583,29 @@ export const modelCandidates = () => invoke<ModelCandidate[]>("model_candidates"
 export type ModelRoutingStrategy = "order" | "rotate" | "speed" | "weight";
 export type ModelDifficultyTier = "low" | "medium" | "high";
 export interface ModelRouteMember { providerId: string; modelId: string; weight?: number }
-export interface ModelRouteTierPool { strategy: ModelRoutingStrategy; defaultEffort: string; members: ModelRouteMember[] }
-export interface ModelRouteClassifier {
-  preset: "eco" | "balanced" | "quality" | "custom";
-  lowToMedium: number; mediumToHigh: number; confidenceThreshold: number;
-  ambiguousDefaultTier: ModelDifficultyTier; holdTurnsAfterEscalate: number;
-  llmJudge: { enabled: boolean; onlyWhenAmbiguous: boolean; providerId: string; modelId: string; timeoutMs: number };
+export interface AutoRouteGroup {
+  id: string;
+  name: string;
+  enabled: boolean;
+  escalateOnExhausted: boolean;
+  tiers: Record<ModelDifficultyTier, ModelRouteMember[]>;
 }
-export type ModelRouteRuleType = "token_gte" | "has_image" | "has_tools" | "tool_errors_gte" | "keyword_any" | "regex";
-export interface ModelRouteConditionRule {
-  id: string; name: string; enabled: boolean;
-  when: { type: ModelRouteRuleType; threshold?: number | null; value?: string | null };
-  action: { kind: "set_tier" | "pin_model"; tier: ModelDifficultyTier; providerId?: string | null; modelId?: string | null };
-}
-/** Optional v2 fields preserve compatibility with legacy flat route callers. Normalize before editing. */
+/** CR-174：用户创建的自定义模型路由组（按顺序 / 流速 / 轮流 / 权重优先选模并依次故障切换）。 */
 export interface ModelRouteGroup {
-  id: string; name: string; enabled: boolean; strategy: ModelRoutingStrategy; members: ModelRouteMember[];
-  description?: string; mode?: "flat" | "tiered";
-  tiers?: Record<ModelDifficultyTier, ModelRouteTierPool>;
-  fallbackPolicy?: { escalateOnExhausted: boolean; allowDowngrade: boolean; fallbackMembers: ModelRouteMember[] };
-  classifier?: ModelRouteClassifier; rules?: ModelRouteConditionRule[];
+  id: string;
+  name: string;
+  description?: string;
+  enabled: boolean;
+  strategy: ModelRoutingStrategy;
+  members: ModelRouteMember[];
 }
-export interface ModelRouteSimulationRequest {
-  groupDraft: ModelRouteGroup; prompt: string; estimatedTokens: number;
-  hasImage: boolean; hasTools: boolean; recentToolErrors: number; protocol?: "openai" | "anthropic" | null;
-}
-export interface ModelRouteSimulationCandidate {
-  providerId: string; providerName: string; modelId: string; displayName: string; protocol: string;
-  sourceTag: string; weight: number; contextWindow: number | null;
-}
-export interface ModelRouteSimulationResult {
-  mode: "flat" | "tiered"; tier: ModelDifficultyTier | null; strategy: ModelRoutingStrategy; defaultEffort: string;
-  evaluation: {
-    tier: ModelDifficultyTier; rawTier: ModelDifficultyTier; totalScore: number; confidence: number;
-    lowToMedium: number; mediumToHigh: number; confidenceThreshold: number; ambiguousFallback: boolean;
-    matchedRuleId: string | null; matchedRuleName: string | null; pinnedMember: ModelRouteMember | null;
-    dims: { id: string; label: string; weight: number; raw: number; contribution: number }[];
-  } | null;
-  holdNotice: string | null; selected: ModelRouteSimulationCandidate | null;
-  chain: ModelRouteSimulationCandidate[]; skipped: { label: string; reason: string; sourceTag: string }[];
-}
-export interface ModelRouteConfig { version: number; groups: ModelRouteGroup[] }
+export interface ModelRouteConfig { version: number; autoGroup: AutoRouteGroup; groups: ModelRouteGroup[] }
 export const modelRoutingList = () => invoke<ModelRouteConfig>("model_routing_list");
+export const modelRoutingSaveAuto = (autoGroup: AutoRouteGroup) => invoke<ModelRouteConfig>("model_routing_save_auto", { autoGroup });
 export const modelRoutingSave = (group: ModelRouteGroup) => invoke<ModelRouteConfig>("model_routing_save", { routeGroup: group });
 export const modelRoutingDelete = (id: string) => invoke<ModelRouteConfig>("model_routing_delete", { id });
 export interface ModelRouteSpeed { providerId: string; modelId: string; tokensPerSecond: number; measuredAt: number }
 export const modelRoutingSpeeds = () => invoke<ModelRouteSpeed[]>("model_routing_speeds");
-/** Runs the backend's local routing evaluator; never sends an upstream completion. */
-export const modelRoutingSimulate = (request: ModelRouteSimulationRequest) => invoke<ModelRouteSimulationResult>("model_routing_simulate", { request });
 export interface DiscoveredModel {
   modelId: string;
   displayName: string;

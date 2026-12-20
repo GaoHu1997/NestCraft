@@ -8,6 +8,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
+    cell::RefCell,
     collections::HashMap,
     path::{Path, PathBuf},
     sync::{Mutex, OnceLock},
@@ -97,6 +98,93 @@ struct Held {
 }
 type Key = (PathBuf, String);
 static HELD: OnceLock<Mutex<HashMap<Key, Held>>> = OnceLock::new();
+thread_local! {
+    // Only a synchronous three-read stdio call may hold this proof. It expires
+    // before the transport's full return fence, never across requests.
+    static REQUEST_MATERIAL: RefCell<Option<(Key, Held)>> = const { RefCell::new(None) };
+}
+
+pub(crate) struct RequestMaterialProof {
+    // The proof and its Drop must remain on the issuing thread's scope stack.
+    _thread_bound: std::marker::PhantomData<std::rc::Rc<()>>,
+}
+impl RequestMaterialProof {
+    pub(crate) fn start(conn: &Connection, ctx: &ToolContext) -> Result<Self, String> {
+        if REQUEST_MATERIAL.with(|slot| slot.borrow().is_some()) {
+            return Err(DENIED.into());
+        }
+        let k = key(ctx)?;
+        let record = held()
+            .lock()
+            .map_err(|_| DENIED)?
+            .get(&k)
+            .cloned()
+            .ok_or(DENIED)?;
+        // Mint only for the same record that passed the complete current
+        // installation/source check. A concurrent replacement cannot borrow it.
+        scope_for(conn, ctx)?.ok_or(DENIED)?;
+        let unchanged = held()
+            .lock()
+            .map_err(|_| DENIED)?
+            .get(&k)
+            .is_some_and(|current| {
+                current.identity == record.identity
+                    && current.text == record.text
+                    && current.authenticator == record.authenticator
+            });
+        if !unchanged {
+            return Err(DENIED.into());
+        }
+        REQUEST_MATERIAL.with(|slot| *slot.borrow_mut() = Some((k, record)));
+        Ok(Self {
+            _thread_bound: std::marker::PhantomData,
+        })
+    }
+}
+impl Drop for RequestMaterialProof {
+    fn drop(&mut self) {
+        REQUEST_MATERIAL.with(|slot| *slot.borrow_mut() = None);
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    static SCOPE_PATH_COUNTS: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
+}
+#[cfg(test)]
+pub(crate) fn has_request_material_proof_for_test() -> bool {
+    REQUEST_MATERIAL.with(|slot| slot.borrow().is_some())
+}
+#[cfg(test)]
+pub(crate) fn scope_path_counts_for_test() -> (usize, usize) {
+    SCOPE_PATH_COUNTS.with(|c| c.get())
+}
+#[cfg(test)]
+pub(crate) fn reset_scope_path_counts_for_test() {
+    SCOPE_PATH_COUNTS.with(|c| c.set((0, 0)));
+}
+
+#[cfg(test)]
+pub(super) fn replace_held_session_for_test(ctx: &ToolContext) -> Result<String, String> {
+    let k = key(ctx)?;
+    let mut map = held().lock().map_err(|_| DENIED)?;
+    let record = map.get_mut(&k).ok_or(DENIED)?;
+    let previous = record.identity.session.clone();
+    record.identity.session = format!("{previous}-held-b");
+    Ok(previous)
+}
+
+#[cfg(test)]
+pub(super) fn restore_held_session_for_test(
+    ctx: &ToolContext,
+    previous: String,
+) -> Result<(), String> {
+    let k = key(ctx)?;
+    let mut map = held().lock().map_err(|_| DENIED)?;
+    let record = map.get_mut(&k).ok_or(DENIED)?;
+    record.identity.session = previous;
+    Ok(())
+}
 fn held() -> &'static Mutex<HashMap<Key, Held>> {
     HELD.get_or_init(Default::default)
 }
@@ -145,6 +233,19 @@ fn matches_context(ctx: &ToolContext, id: &Identity) -> Result<(), String> {
     Ok(())
 }
 fn recheck(conn: &Connection, ctx: &ToolContext, record: &Held) -> Result<(), String> {
+    recheck_identity(conn, ctx, record)?;
+    let id = &record.identity;
+    super::recheck_consumer_run(
+        conn,
+        &id.receipt,
+        &id.feature,
+        &id.run,
+        &id.store_root,
+        false,
+    )
+}
+
+fn recheck_identity(conn: &Connection, ctx: &ToolContext, record: &Held) -> Result<(), String> {
     let id = &record.identity;
     matches_context(ctx, id)?;
     check_database(conn, &id.data_root)?;
@@ -177,16 +278,6 @@ fn recheck(conn: &Connection, ctx: &ToolContext, record: &Held) -> Result<(), St
     {
         return Err(DENIED.into());
     }
-    // The receipt is only a locator: current attempt/owner/fence/lease, latest
-    // plan, original authorization and complete source remain authoritative.
-    super::recheck_consumer_run(
-        conn,
-        &id.receipt,
-        &id.feature,
-        &id.run,
-        &id.store_root,
-        false,
-    )?;
     Ok(())
 }
 
@@ -534,10 +625,58 @@ pub(crate) fn scope_for(
         .get(&key(ctx)?)
         .cloned()
         .ok_or(DENIED)?;
-    recheck(conn, ctx, &record)?;
+    let material_is_current = REQUEST_MATERIAL.with(|slot| {
+        slot.borrow().as_ref().is_some_and(|(k, proof)| {
+            k == &(record.identity.data_root.clone(), session.to_string())
+                && proof.identity == record.identity
+                && proof.text == record.text
+                && proof.authenticator == record.authenticator
+        })
+    });
+    if material_is_current {
+        #[cfg(test)]
+        SCOPE_PATH_COUNTS.with(|c| {
+            let (hot, full) = c.get();
+            c.set((hot + 1, full));
+        });
+        // Domain reads keep their own pre/post source, selection and CAS gates.
+        // Revalidate every mutable identity/lease/authorization field here too.
+        recheck_identity(conn, ctx, &record)?;
+        let id = &record.identity;
+        super::recheck_consumer_run_live(conn, &id.receipt, &id.feature, &id.run, false)?;
+    } else {
+        #[cfg(test)]
+        SCOPE_PATH_COUNTS.with(|c| {
+            let (hot, full) = c.get();
+            c.set((hot, full + 1));
+        });
+        recheck(conn, ctx, &record)?;
+    }
     Ok(Some(ExecutionScope::from_trusted_run(
         session,
         &record.identity.feature,
         &record.identity.run,
     )))
+}
+
+/// Compile-time negative trait check: if `RequestMaterialProof` ever becomes
+/// `Send` or `Sync`, trait resolution becomes ambiguous and fails compilation.
+#[cfg(test)]
+#[test]
+fn request_material_proof_is_not_send_or_sync() {
+    struct Invalid;
+    trait AmbiguousIfSend<A> {
+        fn assert_not_send() {}
+    }
+    impl<T: ?Sized> AmbiguousIfSend<()> for T {}
+    impl<T: ?Sized + Send> AmbiguousIfSend<Invalid> for T {}
+
+    trait AmbiguousIfSync<A> {
+        fn assert_not_sync() {}
+    }
+    impl<T: ?Sized> AmbiguousIfSync<()> for T {}
+    impl<T: ?Sized + Sync> AmbiguousIfSync<Invalid> for T {}
+
+    <RequestMaterialProof as AmbiguousIfSend<_>>::assert_not_send();
+    <RequestMaterialProof as AmbiguousIfSync<_>>::assert_not_sync();
 }

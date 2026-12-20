@@ -9,8 +9,11 @@ import { ToastProvider } from "@/components/ui";
 import { installDesignPreview } from "@/smoke/design-preview";
 import { installScrollbarReveal } from "@/components/scrollbar";
 import { ChatPanel, type ChatController } from "@/modules/chat/ChatPanel";
-import { getRuntime, upsertSubagent, type SubagentCapabilitySnapshot, type SubagentInput } from "@/modules/chat/sessionRuntime";
+import { SessionHistoryList } from "@/modules/chat/SessionList";
+import { liveStatsFor } from "@/modules/chat/liveStats";
+import { getRuntime, hydrateUsage, upsertSubagent, type SubagentCapabilitySnapshot, type SubagentInput } from "@/modules/chat/sessionRuntime";
 import type { ChatMessage, SessionMeta } from "@/api";
+import type { MemoryItem } from "@/api/memory";
 import "@/theme/tokens.css";
 import "@/theme/base.css";
 import "@/theme/workbench.css";
@@ -22,6 +25,7 @@ type FixtureWindow = Window & {
     fixture: string;
     sessionId: string;
     open: () => void;
+    rehydrateStats: () => void;
     inspect: () => Record<string, unknown>;
   };
 };
@@ -32,7 +36,7 @@ const SECRET_RAW_INPUT = "CR166_SECRET_RAW_INPUT_SHOULD_NEVER_APPEAR_ON_MAIN_CAR
 const SECRET_RAW_RESULT = "CR166_SECRET_RAW_RESULT_SHOULD_NEVER_APPEAR_ON_MAIN_CARD";
 const SECRET_OUTPUT = "CR166_SECRET_OUTPUT_SHOULD_NEVER_APPEAR_ON_MAIN_CARD";
 const TURN = "cr166-fixture-turn-1";
-// 只由验证器从 UI-CR166-v1.1 设计页的合成 DOM 提取，随后映射成真实 IPC 模型。
+// 只由验证器从 UI-CR166-v1.2.1 设计页同源提取，随后映射成真实 IPC 模型。
 // 匹配截图与 stress 数据分开；不更改任何生产 CSS 或滚动条样式。
 const matchData = (window as any).__CR166_MATCH_DATA as any | undefined;
 
@@ -312,6 +316,7 @@ document.documentElement.dataset.theme = new URLSearchParams(location.search).ge
 const host = window.__TAURI_INTERNALS__ as { invoke: (command: string, args?: any, options?: any) => Promise<any> };
 const originalInvoke = host.invoke.bind(host);
 const created = await api.chatSessionCreate({ runner: "cli", cliId: "claude", ...(matchData ? { projectId: "PRJ-1042" } : {}) });
+const nowClock = matchData?.clock ?? Date.UTC(2026, 11, 20, 2, 10, 0);
 const session: SessionMeta = {
   ...created,
   id: "cr166-software-isolated-session",
@@ -322,19 +327,126 @@ const session: SessionMeta = {
   cliId: matchData ? null : "claude",
   ...(matchData ? { projectId: "PRJ-1042", providerId: "PRV-MAGPIE", modelId: "claude-sonnet-4-6", effort: "medium", permissionMode: "platform:limited" } : {}),
   sessionRole: "ordinary",
+  createdAt: nowClock - 600_000,
+  updatedAt: nowClock,
 };
+const peerSessions: SessionMeta[] = Array.isArray(matchData?.historySessions) && matchData.historySessions.length > 0
+  ? matchData.historySessions.map((item: { id: string; title: string }, index: number) => ({
+      ...session,
+      id: `cr166-history-${item.id || index + 1}`,
+      title: item.title,
+      messageCount: 12 - index * 2,
+      createdAt: nowClock - (index + 2) * 3_600_000,
+      updatedAt: nowClock - (index + 1) * 1_800_000,
+    }))
+  : [];
+const allSessions: SessionMeta[] = [session, ...peerSessions];
+const statsMode: "partial-known" | "complete-synthetic" = matchData?.statsMode === "complete-synthetic" ? "complete-synthetic" : "partial-known";
+const fixtureRunning = matchData ? matchData.running !== false : false;
 const fixtureMessages = matchData ? buildMatchedFixture(session.id) : buildMessages(session.id);
 if (!matchData) seedRuntime(session.id);
+
+function seedCompleteStatsRuntime(): void {
+  if (!matchData || statsMode !== "complete-synthetic" || !matchData.stats) return;
+  const s = matchData.stats;
+  if (typeof s.tokensIn === "number" && typeof s.tokensOut === "number") {
+    hydrateUsage(session.id, s.tokensIn, s.tokensOut, true, typeof s.cacheRead === "number" ? s.cacheRead : undefined, typeof s.contextUsed === "number" ? s.contextUsed : null);
+  }
+}
+
+if (matchData && statsMode === "complete-synthetic" && matchData.stats) {
+  const s = matchData.stats;
+  const live = liveStatsFor(session.id);
+  const modelMs = typeof s.modelMs === "number" ? s.modelMs : 0;
+  const toolMs = typeof s.toolMs === "number" ? s.toolMs : 0;
+  const rounds = typeof s.rounds === "number" ? s.rounds : 0;
+  const steps = typeof s.steps === "number" ? s.steps : 0;
+  const t0 = nowClock - Math.max(modelMs, toolMs, 1000);
+  live.begin("cr166-syn-turn", t0, Math.max(0, rounds - 1));
+  live.event("cr166-syn-turn", { type: "turnAccepted", userMessageId: "cr166-syn-user" }, t0);
+  if (steps > 0) {
+    const base = Math.floor(modelMs / steps);
+    const rem = modelMs - base * steps;
+    for (let i = 0; i < steps; i++) {
+      const stepId = `cr166-syn-step-${i + 1}`;
+      const dur = base + (i === steps - 1 ? rem : 0);
+      live.event("cr166-syn-turn", { type: "generationStep", id: stepId, phase: "start" }, t0 + i * 10);
+      live.event("cr166-syn-turn", { type: "generationStep", id: stepId, phase: "end", modelMs: dur }, t0 + i * 10 + dur);
+    }
+  }
+  if (toolMs > 0) {
+    live.event("cr166-syn-turn", { type: "toolUse", toolId: "cr166-syn-tool-1", name: "workbench.fs_grep", input: "{}" }, t0);
+    live.event("cr166-syn-turn", { type: "toolResult", toolId: "cr166-syn-tool-1", output: "", isError: false }, t0 + toolMs);
+  }
+  live.finish("cr166-syn-turn", nowClock);
+  seedCompleteStatsRuntime();
+}
+
+const KIND_MAP: Record<string, string> = {
+  事件: "event", 偏好: "preference", 任务: "goal", 线索: "fact", 待办: "goal", 假设: "fact",
+  规范: "decision", 架构: "decision", 决策: "decision", 环境: "fact", 约定: "decision",
+  风格: "preference", 习惯: "preference", 便签: "event",
+};
+function buildMemoryStore(): MemoryItem[] {
+  const src = matchData?.memoryItems ?? {
+    session: [
+      { kind: "事件", text: "保留当前 Worktree 排查假设" },
+      { kind: "偏好", text: "本轮先用只读核查" },
+    ],
+    project: [
+      { kind: "规范", text: "项目默认使用 pnpm 与离线定向测试" },
+      { kind: "架构", text: "前端和 Rust 命令按模块边界维护" },
+    ],
+    personal: [
+      { kind: "偏好", text: "技术协作说明使用简体中文" },
+      { kind: "偏好", text: "先验证依据再更新任务状态" },
+    ],
+  };
+  const items: MemoryItem[] = [];
+  let seq = 1;
+  const pushTier = (scope: string, rows: { kind?: string; text: string }[] = []) => {
+    for (const row of rows) {
+      items.push({
+        id: `cr166-mem-${seq++}`,
+        scope,
+        kind: KIND_MAP[row.kind ?? ""] ?? "event",
+        memKey: null,
+        content: row.text,
+        sourceType: "manual",
+        sourceRef: "cr166-isolated-fixture",
+        trust: "own",
+        importance: 3,
+        confidence: 0.9,
+        status: "active",
+        supersededBy: null,
+        accessCount: 0,
+        lastAccessAt: null,
+        createdAt: nowClock - seq * 60_000,
+        updatedAt: nowClock - seq * 60_000,
+      });
+    }
+  };
+  pushTier(`session:${session.id}`, src.session);
+  pushTier("project:PRJ-1042", src.project);
+  pushTier("global", src.personal);
+  return items;
+}
+const memoryStore: MemoryItem[] = buildMemoryStore();
+let onMessagesLoaded: (() => void) | null = null;
 
 host.invoke = async (command: string, args: any = {}, options?: any) => {
   switch (command) {
     case "get_theme":
       return new URLSearchParams(location.search).get("theme") === "dark" ? "dark" : "light";
     case "chat_sessions_page":
-      return { items: [copy(session)], total: 1, hasMore: false, nextCursor: null };
+      return { items: copy(allSessions), total: allSessions.length, hasMore: false, nextCursor: null };
     case "chat_session_get":
-      return copy(session);
+      return copy(allSessions.find(row => row.id === args?.id) ?? session);
     case "chat_messages":
+      if (statsMode === "complete-synthetic") {
+        window.setTimeout(() => { seedCompleteStatsRuntime(); onMessagesLoaded?.(); }, 0);
+        window.setTimeout(() => { seedCompleteStatsRuntime(); onMessagesLoaded?.(); }, 60);
+      }
       return copy(fixtureMessages);
     case "chat_session_stats":
       if (matchData) return {
@@ -342,8 +454,8 @@ host.invoke = async (command: string, args: any = {}, options?: any) => {
         source: "platform", scope: "session", complete: true, rounds: matchData.stats?.rounds ?? null,
         steps: matchData.stats?.steps ?? null, acceptedRounds: matchData.stats?.rounds ?? null,
         observedTurns: matchData.stats?.rounds ?? 0, unobservedTurns: 0,
-        modelMs: matchData.stats?.modelMs ?? null, ttftMs: null, tps: null,
-        simulated: true, provenance: "UI-CR166-v1.1 合成统计；不是实际用户记录",
+        modelMs: statsMode === "complete-synthetic" ? (matchData.stats?.modelMs ?? null) : null, ttftMs: null, tps: null,
+        simulated: true, provenance: `UI-CR166-v1.2.1 ${statsMode} 同源合成统计；不是实际用户记录`,
       };
       return {
         schema: "dsh.session-stats.snapshot.v1", rule: "dsh", sessionId: session.id,
@@ -351,7 +463,7 @@ host.invoke = async (command: string, args: any = {}, options?: any) => {
         observedTurns: 0, unobservedTurns: 0, modelMs: null, ttftMs: null, tps: null,
       };
     case "model_candidates":
-      if (matchData) return [{ providerId: "PRV-MAGPIE", providerName: "MagpieGateway", protocol: "anthropic", modelRowId: "match-sonnet", modelId: "claude-sonnet-4-6", displayName: "Sonnet 4.6", vision: false, defaultEffort: "medium", efforts: { low: "low", medium: "medium", high: "high" }, contextWindow: matchData.stats?.contextLimit ?? null, maxTokens: 32768 }];
+      if (matchData) return [{ providerId: "PRV-MAGPIE", providerName: "MagpieGateway", protocol: "anthropic", modelRowId: "match-sonnet", modelId: "claude-sonnet-4-6", displayName: "Sonnet 4.6", vision: false, defaultEffort: "medium", efforts: { low: "low", medium: "medium", high: "high" }, contextWindow: statsMode === "complete-synthetic" ? (matchData.stats?.contextLimit ?? null) : null, maxTokens: 32768 }];
       return originalInvoke(command, args, options);
     case "chat_worktree_status":
       if (matchData) return { state: "ready", canChange: false, path: "/demo/booking-service/.worktrees/cr166", baseCommit: "fixture-cr166", reason: null };
@@ -392,9 +504,69 @@ host.invoke = async (command: string, args: any = {}, options?: any) => {
     case "search_session_scope_get":
       return { projectRoot: "D:/worktrees/cr166-subagent", extraDirs: [matchData ? "D:/shared-specs/api-contracts" : "/demo/authorized-review"], permissionMode: "default" };
     case "chat_status":
-      return Boolean(matchData);
+      return fixtureRunning;
     case "chat_running_sessions":
-      return [];
+      return fixtureRunning ? [session.id] : [];
+    case "memory_tier_overview": {
+      const active = memoryStore.filter(item => item.status === "active");
+      const sessionScope = args?.sessionId ? `session:${args.sessionId}` : "";
+      const projectScope = args?.projectId ? `project:${args.projectId}` : "";
+      return {
+        globalActive: active.filter(item => item.scope === "global").length,
+        allProjectActive: active.filter(item => item.scope.startsWith("project:")).length,
+        allSessionActive: active.filter(item => item.scope.startsWith("session:")).length,
+        currentProjectActive: projectScope ? active.filter(item => item.scope === projectScope).length : 0,
+        currentSessionActive: sessionScope ? active.filter(item => item.scope === sessionScope).length : 0,
+      };
+    }
+    case "memory_list_items": {
+      const rows = memoryStore.filter(item => (!args?.scope || item.scope === args.scope) && (!args?.status || item.status === args.status));
+      return copy(rows.slice(0, args?.limit ?? 60));
+    }
+    case "memory_create_item": {
+      const next: MemoryItem = {
+        id: `cr166-mem-${memoryStore.length + 1}`,
+        scope: String(args?.scope ?? `session:${session.id}`),
+        kind: String(args?.kind ?? "event"),
+        memKey: args?.memKey ?? null,
+        content: String(args?.content ?? ""),
+        sourceType: "manual",
+        sourceRef: "cr166-isolated-fixture",
+        trust: "own",
+        importance: Number(args?.importance ?? 3),
+        confidence: 0.9,
+        status: "active",
+        supersededBy: null,
+        accessCount: 0,
+        lastAccessAt: null,
+        createdAt: nowClock,
+        updatedAt: nowClock,
+      };
+      memoryStore.unshift(next);
+      return copy(next);
+    }
+    case "memory_move_item_scope": {
+      const found = memoryStore.find(item => item.id === args?.id);
+      if (!found) throw new Error("memory item not found");
+      const fromScope = found.scope;
+      found.scope = String(args?.targetScope ?? found.scope);
+      return { moved: true, fromScope, toScope: found.scope, synced: found.scope === "global", item: copy(found) };
+    }
+    case "memory_delete_item": {
+      const found = memoryStore.find(item => item.id === args?.id);
+      if (found) found.status = "deleted";
+      return null;
+    }
+    case "memory_clear_session": {
+      const scope = `session:${args?.sessionId ?? session.id}`;
+      let count = 0;
+      for (const item of memoryStore) {
+        if (item.scope === scope && item.status === "active") { item.status = "deleted"; count += 1; }
+      }
+      return { cleared: true, scope, count };
+    }
+    case "memory_resediment_session":
+      return { extracted: 0, simulated: true };
     case "chat_session_update":
       if (typeof args?.draft === "string") session.draft = args.draft;
       if (typeof args?.title === "string") session.title = args.title;
@@ -408,16 +580,29 @@ host.invoke = async (command: string, args: any = {}, options?: any) => {
 
 function Harness() {
   const [controller, setCurrentController] = useState<ChatController | null>(null);
+  const [statsTick, setStatsTick] = useState(0);
   useEffect(() => {
-    if (controller && controller.currentId !== session.id) controller.openSession(session);
+    onMessagesLoaded = () => {
+      seedCompleteStatsRuntime();
+      setStatsTick(v => v + 1);
+    };
+    return () => { onMessagesLoaded = null; };
+  }, []);
+  useEffect(() => {
+    if (controller && controller.currentId !== session.id) {
+      controller.openSession(session);
+    }
   }, [controller]);
   (window as FixtureWindow).__cr166Software = {
     fixture: "synthetic-memory-only",
     sessionId: session.id,
     open: () => controller?.openSession(session),
+    rehydrateStats: () => { seedCompleteStatsRuntime(); setStatsTick(v => v + 1); },
     inspect: () => ({
       fixture: "synthetic-memory-only",
       sessionId: session.id,
+      statsMode,
+      statsTick,
       messages: fixtureMessages.length,
       runtimeRows: getRuntime(session.id).subagents.map(row => ({
         id: row.id, status: row.status, activity: row.activity?.text ?? null,
@@ -426,9 +611,45 @@ function Harness() {
       sendsBlocked: true,
     }),
   };
+  if (matchData?.workbenchShell) {
+    const shellWidth = matchData.shellWidth ?? window.innerWidth;
+    const shellHeight = matchData.shellHeight ?? window.innerHeight;
+    const leftWidth = matchData.leftRailWidth ?? 260;
+    return <main className="cr166-software-harness wb-shell" data-fixture="synthetic-memory-only" data-stats-tick={statsTick} style={{ height: `${shellHeight}px`, width: `${shellWidth}px` }}>
+      <aside className="wb-hist" style={{ width: `${leftWidth}px`, flex: `0 0 ${leftWidth}px` }} aria-label="会话历史">
+        {controller
+          ? <SessionHistoryList
+              items={controller.sessions}
+              currentId={controller.currentId}
+              runningIds={controller.runningIds}
+              total={controller.total}
+              hasMore={controller.hasMore}
+              loading={controller.loading}
+              error={controller.error}
+              keyword={controller.keyword}
+              onSwitch={controller.openSession}
+              onNew={controller.newSession}
+              onLoadMore={controller.loadMore}
+              onSearch={controller.search}
+              onShowAll={controller.showAll}
+              onRetry={controller.retry}
+              onDelete={controller.remove}
+              onCopyId={controller.copyId}
+              onFork={controller.fork}
+              onPin={controller.pin}
+              onRename={controller.rename}
+              pinned={null}
+            />
+          : <div className="wb-hist-loading" role="status" aria-live="polite">加载会话…</div>}
+      </aside>
+      <section className="wb-conv" aria-label="当前会话">
+        <ChatPanel className="cr166-software-chat wb-chat-panel" variant="workbench" height="100%" projectId="PRJ-1042" rootUri="/demo/booking-service" onController={setCurrentController} />
+      </section>
+    </main>;
+  }
   const hostWidth = matchData?.hostWidth ?? window.innerWidth;
   const wide = hostWidth >= 900;
-  return <main className={`cr166-software-harness${wide ? " wb-conv" : ""}`} data-fixture="synthetic-memory-only" style={{ height: matchData ? `${matchData.hostHeight}px` : "100vh", width: `${hostWidth}px`, display: "flex", flexDirection: "column" }}>
+  return <main className={`cr166-software-harness${wide ? " wb-conv" : ""}`} data-fixture="synthetic-memory-only" data-stats-tick={statsTick} style={{ height: matchData ? `${matchData.hostHeight}px` : "100vh", width: `${hostWidth}px`, display: "flex", flexDirection: "column" }}>
     <ChatPanel className={`cr166-software-chat${wide ? " wb-chat-panel" : ""}`} variant={wide ? "workbench" : "sidebar"} width={wide ? undefined : hostWidth} height="100%" projectId={matchData ? "PRJ-1042" : undefined} rootUri={matchData ? "/demo/booking-service" : undefined} onController={setCurrentController} />
   </main>;
 }

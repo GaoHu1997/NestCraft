@@ -3878,6 +3878,14 @@ pub(crate) enum CliLaunch<'a> {
         prompt_file: Option<&'a std::path::Path>,
         file_output: bool,
     },
+    /// Ordinary node execution with the host-owned MCP broker. This is kept
+    /// separate from the legacy orchestration launch so a broker setup failure
+    /// cannot silently fall back to native tools or ambient configuration.
+    OrchestrationBroker {
+        final_message: Option<&'a std::path::Path>,
+        prompt_file: Option<&'a std::path::Path>,
+        file_output: bool,
+    },
 }
 
 /// 编排评审使用关闭工具的通道；普通会话保持原有参数与权限语义。
@@ -3996,19 +4004,22 @@ pub(crate) fn spawn_cli_scoped(
                     "",
                     "--disable-slash-commands",
                 ]);
-            } else if matches!(
-                launch,
-                CliLaunch::Orchestration {
-                    file_output: true,
-                    ..
-                }
-            ) {
+            } else if matches!(launch, CliLaunch::Orchestration { file_output: true, .. }) {
                 c.args([
                     "--tools",
                     "Read,Glob,Grep,Write,Edit",
                     "--setting-sources",
                     "",
                     "--disable-slash-commands",
+                ]);
+            } else if matches!(launch, CliLaunch::OrchestrationBroker { .. }) {
+                c.args([
+                    "--tools",
+                    "",
+                    "--setting-sources",
+                    "",
+                    "--disable-slash-commands",
+                    "--no-session-persistence",
                 ]);
             }
             c
@@ -4024,11 +4035,13 @@ pub(crate) fn spawn_cli_scoped(
             c.arg("--json").arg("--skip-git-repo-check");
             if review_only {
                 c.args(["--ignore-rules", "--ephemeral", "--strict-config"]);
+            } else if matches!(launch, CliLaunch::OrchestrationBroker { .. }) {
+                // Broker nodes cannot inherit project rules or persist a native
+                // session; all tools are supplied by the strict host config.
+                c.args(["--ignore-rules", "--ephemeral", "--strict-config"]);
             }
-            if let CliLaunch::Orchestration {
-                final_message: Some(path),
-                ..
-            } = launch
+            if let CliLaunch::Orchestration { final_message: Some(path), .. }
+                | CliLaunch::OrchestrationBroker { final_message: Some(path), .. } = launch
             {
                 c.arg("--output-last-message").arg(path);
             }
@@ -4046,7 +4059,7 @@ pub(crate) fn spawn_cli_scoped(
                 c.arg("-c")
                     .arg(format!("model_reasoning_effort=\"{}\"", effort));
             }
-            if !matches!(launch, CliLaunch::Orchestration { .. }) {
+            if !matches!(launch, CliLaunch::Orchestration { .. } | CliLaunch::OrchestrationBroker { .. }) {
                 c.arg("-c").arg(if review_only {
                     "project_doc_max_bytes=0"
                 } else {
@@ -4062,16 +4075,13 @@ pub(crate) fn spawn_cli_scoped(
         "grok" => {
             let binary = super::grok::launch_binary(&cli_bin)?;
             let mut c = Command::new(binary);
-            if review_only || matches!(launch, CliLaunch::OrchestrationAcp) {
+            if review_only || matches!(launch, CliLaunch::OrchestrationAcp | CliLaunch::OrchestrationBroker { .. }) {
                 // Only host-scoped MCP tools are available to this node. Native
                 // filesystem/terminal/web tools are disabled by the CLI itself.
                 c.args(["--tools", ""]);
             }
-            let headless = if let CliLaunch::Orchestration {
-                prompt_file: Some(path),
-                ..
-            } = launch
-            {
+            let headless = if let CliLaunch::Orchestration { prompt_file: Some(path), .. }
+                | CliLaunch::OrchestrationBroker { prompt_file: Some(path), .. } = launch {
                 c.arg("--prompt-file")
                     .arg(path)
                     .args(["--output-format", "plain"]);
@@ -4116,7 +4126,7 @@ pub(crate) fn spawn_cli_scoped(
 
     // Review has a fresh profile and a minimal environment, never an inherited
     // execution scope, MCP/plugin configuration, shell hook or resume identity.
-    if restricted_review || matches!(launch, CliLaunch::OrchestrationAcp) {
+    if restricted_review || matches!(launch, CliLaunch::OrchestrationAcp | CliLaunch::OrchestrationBroker { .. }) {
         cmd.env_clear();
         for key in [
             "SystemRoot",

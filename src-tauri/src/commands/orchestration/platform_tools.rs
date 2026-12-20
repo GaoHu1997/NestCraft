@@ -1,19 +1,23 @@
-//! CR-155: read-only workbench tools for ordinary ACP execution nodes.
+//! CR-155: project-bound workbench tools for ordinary execution nodes.
 //!
 //! Chat sessions carry their own session/turn identity and approval bridge. A
 //! node attempt has a different identity, so it must not impersonate a chat
-//! session. This module exposes only the platform tools classified as read-only;
-//! every write stays on the approved file-tool surface.
+//! session. Read tools keep their business guards; explicitly project-bound
+//! writes require the node broker's per-call claim and the original grant/CAS.
 
 use crate::commands::ai_tools::{self, ToolContext};
 use serde_json::Value;
 
+#[path = "node_tool_broker.rs"]
+pub(crate) mod broker;
+
 pub(super) struct NodePlatformTools {
     context: ToolContext,
+    readonly: bool,
 }
 
 impl NodePlatformTools {
-    pub(super) fn new(project_id: &str) -> Result<Self, String> {
+    pub(super) fn new(project_id: &str, readonly: bool) -> Result<Self, String> {
         let data_dir = crate::storage_layout::root()?;
         Ok(Self {
             context: ToolContext {
@@ -22,28 +26,28 @@ impl NodePlatformTools {
                 execution_feature_id: None,
                 session_id: None,
             },
+            readonly,
         })
     }
 
     /// Names projected into the node MCP catalog, excluding names owned by the
     /// node file tools used for writes and frozen-range reads.
     pub(super) fn names(&self) -> Result<Vec<String>, String> {
-        Ok(self
-            .catalog()?
+        self.catalog()?
             .as_array()
-            .map(|tools| {
-                tools
-                    .iter()
-                    .filter_map(|tool| tool["name"].as_str())
-                    .filter(|name| !super::EXECUTION_FILE_TOOLS.contains(name))
+            .ok_or_else(|| "NODE_PLATFORM_CATALOG_INVALID".to_string())?
+            .iter()
+            .map(|tool| {
+                tool["name"]
+                    .as_str()
                     .map(str::to_owned)
-                    .collect()
+                    .ok_or_else(|| "NODE_PLATFORM_CATALOG_INVALID".to_string())
             })
-            .unwrap_or_default())
+            .collect()
     }
 
     pub(super) fn catalog(&self) -> Result<Value, String> {
-        let tools = ai_tools::readonly_platform_catalog(&self.context)?
+        let tools = ai_tools::node_platform_catalog(&self.context, self.readonly)?
             .into_iter()
             .filter(|tool| {
                 tool["name"]
@@ -55,10 +59,29 @@ impl NodePlatformTools {
     }
 
     pub(super) fn call(&self, name: &str, args: &Value) -> Result<Value, String> {
+        self.call_checked(name, args, &|| {
+            if crate::commands::platform_agent::is_write_tool(name) {
+                Err("NODE_PLATFORM_WRITE_DENIED：写工具必须绑定真实节点逐次批准".into())
+            } else {
+                Ok(())
+            }
+        })
+    }
+
+    pub(super) fn call_checked(
+        &self,
+        name: &str,
+        args: &Value,
+        claim: &dyn Fn() -> Result<(), String>,
+    ) -> Result<Value, String> {
         if super::EXECUTION_FILE_TOOLS.contains(&name) {
             return Err("EXECUTION_TOOL_DENIED：文件工具由节点受限适配器处理".into());
         }
-        ai_tools::readonly_platform_call(&self.context, name, args)
+        // Reject a guessed write before catalogue IO when this is a read-only projection.
+        if self.readonly && crate::commands::platform_agent::is_write_tool(name) {
+            return Err("NODE_PLATFORM_WRITE_DENIED：只读节点不能调用写工具".into());
+        }
+        ai_tools::node_platform_call(&self.context, name, args, self.readonly, claim)
     }
 }
 
@@ -74,6 +97,7 @@ mod tests {
                 execution_feature_id: None,
                 session_id: None,
             },
+            readonly: true,
         }
     }
 

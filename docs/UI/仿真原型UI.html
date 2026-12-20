@@ -90,6 +90,8 @@
     resources['global-ux-cr171'] = 'global-ux-cr171/index.html';
     // CR-172：知识库 Markdown 流程图、数学公式与常见扩展语法解析补齐。
     resources['knowledge-markdown-cr172'] = 'knowledge-markdown-cr172/index.html';
+    // CR-174：设置 → 模型路由精简重构（默认 Auto 难度分发 + 自定义纯模型路由，无测试/试算）。
+    resources['model-routing-cr174'] = 'model-routing-cr174/index.html';
     // CR-143：现行任务入口统一使用通用编排，旧资源保留作历史证据。
     for (const name of ['orchestration', 'task-navigation', 'orchestration-cr136', 'reverse-template-cr136', 'orchestration-cr143', 'task-workflow-cr133']) {
       resources[name] = 'orchestration-cr143/index.html';
@@ -124,7 +126,7 @@
         if (query.has(key)) target.searchParams.set(key, query.get(key));
       }
     }
-    if (scene === 'cr138-search-settings' || scene === 'cr140-startup' || scene === 'cr140-general' || scene === 'chat-feedback-cr141' || scene === 'settings-plugins' || scene === 'editor-lsp' || scene === 'model-routing-cr161' || scene === 'abilities-cr164' || scene === 'chat-thinking-cr166' || scene === 'settings-cr168' || scene === 'knowledge-graph-cr169' || scene === 'knowledge-markdown-cr172' || scene === 'global-ux-cr173' || scene === 'global-ux-cr171') {
+    if (scene === 'cr138-search-settings' || scene === 'cr140-startup' || scene === 'cr140-general' || scene === 'chat-feedback-cr141' || scene === 'settings-plugins' || scene === 'editor-lsp' || scene === 'model-routing-cr161' || scene === 'model-routing-cr174' || scene === 'abilities-cr164' || scene === 'chat-thinking-cr166' || scene === 'settings-cr168' || scene === 'knowledge-graph-cr169' || scene === 'knowledge-markdown-cr172' || scene === 'global-ux-cr173' || scene === 'global-ux-cr171') {
       const query = new URLSearchParams(location.search);
       for (const key of scene === 'chat-feedback-cr141' ? ['scene', 'theme', 'case'] : scene === 'editor-lsp' ? ['scene', 'theme', 'narrow'] : scene === 'knowledge-graph-cr169' ? ['scene', 'theme', 'holdSync'] : ['scene', 'theme']) {
         if (query.has(key)) target.searchParams.set(key, query.get(key));

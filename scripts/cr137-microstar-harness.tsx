@@ -1,5 +1,5 @@
 import { createRoot } from 'react-dom/client';
-import { CardGraph } from '../src/modules/knowledge/CardGraph';
+import { CardGraph, computeGraphLayout } from '../src/modules/knowledge/CardGraph';
 import '../src/modules/knowledge/card-graph.css';
 import type { CardAnchor, CardLink, CardType, KnowledgeCard } from '../src/api/knowledge-cards';
 
@@ -53,7 +53,16 @@ const links: CardLink[] = [
   link('l14', 'card-02', 'card-06', 'contradicts'),
 ];
 
-(window as any).__test = { cards, links, hubIds: [HUB_METHOD, HUB_CONCEPT], titles, hubTitles };
+const graphLayout = computeGraphLayout(cards, links);
+(window as any).__test = {
+  cards,
+  links,
+  hubIds: [HUB_METHOD, HUB_CONCEPT],
+  titles,
+  hubTitles,
+  positions: [...graphLayout.positions.entries()],
+  initialView: { yaw: -0.44, pitch: 0.21, dist: 495 },
+};
 (window as any).__TAURI_INTERNALS__ = {
   transformCallback: (_fn: unknown) => 1,
   unregisterCallback: () => {},

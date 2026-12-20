@@ -2197,6 +2197,10 @@ pub(crate) fn mcp_cached_tools(conn: &rusqlite::Connection) -> Vec<McpCachedTool
     out
 }
 
+#[path = "mcp_transport.rs"]
+mod mcp_transport;
+pub(crate) use mcp_transport::{mcp_invoke, mcp_invoke_until, McpInvocation};
+
 /// MCP 执行结果完整保留协议字段（包括非文本 content 与 structuredContent）。
 #[derive(Debug, Clone)]
 pub(crate) struct McpCallOutcome {
@@ -2306,8 +2310,8 @@ mod cr107_mcp_results {
         use std::io::Write;
         write!(stream,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",body.len(),body).unwrap();
     }
-    #[test]
-    fn http_disconnect_after_call_preserves_unknown() {
+    #[tokio::test]
+    async fn http_disconnect_after_call_preserves_unknown() {
         let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let url = format!("http://{}/mcp", listener.local_addr().unwrap());
         let server = std::thread::spawn(move || {
@@ -2316,26 +2320,31 @@ mod cr107_mcp_results {
             fixture_reply(&mut stream, r#"{"jsonrpc":"2.0","id":1,"result":{}}"#);
             drop(stream);
             let (mut stream, _) = listener.accept().unwrap();
-            assert!(fixture_request(&mut stream).contains("tools/call")); /* Effect happened; no response can prove the outcome. */
+            assert!(fixture_request(&mut stream).contains("notifications/initialized"));
+            fixture_reply(&mut stream, "");
+            drop(stream);
+            let (mut stream, _) = listener.accept().unwrap();
+            // The call was received, but disconnect cannot prove a business outcome.
+            assert!(fixture_request(&mut stream).contains("tools/call"));
         });
         let (_tx, abort) = tokio::sync::watch::channel(false);
-        let phase = std::sync::atomic::AtomicU8::new(0);
-        assert!(mcp_http_call(
-            &url,
-            None,
-            false,
+        assert!(mcp_invoke(
+            McpInvocation::Http {
+                url,
+                bearer: None,
+                allow_insecure_local_tls: false
+            },
             "write",
             serde_json::json!({}),
             &abort,
-            &phase
         )
+        .await
         .unwrap_err()
         .contains("MCP_UNKNOWN"));
-        assert_eq!(phase.load(std::sync::atomic::Ordering::SeqCst), 1);
         server.join().unwrap();
     }
-    #[test]
-    fn http_cancel_during_initialize_never_sends_call() {
+    #[tokio::test]
+    async fn http_cancel_during_initialize_never_sends_call() {
         let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let url = format!("http://{}/mcp", listener.local_addr().unwrap());
         let (tx, abort) = tokio::sync::watch::channel(false);
@@ -2349,228 +2358,26 @@ mod cr107_mcp_results {
             std::thread::sleep(std::time::Duration::from_millis(80));
             assert!(listener.accept().is_err());
         });
-        let phase = std::sync::atomic::AtomicU8::new(0);
-        let error = mcp_http_call(
-            &url,
-            None,
-            false,
+        let error = mcp_invoke(
+            McpInvocation::Http {
+                url,
+                bearer: None,
+                allow_insecure_local_tls: false,
+            },
             "write",
             serde_json::json!({}),
             &abort,
-            &phase,
         )
+        .await
         .unwrap_err();
         assert!(error.contains("MCP_CANCELLED"));
         assert!(!error.contains("UNKNOWN"));
-        assert_eq!(phase.load(std::sync::atomic::Ordering::SeqCst), 0);
         server.join().unwrap();
     }
 }
 
-async fn read_json_line_until(
-    stdout: &mut tokio::io::BufReader<tokio::process::ChildStdout>,
-    id: i64,
-    secs: u64,
-) -> Result<serde_json::Value, String> {
-    use tokio::io::AsyncBufReadExt;
-    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(secs);
-    loop {
-        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
-        if remaining.is_zero() {
-            return Err("MCP 响应超时".into());
-        }
-        let mut line = String::new();
-        let n = tokio::time::timeout(remaining, stdout.read_line(&mut line))
-            .await
-            .map_err(|_| "MCP 响应超时".to_string())?
-            .map_err(|e| e.to_string())?;
-        if n == 0 {
-            return Err("MCP 服务器已退出".into());
-        }
-        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&line) {
-            if v.get("id").and_then(|i| i.as_i64()) == Some(id) {
-                return Ok(v);
-            }
-        }
-    }
-}
-
-/// stdio MCP：一次独立短会话 initialize → initialized → tools/call → 退出。
-async fn mcp_stdio_call(
-    command: &str,
-    args: &[String],
-    env: &std::collections::BTreeMap<String, String>,
-    tool: &str,
-    arguments: serde_json::Value,
-    abort: &tokio::sync::watch::Receiver<bool>,
-) -> Result<McpCallOutcome, String> {
-    let mut cmd = tokio::process::Command::new(crate::util::resolve_command(command));
-    cmd.args(args);
-    for (k, v) in env.iter() {
-        cmd.env(k, v);
-    }
-    #[cfg(windows)]
-    {
-        cmd.creation_flags(0x08000000);
-    }
-    let mut child = cmd
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()
-        .map_err(|e| format!("MCP 进程启动失败：{}", e))?;
-    let mut stdin = child.stdin.take().ok_or("MCP stdin 不可用")?;
-    let mut stdout = tokio::io::BufReader::new(child.stdout.take().ok_or("MCP stdout 不可用")?);
-    // Drain stderr without retaining private output or allowing a full pipe to deadlock.
-    let stderr_task = child.stderr.take().map(|mut stderr| {
-        tokio::spawn(async move {
-            let _ = tokio::io::copy(&mut stderr, &mut tokio::io::sink()).await;
-        })
-    });
-    let mut stopped = abort.clone();
-    let cancelled = async {
-        loop {
-            if *stopped.borrow() {
-                break;
-            }
-            if stopped.changed().await.is_err() {
-                std::future::pending::<()>().await;
-            }
-        }
-    };
-    let mut call_started = false;
-    let exchange = async {
-        send_msg(&mut stdin,rpc(1,"initialize",serde_json::json!({"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"agent-workbench","version":"0.1.0"}}))).await?;
-        let init = read_json_line_until(&mut stdout, 1, 10).await?;
-        if let Some(error) = init.get("error") {
-            return Err(format!("MCP 初始化错误：{error}"));
-        }
-        send_msg(
-            &mut stdin,
-            serde_json::json!({"jsonrpc":"2.0","method":"notifications/initialized"}).to_string(),
-        )
-        .await?;
-        // Mark before writing: cancellation during a partial write has unknown outcome.
-        call_started = true;
-        send_msg(
-            &mut stdin,
-            rpc(
-                2,
-                "tools/call",
-                serde_json::json!({"name":tool,"arguments":arguments}),
-            ),
-        )
-        .await?;
-        read_json_line_until(&mut stdout, 2, 120).await
-    };
-    let value = tokio::select! {
-        value=exchange=>value,
-        _=cancelled=>Err("MCP_CANCELLED".into()),
-    };
-    let value = match value {
-        Err(error) if error == "MCP_CANCELLED" => {
-            if call_started {
-                let _=tokio::time::timeout(std::time::Duration::from_millis(200),send_msg(&mut stdin,
-                    serde_json::json!({"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":2,"reason":"用户停止"}}).to_string())).await;
-                Err(
-                    "MCP_CANCELLED_UNKNOWN：已传播取消并终止本地进程；远端副作用需对账，未自动重放"
-                        .into(),
-                )
-            } else {
-                Err("MCP_CANCELLED：初始化已停止，尚未发送工具调用".into())
-            }
-        }
-        Err(error) if call_started => {
-            Err(format!("MCP_UNKNOWN：{error}；工具结果需对账，未自动重放"))
-        }
-        value => value,
-    };
-    let _ = child.start_kill();
-    let _ = tokio::time::timeout(std::time::Duration::from_secs(2), child.wait()).await;
-    if let Some(task) = stderr_task {
-        task.abort();
-    }
-    mcp_result_outcome(&value?)
-        .map_err(|error| format!("MCP_UNKNOWN：{error}；工具响应无法核验，未自动重放"))
-}
-
-/// HTTP MCP：initialize → initialized → tools/call，沿用服务端下发会话头。
-fn mcp_http_call(
-    url: &str,
-    bearer: Option<&str>,
-    allow_insecure_local_tls: bool,
-    tool: &str,
-    arguments: serde_json::Value,
-    abort: &tokio::sync::watch::Receiver<bool>,
-    phase: &std::sync::atomic::AtomicU8,
-) -> Result<McpCallOutcome, String> {
-    let check_cancel = || {
-        if *abort.borrow() {
-            Err("MCP_CANCELLED：尚未发送工具调用".to_string())
-        } else {
-            Ok(())
-        }
-    };
-    check_cancel()?;
-    if !is_allowed_mcp_http_url(url) {
-        return Err("HTTP MCP地址必须是HTTPS或本机loopback".into());
-    }
-    let agent = mcp_http_agent(allow_insecure_local_tls, url);
-    let init = rpc(
-        1,
-        "initialize",
-        serde_json::json!({
-            "protocolVersion": "2025-06-18",
-            "capabilities": {},
-            "clientInfo": { "name": "agent-workbench", "version": "0.1.0" }
-        }),
-    );
-    let (session, text) = mcp_http_rpc(&agent, url, bearer, None, &init)?;
-    check_cancel()?;
-    let value = mcp_http_payload(&text)?;
-    if value.get("id").and_then(serde_json::Value::as_i64) != Some(1) {
-        return Err("MCP初始化响应标识不匹配".into());
-    }
-    if let Some(error) = value.get("error") {
-        return Err(format!("MCP初始化错误：{}", error));
-    }
-    if let Some(session) = session.as_deref() {
-        let initialized =
-            serde_json::json!({"jsonrpc":"2.0","method":"notifications/initialized"}).to_string();
-        let _ = mcp_http_rpc(&agent, url, bearer, Some(session), &initialized);
-    }
-    check_cancel()?;
-    let call = rpc(
-        2,
-        "tools/call",
-        serde_json::json!({"name": tool, "arguments": arguments}),
-    );
-    // From the first possible transmitted byte, an unverified response cannot
-    // establish that a remote side effect did not happen.
-    phase
-        .compare_exchange(
-            0,
-            1,
-            std::sync::atomic::Ordering::SeqCst,
-            std::sync::atomic::Ordering::SeqCst,
-        )
-        .map_err(|_| "MCP_CANCELLED：尚未发送工具调用".to_string())?;
-    check_cancel()?;
-    let response = (|| {
-        let (_, text) = mcp_http_rpc(&agent, url, bearer, session.as_deref(), &call)?;
-        let value = mcp_http_payload(&text)?;
-        if value.get("id").and_then(serde_json::Value::as_i64) != Some(2) {
-            return Err("MCP工具响应标识不匹配".to_string());
-        }
-        mcp_result_outcome(&value)
-    })();
-    response
-        .map_err(|error| format!("MCP_UNKNOWN：{error}；调用已开始，实际结果需对账，未自动重放"))
-}
-
 /// CR-086：平台 runtime 调用指定 MCP 服务器上的工具。
-/// stdio 每次调用使用独立短会话，调用结束即退出；HTTP 每次新建会话头。
+/// 保留普通平台的 DB／凭据／后台计数，传输与 Node broker 共用同一核心。
 pub(crate) async fn mcp_call_tool(
     app: &tauri::AppHandle,
     server_id: &str,
@@ -2579,12 +2386,62 @@ pub(crate) async fn mcp_call_tool(
     abort: &tokio::sync::watch::Receiver<bool>,
     session_id: Option<&str>,
 ) -> Result<McpCallOutcome, String> {
-    if *abort.borrow() {
+    mcp_call_tool_until(
+        app,
+        server_id,
+        tool,
+        arguments,
+        abort,
+        session_id,
+        tokio::time::Instant::now() + std::time::Duration::from_secs(120),
+    )
+    .await
+}
+
+pub(crate) async fn mcp_call_tool_until(
+    app: &tauri::AppHandle,
+    server_id: &str,
+    tool: &str,
+    arguments: serde_json::Value,
+    abort: &tokio::sync::watch::Receiver<bool>,
+    session_id: Option<&str>,
+    deadline: tokio::time::Instant,
+) -> Result<McpCallOutcome, String> {
+    mcp_call_tool_checked(
+        app,
+        server_id,
+        tool,
+        arguments,
+        abort,
+        session_id,
+        deadline,
+        &|_: &rusqlite::Connection| Ok(()),
+    )
+    .await
+}
+
+/// The caller supplies its own live/fingerprint check. No Node authority is minted here,
+/// and neither DB lock crosses credential refresh or a transport await.
+pub(crate) async fn mcp_call_tool_checked(
+    app: &tauri::AppHandle,
+    server_id: &str,
+    tool: &str,
+    arguments: serde_json::Value,
+    abort: &tokio::sync::watch::Receiver<bool>,
+    session_id: Option<&str>,
+    deadline: tokio::time::Instant,
+    check: &(dyn Fn(&rusqlite::Connection) -> Result<(), String> + Send + Sync),
+) -> Result<McpCallOutcome, String> {
+    if *abort.borrow() || abort.has_changed().is_err() {
         return Err("MCP_CANCELLED：未开始工具调用".into());
+    }
+    if tokio::time::Instant::now() >= deadline {
+        return Err("MCP_DEADLINE：未开始工具调用".into());
     }
     let (transport, command, args, env, url, auth_mode, tls) = {
         let guard = db::conn()?;
         let conn = guard.as_ref().ok_or("db not initialized")?;
+        check(conn)?;
         conn.query_row(
             "SELECT transport, command, argsJson, envJson, url, authMode, allowInsecureLocalTls FROM mcp_server WHERE id=?1 AND enabled=1",
             [server_id],
@@ -2602,61 +2459,46 @@ pub(crate) async fn mcp_call_tool(
         )
         .map_err(|_| "MCP 服务器不存在或未启用".to_string())?
     };
-    match transport.as_str() {
+    let invocation = match transport.as_str() {
         "stdio" => {
             let command = command.ok_or("stdio 服务器缺少启动命令")?;
             let args_v: Vec<String> =
                 serde_json::from_str(&args.unwrap_or_default()).unwrap_or_default();
             let env_v: std::collections::BTreeMap<String, String> =
                 serde_json::from_str(&env.unwrap_or_default()).unwrap_or_default();
-            let _guard = session_id
-                .map(crate::commands::platform_agent::track_background)
-                .transpose()?;
-            mcp_stdio_call(&command, &args_v, &env_v, tool, arguments, abort).await
+            McpInvocation::Stdio {
+                command,
+                args: args_v,
+                env: env_v,
+            }
         }
         "http" => {
             let url = url.ok_or("http 服务器缺少 URL")?;
-            let bearer = mcp_http_bearer(app, server_id, &auth_mode)?;
-            let tool = tool.to_string();
-            // 0=initializing, 1=call may have been sent, 2=cancelled before send.
-            let phase = std::sync::Arc::new(std::sync::atomic::AtomicU8::new(0));
-            let started = phase.clone();
-            let request_abort = abort.clone();
-            let guard = session_id
-                .map(crate::commands::platform_agent::track_background)
-                .transpose()?;
-            let task = tokio::task::spawn_blocking(move || {
-                let _guard = guard;
-                mcp_http_call(
-                    &url,
-                    bearer.as_deref(),
-                    tls,
-                    &tool,
-                    arguments,
-                    &request_abort,
-                    &started,
-                )
-            });
-            let mut stopped = abort.clone();
-            let cancelled = async {
-                loop {
-                    if *stopped.borrow() {
-                        break;
-                    }
-                    if stopped.changed().await.is_err() {
-                        std::future::pending::<()>().await;
-                    }
-                }
+            let bearer = if auth_mode == "oauth" {
+                Some(mcp_access_token_until(app, server_id, abort, deadline).await?)
+            } else {
+                mcp_http_bearer(app, server_id, &auth_mode)?
             };
-            tokio::select! {
-                result=task=>result.map_err(|e|format!("MCP_UNKNOWN：HTTP调用任务异常：{e}"))?,
-                _=cancelled=>if phase.compare_exchange(0,2,std::sync::atomic::Ordering::SeqCst,std::sync::atomic::Ordering::SeqCst).is_err_and(|phase|phase==1) {
-                    Err("MCP_CANCELLED_UNKNOWN：HTTP工具结果未知，不能保证远端停止；未自动重放，请核实外部实际结果".into())
-                } else { Err("MCP_CANCELLED：初始化已停止，尚未发送工具调用".into()) }
+            {
+                let guard = db::conn()?;
+                check(guard.as_ref().ok_or("db not initialized")?)?;
+            }
+            McpInvocation::Http {
+                url,
+                bearer,
+                allow_insecure_local_tls: tls,
             }
         }
-        other => Err(format!("未知传输类型：{}", other)),
-    }
+        other => return Err(format!("未知传输类型：{}", other)),
+    };
+    let keep_alive = session_id
+        .map(crate::commands::platform_agent::track_background)
+        .transpose()?
+        .map(|guard| Box::new(guard) as Box<dyn Send>);
+    mcp_transport::mcp_invoke_tracked_until(
+        invocation, tool, arguments, abort, deadline, keep_alive,
+    )
+    .await
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -3339,6 +3181,52 @@ pub(crate) fn mcp_http_authorization(
 
 /// 读取并在临近过期时刷新NestCraft拥有的MCP访问令牌。
 pub(crate) fn mcp_access_token(app: &tauri::AppHandle, server_id: &str) -> Result<String, String> {
+    let prepared = prepare_mcp_access_token(app, server_id)?;
+    let Some(form) = prepared.refresh_form.as_deref() else {
+        return Ok(prepared.token.access_token);
+    };
+    let response = mcp_transport::mcp_refresh_http(&prepared.token.token_endpoint, form);
+    finish_mcp_access_token(app, server_id, prepared, response)
+}
+
+/// Async tool calls keep their original cancellation/deadline through credential refresh.
+/// The same private prepare/finalize stages preserve the synchronous credential policy.
+async fn mcp_access_token_until(
+    app: &tauri::AppHandle,
+    server_id: &str,
+    abort: &tokio::sync::watch::Receiver<bool>,
+    deadline: tokio::time::Instant,
+) -> Result<String, String> {
+    if *abort.borrow() || abort.has_changed().is_err() {
+        return Err("MCP_CANCELLED：尚未开始凭据解析或工具调用".into());
+    }
+    if tokio::time::Instant::now() >= deadline {
+        return Err("MCP_DEADLINE：尚未开始凭据解析或工具调用".into());
+    }
+    let prepared = prepare_mcp_access_token(app, server_id)?;
+    let Some(form) = prepared.refresh_form.as_deref() else {
+        return Ok(prepared.token.access_token);
+    };
+    let response = mcp_transport::mcp_refresh_http_until(
+        &prepared.token.token_endpoint,
+        form,
+        abort,
+        deadline,
+    )
+    .await;
+    finish_mcp_access_token(app, server_id, prepared, response)
+}
+
+struct PreparedMcpAccess {
+    reference: String,
+    token: StoredMcpToken,
+    refresh_form: Option<Vec<(String, String)>>,
+}
+
+fn prepare_mcp_access_token(
+    app: &tauri::AppHandle,
+    server_id: &str,
+) -> Result<PreparedMcpAccess, String> {
     let (status, reference, current_url): (String, Option<String>, Option<String>) = {
         let guard = db::conn()?;
         let conn = guard.as_ref().ok_or("db not initialized")?;
@@ -3353,14 +3241,14 @@ pub(crate) fn mcp_access_token(app: &tauri::AppHandle, server_id: &str) -> Resul
         return Err(format!("MCP未授权，当前状态：{}", status));
     }
     let reference = reference.ok_or("MCP缺少受管凭据引用")?;
-    let mut token = load_mcp_token(app, &reference)?.ok_or("MCP受管凭据不存在")?;
+    let token = load_mcp_token(app, &reference)?.ok_or("MCP受管凭据不存在")?;
     // 令牌与资源地址绑定：端点变化后旧令牌不得继续使用。
     if token.resource_url.as_deref() != current_url.as_deref() {
         let _ = remove_mcp_token(app, &reference);
         let _ = set_mcp_auth_status(server_id, "unauthenticated", None);
         return Err("MCP端点已变化，旧令牌已失效，请重新授权".into());
     }
-    if token
+    let refresh_form = if token
         .expires_at
         .map(|v| v <= now_ms().saturating_add(60_000))
         .unwrap_or(false)
@@ -3373,68 +3261,79 @@ pub(crate) fn mcp_access_token(app: &tauri::AppHandle, server_id: &str) -> Resul
             }
         };
         let mut form = vec![
-            ("grant_type", "refresh_token"),
-            ("refresh_token", refresh.as_str()),
-            ("client_id", token.client_id.as_str()),
+            ("grant_type".into(), "refresh_token".into()),
+            ("refresh_token".into(), refresh),
+            ("client_id".into(), token.client_id.clone()),
         ];
         if let Some(secret) = token.client_secret.as_deref() {
-            form.push(("client_secret", secret));
+            form.push(("client_secret".into(), secret.to_string()));
         }
-        let response = match ureq::AgentBuilder::new()
-            .timeout(std::time::Duration::from_secs(15))
-            .build()
-            .post(&token.token_endpoint)
-            .send_form(&form)
-        {
-            Ok(response) => match response.into_json::<Value>() {
-                Ok(value) => value,
-                Err(_) => {
-                    let _ = set_mcp_auth_status(server_id, "expired", Some(&reference));
-                    return Err("MCP刷新响应无效".into());
-                }
-            },
-            Err(_) => {
-                let _ = set_mcp_auth_status(server_id, "expired", Some(&reference));
-                return Err("MCP令牌刷新失败".into());
-            }
-        };
-        let access = match response.get("access_token").and_then(|v| v.as_str()) {
-            Some(value) => value,
-            None => {
-                let _ = set_mcp_auth_status(server_id, "expired", Some(&reference));
-                return Err("MCP刷新响应缺少access_token".into());
-            }
-        };
-        // 网络往返期间可能已撤权或改端点：复核后再写回，避免复活旧授权。
-        let still_valid: Option<(String, Option<String>)> = {
-            let guard = db::conn()?;
-            let conn = guard.as_ref().ok_or("db not initialized")?;
-            conn.query_row(
-                "SELECT authStatus,authCredentialRef FROM mcp_server WHERE id=?1",
-                [server_id],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .ok()
-        };
-        match still_valid {
-            Some((status, reference_now))
-                if status == "authenticated"
-                    && reference_now.as_deref() == Some(reference.as_str()) => {}
-            _ => return Err("MCP授权在刷新期间已变更，本次刷新结果已丢弃".into()),
+        Some(form)
+    } else {
+        None
+    };
+    Ok(PreparedMcpAccess {
+        reference,
+        token,
+        refresh_form,
+    })
+}
+
+fn finish_mcp_access_token(
+    app: &tauri::AppHandle,
+    server_id: &str,
+    prepared: PreparedMcpAccess,
+    response: Result<Value, String>,
+) -> Result<String, String> {
+    let PreparedMcpAccess {
+        reference,
+        mut token,
+        ..
+    } = prepared;
+    let response = match response {
+        Ok(response) => response,
+        Err(error) => {
+            // Keep the original refresh-failure transition; no late token is saved.
+            let _ = set_mcp_auth_status(server_id, "expired", Some(&reference));
+            return Err(error);
         }
-        token.access_token = access.to_string();
-        token.expires_at = response
-            .get("expires_in")
-            .and_then(|v| v.as_i64())
-            .map(|n| now_ms().saturating_add(n.saturating_mul(1000)));
-        if response.get("refresh_token").is_some() {
-            token.refresh_token = response
-                .get("refresh_token")
-                .and_then(|v| v.as_str())
-                .map(str::to_string);
+    };
+    let access = match response.get("access_token").and_then(|v| v.as_str()) {
+        Some(value) => value,
+        None => {
+            let _ = set_mcp_auth_status(server_id, "expired", Some(&reference));
+            return Err("MCP刷新响应缺少access_token".into());
         }
-        save_mcp_token(app, &reference, &token)?;
+    };
+    // 网络往返期间可能已撤权或改端点：复核后再写回，避免复活旧授权。
+    let still_valid: Option<(String, Option<String>)> = {
+        let guard = db::conn()?;
+        let conn = guard.as_ref().ok_or("db not initialized")?;
+        conn.query_row(
+            "SELECT authStatus,authCredentialRef FROM mcp_server WHERE id=?1",
+            [server_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .ok()
+    };
+    match still_valid {
+        Some((status, reference_now))
+            if status == "authenticated"
+                && reference_now.as_deref() == Some(reference.as_str()) => {}
+        _ => return Err("MCP授权在刷新期间已变更，本次刷新结果已丢弃".into()),
     }
+    token.access_token = access.to_string();
+    token.expires_at = response
+        .get("expires_in")
+        .and_then(|v| v.as_i64())
+        .map(|n| now_ms().saturating_add(n.saturating_mul(1000)));
+    if response.get("refresh_token").is_some() {
+        token.refresh_token = response
+            .get("refresh_token")
+            .and_then(|v| v.as_str())
+            .map(str::to_string);
+    }
+    save_mcp_token(app, &reference, &token)?;
     Ok(token.access_token)
 }
 
@@ -3625,7 +3524,16 @@ mod cr107_stdio_cancel_tests {
         let script = "process.stdin.resume();setInterval(()=>{},1000)";
         let args = vec!["-e".into(), script.into()];
         let env = Default::default();
-        let task = mcp_stdio_call("node", &args, &env, "mock", serde_json::json!({}), &abort);
+        let task = mcp_invoke(
+            McpInvocation::Stdio {
+                command: "node".into(),
+                args,
+                env,
+            },
+            "mock",
+            serde_json::json!({}),
+            &abort,
+        );
         let stop = async {
             tokio::time::sleep(std::time::Duration::from_millis(100)).await;
             sender.send(true).unwrap();
@@ -3642,7 +3550,16 @@ mod cr107_stdio_cancel_tests {
         let (sender, abort) = tokio::sync::watch::channel(false);
         let args = vec!["-e".into(), script];
         let env = Default::default();
-        let task = mcp_stdio_call("node", &args, &env, "mock", serde_json::json!({}), &abort);
+        let task = mcp_invoke(
+            McpInvocation::Stdio {
+                command: "node".into(),
+                args,
+                env,
+            },
+            "mock",
+            serde_json::json!({}),
+            &abort,
+        );
         let stop = async {
             for _ in 0..200 {
                 if marker.exists() {

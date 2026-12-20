@@ -9,7 +9,7 @@ use base64::Engine;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     fs::{self, File, OpenOptions},
     io::{Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
@@ -824,13 +824,24 @@ impl InstalledGuard {
         {
             return Err("DEPENDENCY_MANIFEST_CHANGED".into());
         }
+        let mut validated_frozen: BTreeMap<&str, &FrozenPublishedInput> = BTreeMap::new();
         for f in &self.installation.files {
             match f {
                 InstalledInput::Live { revision, .. } => {
                     lh.validate(&self.installation.binding, revision)?
                 }
                 InstalledInput::Published { frozen, entry, .. } => {
-                    ph.validate_frozen(&self.installation.binding, frozen)?;
+                    match validated_frozen.get(frozen.frozen_input_hash.as_str()) {
+                        Some(&previous) => {
+                            if !same(previous, frozen)? {
+                                return Err("PUBLICATION_CORRUPT".into());
+                            }
+                        }
+                        None => {
+                            ph.validate_frozen(&self.installation.binding, frozen)?;
+                            validated_frozen.insert(frozen.frozen_input_hash.as_str(), frozen);
+                        }
+                    }
                     if !frozen
                         .artifact_entries
                         .iter()

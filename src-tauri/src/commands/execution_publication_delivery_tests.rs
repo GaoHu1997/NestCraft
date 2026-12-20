@@ -60,7 +60,19 @@ pub(super) fn freeze_real_consumer(
     let b = host::for_consumer(&f.conn, "p", "t").unwrap();
     let storage = f.root.parent().unwrap().join("consumer-store");
     let s = pubsvc::PublicationStore::open(&storage, true).unwrap();
-    let p = pubsvc::preview_artifact_publication(&f.conn, &b, "t", "report.final").unwrap();
+    // The preview hash carries a five minute expiry bucket. Keep this real
+    // publication fixture away from the bucket edge so a slow CI worker does
+    // not turn the immediate preview→publish operation into an intentional
+    // stale-preview rejection.
+    let p = loop {
+        let candidate =
+            pubsvc::preview_artifact_publication(&f.conn, &b, "t", "report.final").unwrap();
+        let expires_at = candidate.expires_at.parse::<i64>().unwrap();
+        if expires_at - crate::models::now_ms() >= 1_000 {
+            break candidate;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    };
     let op = pubsvc::publish_artifact_from_preview(
         &f.conn,
         &s,

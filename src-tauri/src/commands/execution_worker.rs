@@ -1086,6 +1086,7 @@ struct RuntimePublishedInputs<'a> {
     store: &'a publications::PublicationStore,
     bound: &'a publications::BoundProject,
     project: &'a str,
+    consumer_snapshot: Option<publications::ValidatedConsumerSnapshot<'a>>,
 }
 impl<'a> RuntimePublishedInputs<'a> {
     fn new(
@@ -1102,7 +1103,15 @@ impl<'a> RuntimePublishedInputs<'a> {
             store,
             bound,
             project,
+            consumer_snapshot: None,
         })
+    }
+    fn with_consumer_snapshot(
+        mut self,
+        snapshot: publications::ValidatedConsumerSnapshot<'a>,
+    ) -> Self {
+        self.consumer_snapshot = Some(snapshot);
+        self
     }
 }
 impl PublicationHost for RuntimePublishedInputs<'_> {
@@ -1142,13 +1151,14 @@ impl PublicationHost for RuntimePublishedInputs<'_> {
         {
             return Err("DEPENDENCY_INSTALLATION_STALE".into());
         }
-        let current = publications::validate_published_consumption(
+        let current = publications::validate_published_consumption_with_snapshot(
             self.conn,
             self.store,
             self.bound,
             &binding.task_id,
             &binding.plan_hash,
             &input.frozen_input_hash,
+            self.consumer_snapshot.as_ref(),
         )?;
         if current.valid {
             Ok(())
@@ -1337,11 +1347,24 @@ fn install_published_dependencies(
     let Some(inputs) = exact_task_publication_inputs(conn, &task)? else {
         return Ok(None);
     };
-    assert_run_authority(conn, p, claim.task_fence)?;
+    let manifest = assert_run_authority_manifest(conn, p, claim.task_fence)?;
+    let validated_package = published_input_ledger::ValidatedPackageSnapshot {
+        package_id: &p.package.id,
+        package_revision: p.package.revision,
+        package_hash: &p.package.package_hash,
+        manifest: &manifest,
+    };
     let store =
         publications::PublicationStore::open(&host_context.publication_store_root()?, false)?;
     let bound = publications::host::for_consumer(conn, &p.project, &p.task)?;
-    let host = RuntimePublishedInputs::new(conn, &store, &bound, &p.project)?;
+    let host = RuntimePublishedInputs::new(conn, &store, &bound, &p.project)?
+        .with_consumer_snapshot(publications::ValidatedConsumerSnapshot {
+            project_id: &p.project,
+            task_id: &p.task,
+            package_id: &p.package.id,
+            package_revision: p.package.revision,
+            manifest: &manifest,
+        });
     let selection_hash = validated_publication_selection(conn, &task, &inputs, &host)?;
     let binding = RunBinding {
         project_id: p.project.clone(),
@@ -1366,12 +1389,13 @@ fn install_published_dependencies(
         .map(|s| resolver.freeze(s))
         .collect::<Result<Vec<_>, _>>()?;
     let live = freeze_task_dependencies(conn, &p.project, &p.task)?;
-    let gate = published_input_ledger::ExactRunGate {
+    let gate = published_input_ledger::ExactRunGate::new(
         conn,
-        binding: binding.clone(),
-        live: live.clone(),
-        frozen: frozen.clone(),
-    };
+        binding.clone(),
+        live.clone(),
+        frozen.clone(),
+        Some(validated_package),
+    );
     published_input_ledger::install_for_worker(
         conn,
         &p.receipt,
@@ -1386,22 +1410,222 @@ fn install_published_dependencies(
     .map(Some)
 }
 
+/// Millisecond-scale DB invalidation pre-check before any manifest compile or
+/// CAS verification: checks fence/attempt, stopRequested, unknownSideEffects,
+/// stopPending/finalBlocked, latest plan, original user/task authorization,
+/// and the publication revocation ledger. Never caches across polls.
+fn fast_check_installation_invalidation(
+    conn: &Connection,
+    installation: &super::published_inputs::Installation,
+) -> Result<(), String> {
+    let binding = &installation.binding;
+    let task = read_task(conn, &binding.project_id, &binding.task_id)?;
+    if task.fencing_token != binding.task_fence
+        || task.current_attempt_id.as_deref() != Some(&binding.attempt_id)
+    {
+        return Err("DEPENDENCY_FENCE_CHANGED".into());
+    }
+    let receipt_flags: Option<(bool, bool)> = conn
+        .query_row(
+            "SELECT stopRequested<>0,unknownSideEffects<>0 FROM execution_worker_receipt WHERE projectId=?1 AND taskId=?2 AND attemptId=?3 AND taskFence=?4 ORDER BY createdAt DESC,rowid DESC LIMIT 1",
+            rusqlite::params![
+                binding.project_id,
+                binding.task_id,
+                binding.attempt_id,
+                binding.task_fence
+            ],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()
+        .map_err(|e| e.to_string())?;
+    if let Some((stop_requested, unknown)) = receipt_flags {
+        if stop_requested {
+            return Err("STOP_REQUESTED_OR_FENCE_LOST".into());
+        }
+        if unknown {
+            return Err("DEPENDENCY_RECEIPT_CHANGED".into());
+        }
+    }
+    if task.stop_pending || task.final_blocked {
+        return Err("CONSUMER_PLAN_STALE".into());
+    }
+    let latest_plan: Option<String> = conn
+        .query_row(
+            "SELECT planHash FROM execution_plan WHERE projectId=?1 AND taskId=?2 ORDER BY createdAt DESC,rowid DESC LIMIT 1",
+            rusqlite::params![binding.project_id, binding.task_id],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(|e| e.to_string())?;
+    let Some(latest_plan) = latest_plan else {
+        return Err("PLAN_REMOVED".into());
+    };
+    if latest_plan != binding.plan_hash {
+        return Err("CONSUMER_PLAN_STALE".into());
+    }
+    let latest_auth: Option<(String, String, String, Option<i64>)> = conn
+        .query_row(
+            "SELECT id,source,scope,expiresAt FROM execution_plan_authorization WHERE projectId=?1 AND planHash=?2 AND revokedAt IS NULL ORDER BY createdAt DESC,rowid DESC LIMIT 1",
+            rusqlite::params![binding.project_id, binding.plan_hash],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .optional()
+        .map_err(|e| e.to_string())?;
+    let now = now_ms();
+    match latest_auth {
+        Some((id, source, scope, expires_at))
+            if source == "user"
+                && scope == "task"
+                && expires_at.map(|at| at > now).unwrap_or(true) =>
+        {
+            if id != binding.authorization_id {
+                return Err("DEPENDENCY_CONSUMER_AUTHORIZATION_REVOKED".into());
+            }
+        }
+        _ => return Err("AUTHORIZATION_REVOKED_OR_PLAN_CHANGED".into()),
+    }
+    let mut seen_publications = BTreeSet::new();
+    for file in &installation.files {
+        if let super::published_inputs::InstalledInput::Published { frozen, .. } = file {
+            if seen_publications.insert(frozen.publication.publication_id.as_str()) {
+                let is_revoked: bool = conn
+                    .query_row(
+                        "SELECT EXISTS(SELECT 1 FROM execution_artifact_publication_event WHERE projectId=?1 AND publicationId=?2 AND type='revoked')",
+                        rusqlite::params![binding.project_id, frozen.publication.publication_id],
+                        |r| r.get(0),
+                    )
+                    .map_err(|e| e.to_string())?;
+                if is_revoked {
+                    return Err("PUBLICATION_REVOKED".into());
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// In-poll consumer declaration verification reusing the fresh consumer
+/// manifest compiled moments earlier in this exact poll tick. Launch and
+/// post-exit terminal checks still run the full `published_task_inputs` pass.
+fn validate_consumer_poll_sources(
+    conn: &Connection,
+    project: &str,
+    task_id: &str,
+    manifest: &crate::commands::projects::RequirementFeatureManifest,
+) -> Result<Vec<publications::PublishedInputSelection>, String> {
+    let task = read_task(conn, project, task_id)?;
+    let feature = task
+        .feature_id
+        .as_deref()
+        .ok_or("PUBLISHED_CONSUMER_FEATURE_UNBOUND")?;
+    if manifest.feature_id != feature || !manifest.complete || !manifest.ready {
+        return Err("DISPATCH_DEPENDENCY_MANIFEST_NOT_READY".into());
+    }
+    let mut execute = BTreeSet::new();
+    let mut stmt = conn
+        .prepare(
+            "SELECT storyId FROM execution_task WHERE projectId=?1 AND batchId=?2 ORDER BY storyId",
+        )
+        .map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map(rusqlite::params![project, task.batch_id], |r| {
+            r.get::<_, String>(0)
+        })
+        .map_err(|e| e.to_string())?;
+    for row in rows {
+        execute.insert(row.map_err(|e| e.to_string())?);
+    }
+    let local: BTreeSet<String> = manifest
+        .stories
+        .iter()
+        .map(|s| {
+            s.node
+                .as_ref()
+                .map(|n| n.entity_id.clone())
+                .ok_or_else(|| "STORY_SOURCE_INVALID".to_string())
+        })
+        .collect::<Result<_, _>>()?;
+    if !execute.is_subset(&local) {
+        return Err("STORY_OUTSIDE_FEATURE_OR_MISSING".into());
+    }
+    let mut seen = BTreeSet::new();
+    let mut has_published_dep = false;
+    for source in &manifest.stories {
+        let successor = &source
+            .node
+            .as_ref()
+            .ok_or("STORY_SOURCE_INVALID")?
+            .entity_id;
+        for scenario in &source.scenarios {
+            for dep in &scenario.artifact_dependencies {
+                if !seen.insert((
+                    successor.as_str(),
+                    dep.predecessor_story_id.as_str(),
+                    dep.artifact_key.as_str(),
+                )) {
+                    return Err("DISPATCH_DEPENDENCY_DUPLICATE".into());
+                }
+                if dep
+                    .expected_revision
+                    .as_ref()
+                    .is_some_and(|h| !super::published_inputs::valid_hash(h))
+                {
+                    return Err("DISPATCH_DEPENDENCY_REVISION_INVALID".into());
+                }
+                let live_in_this_batch = local.contains(&dep.predecessor_story_id)
+                    && execute.contains(&dep.predecessor_story_id);
+                if successor == &task.story_id && !live_in_this_batch {
+                    has_published_dep = true;
+                }
+            }
+        }
+    }
+    let selections = published_input_ledger::task_selections(conn, project, task_id)?;
+    if !has_published_dep || selections.is_empty() {
+        return Err("PUBLISHED_SELECTION_SET_CHANGED".into());
+    }
+    Ok(selections)
+}
+
 /// Re-resolve the complete current source and exact persisted selection before
 /// every launch/poll/exit checkpoint, then validate the pinned installation.
 fn recheck_published_worker_inputs(
     conn: &Connection,
     guard: &InstalledGuard,
     store_root: &Path,
+    validated_package: Option<published_input_ledger::ValidatedPackageSnapshot<'_>>,
+    resolve_producer_sources: bool,
 ) -> Result<(), String> {
+    fast_check_installation_invalidation(conn, &guard.installation)?;
     let binding = &guard.installation.binding;
-    let (required, selections) =
-        published_task_inputs(conn, &binding.project_id, &binding.task_id)?;
-    if required.is_empty() || selections.is_empty() {
-        return Err("PUBLISHED_SELECTION_SET_CHANGED".into());
-    }
+    let selections = match (resolve_producer_sources, validated_package) {
+        (false, Some(validated)) => validate_consumer_poll_sources(
+            conn,
+            &binding.project_id,
+            &binding.task_id,
+            validated.manifest,
+        )?,
+        _ => {
+            let (required, selections) =
+                published_task_inputs(conn, &binding.project_id, &binding.task_id)?;
+            if required.is_empty() || selections.is_empty() {
+                return Err("PUBLISHED_SELECTION_SET_CHANGED".into());
+            }
+            selections
+        }
+    };
     let store = publications::PublicationStore::open(store_root, false)?;
     let bound = publications::host::for_consumer(conn, &binding.project_id, &binding.task_id)?;
-    let host = RuntimePublishedInputs::new(conn, &store, &bound, &binding.project_id)?;
+    let mut host = RuntimePublishedInputs::new(conn, &store, &bound, &binding.project_id)?;
+    if let Some(validated) = validated_package {
+        host = host.with_consumer_snapshot(publications::ValidatedConsumerSnapshot {
+            project_id: &binding.project_id,
+            task_id: &binding.task_id,
+            package_id: validated.package_id,
+            package_revision: validated.package_revision,
+            manifest: validated.manifest,
+        });
+    }
     // Selection/acknowledgement was checked before freeze; current archive
     // validity is checked by the frozen 020 token. Cleanup after a current
     // input was frozen must not require a new acknowledgement mid-run.
@@ -1434,12 +1658,13 @@ fn recheck_published_worker_inputs(
             }
         }
     }
-    let gate = published_input_ledger::ExactRunGate {
+    let gate = published_input_ledger::ExactRunGate::new(
         conn,
-        binding: binding.clone(),
-        live: live.clone(),
+        binding.clone(),
+        live.clone(),
         frozen,
-    };
+        validated_package,
+    );
     guard.recheck(&RuntimeLiveInputs { conn }, &host, &gate)
 }
 
@@ -1490,13 +1715,34 @@ pub(super) fn load_v2_receipt_at(
     {
         return Err("DEPENDENCY_INSTALLATION_STALE".into());
     }
+    fast_check_installation_invalidation(conn, &installation)?;
     let (required, selections) = published_task_inputs(conn, project, task)?;
     if required.is_empty() || selections.is_empty() {
         return Err("PUBLISHED_SELECTION_SET_CHANGED".into());
     }
+    let task_view = read_task(conn, project, task)?;
+    let package = current_confirmed_task_package(conn, &task_view)?;
+    let manifest = authority::validate_package(conn, project, &package.id, package.revision)?;
+    if manifest.manifest_hash != binding.source_manifest_hash {
+        return Err("CONSUMER_SOURCE_CHANGED".into());
+    }
+    let validated_package = published_input_ledger::ValidatedPackageSnapshot {
+        package_id: &package.id,
+        package_revision: package.revision,
+        package_hash: &package.package_hash,
+        manifest: &manifest,
+    };
     let store = publications::PublicationStore::open(store_root, false)?;
     let bound = publications::host::for_consumer(conn, project, task)?;
-    let host = RuntimePublishedInputs::new(conn, &store, &bound, project)?;
+    let host = RuntimePublishedInputs::new(conn, &store, &bound, project)?.with_consumer_snapshot(
+        publications::ValidatedConsumerSnapshot {
+            project_id: project,
+            task_id: task,
+            package_id: &package.id,
+            package_revision: package.revision,
+            manifest: &manifest,
+        },
+    );
     // Selection/acknowledgement was checked before freeze; current archive
     // validity is checked by the frozen 020 token. Cleanup after a current
     // input was frozen must not require a new acknowledgement mid-run.
@@ -1527,12 +1773,13 @@ pub(super) fn load_v2_receipt_at(
             }
         }
     }
-    let gate = published_input_ledger::ExactRunGate {
+    let gate = published_input_ledger::ExactRunGate::new(
         conn,
-        binding: binding.clone(),
-        live: live.clone(),
+        binding.clone(),
+        live.clone(),
         frozen,
-    };
+        Some(validated_package),
+    );
     super::published_inputs::InstalledGuard::load(
         Path::new(&root),
         text.as_bytes(),
@@ -1540,6 +1787,41 @@ pub(super) fn load_v2_receipt_at(
         &host,
         &gate,
     )
+}
+
+fn check_worker_dependency_binding(
+    conn: &Connection,
+    p: &Prepared,
+    claim: &ClaimView,
+    guard: &InstalledGuard,
+) -> Result<(), String> {
+    let binding = &guard.installation.binding;
+    if binding.project_id != p.project
+        || binding.task_id != p.task
+        || binding.attempt_id != claim.attempt_id
+        || binding.task_fence != claim.task_fence
+        || binding.plan_hash != p.plan.plan_hash
+        || binding.authorization_id != p.authorization_id
+        || binding.source_manifest_hash != p.source_hash
+    {
+        return Err("DEPENDENCY_INSTALLATION_STALE".into());
+    }
+    let manifest =
+        std::str::from_utf8(&guard.manifest).map_err(|_| "DEPENDENCY_INSTALLATION_INVALID")?;
+    let receipt_binding:(Option<String>,Option<String>,Option<i64>,String,bool)=conn.query_row(
+        "SELECT dependencyJson,attemptId,taskFence,planHash,unknownSideEffects<>0 FROM execution_worker_receipt WHERE id=?1 AND projectId=?2 AND taskId=?3",
+        rusqlite::params![p.receipt,p.project,p.task],
+        |r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?)),
+    ).map_err(|_|"DEPENDENCY_RECEIPT_CHANGED")?;
+    if receipt_binding.0.as_deref() != Some(manifest)
+        || receipt_binding.1.as_deref() != Some(claim.attempt_id.as_str())
+        || receipt_binding.2 != Some(claim.task_fence)
+        || receipt_binding.3 != p.plan.plan_hash
+        || receipt_binding.4
+    {
+        return Err("DEPENDENCY_RECEIPT_CHANGED".into());
+    }
+    ensure_not_stopped_before_spawn(conn, &p.receipt)
 }
 
 fn validate_worker_dependencies(
@@ -1550,35 +1832,50 @@ fn validate_worker_dependencies(
     guard: Option<&InstalledGuard>,
 ) -> Result<(), String> {
     if let Some(guard) = guard {
-        let binding = &guard.installation.binding;
-        if binding.project_id != p.project
-            || binding.task_id != p.task
-            || binding.attempt_id != claim.attempt_id
-            || binding.task_fence != claim.task_fence
-            || binding.plan_hash != p.plan.plan_hash
-            || binding.authorization_id != p.authorization_id
-            || binding.source_manifest_hash != p.source_hash
-        {
-            return Err("DEPENDENCY_INSTALLATION_STALE".into());
-        }
-        let manifest =
-            std::str::from_utf8(&guard.manifest).map_err(|_| "DEPENDENCY_INSTALLATION_INVALID")?;
-        let receipt_binding:(Option<String>,Option<String>,Option<i64>,String,bool)=conn.query_row(
-            "SELECT dependencyJson,attemptId,taskFence,planHash,unknownSideEffects<>0 FROM execution_worker_receipt WHERE id=?1 AND projectId=?2 AND taskId=?3",
-            rusqlite::params![p.receipt,p.project,p.task],
-            |r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?)),
-        ).map_err(|_|"DEPENDENCY_RECEIPT_CHANGED")?;
-        if receipt_binding.0.as_deref() != Some(manifest)
-            || receipt_binding.1.as_deref() != Some(claim.attempt_id.as_str())
-            || receipt_binding.2 != Some(claim.task_fence)
-            || receipt_binding.3 != p.plan.plan_hash
-            || receipt_binding.4
-        {
-            return Err("DEPENDENCY_RECEIPT_CHANGED".into());
-        }
-        ensure_not_stopped_before_spawn(conn, &p.receipt)?;
-        assert_run_authority(conn, p, claim.task_fence)?;
-        recheck_published_worker_inputs(conn, guard, &host_context.publication_store_root()?)
+        check_worker_dependency_binding(conn, p, claim, guard)?;
+        fast_check_installation_invalidation(conn, &guard.installation)?;
+        let manifest = assert_run_authority_manifest(conn, p, claim.task_fence)?;
+        let validated_package = published_input_ledger::ValidatedPackageSnapshot {
+            package_id: &p.package.id,
+            package_revision: p.package.revision,
+            package_hash: &p.package.package_hash,
+            manifest: &manifest,
+        };
+        recheck_published_worker_inputs(
+            conn,
+            guard,
+            &host_context.publication_store_root()?,
+            Some(validated_package),
+            true,
+        )
+    } else {
+        validate_task_dependency_files(conn, &p.project, &p.task)
+    }
+}
+
+fn validate_worker_dependencies_in_poll(
+    host_context: &impl WorkerHost,
+    conn: &Connection,
+    p: &Prepared,
+    claim: &ClaimView,
+    guard: Option<&InstalledGuard>,
+    manifest: &crate::commands::projects::RequirementFeatureManifest,
+) -> Result<(), String> {
+    if let Some(guard) = guard {
+        check_worker_dependency_binding(conn, p, claim, guard)?;
+        let validated_package = published_input_ledger::ValidatedPackageSnapshot {
+            package_id: &p.package.id,
+            package_revision: p.package.revision,
+            package_hash: &p.package.package_hash,
+            manifest,
+        };
+        recheck_published_worker_inputs(
+            conn,
+            guard,
+            &host_context.publication_store_root()?,
+            Some(validated_package),
+            false,
+        )
     } else {
         validate_task_dependency_files(conn, &p.project, &p.task)
     }
@@ -1592,6 +1889,23 @@ fn recheck_consumer_run(
     feature: &str,
     run: &RunBinding,
     store_root: &Path,
+    preparing: bool,
+) -> Result<(), String> {
+    recheck_consumer_run_live(conn, receipt, feature, run, preparing)?;
+    let checked = load_v2_receipt_at(conn, &run.project_id, &run.task_id, receipt, store_root)?;
+    if checked.installation.binding != *run {
+        return Err("EXECUTION_SCOPE_NOT_AUTHORIZED".into());
+    }
+    Ok(())
+}
+
+/// Dynamic authority is never memoized, including within a synchronous read.
+/// The scoped transport checks the full installed material on both boundaries.
+fn recheck_consumer_run_live(
+    conn: &Connection,
+    receipt: &str,
+    feature: &str,
+    run: &RunBinding,
     preparing: bool,
 ) -> Result<(), String> {
     let task = read_task(conn, &run.project_id, &run.task_id)?;
@@ -1626,10 +1940,6 @@ fn recheck_consumer_run(
         return Err("CONSUMER_PLAN_STALE".into());
     }
     ensure_approvals_cleared(conn, &run.project_id, &run.plan_hash, now_ms())?;
-    let checked = load_v2_receipt_at(conn, &run.project_id, &run.task_id, receipt, store_root)?;
-    if checked.installation.binding != *run {
-        return Err("EXECUTION_SCOPE_NOT_AUTHORIZED".into());
-    }
     Ok(())
 }
 
@@ -1938,6 +2248,14 @@ fn reserve(conn: &Connection, p: &Prepared, request: &str) -> Result<(String, bo
 }
 
 fn assert_run_authority(conn: &Connection, p: &Prepared, fence: i64) -> Result<(), String> {
+    assert_run_authority_manifest(conn, p, fence).map(|_| ())
+}
+
+fn assert_run_authority_manifest(
+    conn: &Connection,
+    p: &Prepared,
+    fence: i64,
+) -> Result<crate::commands::projects::RequirementFeatureManifest, String> {
     let (requested, current_fence): (bool, i64) = conn.query_row(
         "SELECT w.stopRequested<>0,t.fencingToken FROM execution_worker_receipt w JOIN execution_task t ON t.id=w.taskId WHERE w.id=?1",
         [&p.receipt], |r| Ok((r.get(0)?, r.get(1)?)),
@@ -1980,7 +2298,7 @@ fn assert_run_authority(conn: &Connection, p: &Prepared, fence: i64) -> Result<(
     if manifest.manifest_hash != p.source_hash {
         return Err("SOURCE_CHANGED".into());
     }
-    Ok(())
+    Ok(manifest)
 }
 
 /// This service is unavailable to a detached stdio MCP helper; only the installed application host supervises children.
@@ -2797,8 +3115,18 @@ fn run_worker(host: &impl WorkerHost, mut p: Prepared) -> Result<(), String> {
             break status;
         }
         let authority = host.connection(|conn| {
-            assert_run_authority(conn, &p, claim.task_fence)?;
-            validate_worker_dependencies(host,conn,&p,&claim,published_inputs.as_ref())?;
+            if let Some(guard) = published_inputs.as_ref() {
+                fast_check_installation_invalidation(conn, &guard.installation)?;
+            }
+            let manifest = assert_run_authority_manifest(conn, &p, claim.task_fence)?;
+            validate_worker_dependencies_in_poll(
+                host,
+                conn,
+                &p,
+                &claim,
+                published_inputs.as_ref(),
+                &manifest,
+            )?;
             let changed=conn.execute("UPDATE execution_attempt SET heartbeatAt=?1,leaseUntil=?2 WHERE id=?3 AND taskFence=?4 AND status='running'",rusqlite::params![now_ms(),now_ms()+60_000,claim.attempt_id,claim.task_fence]).map_err(|e|e.to_string())?;
             if changed != 1 {
                 return Err("LEASE_LOST".into());
@@ -4245,11 +4573,13 @@ mod cr107_tests {
         let conn = Connection::open(worktrees.join("db/workbench.db")).unwrap();
         conn.busy_timeout(std::time::Duration::from_secs(5))
             .unwrap();
-        let store_root = if worker_host_tests::active() || crash {
-            worktrees.join("execution-artifacts")
-        } else {
-            std::env::temp_dir().join(new_id("published-input-cas"))
-        };
+        let store_root =
+            if worker_host_tests::active() || crash || consumer_scope_tests::needs_data_dir_store()
+            {
+                worktrees.join("execution-artifacts")
+            } else {
+                std::env::temp_dir().join(new_id("published-input-cas"))
+            };
         let host = PublishedHost {
             conn: &conn,
             worktrees: worktrees.clone(),
@@ -4805,7 +5135,7 @@ mod cr107_tests {
         drop(conn);
         clear_readonly(&worktrees);
         fs::remove_dir_all(&worktrees).unwrap();
-        if !worker_host_tests::active() {
+        if !worker_host_tests::active() && !store_root.starts_with(&worktrees) {
             clear_readonly(&store_root);
             fs::remove_dir_all(&store_root).unwrap();
         }

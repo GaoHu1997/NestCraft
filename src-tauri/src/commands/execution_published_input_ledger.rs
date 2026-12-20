@@ -408,11 +408,41 @@ pub fn install_for_worker(
 }
 
 /// Current trusted records, not a successful bool supplied by a client.
+/// Single-call validated consumer package snapshot passed down a synchronous
+/// worker check so before/after gates do not recompile the same manifest twice.
+#[derive(Clone, Copy)]
+pub struct ValidatedPackageSnapshot<'a> {
+    pub package_id: &'a str,
+    pub package_revision: i64,
+    pub package_hash: &'a str,
+    pub manifest: &'a crate::commands::projects::RequirementFeatureManifest,
+}
+
 pub struct ExactRunGate<'a> {
     pub conn: &'a Connection,
     pub binding: RunBinding,
     pub live: Vec<delivery::VerifiedArtifactRevision>,
     pub frozen: Vec<FrozenPublishedInput>,
+    validated_package: Option<ValidatedPackageSnapshot<'a>>,
+    checked_package: std::cell::RefCell<Option<(String, i64, String, String)>>,
+}
+impl<'a> ExactRunGate<'a> {
+    pub fn new(
+        conn: &'a Connection,
+        binding: RunBinding,
+        live: Vec<delivery::VerifiedArtifactRevision>,
+        frozen: Vec<FrozenPublishedInput>,
+        validated_package: Option<ValidatedPackageSnapshot<'a>>,
+    ) -> Self {
+        Self {
+            conn,
+            binding,
+            live,
+            frozen,
+            validated_package,
+            checked_package: std::cell::RefCell::new(None),
+        }
+    }
 }
 impl RunGate for ExactRunGate<'_> {
     fn check(&self, b: &RunBinding, installation: &Installation) -> Result<(), String> {
@@ -437,9 +467,46 @@ impl RunGate for ExactRunGate<'_> {
             return Err("DEPENDENCY_CONSUMER_AUTHORIZATION_REVOKED".into());
         }
         let package = current_confirmed_task_package(self.conn, &t)?;
-        let source =
-            authority::validate_package(self.conn, &b.project_id, &package.id, package.revision)?;
-        if source.manifest_hash != b.source_manifest_hash {
+        let source_hash = match self.validated_package {
+            Some(v)
+                if v.package_id == package.id
+                    && v.package_revision == package.revision
+                    && v.package_hash == package.package_hash
+                    && v.manifest.complete
+                    && v.manifest.ready =>
+            {
+                v.manifest.manifest_hash.clone()
+            }
+            _ => {
+                let mut cached = self.checked_package.borrow_mut();
+                let reused = cached.as_ref().and_then(|(id, rev, pkg_hash, src_hash)| {
+                    (*id == package.id
+                        && *rev == package.revision
+                        && *pkg_hash == package.package_hash)
+                        .then(|| src_hash.clone())
+                });
+                match reused {
+                    Some(hash) => hash,
+                    None => {
+                        let source = authority::validate_package(
+                            self.conn,
+                            &b.project_id,
+                            &package.id,
+                            package.revision,
+                        )?;
+                        let hash = source.manifest_hash;
+                        *cached = Some((
+                            package.id.clone(),
+                            package.revision,
+                            package.package_hash.clone(),
+                            hash.clone(),
+                        ));
+                        hash
+                    }
+                }
+            }
+        };
+        if source_hash != b.source_manifest_hash {
             return Err("CONSUMER_SOURCE_CHANGED".into());
         }
         let saved_hash:Option<String>=self.conn.query_row("SELECT selectionHash FROM execution_published_input_selection WHERE projectId=?1 AND batchId=?2 AND successorStoryId=?3 LIMIT 1",params![b.project_id,t.batch_id,t.story_id],|r|r.get(0)).optional().map_err(|e|e.to_string())?;
