@@ -85,9 +85,11 @@ html[data-theme="dark"] .g-dirty { color: #e0a04a; }
 .g-identity-preset:disabled { cursor: not-allowed; }
 .g-identity-preset:focus-visible { outline: none; box-shadow: 0 0 0 3px var(--set-primary-soft); }
 
-/* ---------- CR-140：粘附条与当前可见页的滚动边界 ----------
+/* ---------- CR-140／BUG-053：粘附条与当前可见页的滚动边界 ----------
    设置各页常驻挂载，不能让隐藏模型页的顶部留白覆盖通用页。
-   只在直接可见页为通用时取消上内边距，工具条贴住滚动区顶边。 */
+   只在直接可见页为通用时取消上内边距，工具条贴住滚动区顶边。
+   CR-168 统一壳（cr168-unified.css）不得再给通用页写回 18px 顶部内边距：
+   那是 UI-CR140-013-v2 的有效边界，否则 sticky 条上方会露出滚动正文。 */
 .set-scroll:has(> div:not([hidden]) > .g-general) { padding-top: 0; }
 .set-scroll .g-bar { margin-top: 0; background: var(--set-surface); }
 

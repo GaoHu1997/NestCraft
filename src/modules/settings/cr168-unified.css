@@ -48,7 +48,9 @@
 /* 3) 统一滚动正文的内边距：去掉各页 :has 导致的 0 / 18 / 24 / 32 漂移。 */
 .set-modal .set-scroll { padding: 18px 24px 28px; }
 .set-modal .set-scroll:has(> div:not([hidden]) .cr135-provider-list) { padding-top: 18px; }
-.set-modal .set-scroll:has(> div:not([hidden]) > .g-general) { padding-top: 18px; }
+/* 通用页例外（UI-CR140-013-v2 / BUG-053）：.g-bar 是滚动区内的 sticky 分组条，可见页顶部必须由
+   general.css 的可见页规则保持 0px；不要在这里写回 18px，否则条上方会露出滚动正文。
+   其它页仍沿用上面的统一 18/24/28。 */
 @media (max-width: 720px) {
   .set-modal .set-scroll:has(> div:not([hidden]) .cr135-provider-list) { padding-top: 18px; }
 }

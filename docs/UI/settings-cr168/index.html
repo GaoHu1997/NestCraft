@@ -129,7 +129,8 @@
       else if (menu === 'models') $('content').innerHTML = '<div class="card"><div class="tabs"><button class="tab" aria-selected="true">供应商配置</button><button class="tab">模型配置</button></div><p>模型管理页面；统一子页签 42px / 12.5px；正文上边距统一 18px。</p></div>';
       else if (menu === 'routes') $('content').innerHTML = '<div class="card"><p>模型路由页面；取消 760px 特判后与其它一级页同为 700px / 68px 页头 / 18px 内边距。</p></div>';
       else if (menu === 'plugins') $('content').innerHTML = '<div class="tabs"><button class="tab" aria-selected="true">已安装 <span class="count">2</span></button><button class="tab">未安装 <span class="count">8</span></button><button class="tab">全部 <span class="count">10</span></button></div><div class="card">插件管理页面；子页签统一。</div>';
-      else $('content').innerHTML = '<div class="card">' + menus.find(m=>m[0]===menu)[1] + ' 页面；统一 68px 页头（18px 标题 + TABS.sub 一行说明）与 18/24/28 正文内边距。</div>';
+    else if (menu === 'general') $('content').innerHTML = '<div class="card"><p>通用页；统一 68px 页头（18px 标题 + TABS.sub 一行说明）。CR-168 壳下通用页保持 UI-CR140-013-v2 边界：<b>正文顶部 0px</b>（分组粘附条贴合滚动区顶边），左右 24px／底部 28px；其它页面沿用 18/24/28。</p></div>';
+    else $('content').innerHTML = '<div class="card">' + menus.find(m=>m[0]===menu)[1] + ' 页面；统一 68px 页头（18px 标题 + TABS.sub 一行说明）与 18/24/28 正文内边距。</div>';
     }
     $('probe-state').value = state; render();
   </script>
