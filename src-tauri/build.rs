@@ -82,5 +82,9 @@ fn embed_test_common_controls_manifest() {
             "cargo:rustc-link-arg=/MANIFESTINPUT:{}",
             manifest_path.display()
         );
+        // 正式 bin 目标已由 tauri-build 的 cargo:rustc-link-arg-bins=.../resource.lib 提供 RT_MANIFEST；
+        // 对 bins 追加 /MANIFEST:NO 可避免 cargo test --all-targets 时触发 CVT1100/LNK1123 重复清单冲突，
+        // 同时保留 --lib 单测与 --tests 集成测试二进制的 common-controls v6 清单嵌入。
+        println!("cargo:rustc-link-arg-bins=/MANIFEST:NO");
     }
 }
