@@ -11,7 +11,8 @@ import { ThinkingIndicator } from "./ThinkingIndicator";
 import { formatDur, knownSubagentCli, presentSubagentIdentity, requestedSubagentCli, subagentTaskName, toolDisplayName, type SubagentRow } from "./sessionRuntime";
 import { AttachmentImages, ImageGallery, type GalleryItem } from "./AttachmentImages";
 import { decodeImgSrc, imgFallbackPath, resolveImgPath } from "./imageSource";
-import { changedInputPaths, classifyTool, formatMessageDuration, formatWorkDuration, presentAgent, presentToolInput, summarizeSingleTool, summarizeTools, toolFailed, workDurationMs, type ToolCategory } from "./messagePresentation";
+import { ToolImageGalleryContext, ToolImages } from "./ToolImageCard";
+import { changedInputPaths, classifyTool, formatMessageDuration, formatWorkDuration, presentAgent, presentToolInput, summarizeTools, toolFailed, workDurationMs, type ToolCategory } from "./messagePresentation";
 import { TurnNavigator, type TurnNavItem } from "./TurnNavigator";
 import { presentTerminalError, promoteLastTerminalFailure } from "./chatErrors";
 import { approvalForTurn, approvalKey, approvalReceiptText, isApprovalStatus, readServerApprovalFacts, type ApprovalStatus, type PendingApproval, type ServerApprovalFacts } from "./chatApprovals";
@@ -467,7 +468,7 @@ function Md(props: {
 
 /* ---------- 工具块：同一 toolId 的调用与结果配对（AC-01~03） ---------- */
 
-interface ToolPair {
+export interface ToolPair {
   toolId: string;
   name: string | null;
   inputJson: string | null;
@@ -477,6 +478,11 @@ interface ToolPair {
 }
 
 type ToolItem = { kind: "tool"; pair: ToolPair; part: "call" | "result" | "both" };
+
+/**
+ * CR-179：生成图片在会话消息内的图卡。
+ * 只读取平台工具回执里真实存在的图片路径，不依赖模型撰写 Markdown，也不扫描本地目录。
+ */
 type Block = UiMessage | ToolItem;
 type MessageRenderOptions = { replyActions?: boolean; onRetry?: () => void; onEdit?: () => void; onRestore?: () => void; liveThinking?: boolean };
 
@@ -818,6 +824,8 @@ function ToolBlock({ pair, part, sessionKey }: ToolItem & { sessionKey?: string 
             {exitCode != null && <div className="chat-tool-exit">退出码 {exitCode}</div>}
           </div>
         </details>
+        {/* CR-179：生成的图片不受工具详情折叠影响，直接在会话中可见。 */}
+        {!failed && <ToolImages output={pair.result?.content ?? pair.useMsg?.toolOutput} />}
       </div>
     </div>
   );
@@ -1097,6 +1105,10 @@ export function MessageList(props: {
     const index = Math.max(0, imgs.indexOf(el as HTMLImageElement));
     setGallery({ items, index, back: el });
   }, []);
+  // CR-179：工具结果图卡复用同一画廊；多图可前后切换，关闭后回到原按钮。
+  const openToolGallery = useCallback((items: GalleryItem[], index: number, back: HTMLElement) => {
+    setGallery({ items, index, back });
+  }, []);
 
   if (props.msgs.length === 0 && !props.stepsSlot && !props.working) {
     return (
@@ -1115,6 +1127,7 @@ export function MessageList(props: {
   const renderMessage = (m: UiMessage, opts: MessageRenderOptions = {}) => <MessageRow key={m.id} m={m} showReplyActions={opts.replyActions} liveThinking={opts.liveThinking} onRetry={opts.onRetry} onEdit={opts.onEdit} onRestore={opts.onRestore} projectId={props.projectId} rootUri={props.rootUri} officeFiles={props.officeFiles} canLocate={canLocate} onOpenAgent={m.role === "subagent" && hasSubagentRuntime(m, props.subagents ?? [], orderedMsgs) ? props.onOpenAgent : undefined} onImageOpen={openMarkdownGallery} />;
   return (
     <>
+      <ToolImageGalleryContext.Provider value={openToolGallery}>
       <div className="chat-msgs-wrap">
         <div className="chat-msgs chat-zcode-messages" ref={boxRef} onScroll={onScroll}>
           {(props.hasOlderMessages || hiddenTurnCount > 0) && (
@@ -1210,6 +1223,7 @@ export function MessageList(props: {
         {!props.subagentView && <TurnNavigator items={navItems} activeId={activeTurnId} onJump={jumpToTurn} />}
         {props.columnHandles}
       </div>
+      </ToolImageGalleryContext.Provider>
       {gallery && gallery.items.length > 0 && (
         <ImageGallery
           items={gallery.items}

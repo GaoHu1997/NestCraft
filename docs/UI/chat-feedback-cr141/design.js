@@ -98,7 +98,17 @@ function render(){if(decisionTimer!==null){clearTimeout(decisionTimer);decisionT
  else if(scenario==='fallback'){html=user('请三个 CLI 各生成一张图片并交付。')+process(agent('claude','生成玄武湖图片','已完成','已调用平台 generate_image，图片已核验。','claude')+agent('grok','生成玄武湖图片','执行失败','供应商返回连接错误。','grok'),'已工作 42 秒')+result('<p>已取得并核验 Claude Code 生成的 1 张图片；Grok 因供应商连接错误未生成图片。</p><p>主会话最终整理失败：模型服务暂时不可用。可查看下方已确认的图片；其余交付尚未完成。</p>')+artifact();}
  else if(scenario==='models'){setTitle('切换模型与思考等级');html=user('切换模型后，保留每个模型上次选择的思考等级。')+result('<p>模型 A 记住 High，模型 B 记住 Low。切回各模型时恢复自己的档位。</p><p>在下方打开模型菜单，可以连续切换并调整。点击外部关闭；菜单内选择不关闭。</p>');}
  else if(scenario==='logos'){setTitle('核对并行子任务');html=user('调用三个 CLI 子智能体，并显示各自身份。')+process(agent('codex','核对需求','派发中')+agent('claude','检查代码','启动失败','CLI 配置不可用，尚未启动。')+agent('grok','复核结果','运行中','', 'grok')+agent(null,'旧运行记录','身份未知')+agent('grok','身份差异示例','执行失败','请求目标与实际执行器不符。','codex'))+result('<p>派发目标已明确时即使用对应标志；执行状态单独显示，不把 Logo 当作启动成功证明。</p>');}
- else if(scenario.startsWith('artifact')){html=user('用平台生图工具生成一张玄武湖风景图，并交付到项目。')+process(agent('claude','生成玄武湖图片','已完成','已调用平台 generate_image，图片已核验。','claude'),'已工作 42 秒')+result('<p>已生成玄武湖风景图。图片可在这里直接查看。</p>')+artifact();}
+  else if(scenario.startsWith('artifact')){
+   const states={artifact:'ready','artifact-history':'history','artifact-stopped':'stopped','artifact-loading':'loading','artifact-unavailable':'unavailable','artifact-denied':'unavailable'};
+   const state=states[scenario]||'ready';
+   html=user('用平台生图工具生成一张玄武湖风景图，并在当前会话中预览。')+process(agent('claude','生成玄武湖图片','已完成','已调用平台 generate_image，图片已核验。','claude'),'已工作 42 秒');
+   if(state==='stopped') html+=result('<p>图片已生成并保留在本轮；后续辅助流程已停止，不影响已确认产物。</p>');
+   else if(state==='history') html+=result('<p>重新打开历史会话后，按 artifactRef 恢复同一张图片，不重新生成。</p>');
+   else if(state==='loading') html+=result('<p>图片正在读取，先显示占位，不把路径当作图片。</p>');
+   else if(state==='unavailable') html+=result('<p>图片不可用：受管文件已过期或读取被拒绝。不会暴露内部路径，也不会自动重生。</p>');
+   else html+=result('<p>已生成玄武湖风景图。图片直接显示在当前会话中。</p>');
+   html+=artifact();
+  }
  else{html=user('查看完整执行结果和原始输出。')+process(agent('codex','核对项目资料','已完成','检查完成。','codex'),'已工作 25 秒')+result('<p>已核对项目资料；以下为合成长文和原始输出，保持独立滚动。</p>')+`<pre class="long-evidence" tabindex="0" aria-label="嵌套证据输出">${Array.from({length:45},(_,i)=>`证据 ${i+1}：项目文件校验通过；该段为合成测试正文。`).join('\n')}</pre>`+Array.from({length:24},(_,i)=>`<p>合成正文 ${i+1}：主会话负责收集结果与核验交付，滚动不会重建正文或清空输入草稿。</p>`).join('');}
  el('messages').innerHTML=html;el('messages').scrollTop=0;
  if(!['title-first','title-sidecar'].includes(scenario)){

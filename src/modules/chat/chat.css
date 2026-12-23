@@ -175,6 +175,23 @@
 .chat-tool-err { border-color: var(--danger-line); background: var(--danger-bg); color: var(--danger-deep); }
 .chat-tool-fail-summary { margin-top: 3px; color: var(--danger-deep); font-size: 10.5px; line-height: 1.45; overflow-wrap: anywhere; }
 
+/* ---------- CR-179：生成图片会话内图卡（受管产物，不依赖正文 Markdown） ---------- */
+.chat-tool-images { display: grid; grid-template-columns: minmax(0, 420px); gap: 8px; margin: 6px 0; }
+.chat-tool-images.is-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.chat-tool-image { margin: 0; display: flex; flex-direction: row; align-items: stretch; min-width: 0; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; background: var(--paper); }
+.chat-tool-image-open { display: block; width: 120px; flex: 0 0 120px; padding: 0; border: 0; background: transparent; cursor: zoom-in; }
+.chat-tool-image-open img { display: block; width: 120px; height: 100%; min-height: 120px; max-height: 200px; object-fit: cover; }
+.chat-tool-image-meta { display: flex; flex-direction: column; gap: 4px; min-width: 0; padding: 9px 11px; }
+.chat-tool-image-meta b { font-size: 12px; font-weight: 600; overflow-wrap: anywhere; }
+.chat-tool-image-meta span { font-size: 10.5px; color: var(--muted); }
+.chat-tool-image-action { align-self: flex-start; margin-top: 2px; padding: 0; border: 0; background: transparent; color: var(--accent); font-size: 11.5px; cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
+.chat-tool-image-action:hover { color: var(--accent-dark); }
+.chat-tool-images.is-grid .chat-tool-image { flex-direction: column; }
+.chat-tool-images.is-grid .chat-tool-image-open { width: 100%; flex: none; }
+.chat-tool-images.is-grid .chat-tool-image-open img { width: 100%; height: auto; max-height: 360px; object-fit: contain; }
+.chat-tool-image-fallback { display: grid; place-items: center; min-height: 120px; padding: 12px; color: var(--muted); font-size: 11px; border-bottom: 1px solid var(--line-soft); background: var(--inset); }
+@media (max-width: 720px) { .chat-tool-images.is-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+
 /* ---------- 图片预览（AC-STORY-062-04~06） ---------- */
 .chat-img { display: block; max-width: 100%; max-height: 360px; width: auto; height: auto; border: 1px solid var(--line); border-radius: 6px; margin: 6px 0; cursor: zoom-in; }
 .chat-img-placeholder { display: block; max-width: 100%; border: 1px dashed var(--input-line); border-radius: 6px; background: var(--inset); color: var(--muted); font-size: 11px; padding: 14px 12px; margin: 6px 0; overflow-wrap: anywhere; }

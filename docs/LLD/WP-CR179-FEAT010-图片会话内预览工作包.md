@@ -1,0 +1,23 @@
+# WP-CR179-FEAT010：生成图片会话内预览工作包
+
+- Feature：FEAT-010 AI 上下文与能力引用（唯一 featureId）
+- Story／AC：[STORY-062](../Plan/Story/STORY-062-会话答复呈现与文件定位.md#cr-179) 的 CR-179 增量（本包落地时补 AC-01～06）。
+- 工作层级与授权：用户 2026-12-21「生成的图片需要在会话中预览」「授权编码」。本包执行正式编码。
+- 有效设计：[UI-CR179-v1](../UI/文档/UI-CR179-生成图片会话内预览.md)，入口 `仿真原型UI.html?design=chat-image-artifact-cr179`；不新建第二设计入口。
+- 允许修改文件：
+  - `src/modules/chat/MessageList.tsx`
+  - `src/modules/chat/ToolImageCard.tsx`（新增）
+  - `src/modules/chat/toolImages.ts`（新增）
+  - `src/modules/chat/chat.css`
+  - `src-tauri/src/commands/platform_agent.rs`（仅生图回显提示）
+  - 定向脚本 `scripts/verify-cr179-tool-images.mjs`、`verify-cr180-software.mjs` 的图卡断言
+- 明确不包含：图片编辑、用户上传、生成模型、历史管理页、DB 结构、扫描本地目录补挂。
+- 强制义务：
+  - 只读工具回执中的真实 `filePath/path/exportedPath`，不解析模型正文、不推断。
+  - 无产物时不出图卡；文件缺失显示「图片不可用」，不泄露内部路径。
+  - 复用既有 `ImageGallery` 画廊，支持同组多图切换与关闭回焦。
+  - 历史重开按同一条工具结果恢复；不依赖 Markdown。
+  - `UI-SCROLL-001`：图卡不新增滚动区域，消息列滚动沿用既有实现。
+- 验证方式：`verify-cr179-tool-images.mjs` 7/7；`verify-cr180-software.mjs` 图卡渲染/名称/点击画廊；`tsc --noEmit`、`npm run build`；浅/深截图。
+- 未验证：真实 Tauri 资产协议与用户生成图片、历史分页、图片保存菜单、真实桌面视觉。
+- 恢复：改动集中，可独立回退；无迁移。
