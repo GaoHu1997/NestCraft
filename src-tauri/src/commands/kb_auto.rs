@@ -474,6 +474,20 @@ fn poll_active(
                 },
             );
         }
+    } else if task.error.as_deref().is_some_and(is_build_baseline_change) {
+        // 保存/外部写入使本轮构建基线作废属于正常失效，不是故障：立即丢开
+        // 指数退避计数，按最新 epoch/fence 重新排队。否则 5 分钟的最大退避
+        // 会让保存后的 AI 引用持续落在旧快照上。
+        set_queued(library, "构建期间来源变化，继续自动同步")?;
+        let mut state = scheduler().lock().map_err(|_| "KB_AUTO_STATE_POISONED")?;
+        state.retries.remove(library);
+        state.due.insert(
+            library.to_string(),
+            Due {
+                at: Instant::now() + Duration::from_secs(1),
+                reason: "来源在构建期间变化".into(),
+            },
+        );
     } else {
         let error = task
             .error
@@ -811,6 +825,10 @@ fn retry_delay(base: Duration, attempt: u32) -> Duration {
     (base * factor).min(RETRY_MAX)
 }
 
+fn is_build_baseline_change(error: &str) -> bool {
+    error.starts_with("SOURCE_CHANGED") || error.starts_with("SNAPSHOT_CAS_CONFLICT")
+}
+
 fn emit_changed(library: &str) {
     if let Some(app) = APP.get() {
         let _ = app.emit("kb-auto-state", serde_json::json!({ "libraryId": library }));
@@ -1020,6 +1038,17 @@ mod tests {
         );
         assert_eq!(retry_delay(Duration::from_secs(10), 7), RETRY_MAX);
         assert_eq!(retry_delay(Duration::from_secs(30), 5), RETRY_MAX);
+    }
+
+    #[test]
+    fn build_baseline_invalidation_is_not_treated_as_a_long_backoff_failure() {
+        assert!(is_build_baseline_change(
+            "SOURCE_CHANGED: 构建基线已改变，旧快照保持可用; engine_prepare=Ok(unpublished)"
+        ));
+        assert!(is_build_baseline_change("SNAPSHOT_CAS_CONFLICT"));
+        assert!(!is_build_baseline_change(
+            "SNAPSHOT_DB: database is locked"
+        ));
     }
 
     #[test]

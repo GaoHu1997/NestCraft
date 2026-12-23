@@ -326,6 +326,11 @@ fn publish_note(conn: &Connection, id: &str, rel: &str, content: &str) -> Result
         links::replace_for_note(&tx, id, &note_id, rel, content)?;
     }
     touch_source(&tx, id)?;
+    // 这个事务已把新正文写入 P0 索引（search / knowledge.read 的 legacy 路径）。
+    // 旧不可变快照不能继续作为活动读取来源，否则网关在自动快照重建完成前
+    // 仍会从旧快照读正文（其原件 SHA-256 已不匹配）。回退 P0 后仍由 verified
+    // 完整核验原件，后台同步随后发布新一代不可变快照。
+    snapshot::retire_active_snapshot_tx(&tx, id)?;
     tx.commit().map_err(|e| e.to_string())?;
     auto::schedule(id, "保存知识正文");
     // CR-089：语义向量与正文解耦；编码失败只记日志，不影响已保存的正文。
@@ -2632,6 +2637,38 @@ mod tests {
             search(&f.conn, &["kb".into()], "神经网络").unwrap().len(),
             1
         );
+    }
+    #[test]
+    fn saved_note_retires_old_active_snapshot_for_fresh_legacy_reads() {
+        let f = Fixture::new();
+        f.conn
+            .execute_batch(
+                "CREATE TABLE kb_snap_control(libraryId TEXT PRIMARY KEY, activeGeneration INTEGER, epoch INTEGER NOT NULL DEFAULT 0, sourceFence INTEGER NOT NULL DEFAULT 0);
+                 CREATE TABLE kb_snap_generation(id INTEGER PRIMARY KEY, libraryId TEXT NOT NULL, state TEXT NOT NULL);
+                 INSERT INTO kb_snap_control VALUES('kb',7,3,4);
+                 INSERT INTO kb_snap_generation VALUES(7,'kb','active');",
+            )
+            .unwrap();
+        let note = saved_note(&f.conn, "kb", "doc.md", "# 标题\n\n保存后的新正文".into(), None);
+        assert!(note.index_error.is_none());
+        let (active, epoch, fence): (Option<i64>, i64, i64) = f
+            .conn
+            .query_row(
+                "SELECT activeGeneration,epoch,sourceFence FROM kb_snap_control WHERE libraryId='kb'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(active, None, "旧活动快照不得继续优先于刚保存的 P0 正文");
+        assert_eq!(epoch, 4);
+        assert_eq!(fence, 5);
+        let state: String = f
+            .conn
+            .query_row("SELECT state FROM kb_snap_generation WHERE id=7", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(state, "retired");
     }
     #[test]
     fn knowledge_export_bytes_no_overwrite_and_failed_save_keeps_draft() {

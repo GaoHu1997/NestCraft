@@ -293,6 +293,33 @@ pub fn invalidate_source_tx(conn: &Connection, library_id: &str) -> Result<(), S
     conn.execute("INSERT INTO kb_snap_control(libraryId,sourceFence) VALUES(?1,1) ON CONFLICT(libraryId) DO UPDATE SET sourceFence=sourceFence+1", [library_id]).map_err(db_error)?;
     Ok(())
 }
+/// 单篇保存已在同一事务里重建 P0 正文索引。此时旧不可变快照的 sourceHash 已不再
+/// 等于原件，不能再让网关优先从它读取（否则保存后的引用只能是旧正文，或触发
+/// SOURCE_CHANGED）。解除 active 指针并让后台同步按最新 epoch/fence 重建新一代；
+/// 等待期间读取回退到刚发布且仍要经过原件 SHA-256 核验的 P0 索引。
+pub fn retire_active_snapshot_tx(conn: &Connection, library_id: &str) -> Result<(), String> {
+    let has_snapshot: bool = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='kb_snap_control')",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(db_error)?;
+    if !has_snapshot {
+        return Ok(());
+    }
+    conn.execute(
+        "UPDATE kb_snap_generation SET state='retired' WHERE libraryId=?1 AND state='active'",
+        [library_id],
+    )
+    .map_err(db_error)?;
+    conn.execute(
+        "UPDATE kb_snap_control SET activeGeneration=NULL,epoch=epoch+1 WHERE libraryId=?1",
+        [library_id],
+    )
+    .map_err(db_error)?;
+    Ok(())
+}
 pub fn active_snapshot(
     conn: &Connection,
     library_id: &str,
@@ -3470,6 +3497,48 @@ mod snapshot_tests {
                 check_space: false,
             },
         )
+    }
+    #[test]
+    fn retiring_active_snapshot_clears_pointer_and_rebuild_can_republish() {
+        let f = Fixture::new();
+        f.write("a.md", "# 甲\n\n旧正文\n");
+        let first = f.build();
+        assert!(active_snapshot(&f.conn, &f.lib).unwrap().is_some());
+        let epoch_before: i64 = f
+            .conn
+            .query_row(
+                "SELECT epoch FROM kb_snap_control WHERE libraryId=?1",
+                [&f.lib],
+                |row| row.get(0),
+            )
+            .unwrap();
+        retire_active_snapshot_tx(&f.conn, &f.lib).unwrap();
+        assert!(active_snapshot(&f.conn, &f.lib).unwrap().is_none());
+        let (epoch_after, active): (i64, Option<i64>) = f
+            .conn
+            .query_row(
+                "SELECT epoch,activeGeneration FROM kb_snap_control WHERE libraryId=?1",
+                [&f.lib],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(epoch_after, epoch_before + 1);
+        assert_eq!(active, None);
+        let state: String = f
+            .conn
+            .query_row(
+                "SELECT state FROM kb_snap_generation WHERE id=?1",
+                [first.generation],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(state, "retired");
+        // 解除读取指针不撤销发布能力：下一次按最新 epoch 构建仍可正常激活。
+        f.write("a.md", "# 甲\n\n新正文\n");
+        let second = f.build();
+        assert_ne!(second.generation, first.generation);
+        assert!(active_snapshot(&f.conn, &f.lib).unwrap().is_some());
+        assert_eq!(f.search("新正文").0.len(), 1);
     }
     #[test]
     fn cr129_project_publication_staged_snapshot_and_idempotency() {
