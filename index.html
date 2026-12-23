@@ -5,11 +5,15 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>栖造 NestCraft</title>
     <link rel="icon" type="image/png" href="/brand/favicon.png" />
-    <!-- UI-CR140-001-v1：不依赖应用脚本、主题文件或外部图片的启动首屏。 -->
+    <!-- UI-CR181-001-v1：不依赖应用脚本、主题文件或外部图片的静态启动层。 -->
     <style>
       :root { --startup-bg:#f5f6f8; --startup-ink:#1f2329; --startup-muted:#86909c; --startup-line:#d7dbe0; --startup-accent:#0f9f8f; }
       @media(prefers-color-scheme:dark) { :root { --startup-bg:#17191d; --startup-ink:#e8eaee; --startup-muted:#9aa3ae; --startup-line:#3a404a; } }
-      html,body { margin:0; background:var(--startup-bg); }
+      html,body { margin:0; min-height:100%; background:var(--startup-bg); }
+      #root { min-height:100dvh; opacity:0; transition:opacity 200ms cubic-bezier(.2,0,0,1); }
+      #root[data-startup-ready="true"] { opacity:1; }
+      #startup-overlay { position:fixed; inset:0; z-index:2147483647; display:grid; place-items:center; box-sizing:border-box; opacity:1; transform:translateY(0); color:var(--startup-ink); background:radial-gradient(ellipse at 50% 48%,color-mix(in srgb,var(--startup-accent) 7%,var(--startup-bg)) 0,var(--startup-bg) 46%); font:13px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei",sans-serif; text-align:center; transition:opacity 200ms cubic-bezier(.2,0,0,1),transform 200ms cubic-bezier(.2,0,0,1); }
+      #startup-overlay[data-state="handoff"] { opacity:0; transform:translateY(-4px); pointer-events:none; }
       .startup-screen { min-height:100dvh; display:grid; place-items:center; box-sizing:border-box; padding:32px; color:var(--startup-ink); background:var(--startup-bg); font:13px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei",sans-serif; text-align:center; }
       .startup-screen[data-scope="pane"] { min-height:0; flex:1; }
       html[data-theme="light"] .startup-screen[data-scope="pane"] { --startup-bg:#f5f6f8; --startup-ink:#1f2329; --startup-muted:#86909c; --startup-line:#d7dbe0; }
@@ -19,34 +23,103 @@
       .startup-message { margin:0; color:var(--startup-muted); line-height:1.6; }
       .startup-indicator { width:22px; height:22px; box-sizing:content-box; border:2px solid var(--startup-line); border-top-color:var(--startup-accent); border-radius:50%; animation:startup-spin .8s linear infinite; }
       .startup-retry { margin-top:4px; min-height:32px; padding:0 14px; border:1px solid var(--startup-line); border-radius:6px; color:var(--startup-ink); background:transparent; font:inherit; cursor:pointer; }
+      #startup-overlay .startup-screen { color:inherit; background:transparent; }
+      #startup-overlay .startup-content { gap:0; width:min(100%,360px); }
+      #startup-overlay .startup-emblem { position:relative; width:76px; height:76px; display:grid; place-items:center; margin-bottom:0; }
+      #startup-overlay .startup-logo { position:relative; display:block; width:54px; height:54px; object-fit:contain; user-select:none; pointer-events:none; }
+      #startup-overlay .startup-emblem::before,#startup-overlay .startup-emblem::after { content:""; position:absolute; inset:0; border:1px solid var(--startup-line); border-radius:50%; }
+      #startup-overlay .startup-emblem::after { inset:4px; border-color:color-mix(in srgb,var(--startup-accent) 18%,transparent); }
+      #startup-overlay .startup-orbit { position:absolute; inset:-1px; border:1.5px solid transparent; border-top-color:var(--startup-accent); border-radius:50%; animation:startup-orbit 1.6s cubic-bezier(.45,0,.55,1) infinite; }
+      #startup-overlay .startup-message { margin:24px 0 13px; color:var(--startup-muted); font-size:13px; }
+      #startup-overlay .startup-progress { position:relative; width:128px; height:2px; overflow:hidden; border-radius:2px; background:var(--startup-line); }
+      #startup-overlay .startup-progress::after { content:""; position:absolute; inset:0 auto 0 -42%; width:42%; border-radius:inherit; background:linear-gradient(90deg,transparent,var(--startup-accent),transparent); animation:startup-sweep 1.45s cubic-bezier(.4,0,.2,1) infinite; }
+      #startup-overlay .startup-retry { margin-top:4px; min-height:34px; border-radius:7px; }
       .startup-retry:focus-visible { outline:2px solid var(--startup-accent); outline-offset:3px; }
-      .startup-screen[data-state="error"] .startup-indicator, .startup-retry[hidden] { display:none; }
+      #startup-overlay[data-state="error"] .startup-orbit,#startup-overlay[data-state="error"] .startup-progress,.startup-retry[hidden] { display:none; }
+      #startup-overlay[data-state="error"] .startup-message { color:var(--startup-ink); margin-bottom:10px; }
+      #startup-overlay[data-state="error"] .startup-emblem::before { border-color:color-mix(in srgb,#d94b4b 45%,var(--startup-line)); }
       @keyframes startup-spin { to { transform:rotate(360deg); } }
-      @media(prefers-reduced-motion:reduce) { .startup-indicator { animation:none; } }
+      @keyframes startup-orbit { to { transform:rotate(360deg); } }
+      @keyframes startup-sweep { to { transform:translateX(340%); } }
+      @media(prefers-reduced-motion:reduce) {
+        .startup-indicator,#startup-overlay .startup-orbit,#startup-overlay .startup-progress::after { animation:none; }
+        #startup-overlay .startup-progress::after { left:29%; width:42%; background:var(--startup-accent); opacity:.65; }
+        #startup-overlay { transition:opacity 150ms ease-out; }
+        #root { transition:opacity 150ms ease-out; }
+      }
     </style>
     <script>
       // 模块资源自身失败时 main.tsx 尚未执行，兜底必须早于应用模块安装。
       function showStartupFailure() {
-        const screen = document.getElementById('startup-screen');
-        if (!screen) return;
-        screen.dataset.state = 'error';
-        screen.setAttribute('aria-busy', 'false');
-        document.getElementById('startup-message').textContent = '工作台加载失败，请重新加载。';
-        document.getElementById('startup-retry').hidden = false;
+        const overlay = document.getElementById('startup-overlay');
+        if (!overlay) return;
+        overlay.dataset.state = 'error';
+        const status = document.getElementById('startup-screen');
+        if (status) {
+          status.dataset.state = 'error';
+          status.setAttribute('aria-busy', 'false');
+        }
+        const message = document.getElementById('startup-message');
+        if (message) message.textContent = '工作台暂时无法打开，请检查后重试。';
+        const retry = document.getElementById('startup-retry');
+        if (retry) retry.hidden = false;
+        requestAnimationFrame(() => requestAnimationFrame(requestStartupPresent));
+      }
+      let startupReady = false;
+      let startupPresented = false;
+      let startupPresentRequested = false;
+      function tryHandoffStartup() {
+        const overlay = document.getElementById('startup-overlay');
+        if (!startupReady || !startupPresented || !overlay || overlay.dataset.state === 'error') return;
+        document.getElementById('root')?.setAttribute('data-startup-ready', 'true');
+        overlay.dataset.state = 'handoff';
+        overlay.setAttribute('aria-hidden', 'true');
+      }
+      function noteStartupPresented() {
+        startupPresented = true;
+        tryHandoffStartup();
+      }
+      function requestStartupPresent() {
+        if (startupPresentRequested) return;
+        startupPresentRequested = true;
+        const internals = window.__TAURI_INTERNALS__;
+        function presented() {
+          performance.mark("app:startup-presented");
+          window.dispatchEvent(new Event("app:startup-presented"));
+        }
+        if (typeof internals?.invoke !== 'function') { presented(); return; }
+        performance.mark("app:startup-present-request");
+        Promise.resolve()
+          .then(() => internals.invoke('startup_present_main'))
+          .catch(() => {})
+          .finally(presented);
+      }
+      function handoffStartup() {
+        startupReady = true;
+        requestStartupPresent();
+        tryHandoffStartup();
       }
       window.addEventListener('app:startup-failed', showStartupFailure);
+      window.addEventListener('app:startup-ready', handoffStartup, { once:true });
+      window.addEventListener('app:startup-presented', noteStartupPresented, { once:true });
+      window.addEventListener('transitionend', function (event) {
+        if (event.target?.id === 'startup-overlay' && event.propertyName === 'opacity' && event.target.dataset.state === 'handoff') {
+          event.target.remove();
+        }
+      });
       window.addEventListener('error', function (event) {
         if (event.target instanceof HTMLScriptElement && event.target.type === 'module') showStartupFailure();
       }, true);
     </script>
   </head>
   <body>
-    <div id="root">
+    <div id="root"></div>
+    <div id="startup-overlay">
       <main class="startup-screen" id="startup-screen" role="status" aria-live="polite" aria-busy="true" data-state="loading">
         <div class="startup-content">
-          <div class="startup-indicator" aria-hidden="true"></div>
-          <h1 class="startup-name">栖造 NestCraft</h1>
-          <p class="startup-message" id="startup-message">正在打开工作台…</p>
+          <div class="startup-emblem"><span class="startup-orbit" aria-hidden="true"></span><img class="startup-logo" src="/brand/logo-sail.png" alt="栖造平台帆船 Logo" draggable="false"></div>
+          <p class="startup-message" id="startup-message">正在准备工作台</p>
+          <div class="startup-progress" role="progressbar" aria-label="工作台正在加载" aria-valuetext="正在加载，进度未知"></div>
           <button class="startup-retry" id="startup-retry" type="button" onclick="location.reload()" hidden>重新加载</button>
         </div>
       </main>

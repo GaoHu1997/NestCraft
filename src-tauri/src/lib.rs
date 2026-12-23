@@ -24,6 +24,7 @@ pub mod http_pool;
 pub mod ipc_goal_temp;
 pub mod models;
 pub mod ssh;
+mod startup_splash;
 pub mod storage_layout;
 pub mod updater;
 pub mod util;
@@ -31,6 +32,8 @@ pub mod util;
 use tauri::Manager;
 
 pub fn run() {
+    // Cover the native window immediately; HTML calls startup_present_main after its first paint.
+    let _native_startup = startup_splash::start();
     tauri::Builder::default()
         .manage(commands::window::WindowCloseState::default())
         .on_window_event(|window, event| {

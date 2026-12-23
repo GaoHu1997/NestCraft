@@ -3,27 +3,35 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>UI-CR140-001-v2 · 启动首屏</title>
+  <title>UI-CR181-001-v1 · 启动过渡</title>
   <style>
     :root { color-scheme: light; --startup-bg:#f5f6f8; --startup-ink:#1f2329; --startup-muted:#86909c; --startup-line:#d7dbe0; --startup-accent:#0f9f8f; }
     @media(prefers-color-scheme:dark) { :root { color-scheme:dark; --startup-bg:#17191d; --startup-ink:#e8eaee; --startup-muted:#9aa3ae; --startup-line:#3a404a; } }
     html[data-startup-theme="light"] { color-scheme:light; --startup-bg:#f5f6f8; --startup-ink:#1f2329; --startup-muted:#86909c; --startup-line:#d7dbe0; }
     html[data-startup-theme="dark"] { color-scheme:dark; --startup-bg:#17191d; --startup-ink:#e8eaee; --startup-muted:#9aa3ae; --startup-line:#3a404a; }
     html,body { margin:0; background:var(--startup-bg); }
-    .startup-screen { min-height:100dvh; display:grid; place-items:center; box-sizing:border-box; padding:32px; color:var(--startup-ink); background:var(--startup-bg); font:13px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei",sans-serif; text-align:center; }
-    .startup-content { display:flex; flex-direction:column; align-items:center; gap:12px; max-width:360px; }
-    .startup-name { margin:0; font-size:20px; font-weight:600; letter-spacing:2px; }
-    .startup-message { margin:0; color:var(--startup-muted); }
-    .startup-indicator { width:22px; height:22px; border:2px solid var(--startup-line); border-top-color:var(--startup-accent); border-radius:50%; animation:startup-spin .8s linear infinite; }
-    .startup-retry { margin-top:4px; min-height:32px; padding:0 14px; border:1px solid var(--startup-line); border-radius:6px; color:var(--startup-ink); background:transparent; font:inherit; cursor:pointer; }
+    .startup-screen { min-height:100dvh; display:grid; place-items:center; box-sizing:border-box; padding:32px; color:var(--startup-ink); background:radial-gradient(ellipse at 50% 48%,color-mix(in srgb,var(--startup-accent) 7%,var(--startup-bg)) 0,var(--startup-bg) 46%); font:13px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei",sans-serif; text-align:center; }
+    .startup-content { display:flex; flex-direction:column; align-items:center; gap:0; width:min(100%,360px); }
+    .startup-emblem { position:relative; width:76px; height:76px; display:grid; place-items:center; margin-bottom:0; }
+    .startup-emblem::before,.startup-emblem::after { content:""; position:absolute; inset:0; border:1px solid var(--startup-line); border-radius:50%; }
+    .startup-emblem::after { inset:4px; border-color:color-mix(in srgb,var(--startup-accent) 18%,transparent); }
+    .startup-orbit { position:absolute; inset:-1px; border:1.5px solid transparent; border-top-color:var(--startup-accent); border-radius:50%; animation:startup-orbit 1.6s cubic-bezier(.45,0,.55,1) infinite; }
+    .startup-logo { position:relative; display:block; width:54px; height:54px; object-fit:contain; user-select:none; pointer-events:none; }
+    .startup-message { margin:24px 0 13px; color:var(--startup-muted); font-size:13px; }
+    .startup-progress { position:relative; width:128px; height:2px; overflow:hidden; border-radius:2px; background:var(--startup-line); }
+    .startup-progress::after { content:""; position:absolute; inset:0 auto 0 -42%; width:42%; border-radius:inherit; background:linear-gradient(90deg,transparent,var(--startup-accent),transparent); animation:startup-sweep 1.45s cubic-bezier(.4,0,.2,1) infinite; }
+    .startup-retry { margin-top:4px; min-height:34px; padding:0 14px; border:1px solid var(--startup-line); border-radius:7px; color:var(--startup-ink); background:transparent; font:inherit; cursor:pointer; }
     .startup-retry:focus-visible { outline:2px solid var(--startup-accent); outline-offset:3px; }
-    .startup-screen[data-state="error"] .startup-indicator { display:none; }
-    .startup-screen[data-state="native"] .startup-content { visibility:hidden; }
-    .startup-screen[data-state="native"] { background:#f5f6f8; }
+    .startup-screen[data-state="error"] .startup-orbit,.startup-screen[data-state="error"] .startup-progress { display:none; }
+    .startup-screen[data-state="error"] .startup-message { color:var(--startup-ink); margin-bottom:10px; }
+    .startup-screen[data-state="error"] .startup-emblem::before { border-color:color-mix(in srgb,#d94b4b 45%,var(--startup-line)); }
+    .startup-screen[data-state="error"] .startup-mark { color:#d94b4b; }
+    .startup-screen[data-state="native"] { --startup-bg:#f5f6f8; --startup-ink:#1f2329; --startup-muted:#86909c; --startup-line:#d7dbe0; --startup-accent:#0f9f8f; }
     .startup-screen[data-scope="pane"] { min-height:0; height:100dvh; }
     [hidden] { display:none!important; }
-    @keyframes startup-spin { to { transform:rotate(360deg); } }
-    @media(prefers-reduced-motion:reduce) { .startup-indicator { animation:none; } }
+    @keyframes startup-orbit { to { transform:rotate(360deg); } }
+    @keyframes startup-sweep { to { transform:translateX(340%); } }
+    @media(prefers-reduced-motion:reduce) { .startup-orbit,.startup-progress::after { animation:none; } .startup-progress::after { left:29%; width:42%; background:var(--startup-accent); opacity:.65; } }
     .design-controls { position:fixed; top:16px; right:16px; display:flex; gap:8px; color:var(--startup-ink); font:12px "Microsoft YaHei",sans-serif; }
     .design-controls select { padding:5px; background:var(--startup-bg); color:inherit; border:1px solid var(--startup-line); border-radius:5px; }
   </style>
@@ -31,9 +39,9 @@
 <body>
   <main class="startup-screen" id="startup-screen" role="status" aria-live="polite" aria-busy="true" data-state="loading">
     <div class="startup-content">
-      <div class="startup-indicator" aria-hidden="true"></div>
-      <h1 class="startup-name">栖造 NestCraft</h1>
-      <p class="startup-message" id="startup-message">正在打开工作台…</p>
+      <div class="startup-emblem"><span class="startup-orbit"></span><img class="startup-logo" src="./logo-sail.png" alt="栖造平台帆船 Logo" draggable="false"></div>
+      <p class="startup-message" id="startup-message">正在准备工作台</p>
+      <div class="startup-progress" role="progressbar" aria-label="工作台正在加载" aria-valuetext="正在加载，进度未知"></div>
       <button class="startup-retry" id="startup-retry" type="button" hidden>重新加载</button>
     </div>
   </main>
@@ -54,7 +62,8 @@
       screen.dataset.scope = pane ? 'pane' : 'window';
       screen.dataset.state = pane ? scene.value.slice(6) : scene.value;
       screen.setAttribute('aria-busy', String(!failed));
-      document.getElementById('startup-message').textContent = failed ? '工作台加载失败，请重新加载。' : '正在打开工作台…';
+       document.getElementById('startup-message').textContent = failed ? '工作台暂时无法打开，请检查后重试。' : '正在准备工作台';
+       document.querySelector('.startup-progress').hidden = failed;
       document.getElementById('startup-retry').hidden = !failed;
       document.documentElement.dataset.startupTheme = theme.value;
     }

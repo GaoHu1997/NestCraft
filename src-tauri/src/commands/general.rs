@@ -9,6 +9,17 @@ pub fn ping() -> String {
 }
 
 #[tauri::command]
+pub fn startup_present_main(window: tauri::WebviewWindow) -> Result<(), String> {
+    if window.label() != "main" {
+        return Err("仅主窗口可以完成启动交接".into());
+    }
+    window.show().map_err(|error| error.to_string())?;
+    let _ = window.set_focus();
+    crate::startup_splash::finish();
+    Ok(())
+}
+
+#[tauri::command]
 pub fn app_data_dir(_app: tauri::AppHandle) -> Result<String, String> {
     Ok(crate::storage_layout::root()?.to_string_lossy().to_string())
 }

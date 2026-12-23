@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useEffect, useRef } from "react";
 import { createRoot } from "react-dom/client";
 import { AppProvider } from "./store/app";
 import { ToastProvider } from "./components/ui";
@@ -29,12 +29,38 @@ async function mountApp() {
     await module.installDesignPreview();
   }
   // CR-140：主应用及其业务模块加载时保留静态首屏，导入失败可进入同一重试状态。
+  performance.mark("app:module-import-start");
   const { default: App } = await import("./App");
+  performance.mark("app:module-ready");
+  function StartupCommit({ children }: { children: React.ReactNode }) {
+    const notified = useRef(false);
+    useEffect(() => {
+      let first = 0;
+      let painted = 0;
+      performance.mark("app:react-commit");
+      const notifyPainted = () => {
+        if (notified.current) return;
+        notified.current = true;
+        performance.mark("app:react-painted");
+        window.dispatchEvent(new Event("app:startup-ready"));
+      };
+      first = requestAnimationFrame(() => {
+        painted = requestAnimationFrame(notifyPainted);
+      });
+      return () => {
+        cancelAnimationFrame(first);
+        if (painted) cancelAnimationFrame(painted);
+      };
+    }, []);
+    return <>{children}</>;
+  }
   createRoot(document.getElementById("root")!).render(
     <React.StrictMode>
-      <AppProvider>
-        <ToastProvider><App /></ToastProvider>
-      </AppProvider>
+      <StartupCommit>
+        <AppProvider>
+          <ToastProvider><App /></ToastProvider>
+        </AppProvider>
+      </StartupCommit>
     </React.StrictMode>
   );
   // 历史全量冒烟含外部动作，必须显式双重授权才允许启动：

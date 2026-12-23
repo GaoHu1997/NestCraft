@@ -86,7 +86,7 @@ windows = { version = "0.62", features = [
     "Storage",
     "Storage_Streams",
 ] }
-windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_System_JobObjects", "Win32_Security"] }
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_System_JobObjects", "Win32_Security", "Win32_Graphics_Gdi", "Win32_Graphics_Dwm", "Win32_UI_WindowsAndMessaging", "Win32_UI_HiDpi", "Win32_System_LibraryLoader"] }
 
 [dev-dependencies]
 # CR-117: isolated PDF fixtures (MIT); same pinned version already used by pdf-extract.
