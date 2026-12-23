@@ -7,6 +7,7 @@
  * - 所有调用失败均安全降级，绝不抛异常阻断编辑或旧语法索引。
  */
 import { invoke } from "@/api";
+import { currentLspDocumentVersion, nextLspDocumentVersion } from "./documentVersions";
 
 export type LspNavKind = "definition" | "implementation" | "typeDefinition" | "references";
 
@@ -61,8 +62,6 @@ export interface ReadonlyDocPayload {
   readOnly: boolean;
 }
 
-const docVersions = new Map<string, number>();
-
 /** 仅在存在 Tauri 宿主（或显式测试桥接）时启用后端 LSP 调用；避免离线单测额外等待。 */
 export function hasLspBackend(): boolean {
   return typeof window !== "undefined" && Boolean((window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__);
@@ -104,10 +103,7 @@ export async function lspSyncDocument(
   closed = false,
 ): Promise<void> {
   if (!rootUri || !docPath) return;
-  const key = `${rootUri}::${docPath}`;
-  const version = closed ? (docVersions.get(key) ?? 1) : (docVersions.get(key) ?? 0) + 1;
-  if (closed) docVersions.delete(key);
-  else docVersions.set(key, version);
+  const version = nextLspDocumentVersion(rootUri, docPath, closed);
   try {
     await invoke("lsp_sync_document", { rootUri, docPath, text, version, closed });
   } catch {
@@ -124,10 +120,15 @@ export async function lspNavigate(
 ): Promise<LspNavResult | null> {
   if (!rootUri || !docPath) return null;
   const pos = lspPositionOfOffset(text, offset);
+  // Keep the version used by didOpen/didChange. The backend discards older
+  // versions; hard-coding 1 here made the navigation-time snapshot a no-op
+  // after the editor had already synchronized a newer unsaved document.
+  const version = currentLspDocumentVersion(rootUri, docPath);
   try {
     return await invoke<LspNavResult>("lsp_navigate", {
       rootUri,
       docPath,
+      version,
       line: pos.line,
       character: pos.character,
       kind,

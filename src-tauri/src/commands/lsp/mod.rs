@@ -711,6 +711,7 @@ pub async fn lsp_sync_document(
 pub async fn lsp_navigate(
     root_uri: String,
     doc_path: String,
+    version: i32,
     line: u32,
     character: u32,
     kind: NavKind,
@@ -742,7 +743,10 @@ pub async fn lsp_navigate(
     let uri = to_lsp_uri(&doc_path);
     let (adj_line, adj_char) = adjust_position_for_annotation(text.as_deref(), line, character);
     if let Some(content) = text {
-        let _ = lsp_sync_document(root_uri.clone(), doc_path.clone(), content, 1, Some(false)).await;
+        // Reconcile the exact current editor snapshot before querying. The
+        // document version is monotonic per open editor; sending a constant 1
+        // is rejected once didChange has advanced the server's version.
+        let _ = lsp_sync_document(root_uri.clone(), doc_path.clone(), content, version.max(1), Some(false)).await;
     }
 
     let (method, relation, params) = match kind {

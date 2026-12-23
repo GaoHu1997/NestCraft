@@ -68,4 +68,15 @@ parent: FEAT-007
   - **AC-CR170-01**（自定义 Maven / JDK 的注解与工具类精准跳转）：给定用户在「设置 → 插件 → Java → 配置」中显式保存了 JDK 17+ 与非默认 `~/.m2` 的 Maven 本地仓库（或 `settings.xml`），当用户在 Java 源码中 `Ctrl+左键` 点击第三方注解（如 `@Slf4j`、`@Autowired`）与工具类 / 工具方法（如 `StrUtil.isBlank`、`StringUtils`），则经桥接 `nestcraft-maven-settings.xml` 与 `-Dmaven.repo.local` 解析后的 JDT.LS Classpath 精准定位，并以 `JAR 源码只读` 或 `反编译只读` 页签打开；绝不自动执行 `mvn`/`gradle` 构建脚本或运行用户代码。
   - **AC-CR170-02**（Windows 路径兼容与页签归一）：给定 Eclipse JDT.LS 在 Windows 上返回单斜杠 `file:/d:/...` 或百分号编码盘符的 URI，以及文件树条目带 `\\?\` verbatim 前缀，当用户执行定义跳转，则路径解析与页签匹配归一化成功，同文件不重复打开第二个页签，目标行高亮定位准确。
   - **AC-CR170-03**（JDT.LS 配置协商与首次索引等待）：LSP 宿主必须按 `params.items[].section` 正确应答 `workspace/configuration` 数组、在 `initialized` 后推送 `workspace/didChangeConfiguration`；JDT.LS 首次启动尚未发送 `language/status = ServiceReady` 时，定义查询返回空须有界等待后自动重试，必要时以 `typeDefinition` 兜底，不得在索引期间误报「未找到定义」。
-  - **AC-CR170-04**（深层包内注解与限定工具方法降级跳转）：当语言插件未就绪或降级至语法索引时，给定超过 12 层目录深度的 Java 多模块项目，当用户点击项目内自定义注解（含点在 `@` 字符上）或 `ToolClass.staticMethod()` 限定调用，则自动对齐注解标识符偏移并通过点分 `import` 路径与限定调用解析精准跳转，不被当前文件同名方法截胡。
+   - **AC-CR170-04**（深层包内注解与限定工具方法降级跳转）：当语言插件未就绪或降级至语法索引时，给定超过 12 层目录深度的 Java 多模块项目，当用户点击项目内自定义注解（含点在 `@` 字符上）或 `ToolClass.staticMethod()` 限定调用，则自动对齐注解标识符偏移并通过点分 `import` 路径与限定调用解析精准跳转，不被当前文件同名方法截胡。
+
+## BUG-058：Java 注解与依赖类符号跳转复发排查（2026-12-22）
+
+- 来源：用户再次反馈「项目/编码区 ctrl + 左键 点击 java 的注解/依赖中的类，还是没有办法跳转到类中」，并要求查 GitHub 同类实现、处理问题。
+- 归属：FEAT-007 → 本 Story（唯一父项不变）；关联 CR-170 与 [BUG-058 需求](../../PRD/BUG-058-Java注解与依赖类符号跳转复发排查.md)。
+- 状态：验证中（2026-12-22 用户明确「授权编码」并实施一项导航快照版本修复）；前端构建及版本状态回归通过，Rust 测试二进制编译成功但运行受本机 `0xC0000139 STATUS_ENTRYPOINT_NOT_FOUND` 阻断；真实用户项目、JDT.LS 与桌面端尚未验证，不含推送、发布或替换便携版。CR-170 历史验证结论保留。
+- 验收标准：`AC-BUG058-01～05`，以 BUG-058 文档为唯一验收正文。
+- UI 准入：先复用 UI-CR160-v2 编码区导航与状态条。若实际修复需改变提示、状态或交互，另补可查看设计与状态覆盖；纯后端/LSP 协议修复不改变 UI 时不新增 UI 设计。
+- 当前代码审计线索（不是已证实根因）：导航入口按 Ctrl 左键位置启动 `gotoDefinitionAt`；JDT 定义查询最多等待一次后重试，并可能在空结果后继续走语法索引回退；`language/status` ServiceReady 及超过 25 秒的 indexing 状态归一需与项目 classpath 实际可用性区分。真实交互、依赖导入和 `jdt://`/`jar:` 目标打开尚无本次运行证据。
+- 已实施修复：`lspClient.ts` 不再让导航走固定 LSP document version `1`，改为与 `didOpen/didChange` 共用当前单调版本；Rust `lsp_navigate` 接收该版本并在定义查询前同步当前缓冲区。测试 `documentVersions.test.mjs` **2/2** 通过，`npm run build` exit 0；`cargo test --lib commands::lsp::` 编译完成，但测试进程因本机 `0xC0000139 STATUS_ENTRYPOINT_NOT_FOUND` 未能运行。
+- 未验证：用户最小复现、真实 JDT.LS 日志、Maven/Gradle 项目导入状态、依赖缓存、Windows 桌面交互、外部类 source attachment/反编译链路、自动化回归与用户验收。
