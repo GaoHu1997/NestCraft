@@ -1,6 +1,7 @@
-/* UI-CR164-v1 · 设置中心 · 能力管理（Skill / MCP / Tools / 搜索）统一重设计
+/* UI-CR164-v1→v4 · 设置中心 · 能力管理（Skill / MCP / Tools / 搜索）统一重设计
  * 仅作用于 .set-modal 内，继承 settings.css 的 --set-* 语义令牌。
  * UI-SCROLL-001 / UI-CR049-v1：不新增常显滚动条，滚动沿用 .set-scroll 与全局按需滚动驱动。
+ * CR-175 / UI-CR164-v4：页签行独占一行（底部 1px 分割线）；操作行独立在下方、内容右对齐、本行无上下分割线。
  */
 
 .set-modal {
@@ -48,7 +49,7 @@ html[data-theme="dark"] .set-modal {
 .set-modal .cap-workspace[hidden], .set-modal .set-scroll[hidden] { display: none !important; }
 .set-modal .cap-workspace [hidden] { display: none !important; }
 .set-modal .cap-workspace { flex: 1; min-height: 0; display: flex; flex-direction: column; position: relative; overflow: hidden; min-width: 0; }
-.set-modal .cap-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 0 24px; border-bottom: 1px solid var(--set-line); background: var(--set-surface); flex: 0 0 auto; flex-wrap: wrap; }
+.set-modal .cap-toolbar { display: flex; align-items: center; padding: 0 24px; border-bottom: 1px solid var(--set-line); background: var(--set-surface); flex: 0 0 auto; }
 .set-modal .cap-tabs { display: flex; align-items: center; gap: 4px; }
 .set-modal .cap-tab { position: relative; border: 0; border-bottom: 2px solid transparent; background: transparent; height: 42px; padding: 0 11px; color: var(--set-muted); font: inherit; font-size: 12.5px; font-weight: 500; display: inline-flex; align-items: center; gap: 6px; cursor: pointer; white-space: nowrap; flex: 0 0 auto; }
 .set-modal .cap-tab:hover { color: var(--set-ink); }
@@ -57,7 +58,7 @@ html[data-theme="dark"] .set-modal {
 .set-modal .cap-tab .set-icon { width: 14px; height: 14px; }
 .set-modal .cap-tab-count { font-size: 10.5px; font-variant-numeric: tabular-nums; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 999px; display: inline-flex; align-items: center; justify-content: center; background: var(--set-surface-3); color: var(--set-muted); font-weight: 550; }
 .set-modal .cap-tab[aria-selected="true"] .cap-tab-count { background: var(--set-primary-soft); color: var(--set-primary); }
-.set-modal .cap-toolbar-right { display: flex; align-items: center; gap: 8px; margin: 5px 0; min-width: 0; }
+.set-modal .cap-filterbar { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 8px; flex: 0 0 auto; min-width: 0; min-height: 46px; padding: 8px 24px; background: var(--set-surface); }
 .set-modal .seg-group { display: inline-flex; align-items: center; gap: 2px; padding: 2px; border-radius: 7px; border: 1px solid var(--set-line); background: var(--set-surface-2); }
 .set-modal .seg-btn { border: 0; background: transparent; color: var(--set-muted); font: inherit; font-size: 11px; padding: 3px 8px; border-radius: 5px; cursor: pointer; white-space: nowrap; }
 .set-modal .seg-btn:hover { color: var(--set-ink); }
@@ -306,12 +307,12 @@ html[data-theme="dark"] .set-modal .cap-drawer { box-shadow: -10px 0 32px rgba(0
   .set-modal .set-head.cr164-set-head { padding: 10px 14px; min-height: auto; flex-wrap: wrap; gap: 6px; }
   .set-modal .set-head-sub { white-space: normal; }
   .set-modal .cr164-head-actions { width: 100%; justify-content: flex-start; }
-  .set-modal .cap-toolbar { padding: 0 14px; gap: 6px; }
+  .set-modal .cap-toolbar { padding: 0 14px; }
   .set-modal .cap-tabs { width: 100%; overflow-x: auto; gap: 2px; }
   .set-modal .cap-tab { padding: 0 5px; height: 38px; font-size: 11.5px; gap: 3px; }
   .set-modal .cap-tab .set-icon { width: 12px; height: 12px; }
   .set-modal .cap-tab-count { min-width: 16px; height: 16px; padding: 0 4px; font-size: 10px; }
-  .set-modal .cap-toolbar-right { width: 100%; flex-wrap: wrap; margin: 2px 0 8px; }
+  .set-modal .cap-filterbar { width: 100%; min-height: 0; padding: 8px 14px 10px; gap: 6px; }
   .set-modal .cap-search-wrap { flex: 1 1 150px; width: auto; }
   .set-modal .cap-scroll { padding: 14px 14px 20px; }
   .set-modal .cap-grid { grid-template-columns: minmax(0, 1fr); }

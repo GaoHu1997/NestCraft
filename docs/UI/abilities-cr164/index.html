@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta http-equiv="Content-Security-Policy" content="connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
-  <title>UI-CR164-v1 · 设置中心 · 能力管理布局统一重设计（设计稿）</title>
+  <title>UI-CR164-v4 · 设置中心 · 能力管理布局统一重设计（设计稿）</title>
   <link rel="icon" type="image/png" href="../brand-assets-v2/favicon.png">
   <link rel="stylesheet" href="../workbench-v4/tokens.css">
   <link rel="stylesheet" href="abilities.css">
@@ -12,8 +12,8 @@
 <body>
   <!-- 顶部设计评审工具栏（仅设计原型展示，不属于正式软件界面） -->
   <header class="review-bar">
-    <strong>UI-CR164-v1 · 设置 → 能力管理（Skill / MCP / Tools / 搜索 统一重设计）</strong>
-    <span class="review-pill">仅需求与页面设计 · 未授权编码</span>
+    <strong>UI-CR164-v4 · 设置 → 能力管理（页签与搜索/筛选分行 · 操作栏右对齐 · tab 栏分割线 · CR-175）</strong>
+    <span class="review-pill">2026-12-21 设计修订 · 未授权编码</span>
     <label>
       场景
       <select id="scene-select" aria-label="切换设计场景">
@@ -92,7 +92,7 @@
           <button class="set-close" type="button" aria-label="关闭设置">×</button>
 
           <div class="cap-workspace">
-            <!-- 统一子导航与筛选工具栏（固定不随正文滚动） -->
+            <!-- 统一子导航页签行（仅页签，固定不随正文滚动；底部有 1px tab 栏分割线） -->
             <div class="cap-toolbar">
               <div class="cap-tabs" role="tablist" aria-label="能力管理分类">
                 <button class="cap-tab" type="button" role="tab" data-tab="skill" aria-selected="true" aria-controls="cap-panel">
@@ -116,8 +116,9 @@
                   <span class="cap-tab-count" id="tab-count-search">2/3</span>
                 </button>
               </div>
-              <div class="cap-toolbar-right" id="toolbar-right"></div>
             </div>
+            <!-- 搜索/筛选独立操作行：位于页签下方，不与页签同排，内容统一右对齐、无分割线（固定不随正文滚动） -->
+            <div class="cap-filterbar" id="toolbar-right" role="region" aria-label="搜索与筛选"></div>
 
             <!-- 主滚动区（受 UI-SCROLL-001 驱动） -->
             <div class="cap-scroll" id="cap-panel" role="tabpanel"></div>

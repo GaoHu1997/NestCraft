@@ -205,18 +205,19 @@ export function SettingsCenter(props: { initialTab: string; initialPlugin?: Plug
           {/* CR-157：应用级插件统一管理，常驻挂载保持下载/详情状态。 */}
           {(tab === "plugins" || visitedTabs.has("plugins") || pluginTarget !== null) && <div hidden={tab !== "plugins"}><SettingsPlugins initialKind={pluginTarget} initialOpenConfig={pluginOpenConfig} onConsumeInitialKind={() => { setPluginTarget(null); setPluginOpenConfig(false); }} /></div>}
         </div>
-        {/* CR-164：能力管理统一工作台——固定双层头部 + 四页签子导航 + 主滚动区 + 内嵌抽屉挂载点。
+        {/* CR-164 / CR-175：能力管理统一工作台——标题区、独立页签行、操作行、主滚动区、内嵌抽屉挂载点。
+            UI-CR164-v4：页签行只放四页签，搜索/筛选操作行独立置于页签下方（右对齐）。
             进入「能力管理」后四子页常驻挂载，保证四页签实时计数完整，切换只切显隐。 */}
         <div className="cap-workspace" hidden={tab !== "abilities"}>
           <div className="cap-toolbar">
-            <div className="cap-tabs cr099-ability-tabs" role="tablist" aria-label="能力管理分类">
+            <div className="cap-tabs" role="tablist" aria-label="能力管理分类">
               {ABILITY_TABS.map(t => <button key={t.id} type="button" role="tab" className="cap-tab" aria-selected={abilityTab === t.id}
                 aria-controls={`ability-panel-${t.id}`} onClick={() => setAbilityTab(t.id)}>
                 <SettingsIcon name={t.icon} /><span>{t.label}</span><span className="cap-tab-count">{abilityCounts[t.id]}</span>
               </button>)}
             </div>
-            <div className="cap-toolbar-right">{abilityTools[abilityTab]}</div>
           </div>
+          <div className="cap-filterbar" role="region" aria-label="搜索与筛选">{abilityTools[abilityTab]}</div>
           <div className="cap-scroll set-scroll" id={`ability-panel-${abilityTab}`} role="tabpanel">
             {(tab === "abilities" || visitedTabs.has("abilities")) && <>
               <div hidden={abilityTab !== "skill"}><SettingsSkill /></div>
