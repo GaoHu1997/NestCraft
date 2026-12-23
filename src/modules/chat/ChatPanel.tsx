@@ -28,7 +28,7 @@ import { GoalBar, TodoPanel } from "./ChatDock";
 import { emptyPlan, projectPlan } from "./sessionPlan";
 import { ChatOverlayProvider, useChatOverlay } from "./overlay";
 import { ReadingColumnHandles, useReadingColumn } from "./reading-column";
-import { addUsage, finishOnce, getRuntime, hydrateUsage, isCurrentTurn, liveTps, markFirstDelta, markStreamStart, noteLiveDelta, noteLiveToolArgs, outputTps, recordToolResult, recordToolUse, rebuildStepsFromPairs, clearEndedBackground, dropRuntime, setStatus, setGoal, updateGoalState, upsertSubagent, hydrateSubagent, hasBlockingChildren, settleSubagents, tickLiveRate, retainSubagentMessages, toolDisplayName, normalizeSubagentActivity, normalizeSubagentCapabilities } from "./sessionRuntime";
+import { addUsage, finishOnce, getRuntime, hydrateUsage, isCurrentTurn, liveTps, markFirstDelta, markStreamStart, noteLiveDelta, noteLiveToolArgs, outputTps, recordToolResult, recordToolUse, rebuildStepsFromPairs, clearEndedBackground, dropRuntime, setStatus, setGoal, updateGoalState, upsertSubagent, hydrateSubagent, hasBlockingChildren, settleSubagents, tickLiveRate, retainSubagentMessages, toolDisplayName } from "./sessionRuntime";
 import type { SubagentEvent } from "./sessionRuntime";
 import { formatElapsed } from "./ThinkingIndicator";
 import { officeFileContentText } from "@/modules/office/office-model";
@@ -154,7 +154,7 @@ function hydrateNativeSubagent(sid: string, row: api.ChatMessage) {
       cli: meta.cli, actualCli: meta.actualCli, requestedCli: meta.requestedCli,
       turnId: meta.turnId, generation: meta.generation, parentToolCallId: meta.parentToolCallId,
       originTurnId: meta.originTurnId, originToolCallId: meta.originToolCallId, messageSequence: meta.messageSequence,
-      durationMs: meta.durationMs, tokens: meta.tokens, activity: normalizeSubagentActivity(meta.activity), capabilitiesSnapshot: normalizeSubagentCapabilities(meta.capabilitiesSnapshot) }, events);
+      durationMs: meta.durationMs, tokens: meta.tokens }, events);
   } catch { /* 无效旧元数据不改变真实live。 */ }
 }
 
@@ -1540,7 +1540,6 @@ function Panel(props: PanelProps) {
              fullTask: row.fullTask, parentToolCallId: row.parentToolCallId,
              turnId: row.turnId ?? ev.turnId ?? turn.hostTurnId, messageSequence: row.messageSequence ?? ev.messageSequence,
              originTurnId: row.originTurnId ?? ev.originTurnId, originToolCallId: row.originToolCallId ?? ev.originToolCallId, agentGeneration: row.generation, agentDuration: row.duration, agentTokens: row.tokens,
-             activity: row.activity, capabilitiesSnapshot: row.capabilitiesSnapshot,
              isError: row.status === "失败" };
           if (existing) {
             Object.assign(existing, card);

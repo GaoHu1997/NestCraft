@@ -1,7 +1,7 @@
 import { CliLogo, Icon } from "@/components/icons";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { SubagentRow } from "./sessionRuntime";
-import { findSubagent, getRuntime, presentSubagentIdentity, requestedSubagentCli, subagentCapabilitiesSummary } from "./sessionRuntime";
+import { findSubagent, presentSubagentIdentity, requestedSubagentCli } from "./sessionRuntime";
 import { MessageList, mkMsg, type UiMessage } from "./MessageList";
 import { useReadingColumn } from "./reading-column";
 import "./chat.css";
@@ -22,26 +22,10 @@ const TONE: Record<string, "green" | "red" | "amber" | "gray"> = {
   已停止: "gray",
 };
 
-function trustedEventAt(value: unknown): number | null {
-  return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : null;
-}
-
-function thinkingDurationMs(events: SubagentRow["events"], index: number): number | null {
-  const start = trustedEventAt(events?.[index]?.at);
-  const end = trustedEventAt(events?.[index + 1]?.at);
-  return start != null && end != null && end >= start ? end - start : null;
-}
-
 /** CR-122：结构化子事件投影到主会话消息模型，不制造丢失的工具关联。 */
 export function subagentMessages(row: SubagentRow): UiMessage[] {
   const result: UiMessage[] = [];
-  const events = (row.events ?? []).map((event, index) => ({ event, index })).sort((a, b) => {
-    const generationOrder = (a.event.generation ?? 1) - (b.event.generation ?? 1);
-    if (generationOrder) return generationOrder;
-    if (a.event.sequence != null && b.event.sequence != null && a.event.sequence !== b.event.sequence) return a.event.sequence - b.event.sequence;
-    // 旧事件缺序号时保留账本次序，不能用时间排序把倒退时间戳变成可信间隔。
-    return a.index - b.index;
-  }).map(item => item.event);
+  const events = [...(row.events ?? [])].sort((a, b) => (a.generation ?? 1) - (b.generation ?? 1) || (a.sequence != null && b.sequence != null ? a.sequence - b.sequence : a.at - b.at));
   const generations = [...new Set(events.map(ev => ev.generation ?? 1))];
   if (!generations.length) generations.push(row.generation ?? 1);
   for (const generation of generations) {
@@ -52,13 +36,7 @@ export function subagentMessages(row: SubagentRow): UiMessage[] {
     const statuses = own.filter(ev => ev.kind === "status");
     const success = generation === (row.generation ?? 1) ? row.status === "成功" : statuses[statuses.length - 1]?.status === "成功";
     const first = result.length;
-    const parsedDurationMs = row.duration?.endsWith("s") && !row.duration.includes("m")
-      ? Math.round(Number(row.duration.slice(0, -1)) * 1000)
-      : null;
-    const workStarted = parsedDurationMs != null && Number.isFinite(parsedDurationMs) && active
-      ? Date.now() - parsedDurationMs
-      : own[0]?.at ?? row.startedAt;
-    if (task) result.push(mkMsg({ id: `${row.id}:${generation}:task`, role: "user", content: task, turnId, createdAt: own[0]?.at ?? row.startedAt, workStartedAt: workStarted, workDurationMs: !active && parsedDurationMs != null && Number.isFinite(parsedDurationMs) ? parsedDurationMs : null, sourceLabel: "派发任务" }));
+    if (task) result.push(mkMsg({ id: `${row.id}:${generation}:task`, role: "user", content: task, turnId, createdAt: own[0]?.at ?? row.startedAt }));
     const messages = new Map<string, UiMessage>();
     const hasText = own.some(ev => ev.kind === "text" && !!ev.text);
     for (const [index, ev] of own.entries()) {
@@ -67,14 +45,11 @@ export function subagentMessages(row: SubagentRow): UiMessage[] {
       if (ev.kind === "text" || ev.kind === "thinking" || ev.kind === "output") {
         let message = messages.get(key);
         if (!message) {
-          message = mkMsg({ id: key, role: "assistant", turnId, streaming: ev.kind === "thinking" ? false : active, isFinal: false, createdAt: trustedEventAt(ev.at) ?? undefined });
+          message = mkMsg({ id: key, role: "assistant", turnId, streaming: active, isFinal: false, createdAt: ev.at });
           messages.set(key, message);
           result.push(message);
         }
-        if (ev.kind === "thinking") {
-          message.thinking = ev.text ?? "";
-          message.thinkingMs = thinkingDurationMs(own, index);
-        }
+        if (ev.kind === "thinking") message.thinking = ev.text ?? "";
         else message.content = ev.text ?? "";
       } else {
         // 没有原生ID时给单侧记录独立键，只让它显示“来源/结果未记录”。
@@ -82,7 +57,7 @@ export function subagentMessages(row: SubagentRow): UiMessage[] {
         result.push(mkMsg({
           id: `${key}:${ev.kind}`, role: ev.kind === "tool" ? "tool_use" : "tool_result", toolId, turnId,
           toolName: ev.toolName ?? null, inputJson: ev.kind === "tool" ? ev.toolInput === undefined ? ev.text ?? null : typeof ev.toolInput === "string" ? ev.toolInput : JSON.stringify(ev.toolInput) : null,
-          content: ev.kind === "result" ? ev.text ?? "" : "", isError: ev.isError ?? false, exitCode: ev.exitCode, createdAt: trustedEventAt(ev.at) ?? undefined,
+          content: ev.kind === "result" ? ev.text ?? "" : "", isError: ev.isError ?? false, exitCode: ev.exitCode, createdAt: ev.at,
           streaming: active,
         }));
       }
@@ -100,12 +75,10 @@ export function subagentMessages(row: SubagentRow): UiMessage[] {
   return result;
 }
 
-export function SubagentPanel(props: { parentId: string; agentId: string; onBack: () => void; onSwitchAgent?: (agentId: string) => void; visible?: boolean; width?: number; height?: string }) {
+export function SubagentPanel(props: { parentId: string; agentId: string; onBack: () => void; visible?: boolean; width?: number; height?: string }) {
   const [, force] = useState(0);
   const backRef = useRef<HTMLButtonElement | null>(null);
   const panelRef = useRef<HTMLDivElement | null>(null);
-  const siblingRef = useRef<HTMLDivElement | null>(null);
-  const [siblingsOpen, setSiblingsOpen] = useState(false);
   const readingColumn = useReadingColumn(panelRef);
   const row: SubagentRow | null = findSubagent(props.parentId, props.agentId);
   const status = row?.status;
@@ -118,7 +91,6 @@ export function SubagentPanel(props: { parentId: string; agentId: string; onBack
   }, [props.visible]);
 
   useEffect(() => {
-    setSiblingsOpen(false);
     backRef.current?.focus({ preventScroll: true });
   }, [props.agentId]);
 
@@ -127,20 +99,13 @@ export function SubagentPanel(props: { parentId: string; agentId: string; onBack
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || event.defaultPrevented) return;
       if (document.querySelector('dialog[open], [aria-modal="true"]')) return;
-      if (siblingsOpen) { event.preventDefault(); setSiblingsOpen(false); return; }
       // 浮层打开时由浮层消费 Escape；到达这里说明没有更高优先级层。
       event.preventDefault();
       props.onBack();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [props.onBack, props.visible, siblingsOpen]);
-  useEffect(() => {
-    if (!siblingsOpen) return;
-    const outside = (event: PointerEvent) => { if (event.target instanceof Node && !siblingRef.current?.contains(event.target)) setSiblingsOpen(false); };
-    document.addEventListener("pointerdown", outside, true);
-    return () => document.removeEventListener("pointerdown", outside, true);
-  }, [siblingsOpen]);
+  }, [props.onBack, props.visible]);
 
   // 只有正文和运行状态改变时才重算，保留只读详情的阅读位置。
   const generation = row?.generation;
@@ -150,38 +115,6 @@ export function SubagentPanel(props: { parentId: string; agentId: string; onBack
   const messages = useMemo(() => row ? subagentMessages(row) : [], [row, status, generation, eventRevision, output, fullTask]);
   const tone = status ? TONE[status] ?? "gray" : "gray";
   const identity = row ? presentSubagentIdentity(row.startedCli, requestedSubagentCli(row)) : null;
-  const siblingRevision = getRuntime(props.parentId).subagents.map(candidate => JSON.stringify([candidate.id, candidate.turnId, candidate.originTurnId, candidate.parentId, candidate.generation, candidate.messageSequence])).join("|");
-  const siblings = useMemo(() => {
-    if (!row) return [];
-    const runtime = getRuntime(props.parentId);
-    const round = row.turnId ?? row.originTurnId ?? null;
-    return runtime.subagents
-      .filter(candidate => candidate.id === row.id || round && (candidate.turnId ?? candidate.originTurnId ?? null) === round
-        || !round && candidate.parentId === row.parentId && (candidate.generation ?? 1) === (row.generation ?? 1))
-      .slice()
-      .sort((a, b) => (a.messageSequence ?? Number.MAX_SAFE_INTEGER) - (b.messageSequence ?? Number.MAX_SAFE_INTEGER)
-        || (a.startedAt ?? Number.MAX_SAFE_INTEGER) - (b.startedAt ?? Number.MAX_SAFE_INTEGER)
-        || a.id.localeCompare(b.id));
-  }, [props.parentId, row?.id, row?.turnId, row?.originTurnId, row?.parentId, row?.generation, eventRevision, siblingRevision]);
-  const siblingIndex = row ? Math.max(0, siblings.findIndex(candidate => candidate.id === row.id)) : -1;
-  const snapshot = row?.capabilitiesSnapshot ?? null;
-  const snapshotSkills = snapshot?.skills ? [...new Set([...(snapshot.skills.injected ?? []), ...(snapshot.skills.inlined ?? [])])] : null;
-  const snapshotMcp = snapshot?.mcps;
-  const inlineCount = snapshot?.skills?.inlined?.length;
-  const capabilityLabel = snapshot ? [
-    inlineCount ? `${inlineCount} Skill` : snapshotSkills ? `${snapshotSkills.length} Skill` : "",
-    snapshotMcp?.injected ? `${snapshotMcp.injected.length} MCP` : "",
-    snapshot.tools?.readonlyPruned && snapshot.tools?.enabledCount != null
-      ? `只读裁剪 ${snapshot.tools.enabledCount} 工具`
-      : snapshot.search?.worktree ? `搜索 Worktree${snapshot.search.extraDirCount ? `+${snapshot.search.extraDirCount}` : ""}` : "",
-  ].filter(Boolean).join(" · ") || "快照已上报" : "能力未上报";
-  const mcpDetails = snapshotMcp ? [
-    snapshotMcp.selected ? `配置选择 ${snapshotMcp.selected.join("、") || "无"}` : "",
-    snapshotMcp.injected ? `本轮注入 ${snapshotMcp.injected.join("、") || "无"}` : snapshotMcp.connected?.length ? `旧快照服务 ${snapshotMcp.connected.join("、")}（来源未提供、连接未确认）` : "本轮注入未上报",
-    snapshotMcp.confirmedConnected?.length ? `本轮确认 ${snapshotMcp.confirmedConnected.join("、")}` : snapshotMcp.confirmation === "pending" ? "连接待 CLI 本轮确认" : snapshotMcp.confirmation === "unavailable" ? "CLI 未提供连接遥测" : "确认连接未知",
-    ...(snapshotMcp.skipped ?? []).map(item => `已跳过 ${item.name}（${item.reason}）`),
-  ].filter(Boolean).join("；") : "未上报";
-  const cliBadge = identity?.displayCli === "codex" ? "CX" : identity?.displayCli === "claude" ? "CL" : identity?.displayCli === "grok" ? "GK" : null;
 
   return (
     <div ref={panelRef} className="chat-panel chat-agent-panel" hidden={props.visible === false} aria-label="子智能体只读详情" data-agent-view={props.agentId} style={{ height: props.height ?? "100%", ...(props.width ? { width: props.width } : {}), ...readingColumn.style }}>
@@ -195,46 +128,27 @@ export function SubagentPanel(props: { parentId: string; agentId: string; onBack
           <span className="chat-crumb-current ellipsis" title={row?.title ?? "子智能体任务"}>{row?.title ?? "子智能体任务"}</span>
         </nav>
         <span className="spacer" />
-        {siblings.length > 1 && <div ref={siblingRef} className="chat-agent-sibling-wrap" data-testid="chat-subagent-sibling-switcher">
-          <button type="button" className="chat-agent-sibling-button" aria-label="切换同轮子智能体" aria-haspopup="true" aria-expanded={siblingsOpen} disabled={!props.onSwitchAgent} onClick={() => setSiblingsOpen(open => !open)}>{siblingIndex + 1}/{siblings.length}<Icon name="chevronDown" size={10} /></button>
-          {siblingsOpen && <div className="chat-agent-sibling-pop" aria-label="同轮子智能体">{siblings.map((candidate, index) => {
-            const sibIdentity = presentSubagentIdentity(candidate.startedCli, requestedSubagentCli(candidate));
-            const sibBadge = sibIdentity.displayCli === "codex" ? "CX" : sibIdentity.displayCli === "claude" ? "CL" : sibIdentity.displayCli === "grok" ? "GK" : null;
-            return <button key={candidate.id} type="button" className={candidate.id === row?.id ? "active" : ""} data-agent-choice={candidate.id} aria-current={candidate.id === row?.id ? "true" : undefined} onClick={() => { setSiblingsOpen(false); props.onSwitchAgent?.(candidate.id); }}>
-              {sibBadge ? <span className={`chat-cli-mark is-${sibIdentity.displayCli}`}>{sibBadge}</span> : <span>{index + 1}/{siblings.length}</span>}
-              <span>{candidate.title || "任务名称未提供"}</span>
-            </button>;
-          })}</div>}
-        </div>}
         {row && (
-          <span className={`chat-agent-state st-${tone}`} data-agent-status={row.stateLabel ?? row.status} role="status">
-            {(row.stateLabel ?? row.status) === "成功" ? "已完成" : (row.stateLabel ?? row.status)}
+          <span className={`chat-agent-state st-${tone}`} role="status">
+            <span className={`chat-agent-dot dot-${tone}`} aria-hidden />
+            {row.stateLabel ?? row.status}
           </span>
         )}
       </div>
       {row ? (
         <>
-           <div className="chat-agent-meta-bar">
-             {cliBadge ? <span className={`chat-cli-mark is-${identity?.displayCli}`} data-display-cli={identity?.displayCli ?? undefined}>{cliBadge}</span> : <Icon name="users" size={16} />}
-              <span className="chat-agent-meta-cli" title={identity?.description}>{identity?.shortDescription ?? "CLI 未知"}</span>
+          <div className="chat-agent-meta-bar">
+            {identity?.displayCli ? <span className="chat-agent-brand-mark" data-display-cli={identity.displayCli}><CliLogo id={identity.displayCli} size={16} /></span> : <Icon name="users" size={16} />}
+            <span className="chat-agent-meta-cli">{identity?.description ?? "CLI 未知"}</span>
             <span className="chat-agent-meta-sep" aria-hidden>·</span>
             <span>{row.model ?? "模型未知"}</span>
             <span className="chat-agent-meta-sep" aria-hidden>·</span>
             <span>{row.duration ?? "耗时未知"}</span>
             <span className="chat-agent-meta-sep" aria-hidden>·</span>
             <span>{row.tokens ? `${row.tokens} tokens` : "tokens 未知"}</span>
-             {row.taskId && <span className="chat-agent-task-tag" title={`任务 ${row.taskId}`}>任务 {row.taskId}</span>}
-           </div>
-            <details className="chat-agent-capabilities" data-testid="chat-subagent-capabilities">
-              <summary><Icon name="layers" size={13} /><span className="chat-agent-capability-summary" title={subagentCapabilitiesSummary(snapshot)}>已传递能力：{capabilityLabel}</span><Icon className="chat-agent-capability-chevron" name="chevronRight" size={13} /></summary>
-              {snapshot ? <div className="chat-agent-capability-body">
-                <div className="chat-agent-capability-row"><b>Skill</b><span>{snapshotSkills ? `本轮注入 ${snapshotSkills.join("、") || "无"}${snapshot.skills?.inlined?.length ? `；已内联 ${snapshot.skills.inlined.join("、")}` : ""}` : "未上报"}</span></div>
-                <div className="chat-agent-capability-row"><b>MCP</b><span>{mcpDetails}</span></div>
-                <div className="chat-agent-capability-row"><b>Tools</b><span>{snapshot.tools?.enabledCount != null ? `${snapshot.tools.enabledCount} 项内置工作台工具${snapshot.tools.readonlyPruned ? "（已按只读裁剪）" : ""}${Array.isArray(snapshot.tools.groups) ? `；域：${snapshot.tools.groups.join("、")}` : ""}` : "未上报"}</span></div>
-                <div className="chat-agent-capability-row"><b>Search</b><span>{snapshot.search ? `本地：${snapshot.search.worktree ? "Worktree" : "项目目录"}${snapshot.search.extraDirCount != null ? ` + ${snapshot.search.extraDirCount} 个会话授权目录` : ""}；联网搜索：${snapshot.search.webEngines?.join(" / ") || "引擎未上报"} ${snapshot.search.webSearchEnabled === true ? "按设置启用（网络未测）" : "配置未确认"}${snapshot.search.webFetchEnabled !== undefined ? `；网页读取${snapshot.search.webFetchEnabled ? "按设置启用" : "未启用"}（网络未测）` : ""}` : "未上报"}</span></div>
-             </div> : <div className="chat-agent-capability-empty">本代未上报能力快照；旧记录不补造配置、连接或注入状态。</div>}
-           </details>
-            <MessageList msgs={messages} readOnly subagentView visible={props.visible} working={row.status === "运行中"} sessionKey={`subagent:${props.parentId}:${props.agentId}`} />
+            {row.taskId && <span className="chat-agent-task-tag" title={`任务 ${row.taskId}`}>任务 {row.taskId}</span>}
+          </div>
+          <MessageList msgs={messages} readOnly visible={props.visible} working={row.status === "运行中"} sessionKey={`subagent:${props.parentId}:${props.agentId}`} />
         </>
       ) : (
         <div className="chat-agent-missing" role="alert">

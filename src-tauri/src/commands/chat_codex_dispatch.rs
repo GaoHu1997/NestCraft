@@ -316,8 +316,7 @@ pub(super) fn record_results(
             let event = json!({"type":"subagent","id":agent,"turnId":turn,"parentToolCallId":id,
                 "generation":row["generation"].as_u64().unwrap_or(1),"task":row["fullTask"],"fullTask":row["fullTask"],
                 "taskName":row["taskName"],"status":status,"requestedCli":requested,"actualCli":row["actualCli"],
-                 "cli":row["actualCli"],"processStarted":row["processStarted"],"output":row["output"],"durationMs":row["durationMs"],"tokens":row["tokens"],
-                 "activity":row["activity"],"capabilitiesSnapshot":row["capabilitiesSnapshot"]});
+                "cli":row["actualCli"],"processStarted":row["processStarted"],"output":row["output"],"durationMs":row["durationMs"],"tokens":row["tokens"]});
             let event = out.project_subagent(event);
             let _ = channel.send(event);
         }
@@ -609,22 +608,5 @@ mod tests {
                 if text.contains(expected) && text.contains("子任务已返回") && text.contains("\\!\\[不可自动打开\\]"))
             );
         }
-    }
-
-    #[test]
-    fn cr166_receipts_and_native_metadata_keep_unique_capability_wire_fields() {
-        let mut out = StreamOutcome::default();
-        out.project_subagent(json!({"type":"subagent","id":"child","generation":1,"turnId":"t","status":"running"}));
-        let snapshot = json!({"schemaVersion":1,"mcps":{"injected":["workbench"],"confirmedConnected":[],"confirmation":"pending"}});
-        let activity = json!({"phase":"done","text":"已完成","toolCount":1,"updatedAt":1});
-        record_results(&mut out,"t",vec![json!({"toolCallId":"call","agentId":"child","requestedCli":"codex","actualCli":"codex","status":"completed","activity":activity,"capabilitiesSnapshot":snapshot})],&Channel::new(|_|Ok(())));
-        let card = &out.subagent_cards["subagent-child-1"];
-        assert_eq!(card["activity"]["phase"],"done");
-        assert_eq!(card["capabilitiesSnapshot"]["schemaVersion"],1);
-        assert!(card.get("capabilities").is_none());
-        assert_eq!(serde_json::from_str::<Value>(&card.to_string()).unwrap()["capabilitiesSnapshot"],snapshot);
-        let mut old = StreamOutcome::default();
-        old.project_subagent(json!({"type":"subagent","id":"old","generation":1,"status":"done"}));
-        assert!(old.subagent_cards["subagent-old-1"].get("capabilitiesSnapshot").is_none());
     }
 }

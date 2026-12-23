@@ -32,11 +32,9 @@ const frame=()=>page.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>re
 const scene=async value=>{await page.evaluate(v=>window.cr146Probe.setScene(v),value);await frame();};
 const stats=async value=>{await page.evaluate(v=>window.cr146Probe.setSample(v),value);await frame();};
 const geometry=()=>page.evaluate(()=>{
-  const r=s=>document.querySelector(s)?.getBoundingClientRect(),ws=r('.chat-workspace'),card=r('.chat-composer'),input=r('textarea.chat-ta'),bar=r('.chat-stats');
+  const r=s=>document.querySelector(s)?.getBoundingClientRect(),ws=r('.chat-workspace'),card=r('.chat-composer'),bar=r('.chat-stats');
   const boxes=[...document.querySelectorAll('.chat-stat-btn')].map(el=>el.getBoundingClientRect());
-  return{workspaceInCard:Boolean(ws&&card&&ws.top>=card.top-1&&ws.bottom<=card.bottom+1),
-    workspaceFirst:document.querySelector('.chat-composer')?.firstElementChild===document.querySelector('.chat-workspace'),
-    workspaceBeforeInput:Boolean(ws&&input&&ws.bottom<=input.top),bottom:!bar||Boolean(card&&bar.top>=card.bottom),overflow:document.documentElement.scrollWidth>innerWidth,
+  return{above:!ws||ws.bottom<=card.top,bottom:!bar||bar.top>=card.bottom,overflow:document.documentElement.scrollWidth>innerWidth,
     statsCount:boxes.length,fontsize:[...document.querySelectorAll('.chat-stat-btn')].map(el=>getComputedStyle(el).fontSize),
     fits:boxes.every(b=>b.left>=card.left-2&&b.right<=card.right+2),rows:new Set(boxes.map(b=>Math.round(b.top))).size,
     overlap:boxes.some((a,i)=>boxes.some((b,j)=>i!==j&&a.left<b.right&&a.right>b.left&&a.top<b.bottom&&a.bottom>b.top))};
@@ -55,7 +53,7 @@ try{
     await page.setViewportSize({width:width===1100?1440:Math.max(width+24,390),height:900});
     await page.goto(`${base}/fixture.html?width=${width}&theme=${theme}`);await page.locator('.chat-workspace').waitFor();await frame();await page.evaluate(color=>document.documentElement.dataset.theme=color,theme);
     for(const sample of Object.keys(expectedGroups)){
-      await stats(sample);const g=await geometry();assert(g.workspaceInCard&&g.workspaceFirst&&g.workspaceBeforeInput&&g.bottom&&!g.overflow&&!g.overlap&&g.fits,JSON.stringify({theme,width,sample,g}));
+      await stats(sample);const g=await geometry();assert(g.above&&g.bottom&&!g.overflow&&!g.overlap&&g.fits,JSON.stringify({theme,width,sample,g}));
       assert.deepEqual(await page.locator('.chat-stats .chat-stat-btn').evaluateAll(els=>els.map(el=>el.dataset.chatOverlayTrigger)),expectedGroups[sample]);assert(g.fontsize.every(s=>s==='11px'));
       assert.equal(await page.locator('.chat-stats').count(),expectedGroups[sample].length?1:0);
       if(width===320&&sample==='large')assert(g.rows>1);
@@ -70,7 +68,6 @@ try{
     await stats('large');await scene('ready');await shot(`pair-${theme}-${width}-software`,page.locator('.chat-composer-wrap'));
     if(width<=372){await page.getByRole('button',{name:'工作区：工作树'}).click();await checkPopup();assert((await popup().innerText()).includes('60182b07'));await page.getByRole('button',{name:'复制路径',exact:true}).click();assert((await page.evaluate(()=>window.cr146Probe.copy)).includes('60182b07'));}
   }
-  checks.push('UI-CR166-v1.1卡内首行工作区与输入区有序，浅深五宽度无溢出');
   checks.push('完整／部分／长值／空／零及各单已知组／仅元数据共九类统计，11px字号和整组换行保持');
   await page.setViewportSize({width:390,height:844});await page.goto(`${base}/fixture.html?width=320&theme=dark&stats=large&scenario=ready`);
   await frame();await page.evaluate(()=>document.documentElement.dataset.theme='dark');
@@ -84,13 +81,8 @@ try{
   await scene('missing');await page.locator('textarea.chat-ta').fill('失效时保留');await page.getByRole('button',{name:'发送',exact:true}).click();assert.equal(await page.locator('textarea.chat-ta').inputValue(),'失效时保留');
   await scene('used');await page.getByRole('button',{name:'工作区：本地'}).click();assert.equal(await page.locator('.chat-workspace-choice:disabled').count(),2);await page.keyboard.press('Escape');
   await scene('unavailable');assert.equal(await page.locator('.chat-workspace-repository').count(),0);await page.getByRole('button',{name:'工作区：本地'}).click();assert((await popup().innerText()).includes('Git 提交'));await page.keyboard.press('Escape');
-  await scene('unsupported');
-  assert.equal(await page.locator('.chat-workspace').count(),1);
-  assert.equal(await page.getByRole('button',{name:/工作区：/}).count(),0);
-  const capability=page.getByRole('button',{name:'当前能力状态'});await capability.waitFor();
-  await capability.click();await page.getByTestId('chat-capability-popover').waitFor();await page.keyboard.press('Escape');
-  assert.equal(await page.locator('.chat-stats .chat-stat-btn').count(),3);
-  checks.push('创建中锁定、失效保草稿、历史／无提交禁止切换、非编码保留能力入口及统计');
+  await scene('unsupported');assert.equal(await page.locator('.chat-workspace').count(),0);assert.equal(await page.locator('.chat-stats .chat-stat-btn').count(),3);
+  checks.push('失效、历史、无提交、非编码状态及统计保持');
   await scene('local');await page.locator('.chat-workspace-repository').click();const list=page.locator('.chat-workspace-branch-list');await list.waitFor();
   const revealed=target=>target.evaluate(el=>el.classList.contains('scrollbar-active'));
   const branchWidth=await list.evaluate(el=>el.clientWidth);

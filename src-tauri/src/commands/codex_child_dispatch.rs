@@ -688,12 +688,6 @@ impl State {
                             row["output"] = json!(snapshot.output);
                             row["durationMs"] = json!(snapshot.duration_ms);
                             row["tokens"] = json!(snapshot.tokens);
-                            if let Some(activity) = &snapshot.activity {
-                                row["activity"] = activity.clone();
-                            }
-                            if let Some(capabilities) = &snapshot.capabilities_snapshot {
-                                row["capabilitiesSnapshot"] = capabilities.clone();
-                            }
                         }
                         if evidence
                             .get(id)
@@ -717,11 +711,8 @@ impl State {
             "枚举由平台已安装启用及合格模型配置生成：按当前任务选择适当目标，无需全部启动。"
         };
         json!([{"name":"dispatch_cli", "description":format!("派发平台受管真实 CLI。{selection}每个目标只执行一次。按真实 actualCli 汇报，不能用原生 Codex 子线程冒充其他 CLI。"),
-             "inputSchema":{"type":"object","additionalProperties":false,"required":["cli","taskName","task"],"properties":{
-                 "cli":{"type":"string","enum":self.allowed},"taskName":{"type":"string","maxLength":80},"task":{"type":"string","maxLength":16000},
-                 "skills":{"type":"array","maxItems":24,"items":{"type":"string","maxLength":96}},
-                 "mcpServers":{"type":"array","maxItems":24,"items":{"type":"string","maxLength":96}},
-                 "toolGroups":{"type":"array","maxItems":11,"items":{"type":"string","enum":["core","knowledge","files","project","memory","search","browser","server","artifacts","media","panel"]}}}}},
+            "inputSchema":{"type":"object","additionalProperties":false,"required":["cli","taskName","task"],"properties":{
+                "cli":{"type":"string","enum":self.allowed},"taskName":{"type":"string","maxLength":80},"task":{"type":"string","maxLength":16000}}}},
             {"name":"wait_cli","description":"等待本轮已派发任务，返回真实 CLI、进程启动证据、状态及结果。等待到期不终止任务。",
             "inputSchema":{"type":"object","additionalProperties":false,"properties":{"timeoutMs":{"type":"integer","minimum":1,"maximum":30000}}}}])
     }
@@ -773,8 +764,7 @@ impl State {
         if name != "dispatch_cli" {
             return Err("未发布的本轮派发工具".into());
         }
-        let (cli, task, name, skills, mcp_servers, tool_groups) =
-            validated_args(args, &self.allowed)?;
+        let (cli, task, name) = validated_args(args, &self.allowed)?;
         let mut launches = self.launches.lock().map_err(|_| "本轮派发记录不可用")?;
         if self.stopped.load(Ordering::SeqCst) || *self.abort.borrow() {
             return Err("本轮派发能力已结束".into());
@@ -827,22 +817,12 @@ impl State {
                 }
                 Ok(())
             });
-            let mut forwarded_args = json!({"cli":cli,"task":task,"taskName":name});
-            if let Some(values) = skills {
-                forwarded_args["skills"] = json!(values);
-            }
-            if let Some(values) = mcp_servers {
-                forwarded_args["mcpServers"] = json!(values);
-            }
-            if let Some(values) = tool_groups {
-                forwarded_args["toolGroups"] = json!(values);
-            }
             subagent::spawn_host_subagent_for_turn(
                 &self.ctx,
                 self.session(),
                 &self.turn,
                 Some(&tool_call_id(&self.turn, &cli)),
-                &forwarded_args,
+                &json!({"cli":cli,"task":task,"taskName":name}),
                 &forwarded,
                 &self.abort,
                 self.app.as_ref(),
@@ -868,21 +848,11 @@ impl State {
     }
 }
 
-fn validated_args(
-    args: &Value,
-    allowed: &[String],
-) -> Result<(
-    String,
-    String,
-    String,
-    Option<Vec<String>>,
-    Option<Vec<String>>,
-    Option<Vec<String>>,
-), String> {
+fn validated_args(args: &Value, allowed: &[String]) -> Result<(String, String, String), String> {
     let object = args.as_object().ok_or("参数必须为对象")?;
     if object
         .keys()
-        .any(|key| !["cli", "task", "taskName", "skills", "mcpServers", "toolGroups"].contains(&key.as_str()))
+        .any(|key| !["cli", "task", "taskName"].contains(&key.as_str()))
     {
         return Err("派发工具不接受身份、模型、提权、路径或环境参数".into());
     }
@@ -902,41 +872,7 @@ fn validated_args(
             !name.is_empty() && !name.contains(['\r', '\n']) && name.chars().count() <= 80
         })
         .ok_or("taskName 必须为 1～80 字的单行任务名")?;
-    let parse_names = |key: &str| -> Result<Option<Vec<String>>, String> {
-        let Some(value) = args.get(key) else {
-            return Ok(None);
-        };
-        let list = value.as_array().ok_or_else(|| format!("{key} 必须是字符串数组"))?;
-        if list.len() > 24 {
-            return Err(format!("{key} 最多 24 项"));
-        }
-        let mut out = Vec::with_capacity(list.len());
-        for value in list {
-            let text = value
-                .as_str()
-                .map(str::trim)
-                .filter(|text| !text.is_empty() && text.chars().count() <= 96 && !text.chars().any(char::is_control))
-                .ok_or_else(|| format!("{key} 包含非法名称"))?;
-            if matches!(key,"skills" | "mcpServers") && !text.bytes().all(|b|b.is_ascii_alphanumeric() || matches!(b,b'_' | b'-')) {
-                return Err(format!("{key} 名称格式无效"));
-            }
-            if !out.iter().any(|item| item == text) {
-                out.push(text.to_string());
-            }
-        }
-        Ok(Some(out))
-    };
-    let skills = parse_names("skills")?;
-    let mcp_servers = parse_names("mcpServers")?;
-    let tool_groups = parse_names("toolGroups")?;
-    if let Some(groups) = tool_groups.as_ref() {
-        if groups.iter().any(|group| {
-            !matches!(group.as_str(), "core" | "knowledge" | "files" | "project" | "memory" | "search" | "browser" | "server" | "artifacts" | "media" | "panel")
-        }) {
-            return Err("toolGroups 包含未知工具域".into());
-        }
-    }
-    Ok((cli.into(), task.into(), name.into(), skills, mcp_servers, tool_groups))
+    Ok((cli.into(), task.into(), name.into()))
 }
 
 fn serve(mut request: tiny_http::Request, state: Arc<State>, runtime: tokio::runtime::Handle) {
@@ -1149,19 +1085,6 @@ mod tests {
         assert_eq!(permission_for(None, "claude").unwrap(), "plan");
         assert!(permission_for(Some("plan"), "grok").is_err());
         assert!(permission_for(Some("unknown"), "codex").is_err());
-    }
-
-    #[test]
-    fn cr166_private_dispatch_validates_and_keeps_optional_capability_requests() {
-        let args = json!({"cli":"codex","taskName":"检查","task":"检查结果","skills":["fixture"],"mcpServers":[],"toolGroups":["core","files","panel"]});
-        let (_,_,_,skills,mcps,groups) = validated_args(&args,&["codex".into()]).unwrap();
-        assert_eq!(skills,Some(vec!["fixture".into()]));
-        assert_eq!(mcps,Some(vec![]));
-        assert_eq!(groups,Some(vec!["core".into(),"files".into(),"panel".into()]));
-        for value in [json!(null),json!("files"),json!([false]),json!(["basic"])] {
-            let mut wrong = args.clone(); wrong["toolGroups"] = value;
-            assert!(validated_args(&wrong,&["codex".into()]).is_err());
-        }
     }
 
     #[tokio::test]

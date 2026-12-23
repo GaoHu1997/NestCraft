@@ -51,8 +51,7 @@ export interface SubagentEvent {
   /** 父轮卡片位置；sequence仍只表示本子运行代内的事件顺序。 */
   messageSequence?: number | null;
   parentToolCallId?: string | null;
-  /** 源事件时间；不可用或非法时为 null，不从到达顺序伪造阶段耗时。 */
-  at: number | null;
+  at: number;
   /** 事件种类：状态变化 / 正文 / 工具调用 / 工具结果 / 最终产出 */
   kind: "status" | "text" | "thinking" | "tool" | "result" | "output";
   status?: string;
@@ -70,38 +69,6 @@ export interface SubagentEvent {
   fullTask?: string;
   /** 同一消息的有序片段，仅用于增量/快照归一化，不按文本内容去重。 */
   fragments?: { sequence: number; text: string; mode: "delta" | "snapshot" }[];
-}
-
-/** CR-166：子智能体当前阶段的轻量活动摘要；旧事件缺失时保持未知。 */
-export type SubagentActivityPhase = "launching" | "thinking" | "tool" | "waiting_approval" | "responding" | "done" | "failed" | "stopped";
-
-export interface SubagentActivity {
-  phase: SubagentActivityPhase;
-  text: string;
-  toolCount: number;
-  updatedAt: number;
-}
-
-export type SubagentToolGroupId = "core" | "knowledge" | "files" | "project" | "memory" | "search" | "browser" | "server" | "artifacts" | "media" | "panel" | string;
-
-/**
- * CR-166：后端可选能力快照。字段保持可选是为了读取旧 nativeSubagent 记录时不把
- * 未上报误渲染成 0；只有后端明确提供的数组／计数才显示为事实。
- */
-export interface SubagentCapabilitySnapshot {
-  schemaVersion?: number;
-  skills?: { injected?: string[]; inlined?: string[]; resourcesAvailable?: string[]; totalEnabled?: number };
-  mcps?: {
-    /** Legacy field accepted for old snapshots; never rendered as confirmed connection. */
-    connected?: string[];
-    selected?: string[];
-    injected?: string[];
-    confirmedConnected?: string[];
-    confirmation?: "pending" | "confirmed" | "unavailable" | "unknown" | string;
-    skipped?: { name: string; reasonCode?: string; reason: string }[];
-  };
-  tools?: { enabledCount?: number; groups?: SubagentToolGroupId[] | "all"; readonlyPruned?: boolean };
-  search?: { worktree?: boolean; rootCount?: number; extraDirCount?: number; webSearchEnabled?: boolean; webFetchEnabled?: boolean; webSearchReady?: boolean; webEngines?: string[] };
 }
 
 export interface SubagentRow {
@@ -140,10 +107,6 @@ export interface SubagentRow {
   lastSequence?: number;
   startedAt?: number;
   endedAt?: number;
-  /** CR-166：后端实时“他在干嘛”摘要；旧记录缺省为 null。 */
-  activity?: SubagentActivity | null;
-  /** CR-166：本代实际注入/连接能力快照；旧记录缺省为 null。 */
-  capabilitiesSnapshot?: SubagentCapabilitySnapshot | null;
 }
 
 export interface BackgroundRow {
@@ -388,11 +351,8 @@ export interface SubagentInput {
   kind?: string | null; toolName?: string | null; isError?: boolean | null;
   taskName?: string | null; fullTask?: string | null; parentToolCallId?: string | null;
   generation?: number | null; eventId?: string | null; sequence?: number | null; messageId?: string | null;
-  at?: number | null;
   turnId?: string | null; messageSequence?: number | null; originTurnId?: string | null; originToolCallId?: string | null;
   toolCallId?: string | null; toolInput?: unknown; exitCode?: number | null; textMode?: "delta" | "snapshot" | null;
-  activity?: SubagentActivity | null;
-  capabilitiesSnapshot?: SubagentCapabilitySnapshot | null;
 }
 
 export type SubagentCli = "codex" | "claude" | "grok";
@@ -428,124 +388,6 @@ export function subagentTaskName(taskName?: string | null, task?: string | null)
   return labelled || "任务名称未提供";
 }
 
-const SUBAGENT_ACTIVITY_PHASES = new Set<SubagentActivityPhase>([
-  "launching", "thinking", "tool", "waiting_approval", "responding", "done", "failed", "stopped",
-]);
-
-/** 旧 metaJson / 事件字段只接受可读的结构化摘要，不把任意对象当作活动文本。 */
-export function normalizeSubagentActivity(value: unknown): SubagentActivity | null {
-  if (!value || typeof value !== "object") return null;
-  const raw = value as Record<string, unknown>;
-  const text = typeof raw.text === "string" ? raw.text.replace(/\s+/g, " ").trim() : "";
-  const phase = typeof raw.phase === "string" && SUBAGENT_ACTIVITY_PHASES.has(raw.phase as SubagentActivityPhase)
-    ? raw.phase as SubagentActivityPhase : null;
-  if (!text || !phase) return null;
-  return {
-    phase,
-    text: text.slice(0, 240),
-    toolCount: typeof raw.toolCount === "number" && Number.isFinite(raw.toolCount) && raw.toolCount >= 0 ? Math.floor(raw.toolCount) : 0,
-    updatedAt: typeof raw.updatedAt === "number" && Number.isFinite(raw.updatedAt) && raw.updatedAt >= 0 ? raw.updatedAt : 0,
-  };
-}
-
-function stringArray(value: unknown): string[] | undefined {
-  if (!Array.isArray(value)) return undefined;
-  const rows = value.filter(item => typeof item === "string").map(item => String(item).trim()).filter(Boolean);
-  return rows;
-}
-
-/** 仅保留快照合同中的字段，避免旧记录把 raw JSON 或未知能力误显示为已就绪。 */
-export function normalizeSubagentCapabilities(value: unknown): SubagentCapabilitySnapshot | null {
-  if (!value || typeof value !== "object") return null;
-  const raw = value as Record<string, unknown>;
-  const result: SubagentCapabilitySnapshot = {};
-  if (typeof raw.schemaVersion === "number" && Number.isFinite(raw.schemaVersion)) result.schemaVersion = raw.schemaVersion;
-  if (raw.skills && typeof raw.skills === "object") {
-    const item = raw.skills as Record<string, unknown>;
-    const injected = stringArray(item.injected), inlined = stringArray(item.inlined), resourcesAvailable = stringArray(item.resourcesAvailable);
-    const totalEnabled = typeof item.totalEnabled === "number" && Number.isFinite(item.totalEnabled) && item.totalEnabled >= 0 ? Math.floor(item.totalEnabled) : undefined;
-    if (injected || inlined || resourcesAvailable || totalEnabled != null) result.skills = { injected, inlined, resourcesAvailable, totalEnabled };
-  }
-  if (raw.mcps && typeof raw.mcps === "object") {
-    const item = raw.mcps as Record<string, unknown>;
-    const connected = stringArray(item.connected), selected = stringArray(item.selected), injected = stringArray(item.injected), confirmedConnected = stringArray(item.confirmedConnected);
-    const confirmation = typeof item.confirmation === "string" ? item.confirmation : undefined;
-    const skipped = Array.isArray(item.skipped) ? item.skipped.flatMap(entry => {
-      if (!entry || typeof entry !== "object") return [];
-      const row = entry as Record<string, unknown>;
-      return typeof row.name === "string" && typeof row.reason === "string" ? [{ name: row.name, reasonCode: typeof row.reasonCode === "string" ? row.reasonCode : undefined, reason: row.reason }] : [];
-    }) : undefined;
-    if (connected || selected || injected || confirmedConnected || confirmation || skipped) result.mcps = { connected, selected, injected, confirmedConnected, confirmation, skipped };
-  }
-  if (raw.tools && typeof raw.tools === "object") {
-    const item = raw.tools as Record<string, unknown>;
-    const enabledCount = typeof item.enabledCount === "number" && Number.isFinite(item.enabledCount) && item.enabledCount >= 0 ? Math.floor(item.enabledCount) : undefined;
-    const groups = item.groups === "all" ? "all" : stringArray(item.groups);
-    const readonlyPruned = typeof item.readonlyPruned === "boolean" ? item.readonlyPruned : undefined;
-    if (enabledCount != null || groups !== undefined || readonlyPruned !== undefined) result.tools = { enabledCount, groups, readonlyPruned };
-  }
-  if (raw.search && typeof raw.search === "object") {
-    const item = raw.search as Record<string, unknown>;
-    const worktree = typeof item.worktree === "boolean" ? item.worktree : undefined;
-    const rootCount = typeof item.rootCount === "number" && Number.isFinite(item.rootCount) && item.rootCount >= 0 ? Math.floor(item.rootCount) : undefined;
-    const extraDirCount = typeof item.extraDirCount === "number" && Number.isFinite(item.extraDirCount) && item.extraDirCount >= 0 ? Math.floor(item.extraDirCount) : undefined;
-    const webSearchEnabled = typeof item.webSearchEnabled === "boolean" ? item.webSearchEnabled : undefined;
-    const webFetchEnabled = typeof item.webFetchEnabled === "boolean" ? item.webFetchEnabled : undefined;
-    const webSearchReady = typeof item.webSearchReady === "boolean" ? item.webSearchReady : undefined;
-    const webEngines = stringArray(item.webEngines);
-    if (worktree !== undefined || rootCount != null || extraDirCount != null || webSearchEnabled !== undefined || webFetchEnabled !== undefined || webSearchReady !== undefined || webEngines) {
-      result.search = { worktree, rootCount, extraDirCount, webSearchEnabled, webFetchEnabled, webSearchReady, webEngines };
-    }
-  }
-  return Object.keys(result).length ? result : null;
-}
-
-/** CR-166：统一主过程卡、顶部菜单与详情页使用的单行活动摘要。 */
-export function subagentActivitySummary(input: {
-  activity?: SubagentActivity | null;
-  stateLabel?: string | null;
-  status?: string | null;
-  hasRuntime?: boolean;
-}): string {
-  const live = input.activity?.text?.replace(/\s+/g, " ").trim();
-  if (live && input.hasRuntime) return live.slice(0, 160);
-  const state = input.stateLabel || input.status || "状态未上报";
-  if (!input.hasRuntime) {
-    if (state.includes("启动失败") || state.includes("执行失败")) return `${state} · 原因未上报`;
-    return `${state} · 记录不可用`;
-  }
-  if (state.includes("启动失败") || state.includes("执行失败")) return `${state} · 原因未上报`;
-  if (state.includes("等待") || state === "待确认") return "等待主会话确认";
-  if (state === "运行中" || state === "派发中") return `${state} · 活动未上报`;
-  if (state === "已停止") return "已停止 · 运行记录保留";
-  if (state === "成功" || state === "已完成") return input.hasRuntime ? "已完成 · 完整过程在详情页" : "已完成 · 活动未上报";
-  return state;
-}
-
-/** 紧凑卡第三行只显示明确事实；不存在快照时显示“未上报”。 */
-export function subagentCapabilitiesSummary(snapshot?: SubagentCapabilitySnapshot | null): string {
-  if (!snapshot) return "能力未上报";
-  const labels: string[] = [];
-  const skills = snapshot.skills?.injected?.length;
-  if (skills != null) labels.push(`${skills} Skill 索引`);
-  if (snapshot.skills?.inlined?.length) labels.push(`${snapshot.skills.inlined.length} 内联`);
-  const injected = snapshot.mcps?.injected?.length ?? 0;
-  if (injected > 0) labels.push(`${injected} MCP 已注入`);
-  const confirmed = snapshot.mcps?.confirmedConnected?.length ?? 0;
-  if (confirmed > 0) labels.push(`${confirmed} MCP 本轮确认`);
-  else if (snapshot.mcps?.confirmation === "pending") labels.push("MCP连接待确认");
-  else if (snapshot.mcps?.connected?.length) labels.push("旧MCP快照 · 来源未确认");
-  const skipped = snapshot.mcps?.skipped?.length ?? 0;
-  if (skipped > 0) labels.push(`${skipped} MCP 跳过`);
-  if (snapshot.tools?.enabledCount != null) labels.push(`${snapshot.tools.enabledCount} 工具已启用`);
-  const search = snapshot.search;
-  if (search && (search.rootCount != null || search.worktree || search.webSearchEnabled !== undefined || search.webSearchReady !== undefined)) {
-    const roots = search.rootCount != null ? `+${search.rootCount}` : "";
-    labels.push(search.worktree ? `搜索 Worktree${roots}` : search.webSearchEnabled === true ? `搜索按设置启用${roots}` : `搜索${roots}`);
-  }
-  return labels.length ? labels.join(" · ") : "能力快照已上报 · 明细未提供";
-}
-
 export function upsertSubagent(sid: string, input: SubagentInput) {
   const rt = getRuntime(sid);
   const status = input.status === "failed" || input.status === "launch_failed" ? "失败"
@@ -565,7 +407,6 @@ export function upsertSubagent(sid: string, input: SubagentInput) {
   // 同代次终态不被迟到的运行／待确认事件重新唤醒。
   if (prior && !restarting && ["成功", "失败", "已停止"].includes(prior.status) && ["运行中", "待确认"].includes(status)) return prior;
   const now = Date.now();
-  const eventAt = typeof input.at === "number" && Number.isFinite(input.at) && input.at >= 0 ? input.at : null;
   const statusChanged = !prior || restarting || prior.status !== status;
   const events = prior?.events ?? [];
   const native = input.id.startsWith("codex-native:");
@@ -606,8 +447,6 @@ export function upsertSubagent(sid: string, input: SubagentInput) {
     lastSequence: input.sequence ?? (restarting ? 0 : prior?.lastSequence),
     startedAt: restarting ? status === "运行中" ? now : undefined : prior?.startedAt ?? (status === "运行中" ? now : undefined),
     endedAt: status === "运行中" || status === "待确认" ? undefined : restarting ? now : prior?.endedAt ?? now,
-    activity: input.activity !== undefined ? input.activity : restarting ? null : prior?.activity ?? null,
-    capabilitiesSnapshot: input.capabilitiesSnapshot !== undefined ? input.capabilitiesSnapshot : restarting ? null : prior?.capabilitiesSnapshot ?? null,
   };
   if (prior) { if (!staleGeneration && !staleSequence) Object.assign(prior, row); } else rt.subagents.push(row);
   const target = prior ?? row;
@@ -619,16 +458,16 @@ export function upsertSubagent(sid: string, input: SubagentInput) {
   const identity = { generation, sequence: input.sequence ?? undefined, eventId: input.eventId ?? undefined,
     turnId: input.turnId ?? target.turnId, messageSequence: input.messageSequence ?? target.messageSequence,
     originTurnId: input.originTurnId ?? target.originTurnId, originToolCallId: input.originToolCallId ?? target.originToolCallId };
-  if (statusChanged && !staleGeneration && !staleSequence) pushAgentEvent(target, { at: eventAt, kind: "status", status, fullTask: target.fullTask, ...identity });
+  if (statusChanged && !staleGeneration && !staleSequence) pushAgentEvent(target, { at: now, kind: "status", status, fullTask: target.fullTask, ...identity });
   if (input.content != null || input.kind === "tool_use") {
     const kind = input.kind === "tool_use" ? "tool" : input.kind === "tool_result" ? "result" : input.kind === "thinking" ? "thinking" : input.kind === "output" ? "output" : "text";
-    pushAgentEvent(target, { at: eventAt, kind, text: input.content ?? "", toolName: input.toolName ?? undefined, isError: input.isError ?? undefined,
+    pushAgentEvent(target, { at: now, kind, text: input.content ?? "", toolName: input.toolName ?? undefined, isError: input.isError ?? undefined,
       messageId: input.messageId ?? undefined, toolCallId: input.toolCallId ?? undefined, toolInput: input.toolInput,
       exitCode: input.exitCode, textMode: input.textMode ?? undefined, ...identity });
   }
   // 保留各代无正文时的终态回退；后到的正文会让呈现适配器忽略此摘要。
   if (input.output && !events.some(ev => ev.generation === generation && ev.kind === "text" && ev.text)) {
-    pushAgentEvent(target, { at: eventAt, kind: "output", text: input.output, messageId: `${input.id}:fallback`, textMode: "snapshot", ...identity });
+    pushAgentEvent(target, { at: now, kind: "output", text: input.output, messageId: `${input.id}:fallback`, textMode: "snapshot", ...identity });
   }
   if (!staleGeneration && !staleSequence && (status === "运行中" || status === "待确认")) {
     const task = rt.tasks.find(t => t.agentId === input.id);
@@ -662,7 +501,7 @@ export function hydrateSubagent(sid: string, input: SubagentInput & { turnId: st
       previous.kind === event.kind && previous.messageId === event.messageId
       && previous.fragments?.some(fragment => fragment.sequence === event.sequence))) continue;
     if (event.eventId) seen.add(event.eventId);
-    pushAgentEvent(restored, { ...event, at: typeof event.at === "number" && Number.isFinite(event.at) && event.at >= 0 ? event.at : null, turnId: input.turnId, generation: input.generation, textMode: event.textMode ?? "snapshot" });
+    pushAgentEvent(restored, { ...event, turnId: input.turnId, generation: input.generation, textMode: event.textMode ?? "snapshot" });
   }
   row.events = restored.events;
   row.eventRevision = restored.eventRevision;
@@ -1228,10 +1067,7 @@ export function clearEndedBackground(sid: string) {
 
 export function formatDur(ms: number): string {
   if (ms < 1000) return `${ms}ms`;
-  if (ms < 60000) {
-    const sec = ms / 1000;
-    return `${Math.abs(sec - Math.round(sec)) < 0.05 ? Math.round(sec) : sec.toFixed(1)}s`;
-  }
+  if (ms < 60000) return `${(ms / 1000).toFixed(1)}s`;
   const m = Math.floor(ms / 60000);
   const s = Math.round((ms % 60000) / 1000);
   return `${m}m${String(s).padStart(2, "0")}s`;

@@ -129,14 +129,6 @@ test("FINAL052：整轮有false语义时未知尾正文不兼容提升，working
   assert.equal(copyCount(renderToStaticMarkup(React.createElement(MessageList, { msgs: [user(), msg("f", "assistant", { content: "交付", isFinal: true })], working: true }))), 0);
 });
 
-test("CR166：当前工作轮最后一条 assistant thinking 以思考中和流式摘要呈现且不改原消息", () => {
-  const thought = msg("live-thought", "assistant", { thinking: "正在核对当前工作树与会话搜索授权。", content: "", streaming: false, isFinal: false });
-  const markup = html([user(), thought], { working: true });
-  assert.match(markup, /<span>思考中<\/span><span class="chat-think-live"[^>]*>正在核对当前工作树与会话搜索授权。<\/span>/);
-  assert.equal(thought.streaming, false);
-  assert.equal(thought.thinking, "正在核对当前工作树与会话搜索授权。");
-});
-
 test("BUG052-R01：同toolId逆序结果按代次隔离，显式异轮结果不能配对", () => {
   const rows = mergeSubagentCalls([user(), call("g1", "t1", { agentGeneration: 1 }), call("g2", "t1", { agentGeneration: 2 }),
     result("g2-r", "t1", "second", { content: '{"source":"nestcraft_dispatch","generation":2,"agentId":"second","output":"第二代","status":"done"}' }),

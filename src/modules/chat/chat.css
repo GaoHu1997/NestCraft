@@ -46,12 +46,7 @@
   box-shadow: var(--shadow-md);
   cursor: pointer;
   transform: translateX(-50%);
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity .14s ease;
 }
-.chat-msgs-wrap:hover .chat-scroll-bottom,
-.chat-msgs-wrap:focus-within .chat-scroll-bottom { opacity: 1; pointer-events: auto; }
 .chat-scroll-bottom:hover { border-color: var(--accent); color: var(--accent); }
 .chat-scroll-bottom:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 .chat-msg { display: flex; gap: 9px; align-items: flex-start; min-width: 0; }

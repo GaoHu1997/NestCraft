@@ -25,8 +25,6 @@ const MAX_RESULT_CHARS: usize = 8_000;
 const MAX_EVENT_CHARS: usize = 800;
 const MAX_LINE_BYTES: usize = 256 * 1024;
 const MAX_STDERR_BYTES: usize = 16 * 1024;
-const MAX_CAPABILITY_NAMES: usize = 24;
-const MAX_CAPABILITY_NAME_CHARS: usize = 96;
 
 #[derive(Default)]
 struct StderrCapture {
@@ -139,21 +137,12 @@ struct Params {
     task_name: String,
     model: String,
     permission: String,
-    skills: Vec<String>,
-    mcp_servers: Option<Vec<String>>,
-    tool_groups: Option<Vec<String>>,
 }
 
 /// 参数校验全部在启动进程之前完成；未知 CLI、空任务、非法权限档直接拒绝。
 fn parse_params(args: &Value) -> Result<Params, String> {
     let object = args.as_object().ok_or("subagent 参数必须是对象")?;
-    for key in [
-        "cli",
-        "task",
-        "taskName",
-        "model",
-        "permission",
-    ] {
+    for key in ["cli", "task", "taskName", "model", "permission"] {
         if object.get(key).is_some_and(|value| !value.is_string()) {
             return Err(format!("{key} 必须是字符串"));
         }
@@ -173,9 +162,6 @@ fn parse_params(args: &Value) -> Result<Params, String> {
             "model",
             "permission",
             "timeoutSec",
-            "skills",
-            "mcpServers",
-            "toolGroups",
         ]
         .contains(&key.as_str())
     }) {
@@ -233,67 +219,12 @@ fn parse_params(args: &Value) -> Result<Params, String> {
         crate::commands::chat::validate_permission(&cli, Some(permission.as_str()))
             .map_err(|e| format!("permission 不受该 CLI 支持：{e}"))?;
     }
-    let parse_names = |key: &str| -> Result<Vec<String>, String> {
-        let Some(value) = object.get(key) else {
-            return Ok(Vec::new());
-        };
-        let values = value
-            .as_array()
-            .ok_or_else(|| format!("{key} 必须是字符串数组"))?;
-        if values.len() > MAX_CAPABILITY_NAMES {
-            return Err(format!("{key} 最多 {MAX_CAPABILITY_NAMES} 项"));
-        }
-        let mut out = Vec::with_capacity(values.len());
-        for value in values {
-            let name = value
-                .as_str()
-                .ok_or_else(|| format!("{key} 必须是字符串数组"))?
-                .trim();
-            if name.is_empty()
-                || name.chars().count() > MAX_CAPABILITY_NAME_CHARS
-                || name.chars().any(char::is_control)
-            {
-                return Err(format!("{key} 包含空名称、控制字符或超长名称"));
-            }
-            if matches!(key,"skills" | "mcpServers")
-                && !name.bytes().all(|b|b.is_ascii_alphanumeric() || matches!(b,b'_' | b'-')) {
-                return Err(format!("{key} 名称仅允许字母、数字、下划线与连字符"));
-            }
-            if !out.iter().any(|item| item == name) {
-                out.push(name.to_string());
-            }
-        }
-        Ok(out)
-    };
-    let skills = parse_names("skills")?;
-    let mcp_names = if object.contains_key("mcpServers") {
-        Some(parse_names("mcpServers")?)
-    } else {
-        None
-    };
-    let tool_groups = if object.contains_key("toolGroups") {
-        let values = parse_names("toolGroups")?;
-        if values.iter().any(|group| {
-            !matches!(
-                group.as_str(),
-                "core" | "knowledge" | "files" | "project" | "memory" | "search" | "browser" | "server" | "artifacts" | "media" | "panel"
-            )
-        }) {
-            return Err("toolGroups 包含未知工具域".into());
-        }
-        Some(values)
-    } else {
-        None
-    };
     Ok(Params {
         cli,
         task,
         task_name,
         model,
         permission,
-        skills,
-        mcp_servers: mcp_names,
-        tool_groups,
     })
 }
 
@@ -610,12 +541,6 @@ fn prepare_model(
                 &params.permission,
                 parent,
                 channel,
-                &crate::commands::dispatch::SubagentCapabilityRequest {
-                    skills: params.skills.clone(),
-                    mcp_servers: params.mcp_servers.clone(),
-                    tool_groups: params.tool_groups.clone(),
-                    permission: params.permission.clone(),
-                },
             ),
             None => crate::commands::dispatch::resolve_subagent_provider_config(
                 &params.cli,
@@ -671,9 +596,6 @@ pub(crate) fn available_cli_targets(
             task_name: String::new(),
             model: String::new(),
             permission: String::new(),
-            skills: Vec::new(),
-            mcp_servers: None,
-            tool_groups: None,
         };
         let selections = platform_selections(ctx, session_id, &params, true)?;
         let ready = {
@@ -799,169 +721,6 @@ struct RunIdentity {
     host_dispatch: bool,
 }
 
-#[derive(Default)]
-struct RuntimeMetadata {
-    capabilities: Value,
-    activity: Value,
-    tool_count: u64,
-    tool_ids: std::collections::HashSet<String>,
-    request: crate::commands::dispatch::SubagentCapabilityRequest,
-    mcp_telemetry: bool,
-}
-
-type RuntimeKey = (String, u64);
-static RUNTIME_METADATA: OnceLock<Mutex<HashMap<RuntimeKey, RuntimeMetadata>>> = OnceLock::new();
-
-fn runtime_metadata() -> &'static Mutex<HashMap<RuntimeKey, RuntimeMetadata>> {
-    RUNTIME_METADATA.get_or_init(Default::default)
-}
-
-fn runtime_key(agent_id: &str, generation: u64) -> RuntimeKey {
-    (agent_id.to_string(), generation)
-}
-
-fn approval_activity_channel(
-    output: &Channel<Value>, agent_id: &str, generation: u64,
-) -> Channel<Value> {
-    let output = output.clone();
-    let agent_id = agent_id.to_string();
-    Channel::new(move |body| {
-        if let tauri::ipc::InvokeResponseBody::Json(body) = body {
-            if let Ok(event) = serde_json::from_str::<Value>(&body) {
-                if event["agentId"].as_str() == Some(&agent_id)
-                    && event["generation"].as_u64() == Some(generation)
-                    && matches!(event["type"].as_str(), Some("approvalRequest" | "approvalSettled")) {
-                    let waiting = event["type"] == "approvalRequest";
-                    let activity = activity_for_event(&agent_id, generation, "running", &json!({"waitingApproval":waiting}));
-                    let mut update = json!({"type":"subagent","id":agent_id,"generation":generation,"activity":activity});
-                    if let Ok(map) = runtime_metadata().lock() {
-                        if let Some(metadata) = map.get(&runtime_key(&agent_id,generation)) { update["capabilitiesSnapshot"] = metadata.capabilities.clone(); }
-                    }
-                    let _ = output.send(update);
-                }
-                let _ = output.send(event);
-            }
-        }
-        Ok(())
-    })
-}
-
-fn register_runtime_capabilities(
-    agent_id: &str,
-    generation: u64,
-    capabilities: Value,
-    request: crate::commands::dispatch::SubagentCapabilityRequest,
-) {
-    if let Ok(mut map) = runtime_metadata().lock() {
-        let key = runtime_key(agent_id, generation);
-        if map.len() >= 256 && !map.contains_key(&key) {
-            if let Some(oldest) = map.keys().next().cloned() {
-                map.remove(&oldest);
-            }
-        }
-        let metadata = map.entry(key).or_default();
-        metadata.capabilities = capabilities;
-        metadata.activity = json!({
-                    "phase": "launching",
-                    "text": "正在初始化 CLI 与注入能力…",
-                    "toolCount": 0,
-                    "updatedAt": crate::models::now_ms()
-                });
-        metadata.tool_count = 0;
-        metadata.tool_ids.clear();
-        metadata.request = request;
-        metadata.mcp_telemetry = false;
-    }
-}
-
-fn begin_runtime_generation(agent_id: &str, generation: u64) {
-    let Ok(mut map) = runtime_metadata().lock() else { return };
-    let request = generation
-        .checked_sub(1)
-        .and_then(|previous| map.get(&runtime_key(agent_id, previous)).map(|metadata| metadata.request.clone()))
-        .unwrap_or_default();
-    let key = runtime_key(agent_id, generation);
-    if map.len() >= 256 && !map.contains_key(&key) {
-        if let Some(oldest) = map.keys().next().cloned() {
-            map.remove(&oldest);
-        }
-    }
-    let metadata = map.entry(key).or_default();
-    metadata.capabilities = json!({"mcps":{"selected":[],"injected":[],"pending":[],"confirmedConnected":[],"confirmation":"unknown","skipped":[]}});
-    metadata.activity = json!({"phase":"launching","text":"正在初始化 CLI 与注入能力…","toolCount":0,"updatedAt":crate::models::now_ms()});
-    metadata.tool_count = 0;
-    metadata.tool_ids.clear();
-    metadata.request = request;
-    metadata.mcp_telemetry = false;
-}
-
-fn mark_mcp_telemetry_unavailable(agent_id: &str, generation: u64) {
-    let Ok(mut map) = runtime_metadata().lock() else { return };
-    let Some(metadata) = map.get_mut(&runtime_key(agent_id, generation)) else { return };
-    if metadata.mcp_telemetry { return }
-    let injected = metadata.capabilities["mcps"]["injected"].as_array().cloned().unwrap_or_default();
-    metadata.capabilities["mcps"]["confirmedConnected"] = json!([]);
-    metadata.capabilities["mcps"]["pending"] = json!(injected.clone());
-    metadata.capabilities["mcps"]["confirmation"] = json!(if injected.is_empty() {"unknown"} else {"unavailable"});
-}
-
-fn activity_for_event(agent_id: &str, generation: u64, status: &str, extra: &Value) -> Value {
-    let phase = if status == "done" {
-        "done"
-    } else if status == "failed" {
-        "failed"
-    } else if status == "stopped" {
-        "stopped"
-    } else if extra.get("waitingApproval").and_then(Value::as_bool) == Some(true) {
-        "waiting_approval"
-    } else if extra.get("kind").and_then(Value::as_str) == Some("thinking") {
-        "thinking"
-    } else if extra.get("kind").and_then(Value::as_str) == Some("tool_use")
-        || extra.get("kind").and_then(Value::as_str) == Some("tool_result")
-    {
-        "tool"
-    } else if extra.get("processStarted").and_then(Value::as_bool) == Some(true) {
-        "launching"
-    } else {
-        "responding"
-    };
-    let text = match phase {
-        "launching" => "正在初始化 CLI 与注入能力…".to_string(),
-        "thinking" => "正在思考方案".into(),
-        "tool" => format!(
-            "正在调用 {}",
-            clipped(
-                extra
-                    .get("toolName")
-                    .and_then(Value::as_str)
-                    .filter(|name| name.len() <= 96 && name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.')))
-                    .unwrap_or("工具"),
-                96
-            )
-        ),
-        "done" => "已完成 · 点击查看完整过程".to_string(),
-        "failed" => "执行失败 · 查看失败原因".into(),
-        "waiting_approval" => "等待主会话审批".into(),
-        "stopped" => "已停止".to_string(),
-        _ => "正在返回结果".to_string(),
-    };
-    if let Ok(mut map) = runtime_metadata().lock() {
-        let metadata = map.entry(runtime_key(agent_id, generation)).or_default();
-        if extra.get("kind").and_then(Value::as_str) == Some("tool_use")
-            && extra["toolCallId"].as_str().is_some_and(|id| metadata.tool_ids.len() < 100_000 && metadata.tool_ids.insert(clipped(id, 256))) {
-            metadata.tool_count = metadata.tool_count.saturating_add(1);
-        }
-        metadata.activity = json!({
-            "phase": phase,
-            "text": if phase == "done" { format!("已完成 · 共调用 {} 次工具",metadata.tool_count) } else { clipped(&text, 160) },
-            "toolCount": metadata.tool_count,
-            "updatedAt": crate::models::now_ms()
-        });
-        return metadata.activity.clone();
-    }
-    json!({"phase":phase,"text":clipped(&text,160),"toolCount":0,"updatedAt":crate::models::now_ms()})
-}
-
 fn emit(
     channel: &Channel<Value>,
     run: &AgentRun,
@@ -1016,13 +775,6 @@ fn emit_payload(
         "turnId": identity.parent_turn_id,
         "permission": run.permission,
     });
-    let activity = activity_for_event(&run.agent_id, identity.generation, status, &extra);
-    ev["activity"] = activity;
-    if let Ok(map) = runtime_metadata().lock() {
-        if let Some(metadata) = map.get(&runtime_key(&run.agent_id, identity.generation)) {
-            ev["capabilitiesSnapshot"] = metadata.capabilities.clone();
-        }
-    }
     if !run.model.is_empty() {
         ev["model"] = json!(run.model);
     }
@@ -1036,8 +788,6 @@ fn emit_payload(
 
 #[derive(Default)]
 struct Sink {
-    agent_id: Option<String>,
-    generation: u64,
     observed_usage: std::collections::HashMap<String, (i64, i64, i64)>,
     output: String,
     usage: Option<(i64, i64, i64)>,
@@ -1239,38 +989,6 @@ fn usage_tokens(v: &Value) -> Option<(i64, i64, i64)> {
 
 /// 解析一行 CLI 输出为待上报的事件载荷（`subagent` 事件除 id/task/status/cli 外的字段）。
 fn parse_line(v: &Value, cli: &str, sink: &mut Sink) -> Vec<Value> {
-    // Only Claude's native structured init frame can confirm MCP connections.
-    if cli == "claude" && v["type"] == "system" && v["subtype"] == "init" {
-        if let Some(agent_id) = sink.agent_id.as_deref() {
-            if let Ok(mut map) = runtime_metadata().lock() {
-                if let Some(metadata) = map.get_mut(&runtime_key(agent_id, sink.generation)) {
-                    let injected = metadata.capabilities["mcps"]["injected"].as_array().cloned().unwrap_or_default();
-                    if let Some(servers) = v["mcp_servers"].as_array() {
-                        if injected.is_empty() {
-                            metadata.capabilities["mcps"]["confirmedConnected"] = json!([]);
-                            metadata.capabilities["mcps"]["pending"] = json!([]);
-                            metadata.capabilities["mcps"]["confirmation"] = json!("unknown");
-                        } else {
-                            let confirmed = servers.iter().filter(|server|server["status"] == "connected")
-                                .filter_map(|server| server["name"].as_str())
-                                .filter(|name|injected.iter().any(|item|item.as_str() == Some(name)))
-                                .take(64).map(|name|json!(name)).collect::<Vec<_>>();
-                            let pending = injected.iter().filter(|name| !confirmed.contains(name)).cloned().collect::<Vec<_>>();
-                            metadata.capabilities["mcps"]["confirmedConnected"] = json!(confirmed);
-                            metadata.capabilities["mcps"]["confirmation"] = json!(if pending.is_empty() {"confirmed"} else {"pending"});
-                            metadata.capabilities["mcps"]["pending"] = json!(pending);
-                        }
-                        metadata.mcp_telemetry = true;
-                    } else {
-                        let no_injection = injected.is_empty();
-                        metadata.capabilities["mcps"]["confirmedConnected"] = json!([]);
-                        metadata.capabilities["mcps"]["pending"] = json!(injected);
-                        metadata.capabilities["mcps"]["confirmation"] = json!(if no_injection {"unknown"} else {"unavailable"});
-                    }
-                }
-            }
-        }
-    }
     let before = sink.usage;
     let mut events = parse_line_content(v, cli, sink);
     let child = v
@@ -1709,8 +1427,6 @@ async fn run_agent_with_dispatch(
     prepared: Option<crate::commands::dispatch::DispatchConfig>,
     app: Option<&tauri::AppHandle>,
 ) -> Result<CliSubagentOutcome, String> {
-    let activity_channel = approval_activity_channel(channel, &run.agent_id, identity.generation);
-    let channel = &activity_channel;
     if *abort.borrow() {
         return Err("子代理已停止，未启动进程".into());
     }
@@ -1733,14 +1449,6 @@ async fn run_agent_with_dispatch(
     let root = project_root(ctx)?;
     let started = Instant::now();
     let mut abort_rx = abort.clone();
-    let capability_request = runtime_metadata()
-        .lock()
-        .ok()
-        .and_then(|map| map.get(&runtime_key(&run.agent_id, identity.generation)).map(|metadata| metadata.request.clone()))
-        .unwrap_or_else(|| crate::commands::dispatch::SubagentCapabilityRequest {
-            permission: run.permission.clone(),
-            ..Default::default()
-        });
 
     // 生命周期覆盖进程读取与退出；Drop 仅删除本次含凭证临时配置，原生线程目录保留。
     let dispatch = match prepared {
@@ -1771,7 +1479,6 @@ async fn run_agent_with_dispatch(
                     .as_ref()
                     .ok_or("子智能体能力注入缺少可信父轮权限快照")?,
                 channel,
-                &capability_request,
             )?,
             None => crate::commands::dispatch::resolve_subagent_provider_config(
                 &run.cli,
@@ -1787,14 +1494,8 @@ async fn run_agent_with_dispatch(
             )?,
         },
     };
-    register_runtime_capabilities(
-        &run.agent_id,
-        identity.generation,
-        dispatch.capabilities_snapshot.clone(),
-        capability_request,
-    );
 
-    let mut child = match crate::commands::chat::spawn_cli(
+    let mut child = crate::commands::chat::spawn_cli(
         &run.cli,
         &run.model,
         &run.effort,
@@ -1803,13 +1504,7 @@ async fn run_agent_with_dispatch(
         Some(run.permission.as_str()),
         run.resume_ref.as_deref(),
         &[],
-    ) {
-        Ok(child) => child,
-        Err(error) => {
-            mark_mcp_telemetry_unavailable(&run.agent_id, identity.generation);
-            return Err(error);
-        }
-    };
+    )?;
     #[cfg(windows)]
     let process_job = match AgentProcessJob::assign(&child) {
         Ok(job) => job,
@@ -1849,18 +1544,9 @@ async fn run_agent_with_dispatch(
         })
     });
 
-    let mut prompt_capabilities = dispatch.capabilities_snapshot.clone();
-    prompt_capabilities["execution"] = json!({"cli":run.cli,"permission":run.permission,"cwd":root.to_string_lossy()});
-    let prompt = platform_task_prompt(
-        &run.prompt,
-        &prompt_capabilities,
-        &dispatch.inline_skills,
-        &dispatch.add_dirs,
-    );
+    let prompt = platform_task_prompt(&run.prompt);
     let mut early_exit = None;
     let mut sink = Sink::default();
-    sink.agent_id = Some(run.agent_id.clone());
-    sink.generation = identity.generation;
     let grok = run.cli == "grok";
     let mut aborted = *abort_rx.borrow();
     if !aborted && grok {
@@ -2068,7 +1754,6 @@ async fn run_agent_with_dispatch(
         None => sink.output.clone(),
     };
 
-    mark_mcp_telemetry_unavailable(&run.agent_id, identity.generation);
     let result_output = clipped(&output, MAX_RESULT_CHARS);
     emit(
         channel,
@@ -2149,10 +1834,6 @@ pub struct AgentSnapshot {
     pub tokens: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub duration_ms: Option<u64>,
-    #[serde(rename = "activity", skip_serializing_if = "Option::is_none")]
-    pub activity: Option<Value>,
-    #[serde(rename = "capabilitiesSnapshot", skip_serializing_if = "Option::is_none")]
-    pub capabilities_snapshot: Option<Value>,
 }
 
 struct AgentEntry {
@@ -2224,7 +1905,6 @@ fn take_queued_run(entry: &mut AgentEntry, current: &AgentRun) -> Option<AgentRu
     entry.parent_permission = message.parent_permission;
     if entry.cli == "grok" || entry.resume_ref.is_none() {
         entry.generation += 1;
-        begin_runtime_generation(&entry.id, entry.generation);
         entry.queue.clear();
         entry.status = AgentStatus::Failed;
         entry.output = "该子代理没有可续接的 CLI 会话引用；未启动新会话代替续接，请重新派发".into();
@@ -2233,7 +1913,6 @@ fn take_queued_run(entry: &mut AgentEntry, current: &AgentRun) -> Option<AgentRu
         return None;
     }
     entry.generation += 1;
-    begin_runtime_generation(&entry.id, entry.generation);
     entry.status = AgentStatus::Running;
     entry.output.clear();
     entry.tokens = None;
@@ -2264,14 +1943,6 @@ fn session_state(session_id: &str) -> Arc<SessionState> {
 }
 
 fn snapshot_entry(entry: &AgentEntry) -> AgentSnapshot {
-    let (activity, capabilities_snapshot) = runtime_metadata()
-        .lock()
-        .ok()
-        .and_then(|map| {
-            map.get(&runtime_key(&entry.id, entry.generation))
-                .map(|metadata| (Some(metadata.activity.clone()), Some(metadata.capabilities.clone())))
-        })
-        .unwrap_or((None, None));
     AgentSnapshot {
         id: entry.id.clone(),
         generation: entry.generation,
@@ -2281,8 +1952,6 @@ fn snapshot_entry(entry: &AgentEntry) -> AgentSnapshot {
         output: entry.output.clone(),
         tokens: entry.tokens,
         duration_ms: entry.duration_ms,
-        activity,
-        capabilities_snapshot,
     }
 }
 
@@ -2332,10 +2001,7 @@ fn forward_session_abort(abort: &watch::Receiver<bool>, cancel: watch::Sender<bo
             tokio::select! {
                 _ = cancel.closed() => break,
                 changed = session_abort.changed() => {
-                    if changed.is_err() {
-                        let _ = cancel.send(true);
-                        break;
-                    }
+                    if changed.is_err() { break; }
                 }
             }
         }
@@ -2638,7 +2304,6 @@ fn spawn_cli_subagent_for_tool_scoped(
     let agent_id = crate::models::new_id("agent");
     let (cancel_tx, cancel_rx) = watch::channel(*abort.borrow());
     forward_session_abort(abort, cancel_tx.clone());
-    let initial_channel = approval_activity_channel(channel, &agent_id, 1);
     // 在启动前校验平台配置；将已生成的配置交给首轮子进程，退出后自动清理。
     let (
         ModelSelection {
@@ -2666,17 +2331,6 @@ fn spawn_cli_subagent_for_tool_scoped(
     }
     let session = session_state(session_id);
     let summary = params.task_name.clone();
-    register_runtime_capabilities(
-        &agent_id,
-        1,
-        dispatch.capabilities_snapshot.clone(),
-        crate::commands::dispatch::SubagentCapabilityRequest {
-            skills: params.skills.clone(),
-            mcp_servers: params.mcp_servers.clone(),
-            tool_groups: params.tool_groups.clone(),
-            permission: params.permission.clone(),
-        },
-    );
     let identity = RunIdentity {
         parent_session_id: session_id.to_string(),
         parent_turn_id: parent_turn_id.map(str::to_string),
@@ -2731,8 +2385,6 @@ fn spawn_cli_subagent_for_tool_scoped(
         "generation":identity.generation, "sequence":0,
         "eventId":format!("{}:{}:created",run.agent_id,identity.generation),
         "permission":run.permission,
-        "activity":{"phase":"launching","text":"正在初始化 CLI 与注入能力…","toolCount":0,"updatedAt":crate::models::now_ms()},
-        "capabilitiesSnapshot":dispatch.capabilities_snapshot.clone(),
     }));
     start_agent_task(
         background_context(ctx),
@@ -2748,45 +2400,8 @@ fn spawn_cli_subagent_for_tool_scoped(
     Ok(snapshot_slot(&slot))
 }
 
-fn platform_task_prompt(
-    task: &str,
-    capabilities: &Value,
-    inline_skills: &[(String, String)],
-    resource_views: &[PathBuf],
-) -> String {
-    let skills = capabilities
-        .get("skills")
-        .cloned()
-        .unwrap_or_else(|| json!({}));
-    let mcps = capabilities
-        .get("mcps")
-        .cloned()
-        .unwrap_or_else(|| json!({}));
-    let tools = capabilities
-        .get("tools")
-        .cloned()
-        .unwrap_or_else(|| json!({}));
-    let search = capabilities
-        .get("search")
-        .cloned()
-        .unwrap_or_else(|| json!({}));
-    let mut prompt = format!(
-        "<nestcraft_capabilities>\nexecution: {}\nskills: {}\nmcps: {}\ntools: {}\nsearch: {}\n</nestcraft_capabilities>\n\n",
-        capabilities.get("execution").cloned().unwrap_or_else(||json!({})), skills, mcps, tools, search
-    );
-    if capabilities["skills"]["omitted"].as_u64().unwrap_or(0) > 0 {
-        prompt.push_str(&format!("技能索引另有 {} 项未展开；可通过 read_skill 查询其余启用项。显式指定技能正文不受索引截断影响。\n",capabilities["skills"]["omitted"]));
-    }
-    for root in resource_views {
-        prompt.push_str(&format!("本代次 Skill 资源根：{}。附件相对各技能子目录，仅用于读取。也可调用 workbench read_skill(name, path) 逐次核验附件。续接仅采用本代次视图。\n", root.to_string_lossy()));
-    }
-    for (name, body) in inline_skills {
-        // Inline正文只进入子进程提示词；事件仍只携带原始任务与有界快照。
-        prompt.push_str(&format!("<skill name=\"{}\">\n{}\n</skill>\n", name, body));
-    }
-    prompt.push_str("<nestcraft_subtask>这是平台受管 CLI 子任务。只使用本轮实际提供并已授权的工具，不递归创建子智能体。需要生成图片时优先发现并调用工作台的 generate_image（通常为 mcp__workbench__generate_image），使用平台已配置的生图模型；不要改用 CLI 原生 image_gen、外部生图技能或自行选择另一生图服务。工具未提供、被停用、初始化失败或权限拒绝时，报告真实缺项，不虚构图片或改用其它入口。平台产物按工具返回的受管引用核验／交付，不能绕过路径边界读取应用数据目录。最终返回任务结果、真实产物引用及实际失败原因。</nestcraft_subtask>\n\n");
-    prompt.push_str(task);
-    prompt
+fn platform_task_prompt(task: &str) -> String {
+    format!("<nestcraft_subtask>这是平台受管 CLI 子任务。只使用本轮实际提供并已授权的工具，不递归创建子智能体。需要生成图片时优先发现并调用工作台的 generate_image（通常为 mcp__workbench__generate_image），使用平台已配置的生图模型；不要改用 CLI 原生 image_gen、外部生图技能或自行选择另一生图服务。工具未提供、被停用、初始化失败或权限拒绝时，报告真实缺项，不虚构图片或改用其它入口。平台产物按工具返回的受管引用核验／交付，不能绕过路径边界读取应用数据目录。最终返回任务结果、真实产物引用及实际失败原因。</nestcraft_subtask>\n\n{task}")
 }
 
 /// 给子代理续发一条消息（参考 ZCode `SendMessage` / codex `send_input` / DSH `send_message`）：
@@ -3201,94 +2816,6 @@ fn notification_text(text: &str, limit: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[tokio::test]
-    async fn cr166_closed_parent_watch_cancels_child_without_explicit_stop() {
-        let (parent, parent_signal) = watch::channel(false);
-        let (child, mut child_signal) = watch::channel(false);
-        forward_session_abort(&parent_signal,child);
-        drop(parent);
-        tokio::time::timeout(Duration::from_secs(1),child_signal.wait_for(|stopped|*stopped)).await.unwrap().unwrap();
-    }
-
-    #[test]
-    fn cr166_optional_capability_arguments_are_strict_and_compatible() {
-        let base = json!({"cli":"claude","task":"x"});
-        let defaults = parse_params(&base).unwrap();
-        assert!(defaults.skills.is_empty() && defaults.mcp_servers.is_none() && defaults.tool_groups.is_none());
-        let params = parse_params(&json!({"cli":"codex","task":"x","skills":["s","s"],"mcpServers":[],"toolGroups":["core","files","panel"]})).unwrap();
-        assert_eq!(params.skills, ["s"]);
-        assert_eq!(params.mcp_servers, Some(vec![]));
-        for value in [json!(null), json!("x"), json!([false]), json!([""]), json!(["a\nb"]), json!(["x".repeat(97)])] {
-            for key in ["skills", "mcpServers", "toolGroups"] {
-                let mut args = base.clone(); args[key] = value.clone();
-                assert!(parse_params(&args).is_err(), "{key}: {value}");
-            }
-        }
-        assert!(parse_params(&json!({"cli":"codex","task":"x","toolGroups":["basic"]})).is_err());
-    }
-
-    #[test]
-    fn cr166_activity_is_bounded_deduplicated_and_never_copies_sensitive_input() {
-        let id = crate::models::new_id("cr166-activity");
-        register_runtime_capabilities(&id, 1, json!({"schemaVersion":1}), Default::default());
-        let payload = json!({"kind":"tool_use","toolCallId":"call-1","toolName":"fs_grep","content":"secret-token","toolInput":{"TOKEN":"secret-token"}});
-        for _ in 0..2 { assert_eq!(activity_for_event(&id,1,"running",&payload)["toolCount"], 1); }
-        for (status, data, phase) in [
-            ("running",json!({"kind":"thinking","content":"secret-token"}),"thinking"),
-            ("running",json!({"waitingApproval":true}),"waiting_approval"),
-            ("done",json!({}),"done"), ("failed",json!({"output":"secret-token"}),"failed"),
-            ("stopped",json!({}),"stopped"),
-        ] {
-            let activity = activity_for_event(&id,1,status,&data);
-            assert_eq!(activity["phase"], phase);
-            assert!(!activity.to_string().contains("secret-token"));
-            assert!(activity["text"].as_str().unwrap().chars().count() <= 160);
-        }
-    }
-
-    #[test]
-    fn cr166_mcp_confirmation_requires_same_run_native_init_not_model_text() {
-        let id = crate::models::new_id("cr166-mcp-confirm");
-        register_runtime_capabilities(&id,1,json!({"mcps":{"injected":["workbench","remote"],"confirmedConnected":[],"confirmation":"pending"}}),Default::default());
-        let mut sink = Sink {agent_id:Some(id.clone()),generation:1,..Default::default()};
-        parse_line(&json!({"type":"assistant","mcp_servers":[{"name":"remote","status":"connected"}]}),"claude",&mut sink);
-        assert_eq!(runtime_metadata().lock().unwrap()[&runtime_key(&id,1)].capabilities["mcps"]["confirmedConnected"],json!([]));
-        parse_line(&json!({"type":"system","subtype":"init","mcp_servers":[{"name":"workbench","status":"connected"},{"name":"foreign","status":"connected"}]}),"claude",&mut sink);
-        let capabilities = runtime_metadata().lock().unwrap()[&runtime_key(&id,1)].capabilities.clone();
-        assert_eq!(capabilities["mcps"]["confirmedConnected"],json!(["workbench"]));
-        assert_eq!(capabilities["mcps"]["pending"],json!(["remote"]));
-        assert_eq!(capabilities["mcps"]["confirmation"],"pending");
-        register_runtime_capabilities(&id,2,json!({"mcps":{"injected":["workbench"],"confirmedConnected":[],"confirmation":"pending"}}),Default::default());
-        assert_eq!(runtime_metadata().lock().unwrap()[&runtime_key(&id,2)].capabilities["mcps"]["confirmedConnected"],json!([]));
-        assert_eq!(runtime_metadata().lock().unwrap()[&runtime_key(&id,2)].capabilities["mcps"]["confirmation"],"pending");
-        assert_eq!(runtime_metadata().lock().unwrap()[&runtime_key(&id,1)].capabilities["mcps"]["confirmation"],"pending");
-        let mut no_telemetry = Sink {agent_id:Some(id.clone()),generation:2,..Default::default()};
-        parse_line(&json!({"type":"system","subtype":"init"}),"claude",&mut no_telemetry);
-        assert_eq!(runtime_metadata().lock().unwrap()[&runtime_key(&id,2)].capabilities["mcps"]["confirmation"],"unavailable");
-    }
-
-    #[test]
-    fn cr166_continuation_generation_starts_with_unknown_capabilities_and_carries_request() {
-        let id = crate::models::new_id("cr166-generation");
-        let request = crate::commands::dispatch::SubagentCapabilityRequest {
-            skills: vec!["skill-one".into()],
-            mcp_servers: Some(vec!["mcp-one".into()]),
-            tool_groups: Some(vec!["core".into()]),
-            permission: "full".into(),
-        };
-        register_runtime_capabilities(&id,1,json!({"mcps":{"injected":["mcp-one"],"confirmation":"confirmed"}}),request.clone());
-        begin_runtime_generation(&id,2);
-        let map = runtime_metadata().lock().unwrap();
-        let previous = &map[&runtime_key(&id,1)];
-        let current = &map[&runtime_key(&id,2)];
-        assert_eq!(previous.capabilities["mcps"]["confirmation"],"confirmed");
-        assert_eq!(current.capabilities["mcps"]["confirmation"],"unknown");
-        assert!(current.capabilities["mcps"]["injected"].as_array().unwrap().is_empty());
-        assert_eq!(current.request.skills,request.skills);
-        assert_eq!(current.request.mcp_servers,request.mcp_servers);
-        assert_eq!(current.request.tool_groups,request.tool_groups);
-    }
 
     #[test]
     fn story129_stderr_tail_is_byte_bounded_and_categories_are_not_raw_output() {
@@ -3728,7 +3255,7 @@ mod tests {
     #[test]
     fn cr141_platform_task_policy_preserves_task_and_requires_real_platform_tools() {
         let task = "任务：生成图片\n不得覆盖已有文件";
-        let prompt = platform_task_prompt(task, &json!({}), &[], &[]);
+        let prompt = platform_task_prompt(task);
         assert!(prompt.ends_with(task));
         assert!(prompt.contains("mcp__workbench__generate_image"));
         assert!(prompt.contains("不要改用 CLI 原生 image_gen"));
@@ -4061,8 +3588,6 @@ mod tests {
             output: "7".into(),
             tokens: Some(12),
             duration_ms: Some(345),
-            activity: None,
-            capabilities_snapshot: None,
         };
         let text = format_task_notification(&snapshot);
         assert!(text.starts_with("<task-notification>"), "{text}");

@@ -4,7 +4,7 @@ import type { ReactNode } from "react";
 import * as api from "@/api";
 import type { AttachmentMeta, ContextRef, FileNode, KnowledgeLibrary, McpServer, NoteNode, SessionMeta, SkillEntry, ToolEntry } from "@/api";
 import type { OfficeFileRef } from "./MessageList";
-import { ChatConfigPopup, useChatOverlay } from "./overlay";
+import { useChatOverlay } from "./overlay";
 
 import { AttachmentImages, imageTypes, maxImages, readImage } from "./AttachmentImages";
 import { ComposerHat } from "./ComposerHat";
@@ -25,21 +25,6 @@ function visibleReferenceRows(root: ParentNode | null | undefined) {
   return Array.from(root?.querySelectorAll<HTMLButtonElement>("button.chat-ref-row:not(:disabled)") ?? []).filter(row => row.getClientRects().length && !row.closest("details:not([open])"));
 }
 
-export interface ComposerCapabilityStatus {
-  /** 已知的会话工作目录状态；不把它当作子智能体能力注入快照。 */
-  worktreeLabel?: string | null;
-}
-
-interface CapabilityView {
-  state: "idle" | "loading" | "ready" | "partial";
-  skills: { enabled: number; total: number; items: Pick<SkillEntry, "name" | "enabled">[] } | null;
-  mcps: { enabled: number; httpAuthenticated: number; httpPending: number; items: Pick<McpServer, "name" | "enabled" | "transport" | "authStatus" | "authMode">[] } | null;
-  tools: { enabled: number; total: number; items: Pick<ToolEntry, "name" | "enabled">[] } | null;
-  search: { engines: string[]; projectRoot: boolean | null; extraDirs: number | null; extraDirPaths: string[]; tavilyConfigured: boolean; webFetch: boolean | null } | null;
-}
-
-const emptyCapabilityView = (): CapabilityView => ({ state: "idle", skills: null, mcps: null, tools: null, search: null });
-
 export function Composer(props: {
   scopeKey: string;
   rootUri?: string;
@@ -48,7 +33,6 @@ export function Composer(props: {
   officeFiles?: OfficeFileRef[];
   sessions: SessionMeta[];
   serverId?: string;
-  sessionId?: string | null;
   onSessionSearch?: (q: string) => Promise<SessionMeta[]>;
   value: string;
   streaming: boolean;
@@ -68,10 +52,6 @@ export function Composer(props: {
   onOpenGoal?: () => void;
   /** CR-104：打开当前会话的「搜索授权」弹窗（默认项目根 + 本会话额外目录）。 */
   onOpenSearchGrant?: () => void;
-  /** CR-166：打开设置 → 能力管理；不在浮层内修改能力。 */
-  onOpenCapabilitySettings?: () => void;
-  /** CR-166：可确认的工作区事实；能力注入/连接状态只认后端快照。 */
-  capabilityStatus?: ComposerCapabilityStatus;
   /** CR-171：按当前所选模型的真实视觉模态动态放开图片粘贴/拖拽/上传；未传时保持旧默认。 */
   visionEnabled?: boolean;
 }) {
@@ -79,7 +59,6 @@ export function Composer(props: {
   const draft = useSyncExternalStore(subscribe, () => getDraft(props.scopeKey));
   const [busy, setBusy] = useState(false);
   const [imageError, setImageError] = useState("");
-  const [capabilityView, setCapabilityView] = useState<CapabilityView>(emptyCapabilityView);
   const [query, setQuery] = useState("");
   const textarea = useRef<HTMLTextAreaElement>(null);
   const composing = useRef(false);
@@ -105,7 +84,6 @@ export function Composer(props: {
     overlay.close(false);
     setQuery("");
     setImageError("");
-    setCapabilityView(emptyCapabilityView());
   }, [props.scopeKey]);
   useLayoutEffect(() => {
     const ta = textarea.current;
@@ -205,64 +183,10 @@ export function Composer(props: {
     overlay.open(kind, textarea.current);
   };
   const isPicker = overlay.activeOverlay === "@" || overlay.activeOverlay === "/";
-  const capabilitiesOpen = overlay.activeOverlay === "capabilities";
-  const capabilityReadScope = useRef(props.scopeKey);
-  useEffect(() => {
-    const scopeChanged = capabilityReadScope.current !== props.scopeKey;
-    capabilityReadScope.current = props.scopeKey;
-    if (!capabilitiesOpen && capabilityView.state !== "idle" && capabilityView.state !== "loading" && !scopeChanged) return;
-    let alive = true;
-    if (capabilitiesOpen) setCapabilityView(prev => ({ ...prev, state: "loading" }));
-    const read = <T,>(result: PromiseSettledResult<T>): T | null => result.status === "fulfilled" ? result.value : null;
-    void Promise.allSettled([
-      api.skillList(),
-      api.mcpList(),
-      api.toolList(),
-      api.searchConfigGet(),
-      props.sessionId ? api.searchSessionScopeGet(props.sessionId) : Promise.resolve(null),
-    ]).then(results => {
-      if (!alive) return;
-      const skills = read(results[0]) as api.SkillEntry[] | null;
-      const mcps = read(results[1]) as api.McpServer[] | null;
-      const tools = read(results[2]) as api.ToolEntry[] | null;
-      const searchConfig = read(results[3]) as api.SearchConfig | null;
-      const searchScope = read(results[4]) as api.SearchSessionScope | null;
-      const failures = results.filter(result => result.status === "rejected").length;
-      setCapabilityView({
-        state: failures > 0 ? "partial" : "ready",
-        skills: skills ? { enabled: skills.filter(row => row.enabled).length, total: skills.length, items: skills.map(({ name, enabled }) => ({ name, enabled })) } : null,
-        mcps: mcps ? {
-          enabled: mcps.filter(row => row.enabled && !(row.transport === "http" && row.authMode !== "none" && row.authStatus !== "authenticated")).length,
-          httpAuthenticated: mcps.filter(row => row.enabled && row.transport === "http" && row.authStatus === "authenticated").length,
-          httpPending: mcps.filter(row => row.enabled && row.transport === "http" && row.authMode !== "none" && row.authStatus !== "authenticated").length,
-          items: mcps.map(({ name, enabled, transport, authStatus, authMode }) => ({ name, enabled, transport, authStatus, authMode })),
-        } : null,
-        tools: tools ? { enabled: tools.filter(row => row.enabled).length, total: tools.length, items: tools.map(({ name, enabled }) => ({ name, enabled })) } : null,
-        search: searchConfig || searchScope ? {
-          engines: searchConfig?.engines ?? [],
-          projectRoot: searchScope ? Boolean(searchScope.projectRoot) : null,
-          extraDirs: searchScope ? searchScope.extraDirs.length : null,
-          extraDirPaths: searchScope?.extraDirs ?? [],
-          tavilyConfigured: Boolean(searchConfig?.hasTavilyKey),
-          webFetch: searchConfig ? searchConfig.webFetch : null,
-        } : null,
-      });
-    });
-    return () => { alive = false; };
-  }, [capabilitiesOpen, props.sessionId, props.scopeKey]);
   const workspaceComposer = props.hat?.worktree != null && props.hat.worktree.state !== "unsupported";
   const options = () => visibleReferenceRows(overlay.scopeRef.current?.querySelector(`[data-chat-overlay="${overlay.activeOverlay}"]`));
   const addControl = <button type="button" className="chat-ctl-chip icon-only" data-chat-overlay-trigger="+" title="添加" aria-label="添加" aria-expanded={overlay.activeOverlay === "+"} onClick={e => { overlay.toggle("+", e.currentTarget); }}><Icon name="plus" /></button>;
   const sendControl = <button type="button" className="chat-send" aria-label={stop ? "停止" : "发送"} title={stop ? "停止" : props.streaming ? "按设定立即发送或排队" : "发送"} disabled={busy || props.disabled || !canSend && !stop || hasImages && !imageEnabled} onClick={() => { if (stop) void props.onStop(); else void doSend(); }}><Icon name={stop ? "stop" : "arrowUp"} /></button>;
-  const capabilityLabel = capabilityView.state === "loading"
-    ? "能力 · 读取中…"
-    : capabilityView.state === "idle"
-      ? "能力 · 未上报"
-      : capabilityView.skills || capabilityView.mcps || capabilityView.tools
-        ? `能力 · ${capabilityView.skills ? `${capabilityView.skills.enabled} Skill` : "Skill未上报"}${capabilityView.mcps ? ` · ${capabilityView.mcps.enabled} MCP` : ""}${capabilityView.search ? " · 搜索" : ""}`
-        : "能力 · 未上报";
-  const capabilitySource = capabilityView.state === "partial" ? "能力管理配置（部分读取失败，未知项未补值）" : "能力管理配置（非本轮注入快照）；子智能体连接以本轮遥测为准";
-  const capabilityControl = <button type="button" ref={button => overlay.registerTrigger("capabilities", button)} className={`chat-capability-pill${capabilitiesOpen ? " active" : ""}`} data-testid="chat-capability-trigger" data-chat-overlay-trigger="capabilities" aria-haspopup="dialog" aria-expanded={capabilitiesOpen} aria-label="当前能力状态" title="查看本会话能力管理配置（非本轮注入确认）" onClick={event => overlay.toggle("capabilities", event.currentTarget)}><Icon name="layers" size={13} /><span>{capabilityLabel}</span></button>;
   return <>
     {overlay.activeOverlay === "+" && <div className="chat-refpop chat-addpop" data-chat-overlay="+" role="dialog" aria-label="添加与指令">
       <div className="chat-refpop-body">

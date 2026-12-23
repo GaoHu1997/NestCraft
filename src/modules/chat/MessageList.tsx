@@ -8,7 +8,7 @@ import * as api from "@/api";
 import type { AttachmentMeta, ChatMessage, ChatTurnCheckpoint, ContextRef } from "@/api";
 import { requestLocate } from "@/modules/locate";
 import { ThinkingIndicator } from "./ThinkingIndicator";
-import { formatDur, knownSubagentCli, normalizeSubagentActivity, normalizeSubagentCapabilities, presentSubagentIdentity, requestedSubagentCli, subagentActivitySummary, subagentCapabilitiesSummary, subagentTaskName, toolDisplayName, type SubagentRow } from "./sessionRuntime";
+import { formatDur, knownSubagentCli, presentSubagentIdentity, requestedSubagentCli, subagentTaskName, toolDisplayName, type SubagentRow } from "./sessionRuntime";
 import { AttachmentImages, ImageGallery, type GalleryItem } from "./AttachmentImages";
 import { decodeImgSrc, imgFallbackPath, resolveImgPath } from "./imageSource";
 import { changedInputPaths, classifyTool, formatMessageDuration, formatWorkDuration, presentAgent, presentToolInput, summarizeSingleTool, summarizeTools, toolFailed, workDurationMs, type ToolCategory } from "./messagePresentation";
@@ -91,10 +91,6 @@ export interface UiMessage {
   approvalRequest?: PendingApproval;
   approvalDetail?: string;
   approvalFacts?: ServerApprovalFacts;
-  /** CR-166：子智能体实时“他在干嘛”摘要；旧消息缺省。 */
-  activity?: import("./sessionRuntime").SubagentActivity | null;
-  /** CR-166：本代实际传递/连接能力快照；旧消息缺省。 */
-  capabilitiesSnapshot?: import("./sessionRuntime").SubagentCapabilitySnapshot | null;
 }
 
 export interface OfficeFileRef {
@@ -191,8 +187,6 @@ export function fromChatMessage(m: ChatMessage): UiMessage {
            expiresAt: typeof meta.expiresAt === "number" ? meta.expiresAt : undefined,
            source: meta.approvalSource === "server" ? "server" : undefined }
        : undefined,
-    activity: native ? normalizeSubagentActivity(meta.activity) : null,
-    capabilitiesSnapshot: native ? normalizeSubagentCapabilities(meta.capabilitiesSnapshot) : null,
   };
 }
 
@@ -537,8 +531,6 @@ function withSubagentRuntime(row: SubagentRow, message?: UiMessage): UiMessage {
     actualCli: row.startedCli === undefined ? message?.actualCli ?? null : row.startedCli,
     requestedCli: requestedSubagentCli(row),
     agentDuration: row.duration ?? (row.startedAt != null ? formatDur(Math.max(0, (row.endedAt ?? Date.now()) - row.startedAt)) : null), agentTokens: row.tokens, isError: row.status === "失败",
-    activity: row.activity ?? message?.activity ?? null,
-    capabilitiesSnapshot: row.capabilitiesSnapshot ?? message?.capabilitiesSnapshot ?? null,
     createdAt: message?.createdAt ?? row.startedAt,
   });
 }
@@ -643,9 +635,6 @@ export function mergeSubagentCalls(msgs: UiMessage[], subagents: readonly Subage
       sourceLabel: state,
       agentDuration: live?.agentDuration ?? (output.source === "nestcraft_dispatch" && typeof output.durationMs === "number" && Number.isFinite(output.durationMs) && output.durationMs >= 0 ? formatMessageDuration(output.durationMs) : null),
       agentTokens: live?.agentTokens ?? (output.source === "nestcraft_dispatch" && typeof output.tokens === "number" && Number.isFinite(output.tokens) && output.tokens >= 0 ? String(output.tokens) : null),
-      activity: live?.activity ?? normalizeSubagentActivity(output.activity),
-      capabilitiesSnapshot: live?.capabilitiesSnapshot ?? normalizeSubagentCapabilities(output.capabilitiesSnapshot),
-      errorDetail: typeof output.errorDetail === "string" ? output.errorDetail : typeof output.error === "string" ? output.error : null,
       isError: live?.isError || result?.isError || state === "执行失败" || state === "启动失败", createdAt: anchor.createdAt ?? live?.createdAt,
       agentRawInput: call.inputJson, agentRawResult: result?.content ?? null,
     });

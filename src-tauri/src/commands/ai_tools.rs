@@ -23,7 +23,6 @@ use crate::models::RequirementNode;
 use serde_json::{json, Value};
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
 
 #[path = "ai_file_scope.rs"]
 pub(crate) mod file_scope;
@@ -45,86 +44,6 @@ pub struct ToolContext {
     /// CR-104：调用方会话 id；本地搜索按会话读取额外授权目录与权限档位。
     /// 平台会话由宿主直接传入；CLI 会话经 `--session-id` 传入。
     pub session_id: Option<String>,
-}
-
-/// 子代次 workbench 的宿主签发启动选项。它们只存于独立 MCP 进程内存，
-/// 不进入 ToolContext，避免改变现有大量受管会话构造器的兼容结构。
-#[derive(Clone, Debug, Default)]
-pub(crate) struct StdioOptions {
-    pub(crate) search_scope_file: Option<PathBuf>,
-    pub(crate) permission_ceiling: Option<String>,
-    pub(crate) tool_groups: Option<Vec<String>>,
-}
-
-static STDIO_OPTIONS: OnceLock<Mutex<std::collections::HashMap<PathBuf, StdioOptions>>> =
-    OnceLock::new();
-
-fn stdio_options_registry(
-) -> &'static Mutex<std::collections::HashMap<PathBuf, StdioOptions>> {
-    STDIO_OPTIONS.get_or_init(Default::default)
-}
-
-fn parse_stdio_options(args: &[String]) -> Result<StdioOptions, String> {
-    let mut options = StdioOptions::default();
-    let mut i = 0;
-    while i < args.len() {
-        match args[i].as_str() {
-            "--search-scope-file" => {
-                i += 1;
-                let raw = args
-                    .get(i)
-                    .ok_or("--search-scope-file 缺少路径")?
-                    .trim();
-                let path = PathBuf::from(raw);
-                if raw.is_empty() || !path.is_absolute() {
-                    return Err("--search-scope-file 必须是绝对路径".into());
-                }
-                options.search_scope_file = Some(path);
-            }
-            "--permission-ceiling" => {
-                i += 1;
-                let value = args.get(i).ok_or("--permission-ceiling 缺少权限")?;
-                if !matches!(value.as_str(), "default" | "plan" | "readonly" | "agent" | "auto" | "full") {
-                    return Err("--permission-ceiling 权限档位无效".into());
-                }
-                options.permission_ceiling = Some(value.clone());
-            }
-            "--tool-groups" => {
-                i += 1;
-                let value = args.get(i).ok_or("--tool-groups 缺少工具域")?;
-                let groups = value
-                    .split(',')
-                    .map(str::trim)
-                    .filter(|group| !group.is_empty())
-                    .map(str::to_string)
-                    .collect::<Vec<_>>();
-                if groups.iter().any(|group| {
-                        !matches!(
-                            group.as_str(),
-                            "core" | "knowledge" | "files" | "project" | "memory" | "search" | "browser" | "artifacts" | "server" | "media" | "panel"
-                        )
-                    })
-                {
-                    return Err("--tool-groups 包含未知工具域".into());
-                }
-                options.tool_groups = Some(groups);
-            }
-            _ => {}
-        }
-        i += 1;
-    }
-    Ok(options)
-}
-
-pub(crate) fn stdio_options_for(ctx: &ToolContext) -> Option<StdioOptions> {
-    stdio_options_registry()
-        .lock()
-        .ok()
-        .and_then(|map| map.get(&ctx.data_dir).cloned())
-}
-
-pub(crate) fn stdio_search_scope_file(ctx: &ToolContext) -> Option<PathBuf> {
-    stdio_options_for(ctx).and_then(|options| options.search_scope_file)
 }
 
 impl ToolContext {
@@ -191,11 +110,6 @@ pub fn run_stdio_server(args: &[String]) -> Result<(), String> {
     let ctx = parse_stdio_args(args)
         .ok_or("未提供 --app-mcp-stdio")?
         .map_err(|e| e)?;
-    let options = parse_stdio_options(args)?;
-    stdio_options_registry()
-        .lock()
-        .map_err(|_| "MCP启动选项不可用")?
-        .insert(ctx.data_dir.clone(), options);
     let requires_child_scope = args.iter().any(|arg| arg == "--require-child-scope");
     if requires_child_scope && !super::image_artifacts::has_scope_environment() {
         return Err("子智能体工具缺少宿主授权，MCP 未启动".into());
@@ -1042,11 +956,10 @@ pub(crate) fn workbench_tools() -> [ToolDef; TOOL_COUNT] {
         ToolDef {
             name: "read_skill",
             registry_id: "workbench.read_skill",
-            description: "读取已启用 Skill 正文；path 可读取该技能内的相对附件（最大256KiB，二进制返回base64）。省略 name 列出技能。每次复核启用态与资源边界。",
+            description: "读取已启用技能（Skill）的正文；不传 name 时返回技能清单（名称与说明）。技能是平台持有的可复用作业指导，任务匹配时先读取再执行。",
             schema: schema_obj(
                 json!({
-                    "name": { "type": "string", "description": "技能名；省略则列出全部已启用技能" },
-                    "path": { "type": "string", "maxLength": 512, "description": "可选：Skill 目录内相对资源路径，省略为 SKILL.md" }
+                    "name": { "type": "string", "description": "技能名；省略则列出全部已启用技能" }
                 }),
                 &[],
             ),
@@ -1627,89 +1540,6 @@ fn listed_tool(def: ToolDef) -> Value {
     })
 }
 
-fn requested_group_contains(groups: &[String], name: &str) -> bool {
-    groups.iter().any(|requested| {
-        crate::commands::tool_groups::TOOL_GROUPS
-            .iter()
-            .find(|group| group.id == requested)
-            .is_some_and(|group| group.tools.contains(&name))
-    })
-}
-
-fn effective_child_options(conn: &rusqlite::Connection, ctx: &ToolContext) -> Result<StdioOptions, String> {
-    let options = stdio_options_for(ctx).unwrap_or_default();
-    let Some(manifest) = super::image_artifacts::child_capabilities_on(conn, ctx)? else {
-        if options.search_scope_file.is_some() || options.tool_groups.is_some() || options.permission_ceiling.is_some() {
-            return Err("CHILD_CAPABILITIES_DENIED: 启动参数没有可信宿主声明".into());
-        }
-        return Ok(StdioOptions::default());
-    };
-    let permission = manifest["permission"].as_str().ok_or("子代次权限缺失")?.to_string();
-    let groups: Option<Vec<String>> = if manifest["toolGroups"].is_null() {
-        None
-    } else {
-        Some(serde_json::from_value(manifest["toolGroups"].clone()).map_err(|_| "子代次工具组无效")?)
-    };
-    if options.permission_ceiling.as_deref().is_some_and(|mode| mode != permission)
-        || options.tool_groups.as_ref().is_some_and(|value| Some(value) != groups.as_ref())
-    {
-        return Err("CHILD_CAPABILITIES_DENIED: 工具参数与宿主声明不一致".into());
-    }
-    Ok(StdioOptions { permission_ceiling: Some(permission), tool_groups: groups, search_scope_file: options.search_scope_file })
-}
-
-fn stdio_tool_visible(options: &StdioOptions, name: &str) -> bool {
-    if let Some(groups) = options.tool_groups.as_deref() {
-        // External MCP tools do not have a host domain; leave them available and
-        // only trim the registered workbench catalog.
-        let builtin = workbench_tools().iter().any(|def| def.name == name);
-        if builtin && !requested_group_contains(groups, name) {
-            return false;
-        }
-    }
-    if matches!(options.permission_ceiling.as_deref(), Some("plan" | "readonly"))
-        && is_write_tool(name)
-    {
-        return false;
-    }
-    true
-}
-
-pub(crate) fn subagent_tool_catalog_snapshot(
-    conn: &rusqlite::Connection,
-    permission: &str,
-    groups: Option<&[String]>,
-) -> (usize, bool) {
-    let readonly = matches!(permission, "plan" | "readonly");
-    let count = workbench_tools()
-        .into_iter()
-        .filter(|def| {
-            tool_enabled(conn, def.registry_id)
-                && !def.name.starts_with("browser_")
-                && !matches!(def.name,"enable_tool_group" | "ssh_exec_status")
-                && (!readonly || !is_write_tool(def.name))
-                && groups.is_none_or(|groups| requested_group_contains(groups, def.name))
-        })
-        .count();
-    (count, readonly)
-}
-
-pub(crate) fn subagent_catalog_count_on(
-    conn: &rusqlite::Connection, parent: &ToolContext, permission: &str, groups: Option<&[String]>,
-) -> Result<usize,String> {
-    if !workbench_master_enabled(conn)? { return Ok(0) }
-    let visible = visible_names(conn,parent)?;
-    let child = ToolContext {session_id:None,..parent.clone()};
-    Ok(workbench_tools().into_iter().filter(|def| {
-        visible.contains(def.name) && tool_enabled(conn,def.registry_id)
-            && !def.name.starts_with("browser_") && !matches!(def.name,"enable_tool_group" | "ssh_exec_status")
-            && (!matches!(permission,"plan" | "readonly") || !is_write_tool(def.name))
-            && groups.is_none_or(|groups|requested_group_contains(groups,def.name))
-            && business_cr111::catalog_allows(conn,&child,def.name)
-            && image_tool_visible(conn,parent,&def)
-    }).count())
-}
-
 fn handle_scoped_tools_list(ctx: &ToolContext, id: &Value) -> Value {
     let result = (|| -> Result<_, String> {
         let guard = db::conn()?;
@@ -1766,7 +1596,6 @@ fn list_tools(ctx: &ToolContext) -> Result<Vec<Value>, String> {
     }
     let inherited = super::image_artifacts::inherited_authority_on(conn, ctx)?;
     let visible = stdio_visible_names(conn, ctx, inherited.as_ref())?;
-    let options = effective_child_options(conn, ctx)?;
     for def in workbench_tools() {
         if def.name == "browser_batch"
             || !visible.contains(def.name)
@@ -1774,7 +1603,6 @@ fn list_tools(ctx: &ToolContext) -> Result<Vec<Value>, String> {
             || !business_cr111::catalog_allows(conn, ctx, def.name)
             || !image_tool_visible(conn, ctx, &def)
             || !inherited_tool_visible(inherited.as_ref(), def.name)
-            || !stdio_tool_visible(&options, def.name)
         {
             continue;
         }
@@ -1928,14 +1756,12 @@ fn call_tool_after_active_entry(
         let guard = db::conn()?;
         let conn = guard.as_ref().ok_or("db not initialized")?;
         let inherited = super::image_artifacts::inherited_authority_on(conn, ctx)?;
-        let options = effective_child_options(conn, ctx)?;
         let is_child = inherited
             .as_ref()
             .is_some_and(|(_, child, _)| child.is_some());
         Ok::<_, String>((
             stdio_visible_names(conn, ctx, inherited.as_ref())?.contains(name)
                 && inherited_tool_visible(inherited.as_ref(), name)
-                && stdio_tool_visible(&options, name)
                 && (!is_child || business_cr111::catalog_allows(conn, ctx, name)),
             is_child,
         ))
@@ -4395,91 +4221,16 @@ fn tool_read_skill(args: &Value) -> Result<Value, String> {
     let conn = guard.as_ref().ok_or("db not initialized")?;
     match str_arg(args, "name") {
         None => Ok(json!({ "skills": crate::commands::capabilities::skill_briefs(conn) })),
-        Some(name) => {
-            let relative = match args.get("path") {
-                Some(value) => value.as_str().ok_or("Skill path 必须是字符串")?,
-                None => "SKILL.md",
-            };
-            read_skill_resource_on(conn, &crate::storage_layout::category("skills")?, &name, relative)
-        }
-    }
-}
-
-pub(crate) fn read_skill_resource_on(conn: &rusqlite::Connection, root: &Path, name: &str, relative: &str) -> Result<Value, String> {
-    read_skill_resource_checked(conn,root,name,relative,||Ok(()))
-}
-
-fn read_skill_resource_checked(conn: &rusqlite::Connection, root: &Path, name: &str, relative: &str, after_read: impl FnOnce() -> Result<(),String>) -> Result<Value,String> {
-    let enabled = || -> Result<(), String> {
-        let state: i64 = conn.query_row(
-            "SELECT enabled FROM capability WHERE kind='skill' AND name=?1", [name], |row| row.get(0),
-        ).map_err(|_| "Skill 不存在或状态不可读取")?;
-        if state == 0 { return Err("Skill 已停用".into()) }
-        Ok(())
-    };
-    enabled()?;
-    if name.is_empty() || name.len() > 96 || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
-        return Err("Skill 名称无效".into());
-    }
-    let path = Path::new(relative);
-    if relative.is_empty() || relative.len() > 512 || path.is_absolute()
-        || path.components().any(|part| !matches!(part, std::path::Component::Normal(_))) {
-        return Err("Skill 资源要求目录内相对路径".into());
-    }
-    let root = std::fs::canonicalize(root).map_err(|_| "Skill 目录不可读")?;
-    let skill_root = root.join(name);
-    for ancestor in skill_root.join(path).ancestors().take_while(|p| p.starts_with(&root)) {
-        let metadata = std::fs::symlink_metadata(ancestor).map_err(|_| "Skill 资源不可读")?;
-        if crate::commands::fs::guard::reparse(&metadata) || metadata.file_type().is_symlink() {
-            return Err("Skill 资源不允许符号链接或 junction".into());
-        }
-    }
-    let target = std::fs::canonicalize(skill_root.join(path)).map_err(|_| "Skill 资源不可读")?;
-    if !target.starts_with(&skill_root) { return Err("Skill 资源越界".into()) }
-    let pinned = crate::commands::fs::guard::RootedPath::new(
-        skill_root.to_str().ok_or("Skill 根无效")?, target.to_str().ok_or("Skill 路径无效")?, false,
-    )?;
-    let mut bytes = Vec::new();
-    use std::io::Read;
-    let mut file = pinned.read()?;
-    file_scope::reject_hardlinks(&file)?;
-    let identity = crate::commands::fs::guard::identity(&file)?;
-    if file.metadata().map_err(|_|"Skill 资源不可读")?.len() > 256 * 1024 { return Err("Skill 资源超过256KiB上限".into()) }
-    (&mut file).take(256 * 1024 + 1).read_to_end(&mut bytes).map_err(|_| "Skill 资源不可读")?;
-    if bytes.len() > 256 * 1024 { return Err("Skill 资源超过256KiB上限".into()) }
-    pinned.verify()?;
-    if crate::commands::fs::guard::identity(&pinned.read()?)? != identity { return Err("Skill 资源读取期间发生变化".into()) }
-    after_read()?;
-    enabled()?;
-    match String::from_utf8(bytes.clone()) {
-        Ok(content) => Ok(json!({"name":name,"path":relative,"content":content})),
-        Err(_) if relative == "SKILL.md" => Err("Skill 正文不是有效UTF-8".into()),
-        Err(_) => {
-            use base64::Engine;
-            Ok(json!({"name":name,"path":relative,"encoding":"base64","content":base64::engine::general_purpose::STANDARD.encode(bytes)}))
-        }
+        Some(name) => Ok(json!({
+            "name": name,
+            "content": crate::commands::capabilities::read_skill_text(conn, &name)?
+        })),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn cr166_stdio_groups_and_readonly_use_the_real_tool_registry() {
-        let conn = rusqlite::Connection::open_in_memory().unwrap();
-        conn.execute_batch("CREATE TABLE capability(kind TEXT,name TEXT,enabled INTEGER);").unwrap();
-        let groups = vec!["project".to_string(), "files".to_string()];
-        let options = StdioOptions { permission_ceiling: Some("plan".into()), tool_groups: Some(groups.clone()), search_scope_file: None };
-        assert!(stdio_tool_visible(&options,"fs_grep"));
-        assert!(!stdio_tool_visible(&options,"write_requirement_doc"));
-        assert!(!stdio_tool_visible(&options,"memory_search"));
-        assert!(!stdio_tool_visible(&StdioOptions { tool_groups: Some(vec![]), ..Default::default() }, "fs_grep"));
-        let (count, readonly) = subagent_tool_catalog_snapshot(&conn,"plan",Some(&groups));
-        assert!(count > 0 && readonly);
-        assert!(parse_stdio_options(&["--tool-groups".into(),"basic".into()]).is_err());
-        assert!(parse_stdio_options(&["--tool-groups".into(),"core,panel,files,media".into()]).is_ok());
-    }
 
     #[test]
     fn f019_handle_scoped_line_invalid_names_and_missing_id_leave_no_tls_proof() {
@@ -4540,113 +4291,6 @@ mod tests {
             projects, 0,
             "denied scoped call must never execute create_project"
         );
-    }
-
-    #[test]
-    fn cr166_skill_resource_reads_keep_relative_paths_and_recheck_enablement() {
-        let root = std::env::temp_dir().join(format!("cr166-resource-{}",uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(root.join("fixture/resources")).unwrap();
-        std::fs::create_dir_all(root.join("other")).unwrap();
-        std::fs::write(root.join("fixture/resources/a.txt"),"resource").unwrap();
-        std::fs::write(root.join("other/SKILL.md"),"other skill").unwrap();
-        std::fs::hard_link(root.join("other/SKILL.md"),root.join("fixture/resources/cross-skill.txt")).unwrap();
-        let conn = rusqlite::Connection::open_in_memory().unwrap();
-        conn.execute_batch("CREATE TABLE capability(kind TEXT,name TEXT,enabled INTEGER,sourceRef TEXT);
-            INSERT INTO capability VALUES('skill','fixture',1,NULL),('skill','other',1,NULL);").unwrap();
-        assert_eq!(read_skill_resource_on(&conn,&root,"fixture","resources/a.txt").unwrap()["content"],"resource");
-        assert!(read_skill_resource_on(&conn,&root,"fixture","../a.txt").is_err());
-        assert!(read_skill_resource_on(&conn,&root,"fixture","resources/cross-skill.txt").is_err());
-        std::fs::write(root.join("fixture/resources/too-large.txt"),vec![b'x';256*1024+1]).unwrap();
-        assert!(read_skill_resource_on(&conn,&root,"fixture","resources/too-large.txt").is_err());
-        conn.execute("UPDATE capability SET enabled=0",[]).unwrap();
-        assert!(read_skill_resource_on(&conn,&root,"fixture","resources/a.txt").is_err());
-        conn.execute("UPDATE capability SET enabled=1",[]).unwrap();
-        let revoked_during_read = read_skill_resource_checked(&conn,&root,"fixture","resources/a.txt",|| {
-            conn.execute("UPDATE capability SET enabled=0 WHERE name='fixture'",[]).map(|_|()).map_err(|_|"test revoke failed".to_string())
-        });
-        assert!(revoked_during_read.is_err(),"reader must recheck enablement after bytes are read");
-        std::fs::remove_dir_all(root).unwrap();
-    }
-
-    fn cr166_git_path_arg(path: &Path) -> String {
-        let value = path.to_string_lossy();
-        #[cfg(windows)]
-        {
-            if let Some(rest) = value.strip_prefix("\\\\?\\UNC\\") {
-                return format!("\\\\{rest}");
-            }
-            if let Some(rest) = value.strip_prefix("\\\\?\\") {
-                return rest.to_string();
-            }
-        }
-        value.into_owned()
-    }
-
-    #[test]
-    fn cr166_real_child_catalog_call_and_search_recheck_live_grants() {
-        let db = TestDb::new("cr166-child-search");
-        let data = db.dir.join("ai-data");
-        std::fs::create_dir_all(data.join("db")).unwrap();
-        db::init(&data.join("db/workbench.db")).unwrap();
-        let project = db.dir.join("project");
-        let extra = db.dir.join("extra");
-        std::fs::create_dir_all(&project).unwrap(); std::fs::create_dir_all(&extra).unwrap();
-        std::fs::write(project.join("main.txt"),"child-scope-needle\n").unwrap();
-        std::fs::write(extra.join("extra.txt"),"child-scope-needle\n").unwrap();
-        let git = |cwd: &Path, args: &[&str]| {
-            let result = std::process::Command::new(crate::util::resolve_command("git")).current_dir(cr166_git_path_arg(cwd))
-                .args(["-c","core.hooksPath=NUL","-c","core.autocrlf=false","-c","worktree.useRelativePaths=false"]).args(args).output().unwrap();
-            assert!(result.status.success(),"{}",String::from_utf8_lossy(&result.stderr));
-            String::from_utf8(result.stdout).unwrap().trim().to_string()
-        };
-        git(&project,&["init","-q","-b","main"]);
-        git(&project,&["add","main.txt"]);
-        git(&project,&["-c","user.name=fixture","-c","user.email=fixture@example.invalid","-c","commit.gpgsign=false","commit","-qm","fixture"]);
-        let worktree = db.dir.join("worktree");
-        let worktree_arg = cr166_git_path_arg(&worktree);
-        git(&project,&["worktree","add","--detach",worktree_arg.as_str(),"HEAD"]);
-        std::fs::write(worktree.join("main.txt"),"child-scope-needle-worktree\n").unwrap();
-        let worktree = std::fs::canonicalize(worktree).unwrap();
-        let source = std::fs::canonicalize(&project).unwrap();
-        let git_dir = std::fs::canonicalize(git(&worktree,&["rev-parse","--absolute-git-dir"])).unwrap();
-        let common_dir = std::fs::canonicalize(project.join(".git")).unwrap();
-        let commit = git(&project,&["rev-parse","HEAD"]);
-        let parent = {
-            let guard = db::conn().unwrap(); let conn = guard.as_ref().unwrap();
-            conn.execute("INSERT INTO project(id,name,type,rootUri,createdAt,updatedAt) VALUES('cr166-project','fixture','code',?1,1,1)",[project.to_string_lossy().as_ref()]).unwrap();
-            conn.execute("INSERT INTO session(id,projectId,runner,permissionMode,createdAt,updatedAt) VALUES('cr166-parent','cr166-project','platform','platform:full',1,1)",[]).unwrap();
-            conn.execute("INSERT INTO setting_default(scope,key,value,updatedAt) VALUES('global','cli.preferences.codex','{\"permission\":\"full\"}',1)",[]).unwrap();
-            conn.execute("INSERT INTO setting_default(scope,key,value,updatedAt) VALUES('session:cr166-parent','search.extraDirs',?1,1)",[json!([extra.to_string_lossy()]).to_string()]).unwrap();
-            conn.execute("INSERT INTO message(id,sessionId,role,content,createdAt) VALUES('cr166-turn','cr166-parent','user','fixture',1)",[]).unwrap();
-            conn.execute("INSERT INTO platform_turn_lifecycle(sessionId,turnId,state,createdAt,updatedAt,scopeHash,inputHash,ownerEpoch) VALUES('cr166-parent','cr166-turn','accepted',1,1,'fixture','fixture',?1)",[crate::commands::platform_turn_lifecycle::owner_epoch()]).unwrap();
-            conn.execute("INSERT INTO chat_session_worktree(sessionId,placementId,sourceRoot,checkoutRoot,cwd,gitDir,commonDir,baseCommit) VALUES('cr166-parent','cr166-worktree',?1,?2,?2,?3,?4,?5)",rusqlite::params![source.to_string_lossy(),worktree.to_string_lossy(),git_dir.to_string_lossy(),common_dir.to_string_lossy(),commit]).unwrap();
-            super::super::platform_agent::ParentPermissionSnapshot::capture(conn,"cr166-parent",None).unwrap()
-        };
-        let lease = super::super::image_artifacts::issue_child_scope(&data,"cr166-parent","cr166-turn","cr166-child",1,"cr166-project",None,"full","codex",&parent).unwrap();
-        let (_send, cancel) = tokio::sync::watch::channel(false); lease.bind_cancel(cancel).unwrap();
-        let child = ToolContext {project_id:Some("cr166-project".into()),execution_feature_id:None,session_id:None,data_dir:data.clone()};
-        let scope = {
-            let guard = db::conn().unwrap(); let conn = guard.as_ref().unwrap();
-            super::super::search_tools::subagent_search_scope_snapshot(conn,"cr166-parent","cr166-turn","cr166-project",None,"full","cr166-child",1).unwrap()
-        };
-        lease.bind_capabilities(json!({"searchScope":scope,"toolGroups":["files"],"permission":"full"})).unwrap();
-        super::super::image_artifacts::with_test_scope_token(lease.token(), || {
-            let catalog = list_tools(&child).unwrap();
-            assert!(catalog.iter().any(|tool|tool["name"] == "fs_grep"));
-            assert!(!catalog.iter().any(|tool|tool["name"] == "memory_search"));
-            assert!(call_tool(&child,"memory_search",&json!({"query":"x"}))["isError"] == true);
-            let result = super::super::search_tools::tool_fs_grep(&child,&json!({"pattern":"child-scope-needle"})).unwrap();
-            assert_eq!(result["count"],2);
-            assert!(result["matches"].as_array().unwrap().iter().any(|item|item["text"] == "child-scope-needle-worktree"));
-            assert!(!result["matches"].as_array().unwrap().iter().any(|item|item["path"].as_str().unwrap().starts_with(project.to_str().unwrap())));
-            let glob = super::super::search_tools::tool_fs_glob(&child,&json!({"pattern":"*.txt"})).unwrap();
-            assert_eq!(glob["count"],2);
-            {
-                let guard = db::conn().unwrap(); guard.as_ref().unwrap().execute("DELETE FROM setting_default WHERE scope='session:cr166-parent' AND key='search.extraDirs'",[]).unwrap();
-            }
-            assert!(super::super::search_tools::tool_fs_grep(&child,&json!({"pattern":"child-scope-needle"})).is_err());
-        });
-        drop(lease);
     }
 
     #[test]

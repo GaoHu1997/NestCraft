@@ -4126,8 +4126,6 @@ mod tests {
             output: "测试结果".into(),
             tokens: None,
             duration_ms: Some(3),
-            activity: None,
-            capabilities_snapshot: None,
         }
     }
 

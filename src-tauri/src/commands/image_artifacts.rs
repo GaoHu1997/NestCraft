@@ -44,23 +44,13 @@ struct HostBroker {
 static BROKER: OnceLock<Result<HostBroker, String>> = OnceLock::new();
 type LiveLeases = HashMap<String, Option<tokio::sync::watch::Receiver<bool>>>;
 static LIVE_LEASES: OnceLock<Mutex<LiveLeases>> = OnceLock::new();
-static CHILD_CAPABILITIES: OnceLock<Mutex<HashMap<String, Value>>> = OnceLock::new();
-static HOST_SCOPES: OnceLock<Mutex<HashMap<String, HostScope>>> = OnceLock::new();
-
-fn host_scopes() -> &'static Mutex<HashMap<String, HostScope>> {
-    HOST_SCOPES.get_or_init(Default::default)
-}
-
-fn child_capabilities() -> &'static Mutex<HashMap<String, Value>> {
-    CHILD_CAPABILITIES.get_or_init(Default::default)
-}
 
 fn live_leases() -> &'static Mutex<LiveLeases> {
     LIVE_LEASES.get_or_init(Default::default)
 }
 
 fn live_token(token: &str) -> bool {
-    let live = live_leases()
+    live_leases()
         .lock()
         .ok()
         .and_then(|leases| {
@@ -71,15 +61,7 @@ fn live_token(token: &str) -> bool {
                 cfg!(test)
             })
         })
-        .unwrap_or(false);
-    if !live { return false }
-    let binding = host_scopes().lock().ok().and_then(|map| map.get(&hash(token.as_bytes())).cloned());
-    let Some(binding) = binding else { return false };
-    if binding.requires_parent_turn {
-        return super::chat::image_scope_cancel(&binding.scope.session,&binding.scope.turn)
-            .is_some_and(|signal| !*signal.borrow() && signal.has_changed().is_ok());
-    }
-    true
+        .unwrap_or(false)
 }
 
 /// A live host registry, independent of SQLite's write availability. A dropped
@@ -100,13 +82,8 @@ fn host_broker() -> Result<&'static HostBroker, String> {
                 .name("image-scope-host".into())
                 .spawn(move || {
                     while let Ok(request) = server.recv() {
-                        let token = request.headers().iter().find_map(|header| {
-                            header.field.equiv("Authorization").then(|| {
-                                header.value.as_str().strip_prefix("Bearer ")
-                            }).flatten()
-                        });
                         let authorized = request.method() == &tiny_http::Method::Get
-                            && matches!(request.url(), "/image-scope/live" | "/image-scope/capabilities" | "/image-scope/scope")
+                            && request.url() == "/image-scope/live"
                             && request
                                 .remote_addr()
                                 .is_some_and(|peer| peer.ip().is_loopback())
@@ -126,20 +103,6 @@ fn host_broker() -> Result<&'static HostBroker, String> {
                                         && token.bytes().all(|b| b.is_ascii_graphic())
                                         && live_token(token)
                                 });
-                        if authorized && request.url() == "/image-scope/capabilities" {
-                            let manifest = token.and_then(|token| {
-                                child_capabilities().lock().ok()?.get(&hash(token.as_bytes())).cloned()
-                            });
-                            let _ = request.respond(tiny_http::Response::from_string(
-                                json!({"manifest": manifest}).to_string()
-                            ));
-                            continue;
-                        }
-                        if authorized && request.url() == "/image-scope/scope" {
-                            let scope = token.and_then(|token| host_scopes().lock().ok()?.get(&hash(token.as_bytes())).cloned());
-                            let _ = request.respond(tiny_http::Response::from_string(json!({"scope":scope}).to_string()));
-                            continue;
-                        }
                         let _ = request.respond(tiny_http::Response::empty(if authorized {
                             204
                         } else {
@@ -200,16 +163,6 @@ fn process_started(pid: u32) -> Result<u64, String> {
 }
 
 fn verify_live_host(token: &str, pid: u32, started: u64, port: u16) -> Result<(), String> {
-    let parts = token.split('.').collect::<Vec<_>>();
-    if parts.len() == 4 {
-        if u32::from_str_radix(parts[1],16).ok() != Some(pid)
-            || u64::from_str_radix(parts[2],16).ok() != Some(started)
-            || u16::from_str_radix(parts[3],16).ok() != Some(port) {
-            return Err(scope_denied("host_endpoint_mismatch"));
-        }
-    } else if !cfg!(test) {
-        return Err(scope_denied("host_endpoint_missing"));
-    }
     if pid == 0
         || port == 0
         || started == 0
@@ -242,20 +195,6 @@ fn verify_live_host(token: &str, pid: u32, started: u64, port: u16) -> Result<()
         return Err(scope_denied("live_host_status"));
     }
     Ok(())
-}
-
-fn fetch_host_scope(token: &str, port: u16) -> Result<HostScope,String> {
-    let response = ureq::AgentBuilder::new().try_proxy_from_env(false).redirects(0)
-        .timeout_connect(Duration::from_secs(2)).timeout_read(Duration::from_secs(5)).build()
-        .get(&format!("http://127.0.0.1:{port}/image-scope/scope"))
-        .set("Authorization",&format!("Bearer {token}"))
-        .call().map_err(|_|scope_denied("host_scope_request"))?;
-    let mut bytes = Vec::new();
-    response.into_reader().take(16 * 1024 + 1).read_to_end(&mut bytes)
-        .map_err(|_|scope_denied("host_scope_read"))?;
-    if bytes.len() > 16 * 1024 { return Err(scope_denied("host_scope_size")) }
-    let value: Value = serde_json::from_slice(&bytes).map_err(|_|scope_denied("host_scope_json"))?;
-    serde_json::from_value(value["scope"].clone()).map_err(|_|scope_denied("host_scope_missing"))
 }
 
 fn live_host_transport_denied(transport: &ureq::Transport) -> String {
@@ -354,7 +293,7 @@ pub(crate) fn ensure_schema(conn: &Connection) -> Result<(), String> {
     Ok(())
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct Scope {
     session: String,
     turn: String,
@@ -364,16 +303,6 @@ struct Scope {
     generation: Option<u64>,
     permission: String,
     child_permission: Option<String>,
-}
-
-/// Authority is fixed only in the host. SQLite and child argv are not a replacement.
-#[derive(Clone, serde::Serialize, serde::Deserialize)]
-struct HostScope {
-    scope: Scope,
-    expires_at: i64,
-    requires_parent_turn: bool,
-    parent_permission: super::platform_agent::ParentPermissionSnapshot,
-    parent_cli: Option<String>,
 }
 
 /// Keep this lease with the corresponding DispatchConfig. Its environment may
@@ -391,18 +320,6 @@ impl ChildScopeLease {
         BTreeMap::from([(TOKEN_ENV.into(), self.token.clone())])
     }
 
-    /// Store only on the live host. JSON/argv in the child is never the source of grants.
-    pub(crate) fn bind_capabilities(&self, manifest: Value) -> Result<(), String> {
-        if manifest.to_string().len() > 256 * 1024 || !live_token(&self.token) {
-            return Err(scope_denied("capabilities_bind"));
-        }
-        let mut manifests = child_capabilities().lock().map_err(|_| DENIED)?;
-        if manifests.insert(hash(self.token.as_bytes()), manifest).is_some() {
-            return Err(scope_denied("capabilities_already_bound"));
-        }
-        Ok(())
-    }
-
     pub(crate) fn bind_cancel(
         &self,
         signal: tokio::sync::watch::Receiver<bool>,
@@ -418,10 +335,6 @@ impl ChildScopeLease {
 }
 impl Drop for ChildScopeLease {
     fn drop(&mut self) {
-        if let Ok(mut scopes) = host_scopes().lock() { scopes.remove(&hash(self.token.as_bytes())); }
-        if let Ok(mut manifests) = child_capabilities().lock() {
-            manifests.remove(&hash(self.token.as_bytes()));
-        }
         if let Ok(mut active) = live_leases().lock() {
             active.remove(&hash(self.token.as_bytes()));
         }
@@ -523,11 +436,10 @@ fn issue_scope(
     conn.busy_timeout(std::time::Duration::from_secs(5))
         .map_err(|e| e.to_string())?;
     ensure_schema(&conn)?;
-    let host = host_broker()?;
     let token = format!(
-        "{}{}.{:x}.{:x}.{:x}",
+        "{}{}",
         uuid::Uuid::new_v4().simple(),
-        uuid::Uuid::new_v4().simple(),host.pid,host.started,host.port
+        uuid::Uuid::new_v4().simple()
     );
     let lease = ChildScopeLease {
         token,
@@ -603,23 +515,6 @@ fn issue_with_authority_on(
     if current.0.as_deref() != Some(project) || current.1.as_deref() != feature {
         return Err(DENIED.into());
     }
-    let parent_permission = match authority {
-        Some((parent, _)) => parent.clone(),
-        // 未知或历史遗留的权限串不阻断签发：本函数只冻结宿主作用域，父权限的有效性
-        // 由 scope_for / ParentPermissionSnapshot::recheck 在使用时重新核对并 fail-closed
-        // （CR-141 起的既有语义，cr141 用例以 future-mode 覆盖该分支）。
-        None => super::platform_agent::ParentPermissionSnapshot::capture(conn, session, None)
-            .unwrap_or_else(|_| super::platform_agent::ParentPermissionSnapshot {
-                runner: conn
-                    .query_row("SELECT runner FROM session WHERE id=?1", [session], |row| {
-                        row.get(0)
-                    })
-                    .unwrap_or_else(|_| "platform".into()),
-                stored_permission: current.2.clone(),
-                effective_permission: current.2.clone().unwrap_or_default(),
-            }),
-    };
-    let parent_cli = authority.and_then(|(_, cli)| cli.map(str::to_string));
     let permission_snapshot = match authority {
         Some((parent, cli)) => {
             parent.recheck(conn, session)?;
@@ -647,18 +542,6 @@ fn issue_with_authority_on(
         params![hash(token.as_bytes()),session,turn,project,feature,agent,generation as i64,permission_snapshot,child_permission,now,now.saturating_add(TTL_MS),host.pid,host.started,host.port])
         .map_err(|e| e.to_string())?;
     tx.commit().map_err(|e| e.to_string())?;
-    let frozen = HostScope {
-        scope: Scope {
-            session:session.into(),turn:turn.into(),project:project.into(),feature:feature.map(str::to_string),
-            agent:(!agent.is_empty()).then(||agent.to_string()), generation:(generation > 0).then_some(generation),
-            permission:permission_snapshot,child_permission:(!child_permission.is_empty()).then(||child_permission.to_string()),
-        },
-        expires_at:now.saturating_add(TTL_MS),
-        requires_parent_turn:authority.is_some_and(|(parent,_)|parent.runner == "cli"),
-        parent_permission,
-        parent_cli,
-    };
-    host_scopes().lock().map_err(|_|DENIED)?.insert(hash(token.as_bytes()),frozen);
     live_leases()
         .lock()
         .map_err(|_| DENIED.to_string())?
@@ -695,7 +578,6 @@ fn scope_for(
         .ok_or_else(|| scope_denied("scope_project_missing"))?;
     let leased = token.filter(|token| !token.is_empty());
     let token_hash = leased.map(|token| hash(token.as_bytes()));
-    let mut frozen_host_scope = None;
     let scope = if let Some(token) = leased {
         let value: Option<(Scope, u32, u64, u16)> = conn.query_row(
             "SELECT parentSessionId,turnId,projectId,featureId,NULLIF(agentId,''),CASE WHEN generation>0 THEN generation END,
@@ -707,11 +589,6 @@ fn scope_for(
             .optional().map_err(|_| scope_denied("scope_sql_row"))?;
         let (scope, pid, started, port) = value.ok_or_else(|| scope_denied("scope_row_missing"))?;
         verify_live_host(token, pid, started, port)?;
-        let frozen = fetch_host_scope(token, port)?;
-        if frozen.scope != scope || frozen.expires_at <= clock.now() {
-            return Err(scope_denied("scope_host_mismatch"));
-        }
-        frozen_host_scope = Some(frozen);
         scope
     } else {
         let session = ctx
@@ -765,11 +642,6 @@ fn scope_for(
             error
         }
     })?;
-    if let Some(frozen) = frozen_host_scope.as_ref() {
-        if frozen.parent_permission != parent || frozen.parent_cli != cli {
-            return Err(scope_denied("scope_host_authority_mismatch"));
-        }
-    }
     parent.recheck(conn, &scope.session)?;
     if let Some(cli) = cli.as_deref() {
         let permission = scope
@@ -824,28 +696,9 @@ fn scope_for(
 }
 
 fn environment_token() -> Option<String> {
-    #[cfg(test)]
-    if let Some(token) = TEST_SCOPE_TOKEN.with(|token| token.borrow().clone()) {
-        return Some(token);
-    }
     std::env::var(TOKEN_ENV)
         .ok()
         .filter(|value| !value.is_empty())
-}
-
-#[cfg(test)]
-thread_local! {
-    static TEST_SCOPE_TOKEN: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
-}
-
-#[cfg(test)]
-pub(crate) fn with_test_scope_token<T>(token: &str, run: impl FnOnce() -> T) -> T {
-    struct Restore(Option<String>);
-    impl Drop for Restore {
-        fn drop(&mut self) { TEST_SCOPE_TOKEN.with(|token| *token.borrow_mut() = self.0.take()); }
-    }
-    let _restore = Restore(TEST_SCOPE_TOKEN.with(|value| value.replace(Some(token.to_string()))));
-    run()
 }
 
 pub(super) fn requires_scope(ctx: &ToolContext) -> bool {
@@ -1271,88 +1124,6 @@ pub(super) fn inherited_authority_on(
     let scope = scope_for(conn, ctx, Some(&token), crate::models::now_ms())?;
     let (parent, _) = scope_authority(conn, &scope)?;
     Ok(Some((parent, scope.child_permission, scope.session)))
-}
-
-/// 校验宿主签发的搜索范围快照仍绑定当前 ChildScope、父会话与代次。
-/// 搜索快照只扩大经过宿主签发的只读根目录，不能脱离图片/工具 ChildScope 独立授权。
-pub(crate) fn verify_search_scope_identity(
-    conn: &Connection,
-    ctx: &ToolContext,
-    snapshot: &Value,
-) -> Result<(), String> {
-    let token = environment_token().ok_or_else(|| scope_denied("search_scope_token"))?;
-    verify_search_scope_with_token_on(conn, ctx, snapshot, &token)
-}
-
-fn verify_search_scope_with_token_on(conn: &Connection, ctx: &ToolContext, snapshot: &Value, token: &str) -> Result<(), String> {
-    let scope = scope_for(conn, ctx, Some(&token), crate::models::now_ms())?;
-    let parent = snapshot
-        .get("parentSessionId")
-        .and_then(Value::as_str)
-        .ok_or_else(|| scope_denied("search_scope_parent"))?;
-    let project = snapshot
-        .get("projectId")
-        .and_then(Value::as_str)
-        .ok_or_else(|| scope_denied("search_scope_project"))?;
-    let agent = snapshot
-        .get("agentId")
-        .and_then(Value::as_str)
-        .ok_or_else(|| scope_denied("search_scope_agent"))?;
-    let generation = snapshot
-        .get("generation")
-        .and_then(Value::as_u64)
-        .ok_or_else(|| scope_denied("search_scope_generation"))?;
-    let permission = snapshot
-        .get("permission")
-        .and_then(Value::as_str)
-        .ok_or_else(|| scope_denied("search_scope_permission"))?;
-    if scope.session != parent
-        || scope.project != project
-        || snapshot["turnId"].as_str() != Some(scope.turn.as_str())
-        || snapshot["featureId"].as_str() != scope.feature.as_deref()
-        || scope.agent.as_deref() != Some(agent)
-        || scope.generation != Some(generation)
-        || scope.child_permission.as_deref() != Some(permission)
-    {
-        return Err(scope_denied("search_scope_identity"));
-    }
-    Ok(())
-}
-
-/// Fetch the immutable host declaration after rechecking the live token, parent turn,
-/// current CLI permission, project and generation. Legacy leases have no declaration.
-pub(crate) fn child_capabilities_on(
-    conn: &Connection,
-    ctx: &ToolContext,
-) -> Result<Option<Value>, String> {
-    let Some(token) = environment_token() else { return Ok(None) };
-    child_capabilities_with_token_on(conn, ctx, &token)
-}
-
-fn child_capabilities_with_token_on(conn: &Connection, ctx: &ToolContext, token: &str) -> Result<Option<Value>, String> {
-    let scope = scope_for(conn, ctx, Some(&token), crate::models::now_ms())?;
-    if scope.agent.is_none() { return Ok(None) }
-    let port: u16 = conn.query_row(
-        "SELECT hostPort FROM generated_image_scope WHERE tokenHash=?1 AND revokedAt IS NULL",
-        [hash(token.as_bytes())], |row| row.get(0),
-    ).map_err(|_| scope_denied("capabilities_lease"))?;
-    let response = ureq::AgentBuilder::new().try_proxy_from_env(false).redirects(0)
-        .timeout_connect(Duration::from_secs(2)).timeout_read(Duration::from_secs(5)).build()
-        .get(&format!("http://127.0.0.1:{port}/image-scope/capabilities"))
-        .set("Authorization", &format!("Bearer {token}"))
-        .call().map_err(|_| scope_denied("capabilities_host"))?;
-    let mut bytes = Vec::new();
-    response.into_reader().take(256 * 1024 + 1).read_to_end(&mut bytes)
-        .map_err(|_| scope_denied("capabilities_read"))?;
-    if bytes.len() > 256 * 1024 { return Err(scope_denied("capabilities_size")) }
-    let envelope: Value = serde_json::from_slice(&bytes)
-        .map_err(|_| scope_denied("capabilities_json"))?;
-    let Some(manifest) = envelope.get("manifest").filter(|value| !value.is_null()).cloned() else {
-        return Ok(None);
-    };
-    verify_search_scope_with_token_on(conn, ctx, &manifest["searchScope"], token)?;
-    recheck_scope_lease(conn, &hash(token.as_bytes()), crate::models::now_ms())?;
-    Ok(Some(manifest))
 }
 
 pub(crate) fn authorize_host_tool_on(

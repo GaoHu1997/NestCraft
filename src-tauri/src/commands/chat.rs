@@ -25,7 +25,7 @@ mod codex_dispatch;
 #[path = "chat_cr130.rs"]
 mod defaults;
 #[path = "external_chat/bridge.rs"]
-mod external_bridge;
+pub(crate) mod external_bridge;
 #[path = "chat_stats.rs"]
 pub(crate) mod stats;
 #[path = "chat_title.rs"]
@@ -88,11 +88,6 @@ pub(crate) fn test_turn_cancel_sender(session: &str, turn: &str) -> Option<watch
         return None;
     }
     Some(entry.abort.clone())
-}
-
-#[cfg(test)]
-pub(crate) fn test_reserve_turn_on(conn: &rusqlite::Connection, session: &str) -> Result<(RunningTurn,watch::Receiver<bool>),String> {
-    reserve_turn_on(conn,session)
 }
 
 fn release_turn(running: &mut BTreeMap<String, RunningEntry>, session_id: &str, turn_id: &str) {
@@ -3527,8 +3522,6 @@ impl StreamOutcome {
             ("cli", "cli"),
             ("durationMs", "durationMs"),
             ("tokens", "tokens"),
-            ("activity", "activity"),
-            ("capabilitiesSnapshot", "capabilitiesSnapshot"),
         ] {
             if let Some(value) = event.get(source).filter(|value| !value.is_null()) {
                 if source != "task"

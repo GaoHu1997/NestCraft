@@ -90,37 +90,3 @@ test("BUG052-03：相同原生ID的思考与正文不混成同一消息", () => 
   assert.equal(messages[0].thinking, "思考");
   assert.equal(messages[1].content, "正文");
 });
-
-test("CR166：思考时长只由同代有序相邻事件的可信时间戳计算", () => {
-  const timed = subagentMessages(row([
-    event(1, "thinking", "思考", { at: 1000, messageId: "timed-think" }),
-    event(2, "tool", "调用", { at: 4200, toolCallId: "timed-tool" }),
-  ]));
-  assert.equal(timed.find(message => message.id.includes("timed-think"))?.thinkingMs, 3200);
-
-  const unknownCases = [
-    [event(1, "thinking", "无后续", { at: 1000, messageId: "no-next" })],
-    [event(1, "thinking", "缺时间", { at: 1000, messageId: "missing-next-time" }), event(2, "tool", "调用", { at: undefined, toolCallId: "missing-time" })],
-    [event(1, "thinking", "非法时间", { at: 1000, messageId: "invalid-next-time" }), event(2, "tool", "调用", { at: Number.NaN, toolCallId: "invalid-time" })],
-    [event(1, "thinking", "倒退时间", { at: 1000, messageId: "backwards-next-time" }), event(2, "tool", "调用", { at: 999, toolCallId: "backwards-time" })],
-    [event(1, "thinking", "跨代不可配", { at: 1000, messageId: "foreign-generation" }), event(2, "tool", "另一代", { at: 4200, generation: 2, toolCallId: "foreign-tool" })],
-  ];
-  for (const events of unknownCases) {
-    const messages = subagentMessages(row(events));
-    assert.equal(messages.find(message => message.role === "assistant" && message.thinking)?.thinkingMs ?? null, null);
-  }
-});
-
-test("CR166：运行态保留有效源时间戳，缺失或非法时间不补为当前时间", () => {
-  const base = { id: "timed-child", task: "时间边界", status: "running", generation: 1, turnId: "timed-turn" };
-  const known = upsertSubagent("cr166-known-event-time", { ...base, kind: "thinking", content: "先核对", messageId: "think", sequence: 1, at: 1000 });
-  upsertSubagent("cr166-known-event-time", { ...base, kind: "tool_use", toolName: "fs_read", toolCallId: "read", sequence: 2, at: 4200 });
-  assert.equal(subagentMessages(known).find(message => message.thinking)?.thinkingMs, 3200);
-  for (const at of [undefined, null, Number.NaN, Number.POSITIVE_INFINITY, -1]) {
-    const sid = `cr166-unknown-event-time-${String(at)}`;
-    const unknown = upsertSubagent(sid, { ...base, kind: "thinking", content: "先核对", messageId: "think", sequence: 1, at: 1000 });
-    upsertSubagent(sid, { ...base, kind: "tool_use", toolName: "fs_read", toolCallId: "read", sequence: 2, at });
-    assert.equal(unknown.events.find(event => event.kind === "tool").at, null);
-    assert.equal(subagentMessages(unknown).find(message => message.thinking)?.thinkingMs, null);
-  }
-});
