@@ -1,4 +1,4 @@
-/* UI-CR174-v1：设置中心 · 模型路由精简版（仅合成演示，不调用真实业务接口或读取真实数据） */
+/* UI-CR174-v3：模型路由默认折叠交互（仅合成演示，不调用真实业务接口或读取真实数据） */
 (() => {
   'use strict';
 
@@ -128,6 +128,7 @@
   const state = {
     ...seedDefault(),
     search: '',
+    expanded: new Set(),
     readError: false,
     drawer: null, // null | { kind: 'auto', focusTier: 'low'|'medium'|'high', draft } | { kind: 'custom', isNew: boolean, draft }
     dirty: false,
@@ -185,8 +186,15 @@
         </button>`;
     }).join('');
 
+    const expanded = state.expanded.has('route-auto');
+    const autoSummary = TIERS.map((tier) => {
+      const member = a.tiers[tier.id][0];
+      const model = member ? findModel(member) : null;
+      return `${tier.label.replace('难度', '')} ${model ? model.displayName : '未配置'}`;
+    }).join(' · ');
+
     mount.innerHTML = `
-      <article class="auto-card ${a.enabled ? '' : 'is-disabled'} ${invalidCount > 0 ? 'has-warning' : ''}" data-group-id="route-auto">
+      <article class="auto-card ${a.enabled ? '' : 'is-disabled'} ${invalidCount > 0 ? 'has-warning' : ''} ${expanded ? 'is-expanded' : 'is-collapsed'}" data-group-id="route-auto">
         <div class="card-head">
           <div class="card-head-main">
             <div class="card-title-row">
@@ -194,17 +202,20 @@
               <span class="badge sys">系统默认</span>
               ${statusBadge}
             </div>
-            <p class="card-desc">自动识别任务难度（低 / 中 / 高）分发使用对应模型；同档首位不可用时自动换下一个。</p>
+            <p class="card-desc">${expanded ? '自动识别任务难度（低 / 中 / 高）分发使用对应模型；同档首位不可用时自动换下一个。' : esc(autoSummary)}</p>
           </div>
           <div class="card-head-ctl">
-            <button class="btn xs" type="button" data-act="edit-auto" data-tier="medium">配置模型</button>
+            <button class="icon-btn route-expand" type="button" data-act="toggle-expand" data-id="route-auto" aria-expanded="${expanded}" aria-label="${expanded ? '折叠' : '展开'} Auto 路由详情" title="${expanded ? '折叠详情' : '展开详情'}">${expanded ? '⌃' : '⌄'}</button>
             <button class="switch" type="button" role="switch" aria-checked="${a.enabled}" aria-label="启用默认 Auto 路由组" data-act="toggle-auto"></button>
           </div>
         </div>
-        <div class="tier-grid">${slotsHtml}</div>
-        <div class="auto-foot">
-          <span>档位顺延：${a.escalateOnExhausted ? '本档全不可用时自动升档（低 → 中 → 高）' : '仅使用当前难度档内模型'}</span>
-          <span>固定默认组 · 不可删除</span>
+        <div class="route-details" ${expanded ? '' : 'hidden'}>
+          <div class="tier-grid">${slotsHtml}</div>
+          <div class="auto-foot">
+            <span>档位顺延：${a.escalateOnExhausted ? '本档全不可用时自动升档（低 → 中 → 高）' : '仅使用当前难度档内模型'}</span>
+            <span>固定默认组 · 不可删除</span>
+            <button class="btn xs" type="button" data-act="edit-auto" data-tier="medium">配置模型</button>
+          </div>
         </div>
       </article>`;
   }
@@ -282,8 +293,11 @@
           </span>`;
       }).join('') + (more > 0 ? `<span class="chain-arrow" aria-hidden="true">→</span><span class="chain-chip"><span class="chip-meta">+${more} 个备选</span></span>` : '');
 
+      const expanded = state.expanded.has(g.id);
+      const lead = ordered[0] ? findModel(ordered[0].m) : null;
+      const summary = `${g.members.length} 个模型${lead ? ` · 首选 ${lead.displayName}` : ''} · 失败自动切换`;
       return `
-        <article class="route-card ${g.enabled ? '' : 'is-disabled'} ${invalidCount > 0 ? 'has-warning' : ''}" role="listitem" data-group-id="${esc(g.id)}">
+        <article class="route-card ${g.enabled ? '' : 'is-disabled'} ${invalidCount > 0 ? 'has-warning' : ''} ${expanded ? 'is-expanded' : 'is-collapsed'}" role="listitem" data-group-id="${esc(g.id)}">
           <div class="card-head">
             <div class="card-head-main">
               <div class="card-title-row">
@@ -291,13 +305,15 @@
                 <span class="badge strat ${esc(g.strategy)}">${esc(strat.label)}</span>
                 ${invalidCount > 0 ? `<span class="badge warn">⚠ ${invalidCount} 个模型失效</span>` : ''}
               </div>
-              ${g.description ? `<p class="card-desc">${esc(g.description)}</p>` : ''}
+              <p class="card-desc">${esc(expanded ? (g.description || `${g.members.length} 个模型 · 失败时自动切换`) : summary)}</p>
             </div>
             <div class="card-head-ctl">
+              <button class="icon-btn route-expand" type="button" data-act="toggle-expand" data-id="${esc(g.id)}" aria-expanded="${expanded}" aria-label="${expanded ? '折叠' : '展开'} ${esc(g.name)} 路由详情" title="${expanded ? '折叠详情' : '展开详情'}">${expanded ? '⌃' : '⌄'}</button>
               <button class="switch" type="button" role="switch" aria-checked="${g.enabled}" aria-label="启用路由组 ${esc(g.name)}" data-act="toggle-custom" data-id="${esc(g.id)}"></button>
             </div>
           </div>
 
+          <div class="route-details" ${expanded ? '' : 'hidden'}>
           <div class="chain-strip" aria-label="故障切换顺序">${chipsHtml}</div>
 
           <div class="card-foot">
@@ -309,6 +325,7 @@
               <button class="btn xs" type="button" data-act="edit-custom" data-id="${esc(g.id)}">编辑</button>
               <button class="icon-btn danger" type="button" aria-label="删除路由组 ${esc(g.name)}" title="删除" data-act="del-custom" data-id="${esc(g.id)}">×</button>
             </div>
+          </div>
           </div>
         </article>`;
     }).join('');
@@ -617,6 +634,14 @@
         openAutoDrawer(actEl.dataset.tier || 'medium');
         return;
       }
+      if (act === 'toggle-expand') {
+        const id = actEl.dataset.id;
+        if (state.expanded.has(id)) state.expanded.delete(id);
+        else state.expanded.add(id);
+        if (id === 'route-auto') renderAutoCard();
+        else renderCustomList();
+        return;
+      }
       if (act === 'toggle-auto') {
         state.autoGroup.enabled = !state.autoGroup.enabled;
         renderAutoCard();
@@ -746,6 +771,7 @@
   document.getElementById('empty-new-btn').addEventListener('click', () => openCustomDrawer(null));
   document.getElementById('empty-reset-btn').addEventListener('click', () => {
     state.search = '';
+    state.expanded = new Set(scene === 'expanded' ? ['route-auto', ...base.groups.map((group) => group.id)] : []);
     document.getElementById('route-search').value = '';
     renderCustomList();
   });

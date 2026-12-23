@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta http-equiv="Content-Security-Policy" content="connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
-  <title>UI-CR174-v2 · 设置中心 · 模型路由（默认 Auto + 纯模型路由）</title>
+  <title>UI-CR174-v3 · 设置中心 · 模型路由卡片默认折叠</title>
   <link rel="icon" type="image/png" href="../brand-assets-v2/favicon.png">
   <link rel="stylesheet" href="../workbench-v4/tokens.css">
   <link rel="stylesheet" href="routing.css">
@@ -12,12 +12,13 @@
 <body>
   <!-- 顶部设计评审栏（仅原型预览使用，不属于正式软件界面） -->
   <header class="review-bar">
-    <strong>UI-CR174-v2 · 设置 → 模型路由（精简版 · 含权重分流）</strong>
+    <strong>UI-CR174-v3 · 设置 → 模型路由（默认折叠 · 按需展开）</strong>
     <span class="review-pill">继承 UI-CR168-v1 设置壳 · UI-SCROLL-001</span>
     <label>
       场景
       <select id="scene-select" aria-label="切换设计场景">
-        <option value="default">默认：Auto 默认组 + 4 个自定义路由组（含失效告警）</option>
+        <option value="default">默认：Auto 与自定义路由组折叠摘要</option>
+        <option value="expanded">查看详情：Auto 与所有自定义组展开</option>
         <option value="auto-unconfigured">首次使用：Auto 待配置 + 尚无自定义路由组</option>
         <option value="drawer-auto">抽屉：配置默认 Auto（低 / 中 / 高三档模型）</option>
         <option value="drawer-new">抽屉：新建自定义模型路由组</option>

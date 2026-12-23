@@ -1,4 +1,4 @@
-// FEAT-014 / STORY-128 UI-CR174-v1 design verification. Design-only: no software IPC, DB, credentials, or network.
+// FEAT-014 / STORY-128 UI-CR174 design verification. Design-only: no software IPC, DB, credentials, or network.
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -64,11 +64,20 @@ try {
     const modalText = await page.locator('.set-modal').innerText();
     check('1440 light: zero simulator/test UI inside modal', !modalText.includes('路由试算') && !modalText.includes('试算') && !modalText.includes('模拟提示词') && !modalText.includes('小模型裁判') && !modalText.includes('条件覆写规则'));
     check('1440 light: single primary action in header (no secondary test button)', await page.locator('.set-head-actions button').count() === 1);
-    check('1440 light: Auto default group visible with 3 tiers and no delete button', await page.locator('.auto-card').isVisible() && await page.locator('.auto-card .tier-slot').count() === 3 && await page.locator('.auto-card [data-act="del-custom"]').count() === 0);
-    check('1440 light: 4 custom routing groups rendered with failover chain chips', await page.locator('.route-card').count() === 4 && await page.locator('.chain-strip').count() === 4);
+    check('1440 light: Auto defaults collapsed with concise three-tier summary and no delete button', await page.locator('.auto-card').isVisible() && !(await page.locator('.auto-card .route-details').isVisible()) && (await page.locator('.auto-card .card-desc').innerText()).includes('低') && await page.locator('.auto-card [data-act="del-custom"]').count() === 0);
+    check('1440 light: 4 custom groups default collapsed with compact summaries', await page.locator('.route-card').count() === 4 && await page.locator('.route-card .route-details:visible').count() === 0 && await page.locator('.route-card .route-expand[aria-expanded="false"]').count() === 4);
     check('1440 light: close button title simplified to 关闭', await page.locator('.set-close').getAttribute('title') === '关闭');
 
     await shot(page, '1440-light-default');
+
+    await page.locator('.auto-card [data-act="toggle-expand"]').click();
+    check('1440 light: clicking Auto expand reveals tiers and escalation detail', await page.locator('.auto-card .tier-slot:visible').count() === 3 && await page.locator('.auto-card .auto-foot').isVisible() && await page.locator('.auto-card .route-expand').getAttribute('aria-expanded') === 'true');
+    await page.locator('.route-card [data-act="toggle-expand"]').first().click();
+    check('1440 light: clicking custom group expands only that group details', await page.locator('.route-card .chain-strip:visible').count() === 1 && await page.locator('.route-card .route-expand[aria-expanded="true"]').count() === 1);
+    await shot(page, '1440-light-expanded');
+    await page.locator('.auto-card [data-act="toggle-expand"]').click();
+    check('1440 light: collapsing Auto preserves the independently expanded custom group', !(await page.locator('.auto-card .route-details').isVisible()) && await page.locator('.route-card .chain-strip:visible').count() === 1);
+    await page.goto(`${entry}&scene=default&theme=light`, { waitUntil: 'load' });
 
     // 搜索过滤测试
     await page.locator('#route-search').fill('极速');
@@ -76,7 +85,8 @@ try {
     await page.locator('#route-search').fill('');
     check('1440 light: clearing search restores all 4 custom groups', await page.locator('.route-card').count() === 4);
 
-    // 点击 Auto 高难度槽位 -> 打开 Auto 抽屉（无子页签）
+    // 展开 Auto 后点击高难度槽位 -> 打开 Auto 抽屉（无子页签）
+    await page.locator('.auto-card [data-act="toggle-expand"]').click();
     await page.locator('.tier-slot.high').click();
     check('1440 light: clicking Auto tier opens drawer without subtabs', await page.locator('.route-drawer').isVisible() && await page.locator('.drawer-subtabs').count() === 0 && await page.locator('[data-tier-box]').count() === 3);
     await shot(page, '1440-light-drawer-auto');
@@ -200,6 +210,7 @@ try {
       check(`${vp.id} ${theme}: modal body, primary CTA and Auto card fit inside modal without clipping`, boundsOk);
       if (vp.id === '390x844' && theme === 'light') {
         await shot(page, '390-light-default');
+        await page.locator('.auto-card [data-act="toggle-expand"]').click();
         await page.locator('.tier-slot.low').click();
         const drawerBoundsOk = await page.evaluate(() => {
           const modal = document.querySelector('.set-modal').getBoundingClientRect();
@@ -219,22 +230,22 @@ try {
 
   // 6. UI-SCROLL-001（UI-CR049-v1 / 700ms）真实滚轮动态显隐、连续滚动、停止隐藏与嵌套隔离
   {
-    const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+    const page = await browser.newPage({ viewport: { width: 1440, height: 700 } });
     page.on('pageerror', (e) => errors.push(`scroll: ${e.message}`));
-    await page.goto(`${entry}&scene=default&theme=light`, { waitUntil: 'load' });
+    await page.goto(`${entry}&scene=drawer-edit&theme=light`, { waitUntil: 'load' });
 
-    const routeScroll = page.locator('#route-scroll');
-    check('UI-SCROLL-001: route-scroll has real vertical overflow', await routeScroll.evaluate((e) => e.scrollHeight > e.clientHeight));
+    const routeScroll = page.locator('#drawer-scroll');
+    check('UI-SCROLL-001: expanded configuration drawer has real vertical overflow', await routeScroll.evaluate((e) => e.scrollHeight > e.clientHeight));
     await page.waitForTimeout(850);
-    check('UI-SCROLL-001: route-scroll hidden at rest', !(await routeScroll.evaluate((e) => e.classList.contains('scrollbar-active'))));
+    check('UI-SCROLL-001: drawer scrollbar hidden at rest', !(await routeScroll.evaluate((e) => e.classList.contains('scrollbar-active'))));
     await routeScroll.hover();
     await page.waitForTimeout(120);
-    check('UI-SCROLL-001: hover does not reveal route-scroll scrollbar', !(await routeScroll.evaluate((e) => e.classList.contains('scrollbar-active'))));
+    check('UI-SCROLL-001: hover does not reveal drawer scrollbar', !(await routeScroll.evaluate((e) => e.classList.contains('scrollbar-active'))));
     await shot(page, 'scroll-01-idle');
 
     await page.mouse.wheel(0, 180);
     await page.waitForTimeout(120);
-    check('UI-SCROLL-001: wheel reveals route-scroll scrollbar', await routeScroll.evaluate((e) => e.scrollTop > 0 && e.classList.contains('scrollbar-active')));
+    check('UI-SCROLL-001: wheel reveals drawer scrollbar', await routeScroll.evaluate((e) => e.scrollTop > 0 && e.classList.contains('scrollbar-active')));
     await shot(page, 'scroll-02-active');
 
     // 连续滚动（400ms 后继续滚一次，仍应保持激活）
@@ -245,7 +256,7 @@ try {
 
     // 停止滚动 850ms (>700ms) 后自动隐藏
     await page.waitForTimeout(850);
-    check('UI-SCROLL-001: route-scroll hides after 700ms idle', !(await routeScroll.evaluate((e) => e.classList.contains('scrollbar-active'))));
+    check('UI-SCROLL-001: drawer scrollbar hides after 700ms idle', !(await routeScroll.evaluate((e) => e.classList.contains('scrollbar-active'))));
     await shot(page, 'scroll-03-hidden');
 
     // 嵌套隔离：打开 8 成员编辑抽屉，滚动内层 .member-list，验证父 .drawer-scroll 与 .route-scroll 不被唤醒
@@ -285,7 +296,7 @@ try {
   };
 
   fs.writeFileSync(resultPath, JSON.stringify({
-    design: 'UI-CR174-v2',
+  design: 'UI-CR174-v3',
     executedAt: new Date().toISOString(),
     passed: checks.length,
     failed: errors.length,
@@ -295,7 +306,7 @@ try {
     screenshots,
   }, null, 2));
 
-  console.log(`UI-CR174-v2 design verification PASSED: ${checks.length}/${checks.length}, errors=${errors.length}, screenshots=${screenshots.length}`);
+  console.log(`UI-CR174-v3 design verification PASSED: ${checks.length}/${checks.length}, errors=${errors.length}, screenshots=${screenshots.length}`);
   console.log('Hashes:', hashes);
 } finally {
   await browser.close();

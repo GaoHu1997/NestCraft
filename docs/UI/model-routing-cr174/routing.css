@@ -1,4 +1,4 @@
-/* UI-CR174-v1：设置中心 · 模型路由精简版（继承 UI-CR168-v1 设置壳与 UI-SCROLL-001） */
+/* UI-CR174-v3：设置中心 · 模型路由卡片默认折叠（继承 UI-CR168-v1 与 UI-SCROLL-001） */
 :root {
   --set-surface: #ffffff;
   --set-surface-2: #fafbfc;
@@ -575,6 +575,28 @@ html[data-theme="dark"] body { background: #12161d; }
   gap: 8px;
   flex: none;
 }
+.route-expand {
+  color: var(--set-muted);
+  font-size: 16px;
+  line-height: 1;
+}
+.route-expand:hover { color: var(--set-primary); border-color: var(--set-primary-line); }
+.route-details { min-width: 0; }
+.auto-card.is-collapsed,
+.route-card.is-collapsed {
+  gap: 0;
+  padding-top: 11px;
+  padding-bottom: 11px;
+}
+.auto-card.is-collapsed .card-desc,
+.route-card.is-collapsed .card-desc {
+  margin-top: 3px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.auto-card.is-expanded .route-details,
+.route-card.is-expanded .route-details { margin-top: 10px; }
 
 /* 语义徽章 */
 .badge {
@@ -732,6 +754,7 @@ html[data-theme="dark"] body { background: #12161d; }
 .route-card:hover { border-color: var(--set-line-strong); }
 .route-card.is-disabled { opacity: .64; }
 .route-card.has-warning { border-color: var(--set-warning-line); }
+.route-card.is-collapsed.has-warning { border-color: var(--set-warning-line); }
 
 .chain-strip {
   display: flex;
