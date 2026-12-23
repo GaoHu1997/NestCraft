@@ -976,7 +976,8 @@ fn platform_tool_defs_inner(
                 .unwrap_or_else(|| json!({"type": "object", "additionalProperties": true})),
         });
     }
-    defs.push(subagent_tool_def());
+    let cli_ids = crate::commands::subagent::subagent_cli_candidates(conn);
+    defs.push(subagent_tool_def_for(&cli_ids));
     defs.push(wait_subagent_tool_def());
     defs.push(list_subagents_tool_def());
     defs.push(stop_subagent_tool_def());
@@ -988,7 +989,7 @@ fn platform_tool_defs_inner(
 pub(crate) fn send_message_tool_def() -> PlatformTool {
     PlatformTool {
         name: "send_message".into(),
-        description: "给已派发的子代理续发一条消息。运行中的子代理会排队到本次执行结束后自动续接；已结束的子代理会用 CLI 原生会话引用恢复（grok 不支持续接）。".into(),
+        description: "给已派发的子代理续发一条消息。运行中的子代理会排队到本次执行结束后自动续接；已结束的子代理会用 CLI 原生会话引用恢复（没有原生会话引用的 CLI 会明确拒绝）。".into(),
         schema: json!({
             "type": "object",
             "properties": {
@@ -1002,20 +1003,23 @@ pub(crate) fn send_message_tool_def() -> PlatformTool {
 
 /// CR-115：异步派发（照 ZCode `async_launched` / codex `spawn_agent` / DSH `subagent`）。
 pub(crate) fn subagent_tool_def() -> PlatformTool {
+    let ids = crate::commands::sdk::built_in_executor_ids();
+    subagent_tool_def_for(&ids)
+}
+
+/// 按本轮实际已启用的内置 CLI 生成枚举，不再固定三种。
+pub(crate) fn subagent_tool_def_for(cli_ids: &[&str]) -> PlatformTool {
     PlatformTool {
         name: "subagent".into(),
-        description: "异步派发一个 CLI 子智能体（claude / codex / grok）执行自包含任务，立即返回 agentId；子代理在后台运行，完成时你会收到 <task-notification>。用 wait_subagent 等待结果，用 list_subagents 查看状态，用 stop_subagent 停止。平台主代理只负责派发，不代为执行、不能递归派发平台自己；子代理看不到本会话上下文，task 必须写完整。每次新派发请同时给出taskName，使用动词和对象概括具体目标，例如「生成1–10随机数」，不要使用角色名、CLI名或开头免责声明。".into(),
+        description: format!("异步派发一个已启用的内置 CLI 子智能体执行自包含任务（本轮可选：{}），立即返回 agentId；子代理在后台运行，完成时你会收到 <task-notification>。用 wait_subagent 等待结果，用 list_subagents 查看状态，用 stop_subagent 停止。平台主代理只负责派发，不代为执行、不能递归派发平台自己；子代理看不到本会话上下文，task 必须写完整。仅在用户本轮明确要求委派、并行或指定 CLI，或任务确实必须使用该 CLI 环境时派发；不得因历史画像、记忆或旧习惯自动派发，也不得为单张图片或单次产物派发多个子代理。每次新派发请同时给出taskName，使用动词和对象概括具体目标，例如「生成1–10随机数」，不要使用角色名、CLI名或开头免责声明。", cli_ids.join(" / ")),
         schema: json!({
             "type": "object",
             "properties": {
-                "cli": {"type": "string", "enum": ["claude", "codex", "grok"], "description": "执行该任务的 CLI"},
+                "cli": {"type": "string", "enum": cli_ids, "description": "执行该任务的已启用内置 CLI"},
                 "task": {"type": "string", "description": "自包含任务说明（最多 16000 字符）；子代理看不到本会话上下文"},
                 "taskName": {"type": "string", "maxLength": 80, "description": "具体任务短名称，建议2～40字，如「检查登录回归」；完整任务仍放task中"},
                 "model": {"type": "string", "description": "可选：仅在用户点名模型时指定平台配置中的模型 ID 或供应商ID/模型ID。省略则按该 CLI 的任务模型槽和兜底模型选择，端点与密钥由平台注入。"},
-                "permission": {"type": "string", "enum": ["default", "plan", "agent", "auto", "full"], "description": "用户未明确指定权限或进一步限制时必须省略 permission 键。省略时继承该 CLI 已保存的权限策略，并受本轮父权限上限约束；省略不等于显式 default，禁止用 default、agent 或 full 充当默认值。显式值保留限制含义，不能超过用户已保存授权或父上限；拒绝后不得自行提权重放。grok 只支持 default/agent/full。"}
-                ,"skills": {"type": "array", "maxItems": 24, "items": {"type": "string", "maxLength": 96}, "description": "可选：仅注入已启用的受管 Skill，并在长度上限内内联 SKILL.md；显式指定不存在或停用项会在启动前失败。"}
-                ,"mcpServers": {"type": "array", "maxItems": 24, "items": {"type": "string", "maxLength": 96}, "description": "可选：按服务名裁剪 MCP；省略继承已就绪服务，空数组仅保留 workbench；显式不可用项启动前失败。"}
-                ,"toolGroups": {"type": "array", "maxItems": 11, "items": {"type": "string", "enum": ["core", "knowledge", "files", "project", "memory", "search", "browser", "server", "artifacts", "media", "panel"]}, "description": "可选：按工具域裁剪 workbench；只读子代理仍由运行时策略二次校验。"}
+                "permission": {"type": "string", "enum": ["default", "plan", "agent", "auto", "full"], "description": "用户未明确指定权限或进一步限制时必须省略 permission 键。省略时继承该 CLI 已保存的权限策略，并受本轮父权限上限约束；省略不等于显式 default，禁止用 default、agent 或 full 充当默认值。显式值保留限制含义，不能超过用户已保存授权或父上限；拒绝后不得自行提权重放。各 CLI 实际支持的权限档以该 CLI 配置为准。"}
             },
             "required": ["cli", "task"],
             "additionalProperties": false
@@ -1145,8 +1149,9 @@ fn platform_tool_defs_scoped(
                 .unwrap_or_else(|| json!({"type": "object", "additionalProperties": true})),
         });
     }
+    let cli_ids = crate::commands::subagent::subagent_cli_candidates(conn);
     defs.extend([
-        subagent_tool_def(),
+        subagent_tool_def_for(&cli_ids),
         wait_subagent_tool_def(),
         list_subagents_tool_def(),
         stop_subagent_tool_def(),

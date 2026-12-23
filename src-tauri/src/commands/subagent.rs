@@ -1,7 +1,7 @@
 //! CR-115：平台主代理派发 CLI 子智能体。
 //!
 //! 边界（用户 2026-11-30 明确）：
-//! - 只创建 CLI 子智能体（claude / codex / grok）；平台 runtime 不执行任务、不递归派发；
+//! - 只创建 CLI 子智能体（所有已启用的内置 CLI）；平台 runtime 不执行任务、不递归派发；
 //! - 不传会话上下文、引用、知识授权或历史消息；任务必须自包含；
 //! - 不进入受管执行账本，不写 `message` 表；子代理记录随前端运行态存活。
 //!
@@ -175,10 +175,8 @@ fn parse_params(args: &Value) -> Result<Params, String> {
         .unwrap_or("")
         .trim()
         .to_string();
-    if !matches!(cli.as_str(), "claude" | "codex" | "grok") {
-        return Err(format!(
-            "cli 必须是 claude / codex / grok 之一（收到「{cli}」）"
-        ));
+    if crate::commands::sdk::executor_descriptor(&cli).is_none() {
+        return Err(format!("cli 必须是内置执行器之一（收到「{cli}」）"));
     }
     let task = args
         .get("task")
@@ -288,6 +286,14 @@ fn parent_permission_ceiling(
     } else {
         return Err("父轮运行时无效，不能派发".into());
     };
+    if crate::commands::executor_capabilities::is_external_executor(cli) {
+        return match mode {
+            "plan" => Err("该 CLI 尚无与父轮只读档等价的执行模式，未启动，也未改用其他 CLI".into()),
+            // 新执行器没有与 Claude/Codex 的 auto 等价档位；收敛到最保守的原生默认档。
+            "auto" => Ok("default"),
+            other => Ok(other),
+        };
+    }
     match (mode, cli) {
         ("plan", "grok") => {
             Err("Grok 尚无与父轮只读档等价的执行模式，未启动，也未改用其他 CLI".into())
@@ -354,6 +360,15 @@ pub(crate) fn require_current_cli_permission(
 fn ensure_cli_installed(cli: &str) -> Result<(), String> {
     let guard = crate::db::conn()?;
     let conn = guard.as_ref().ok_or("db not initialized")?;
+    if crate::commands::executor_capabilities::is_external_executor(cli) {
+        let readiness = crate::commands::sdk::executor_readiness(conn, cli)?;
+        if !readiness.enabled || readiness.install != "detected" || readiness.instance.is_none() {
+            return Err(format!(
+                "CLI「{cli}」未安装或未启用；请先在 设置 → SDK 管理 中安装并启用"
+            ));
+        }
+        return Ok(());
+    }
     let state: Option<String> = conn
         .query_row(
             "SELECT installState FROM cli_sdk WHERE id=?1 AND enabled=1",
@@ -367,6 +382,30 @@ fn ensure_cli_installed(cli: &str) -> Result<(), String> {
         ));
     }
     Ok(())
+}
+
+/// 本轮工具 schema 可列出的内置 CLI：启用且检测到可执行实例。
+/// 这是可用性过滤，不是入口白名单；所有内置执行器一视同仁。
+pub(crate) fn enabled_cli_ids(conn: &rusqlite::Connection) -> Vec<&'static str> {
+    crate::commands::sdk::built_in_executor_ids()
+        .into_iter()
+        .filter(|id| {
+            crate::commands::sdk::executor_readiness(conn, id)
+                .is_ok_and(|state| state.enabled && state.install == "detected")
+        })
+        .collect()
+}
+
+/// 工具定义候选：有已启用实例时只列出这些；没有可检测到的启用项（含只建了
+/// 最小表结构的调用方）时仍列出全部内置 id，由真正派发前的就绪度校验拒绝并说明原因，
+/// 不再用静态白名单把用户选择挡在 schema 之外。
+pub(crate) fn subagent_cli_candidates(conn: &rusqlite::Connection) -> Vec<&'static str> {
+    let enabled = enabled_cli_ids(conn);
+    if enabled.is_empty() {
+        crate::commands::sdk::built_in_executor_ids()
+    } else {
+        enabled
+    }
 }
 
 /// 子代理沿用父会话的本地项目目录或已绑定 Worktree；不接受模型指定 cwd。
@@ -568,6 +607,90 @@ fn prepare_model(
     ))
 }
 
+/// 与父路由组继承：新执行器通过自己的能力目录选择双方都支持的协议成员。
+fn inherit_selection_for_target(
+    conn: &rusqlite::Connection,
+    selection: &mut ModelSelection,
+    cli: &str,
+) -> Result<(), String> {
+    if !selection.inherit_parent_group {
+        return Ok(());
+    }
+    let effort = Some(selection.effort.as_str()).filter(|value| !value.is_empty() && *value != "off");
+    if crate::commands::executor_capabilities::is_external_executor(cli) {
+        let parent_group = selection
+            .model
+            .rsplit_once("::")
+            .map(|(group, _)| group)
+            .ok_or("父会话路由模型标识无效，请重新选择路由组")?;
+        let candidates = crate::commands::executor_capabilities::configuration_models(conn, cli)?;
+        for candidate in candidates {
+            if candidate.provider_id != crate::commands::model_routing::ROUTE_PROVIDER_ID {
+                continue;
+            }
+            if candidate.model_id.rsplit_once("::").map(|(group, _)| group) != Some(parent_group) {
+                continue;
+            }
+            if effort.is_some_and(|value| !candidate.efforts.contains_key(value)) {
+                continue;
+            }
+            selection.model = candidate.model_id;
+            return Ok(());
+        }
+        return Err(format!(
+            "父会话路由组没有适用于 {cli} 的兼容成员或思考档位，请为该 CLI 配置模型"
+        ));
+    }
+    selection.model = crate::commands::model_routing::inherit_selection_for_cli(
+        conn,
+        &selection.model,
+        cli,
+        effort,
+    )?;
+    Ok(())
+}
+
+/// 新执行器在派发前只校验平台模型配置资格；真正的端点、密钥、MCP 与工具由宿主在后台准备。
+fn prepare_external_model(
+    ctx: &ToolContext,
+    session_id: &str,
+    params: &Params,
+    codex_host_dispatch: bool,
+) -> Result<ModelSelection, String> {
+    let mut reasons = Vec::new();
+    for mut selection in platform_selections(ctx, session_id, params, codex_host_dispatch)? {
+        if selection.provider_id.trim().is_empty() || selection.model.trim().is_empty() {
+            reasons.push("未配置可用的 CLI 模型，主会话也未绑定供应商或模型".into());
+            continue;
+        }
+        let check = (|| -> Result<(), String> {
+            let guard = crate::db::conn()?;
+            let conn = guard.as_ref().ok_or("db not initialized")?;
+            inherit_selection_for_target(conn, &mut selection, &params.cli)?;
+            let effort = Some(selection.effort.as_str())
+                .filter(|value| !value.is_empty() && *value != "off");
+            crate::commands::executor_capabilities::resolve_provider_selection(
+                conn,
+                &params.cli,
+                &selection.provider_id,
+                &selection.model,
+                effort,
+            )
+            .map(|_| ())
+        })();
+        match check {
+            Ok(()) => return Ok(selection),
+            Err(error) => reasons.push(error),
+        }
+    }
+    reasons.dedup();
+    Err(format!(
+        "{} 的平台模型不可用：{}；请检查「SDK 与 CLI」中的模型配置",
+        params.cli,
+        reasons.join("；")
+    ))
+}
+
 /// 只返回平台已安装、启用、拥有合格模型配置及有效权限的受管执行器。
 /// 目录检查不读取秘密值、不生成 profile，也不启动进程；真正派发仍重验。
 pub(crate) fn available_cli_targets(
@@ -578,7 +701,7 @@ pub(crate) fn available_cli_targets(
 ) -> Result<Vec<&'static str>, String> {
     let parent = capture_parent_permission(session_id, parent_permission)?;
     let mut available = Vec::new();
-    for cli in ["codex", "claude", "grok"] {
+    for cli in crate::commands::sdk::built_in_executor_ids() {
         if ensure_cli_installed(cli).is_err() {
             continue;
         }
@@ -598,22 +721,26 @@ pub(crate) fn available_cli_targets(
             permission: String::new(),
         };
         let selections = platform_selections(ctx, session_id, &params, true)?;
+        let external = crate::commands::executor_capabilities::is_external_executor(cli);
         let ready = {
             let guard = crate::db::conn()?;
             let conn = guard.as_ref().ok_or("db not initialized")?;
             let providers = crate::commands::providers::load_providers_inner(conn)?;
             selections.into_iter().any(|mut selection| {
-                if selection.inherit_parent_group {
-                    let Ok(model) = crate::commands::model_routing::inherit_selection_for_cli(
+                if inherit_selection_for_target(conn, &mut selection, cli).is_err() {
+                    return false;
+                }
+                let effort = Some(selection.effort.as_str())
+                    .filter(|effort| !effort.is_empty() && *effort != "off");
+                if external {
+                    return crate::commands::executor_capabilities::resolve_provider_selection(
                         conn,
-                        &selection.model,
                         cli,
-                        Some(selection.effort.as_str())
-                            .filter(|effort| !effort.is_empty() && *effort != "off"),
-                    ) else {
-                        return false;
-                    };
-                    selection.model = model;
+                        &selection.provider_id,
+                        &selection.model,
+                        effort,
+                    )
+                    .is_ok();
                 }
                 if selection.provider_id == crate::commands::model_routing::ROUTE_PROVIDER_ID {
                     let Ok(protocol) = crate::commands::model_route::cli_protocol(cli) else {
@@ -623,8 +750,7 @@ pub(crate) fn available_cli_targets(
                         conn,
                         &selection.model,
                         protocol,
-                        Some(selection.effort.as_str())
-                            .filter(|effort| !effort.is_empty() && *effort != "off"),
+                        effort,
                     )
                     .is_ok()
                 } else {
@@ -1417,6 +1543,331 @@ pub async fn run_agent(
     run_agent_with_dispatch(ctx, run, &identity, &mut 0, channel, abort, None, None).await
 }
 
+#[derive(Default)]
+struct ExternalStream {
+    sink: Sink,
+    tools: std::collections::BTreeMap<String, Value>,
+    results: std::collections::HashSet<String>,
+}
+
+fn acp_content_text(value: &Value) -> String {
+    let blocks = value["content"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|block| {
+            block
+                .pointer("/content/text")
+                .or_else(|| block.get("text"))
+                .and_then(Value::as_str)
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    if !blocks.is_empty() {
+        return blocks;
+    }
+    value["rawOutput"]
+        .as_str()
+        .map(str::to_owned)
+        .or_else(|| value.get("rawOutput").map(Value::to_string))
+        .unwrap_or_default()
+}
+
+/// 把 ACP `session/update` 规范化为既有 subagent 事件载荷；不复用普通会话的持久化投影。
+fn map_acp_update(value: &Value, stream: &mut ExternalStream) -> Result<Vec<Value>, String> {
+    let mut events = Vec::new();
+    match value["sessionUpdate"].as_str() {
+        Some("agent_message_chunk" | "agent_thought_chunk") => {
+            if value.pointer("/content/type").and_then(Value::as_str) != Some("text") {
+                return Err("执行器返回尚未支持的消息内容".into());
+            }
+            let text = value
+                .pointer("/content/text")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            let kind = if value["sessionUpdate"] == "agent_thought_chunk" {
+                "thinking"
+            } else {
+                "text"
+            };
+            let id = if kind == "text" {
+                "external:text"
+            } else {
+                "external:thinking"
+            };
+            if let Some(event) = stream.sink.text_event(id.to_string(), kind, text, "delta") {
+                events.push(event);
+            }
+        }
+        Some("tool_call" | "tool_call_update") => {
+            let id = value["toolCallId"]
+                .as_str()
+                .filter(|id| !id.is_empty() && id.len() <= 4096)
+                .ok_or("执行器工具身份无效")?
+                .to_owned();
+            let entry = stream.tools.entry(id.clone()).or_insert_with(|| json!({}));
+            if let (Some(old), Some(new)) = (entry.as_object_mut(), value.as_object()) {
+                for (key, next) in new {
+                    old.insert(key.clone(), next.clone());
+                }
+            }
+            let name = entry["title"]
+                .as_str()
+                .or_else(|| entry["kind"].as_str())
+                .unwrap_or("工具")
+                .to_owned();
+            let input = entry.get("rawInput").cloned().unwrap_or_else(|| json!({}));
+            if let Some(event) = stream.sink.tool_event(&id, &name, &input) {
+                events.push(event);
+            }
+            if matches!(entry["status"].as_str(), Some("completed" | "failed"))
+                && stream.results.insert(id.clone())
+            {
+                events.push(json!({
+                    "kind": "tool_result",
+                    "toolCallId": id,
+                    "content": clipped(&acp_content_text(entry), MAX_EVENT_CHARS),
+                    "isError": entry["status"] == "failed",
+                }));
+            }
+        }
+        // ACP 的 used/size/cost 是上下文与累计费用，不冒充完整单轮 token。
+        Some("usage_update") => {}
+        _ => {}
+    }
+    Ok(events)
+}
+
+/// 新 ACP 执行器（mimo / kimi / dsh）的子代理运行：复用已签发的 ACP driver，
+/// 只把事件与结果投影到既有 subagent 通道，不写普通会话 message 表或执行账本。
+async fn run_external_agent(
+    ctx: &ToolContext,
+    run: &AgentRun,
+    identity: &RunIdentity,
+    sequence: &mut u64,
+    channel: &Channel<Value>,
+    abort: &watch::Receiver<bool>,
+    app: Option<&tauri::AppHandle>,
+) -> Result<CliSubagentOutcome, String> {
+    use crate::commands::external_chat::driver::{ApprovalSink, DriverSpec, EventSink, PreparedDriver};
+    let app = app.ok_or("该执行器子代理需要应用运行环境")?;
+    if *abort.borrow() {
+        return Err("子代理已停止，未启动进程".into());
+    }
+    ensure_cli_installed(&run.cli)?;
+    let root = project_root(ctx)?;
+    let started = Instant::now();
+    let parent = identity
+        .parent_permission
+        .as_ref()
+        .ok_or("子智能体缺少可信父轮权限快照，未启动")?;
+    let parent_turn_id = identity
+        .parent_turn_id
+        .as_deref()
+        .ok_or("子智能体缺少真实父轮身份，未启动")?;
+    let (lease, selection) = {
+        let guard = crate::db::conn()?;
+        let conn = guard.as_ref().ok_or("db not initialized")?;
+        parent.recheck(conn, &identity.parent_session_id)?;
+        let readiness = crate::commands::sdk::executor_readiness(conn, &run.cli)?;
+        if !readiness.enabled || readiness.install != "detected" {
+            return Err(format!("CLI「{}」未安装或未启用", run.cli));
+        }
+        let instance = readiness
+            .instance
+            .ok_or("executorNotInstalled：请先安装并检测该执行器")?;
+        // SDK 安装、检测与操作锁均以 db::data_dir() 为根；storage_layout::root()
+        // 是其上一级，不能用于 npm/managed 入口和受管代次的查找。
+        let lease_root = crate::db::data_dir()?;
+        let lease = crate::commands::sdk::lease_external_instance(
+            conn,
+            &lease_root,
+            &run.cli,
+            &instance.instance_id,
+            readiness.revision,
+        )?;
+        let effort = Some(run.effort.as_str()).filter(|value| !value.is_empty() && *value != "off");
+        let selection = crate::commands::executor_capabilities::resolve_provider_selection(
+            conn,
+            &run.cli,
+            &run.provider_id,
+            &run.model,
+            effort,
+        )?;
+        (lease, selection)
+    };
+    let data_root = crate::storage_layout::root()?;
+    let tools = crate::commands::dispatch::external_config::prepare_subagent_platform_tools(
+        app,
+        ctx,
+        &identity.parent_session_id,
+        parent_turn_id,
+        parent,
+        run,
+        identity.generation,
+        channel,
+        abort,
+    )?;
+    let (config, route_lease) =
+        crate::commands::dispatch::external_config::prepare_provider_with_tools_for_subagent(
+            &selection,
+            &data_root,
+            &identity.parent_session_id,
+            &run.agent_id,
+            identity.generation,
+            Some(run.permission.as_str()),
+            app,
+            &tools.allowed_patterns,
+            abort,
+        )?;
+    let mut args = lease.args_prefix.clone();
+    args.extend(config.args.clone());
+    let spec = DriverSpec {
+        executor_id: run.cli.clone(),
+        program: lease.program.clone(),
+        args,
+        cwd: root,
+        env: config.env.clone(),
+        strip_prefixes: config.strip_prefixes.clone(),
+        exact_model: config.expected_model.clone(),
+        effort: config.expected_effort.clone(),
+        mode: config.expected_mode.clone(),
+        mcp_servers: tools.mcp_servers.clone(),
+    };
+    let state = Arc::new(Mutex::new(ExternalStream::default()));
+    let seq = Arc::new(Mutex::new(*sequence));
+    let state_cb = state.clone();
+    let channel_cb = channel.clone();
+    let run_cb = run.clone();
+    let identity_cb = identity.clone();
+    let seq_cb = seq.clone();
+    let events: EventSink = Arc::new(move |update| {
+        let mut stream = state_cb
+            .lock()
+            .map_err(|_| "子代理输出状态不可用".to_owned())?;
+        let payloads = map_acp_update(&update, &mut stream)?;
+        let mut sequence = seq_cb
+            .lock()
+            .map_err(|_| "子代理事件序号不可用".to_owned())?;
+        for payload in payloads {
+            emit(
+                &channel_cb,
+                &run_cb,
+                &identity_cb,
+                &mut sequence,
+                "running",
+                payload,
+            );
+        }
+        Ok(())
+    });
+    let approval_session = identity.parent_session_id.clone();
+    let approval_turn = parent_turn_id.to_string();
+    let approval_channel = channel.clone();
+    let approval_abort = abort.clone();
+    let approvals: ApprovalSink = Arc::new(move |params| {
+        let session = approval_session.clone();
+        let turn = approval_turn.clone();
+        let channel = approval_channel.clone();
+        let abort = approval_abort.clone();
+        Box::pin(async move {
+            crate::commands::chat::external_bridge::approve(params, session, turn, channel, abort).await
+        })
+    });
+    let mut driver = match PreparedDriver::prepare_with_limit(
+        spec,
+        run.resume_ref.as_deref(),
+        abort.clone(),
+        events,
+        approvals,
+        MAX_PROTOCOL_FRAME_BYTES,
+    )
+    .await
+    {
+        Ok(driver) => driver,
+        Err(error) => {
+            drop(route_lease);
+            drop(config);
+            drop(lease);
+            tools.finish().await;
+            return Err(error.message);
+        }
+    };
+    let native = driver.native_session().to_owned();
+    tools.activate();
+    {
+        let mut current = seq.lock().map_err(|_| "子代理事件序号不可用".to_string())?;
+        emit(
+            channel,
+            run,
+            identity,
+            &mut current,
+            "running",
+            json!({"processStarted":true,"actualCli":run.cli}),
+        );
+    }
+    let result = driver
+        .prompt(&platform_task_prompt(&run.prompt), abort.clone())
+        .await;
+    drop(driver);
+    tools.finish().await;
+    drop(route_lease);
+    drop(config);
+    drop(lease);
+    let duration_ms = started.elapsed().as_millis() as u64;
+    let (status, failure) = match &result {
+        Ok(outcome) if outcome.cancelled || *abort.borrow() => ("stopped", None),
+        Ok(outcome) if outcome.completed && outcome.quiescent => ("done", None),
+        Ok(_) => ("failed", Some("执行器未成功完成本轮输入".to_string())),
+        Err(error) if *abort.borrow() || error.message.contains("发送已停止") => ("stopped", None),
+        Err(error) => ("failed", Some(error.message.clone())),
+    };
+    let (tokens, output) = {
+        let stream = state
+            .lock()
+            .map_err(|_| "子代理输出状态不可用".to_string())?;
+        let tokens = stream.sink.usage.map(|(input, output, _)| input + output);
+        let output = match &failure {
+            Some(reason) if !stream.sink.output.trim().is_empty() => {
+                format!("{reason}\n以下为未完成输出：\n{}", stream.sink.output)
+            }
+            Some(reason) => reason.clone(),
+            None => stream.sink.output.clone(),
+        };
+        (tokens, output)
+    };
+    let output = if status == "stopped" && output.trim().is_empty() {
+        "子代理已停止".to_string()
+    } else {
+        output
+    };
+    let result_output = clipped(&output, MAX_RESULT_CHARS);
+    let mut current = seq.lock().map_err(|_| "子代理事件序号不可用".to_string())?;
+    emit(
+        channel,
+        run,
+        identity,
+        &mut current,
+        status,
+        json!({
+            "output": clipped(&output, 4_000),
+            "durationMs": duration_ms,
+            "tokens": tokens,
+        }),
+    );
+    *sequence = *current;
+    drop(current);
+    Ok(CliSubagentOutcome {
+        agent_id: run.agent_id.clone(),
+        cli: run.cli.clone(),
+        status,
+        duration_ms,
+        tokens,
+        output: result_output,
+        resume_ref: Some(native),
+    })
+}
+
 async fn run_agent_with_dispatch(
     ctx: &ToolContext,
     run: &AgentRun,
@@ -1444,6 +1895,9 @@ async fn run_agent_with_dispatch(
             &run.permission,
             parent,
         )?;
+    }
+    if crate::commands::executor_capabilities::is_external_executor(&run.cli) {
+        return run_external_agent(ctx, run, identity, sequence, channel, abort, app).await;
     }
     ensure_cli_installed(&run.cli)?;
     let root = project_root(ctx)?;
@@ -2301,31 +2755,38 @@ fn spawn_cli_subagent_for_tool_scoped(
     };
     ensure_cli_installed(&params.cli)?;
     project_root(ctx)?;
+    let external = crate::commands::executor_capabilities::is_external_executor(&params.cli);
     let agent_id = crate::models::new_id("agent");
     let (cancel_tx, cancel_rx) = watch::channel(*abort.borrow());
     forward_session_abort(abort, cancel_tx.clone());
     // 在启动前校验平台配置；将已生成的配置交给首轮子进程，退出后自动清理。
-    let (
-        ModelSelection {
-            provider_id,
-            model,
-            effort,
-            ..
-        },
-        dispatch,
-    ) = prepare_model(
-        ctx,
-        session_id,
-        parent_turn_id,
-        &agent_id,
-        1,
-        &cancel_rx,
-        &params,
-        app,
-        codex_host_dispatch,
-        parent,
-        &initial_channel,
-    )?;
+    let (selection, dispatch) = if external {
+        (
+            prepare_external_model(ctx, session_id, &params, codex_host_dispatch)?,
+            None,
+        )
+    } else {
+        let (selection, dispatch) = prepare_model(
+            ctx,
+            session_id,
+            parent_turn_id,
+            &agent_id,
+            1,
+            &cancel_rx,
+            &params,
+            app,
+            codex_host_dispatch,
+            parent,
+            channel,
+        )?;
+        (selection, Some(dispatch))
+    };
+    let ModelSelection {
+        provider_id,
+        model,
+        effort,
+        ..
+    } = selection;
     if *abort.borrow() || *cancel_rx.borrow() {
         return Err("主会话已停止，不能派发子代理".into());
     }
@@ -2394,7 +2855,7 @@ fn spawn_cli_subagent_for_tool_scoped(
         slot.clone(),
         run,
         identity,
-        Some(dispatch),
+        dispatch,
         app.cloned(),
     );
     Ok(snapshot_slot(&slot))
@@ -3850,6 +4311,99 @@ mod tests {
             .count();
         assert_eq!(accepted, MAX_RUNNING_SUBAGENTS);
         assert_eq!(list_subagents(&session_id).len(), MAX_RUNNING_SUBAGENTS);
+    }
+
+    #[test]
+    fn cr176_all_builtin_cli_are_accepted_and_unknown_is_rejected() {
+        for cli in crate::commands::sdk::built_in_executor_ids() {
+            let params = parse_params(&json!({"cli": cli, "task": "x"})).unwrap();
+            assert_eq!(params.cli, cli);
+        }
+        assert!(parse_params(&json!({"cli": "unknown", "task": "x"})).is_err());
+    }
+
+    #[test]
+    fn cr176_subagent_schema_uses_given_enabled_candidates() {
+        let tool = crate::commands::platform_agent::subagent_tool_def_for(&["mimo", "dsh"]);
+        assert_eq!(
+            tool.schema["properties"]["cli"]["enum"],
+            json!(["mimo", "dsh"])
+        );
+        assert!(tool.description.contains("mimo / dsh"));
+        let all = crate::commands::platform_agent::subagent_tool_def();
+        for cli in crate::commands::sdk::built_in_executor_ids() {
+            assert!(all.schema["properties"]["cli"]["enum"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|value| value.as_str() == Some(cli)));
+        }
+        // 最小测试库没有就绪记录时仍让模型看到全部内置 id，派发前再由就绪校验拒绝。
+        let empty_db = rusqlite::Connection::open_in_memory().unwrap();
+        assert_eq!(
+            subagent_cli_candidates(&empty_db),
+            crate::commands::sdk::built_in_executor_ids()
+        );
+    }
+
+    #[test]
+    fn cr176_external_permission_never_widens_parent_ceiling() {
+        for cli in ["mimo", "kimi", "dsh"] {
+            assert_eq!(
+                parent_permission_ceiling("platform", Some("limited"), cli).unwrap(),
+                "default"
+            );
+            assert_eq!(
+                parent_permission_ceiling("platform", Some("full"), cli).unwrap(),
+                "full"
+            );
+            assert!(parent_permission_ceiling("platform", Some("readonly"), cli).is_err());
+        }
+    }
+
+    #[test]
+    fn cr176_acp_updates_project_to_existing_subagent_events() {
+        let mut stream = ExternalStream::default();
+        let text = map_acp_update(
+            &json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"你好"}}),
+            &mut stream,
+        )
+        .unwrap();
+        assert_eq!(text[0]["kind"], "text");
+        assert_eq!(text[0]["content"], "你好");
+        assert_eq!(stream.sink.output, "你好");
+
+        let thought = map_acp_update(
+            &json!({"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"思"}}),
+            &mut stream,
+        )
+        .unwrap();
+        assert_eq!(thought[0]["kind"], "thinking");
+        assert_eq!(stream.sink.output, "你好");
+
+        let tool = map_acp_update(
+            &json!({"sessionUpdate":"tool_call","toolCallId":"t1","title":"generate_image",
+                "rawInput":{"prompt":"x"},"status":"pending"}),
+            &mut stream,
+        )
+        .unwrap();
+        assert!(tool.iter().any(|event| event["kind"] == "tool_use"));
+        let result = map_acp_update(
+            &json!({"sessionUpdate":"tool_call_update","toolCallId":"t1","status":"completed",
+                "content":[{"content":{"type":"text","text":"ok"}}]}),
+            &mut stream,
+        )
+        .unwrap();
+        assert!(result.iter().any(|event| {
+            event["kind"] == "tool_result" && event["content"] == "ok" && event["isError"] == false
+        }));
+        // used/size 是上下文而非单轮用量，不能填成 token 数字。
+        map_acp_update(
+            &json!({"sessionUpdate":"usage_update","used":10,"size":20,"cost":{"amount":1}}),
+            &mut stream,
+        )
+        .unwrap();
+        assert!(stream.sink.usage.is_none());
     }
 }
 

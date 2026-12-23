@@ -19,6 +19,11 @@ pub use catalog::{
 };
 use catalog::{ExecutorDescriptor, ExecutorReadiness, EXECUTORS};
 
+/// 内置执行器目录的唯一只读入口；调用方再按 enabled/就绪状态过滤。
+pub(crate) fn built_in_executor_ids() -> Vec<&'static str> {
+    EXECUTORS.iter().map(|descriptor| descriptor.id).collect()
+}
+
 fn legacy_package(id: &str) -> Option<&'static str> {
     executor_descriptor(id)
         .filter(|descriptor| descriptor.legacy)?

@@ -317,13 +317,15 @@ fn cache_is_scoped_and_misses_after_instance_configuration_or_account_changes() 
         }
         assert!(ensure_external_chat_release(&db, id).is_err());
         for surface in [
-            sdk::ExecutorSurface::Subagent,
             sdk::ExecutorSurface::Task,
             sdk::ExecutorSurface::Orchestration,
             sdk::ExecutorSurface::Review,
         ] {
             assert!(sdk::ensure_executor_surface(id, surface).is_err());
         }
+    }
+    for id in ["mimo", "kimi", "dsh"] {
+        assert!(sdk::ensure_executor_surface(id, sdk::ExecutorSurface::Subagent).is_ok());
     }
 }
 

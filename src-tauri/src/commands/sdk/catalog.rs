@@ -69,7 +69,11 @@ const GROK_SURFACES: &[ExecutorSurface] = &[
     ExecutorSurface::Task,
     ExecutorSurface::Orchestration,
 ];
-const CHAT_ONLY: &[ExecutorSurface] = &[ExecutorSurface::OrdinaryChat];
+/// CR-176：平台主代理的 subagent 入口开放全部已启用执行器；其它受限入口仍不开放。
+const CHAT_AND_SUBAGENT: &[ExecutorSurface] = &[
+    ExecutorSurface::OrdinaryChat,
+    ExecutorSurface::Subagent,
+];
 
 const fn npm_channel(package: &'static str, url: &'static str) -> InstallChannel {
     InstallChannel {
@@ -127,7 +131,7 @@ pub static EXECUTORS: &[ExecutorDescriptor] = &[
         display_name: "MiMo Code",
         binary_candidates: &["mimo"],
         adapter_key: "mimo-acp",
-        supported_surfaces: CHAT_ONLY,
+        supported_surfaces: CHAT_AND_SUBAGENT,
         tested_version_ranges: &[],
         legacy: false,
         install_channels: &[npm_channel(
@@ -140,7 +144,7 @@ pub static EXECUTORS: &[ExecutorDescriptor] = &[
         display_name: "Kimi Code",
         binary_candidates: &["kimi"],
         adapter_key: "kimi-acp",
-        supported_surfaces: CHAT_ONLY,
+        supported_surfaces: CHAT_AND_SUBAGENT,
         tested_version_ranges: &[],
         legacy: false,
         install_channels: &[InstallChannel {
@@ -157,7 +161,7 @@ pub static EXECUTORS: &[ExecutorDescriptor] = &[
         display_name: "DSH",
         binary_candidates: &["dsh"],
         adapter_key: "dsh-acp",
-        supported_surfaces: CHAT_ONLY,
+        supported_surfaces: CHAT_AND_SUBAGENT,
         tested_version_ranges: &[],
         legacy: false,
         install_channels: &[InstallChannel {
@@ -816,8 +820,8 @@ mod tests {
         for id in ["mimo", "kimi", "dsh"] {
             let descriptor = executor_descriptor(id).unwrap();
             assert!(descriptor.tested_version_ranges.is_empty());
+            assert!(ensure_executor_surface(id, ExecutorSurface::Subagent).is_ok());
             for surface in [
-                ExecutorSurface::Subagent,
                 ExecutorSurface::Task,
                 ExecutorSurface::Orchestration,
                 ExecutorSurface::Review,
