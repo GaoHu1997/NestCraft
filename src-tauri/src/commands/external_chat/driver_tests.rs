@@ -317,6 +317,75 @@ async fn kimi_uses_platform_mcp_exact_model_thinking_and_native_default_mode() {
 }
 
 #[tokio::test]
+async fn subagent_frame_limit_accepts_large_updates_but_keeps_bound() {
+    use super::super::transport::ReadError;
+    use crate::commands::subagent::MAX_PROTOCOL_FRAME_BYTES;
+    let fixture = Fixture::new();
+    let (_cancel, abort) = watch::channel(false);
+    let observed = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let mut driver = PreparedDriver::prepare_with_limit(
+        fixture.spec("large-update"),
+        None,
+        abort.clone(),
+        sink(&observed),
+        accept(),
+        MAX_PROTOCOL_FRAME_BYTES,
+    )
+    .await
+    .unwrap();
+    let result = driver.prompt("large result", abort).await.unwrap();
+    assert!(result.completed && result.quiescent);
+    assert!(observed.lock().unwrap().iter().any(|event| {
+        event["sessionUpdate"] == "agent_message_chunk"
+            && event.pointer("/content/text").and_then(Value::as_str).map(str::len) == Some(3 * 1024 * 1024)
+    }));
+    let mut bounded = FrameReader::with_limit(
+        WireProtocol::Acp,
+        BufReader::new(&b"{\"jsonrpc\":\"2.0\",\"method\":\"x\"}\n"[..]),
+        8,
+    );
+    assert_eq!(bounded.read(Instant::now() + Duration::from_secs(1)).await, Err(ReadError::FrameTooLarge));
+}
+
+#[tokio::test]
+async fn rpc_rejection_reports_request_stage_and_code_without_upstream_detail() {
+    for (mode, method, code, prepare) in [
+        ("reject-config", "session/set_config_option", "-32602", true),
+        ("reject-prompt", "session/prompt", "-32000", false),
+    ] {
+        let fixture = Fixture::new();
+        let (_cancel, abort) = watch::channel(false);
+        let result = if prepare {
+            PreparedDriver::prepare(
+                fixture.spec(mode),
+                None,
+                abort.clone(),
+                Arc::new(|_| Ok(())),
+                accept(),
+            )
+            .await
+            .err()
+            .unwrap()
+        } else {
+            let mut driver = PreparedDriver::prepare(
+                fixture.spec(mode),
+                None,
+                abort.clone(),
+                Arc::new(|_| Ok(())),
+                accept(),
+            )
+            .await
+            .unwrap();
+            driver.prompt("rejected", abort).await.err().unwrap()
+        };
+        assert!(result.message.contains(method), "{}", result.message);
+        assert!(result.message.contains(code), "{}", result.message);
+        assert!(!result.message.contains("PRIVATE_UPSTREAM_DETAIL"));
+        assert_eq!(result.prompt_written, !prepare);
+    }
+}
+
+#[tokio::test]
 async fn empty_end_turn_is_not_success_and_unknown_native_tool_is_not_accepted() {
     let fixture = Fixture::new();
     let (_cancel, abort) = watch::channel(false);

@@ -162,6 +162,22 @@ fn main() {
     } else {
         result
     };
+    if status == "wide" {
+        match cli {
+            "claude" => println!(
+                "{{\"type\":\"user\",\"message\":{{\"content\":[{{\"type\":\"tool_result\",\"tool_use_id\":\"t-wide\",\"content\":\"{}\"}}]}}}}",
+                "x".repeat(300 * 1024)
+            ),
+            "codex" => println!(
+                "{{\"type\":\"item.completed\",\"item\":{{\"id\":\"t-wide\",\"type\":\"command_execution\",\"command\":\"fixture wide\",\"aggregated_output\":\"{}\",\"exit_code\":0}}}}",
+                "x".repeat(300 * 1024)
+            ),
+            _ => println!(
+                r#"{{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":"fixture-grok","update":{{"sessionUpdate":"agent_thought_chunk","content":{{"type":"text","text":"{}"}}}}}}}}"#,
+                "x".repeat(3 * 1024 * 1024)
+            ),
+        }
+    }
     match cli {
         "claude" => {
             println!("{{\"type\":\"assistant\",\"message\":{{\"content\":[{{\"type\":\"text\",\"text\":{}}},{{\"type\":\"tool_use\",\"id\":\"t1\",\"name\":\"Read\",\"input\":{{\"path\":\"fixture.txt\"}}}}]}}}}",q(&text));

@@ -72,6 +72,33 @@ async fn story129_exit_before_reading_stdin_still_produces_diagnostic() {
 }
 
 #[tokio::test]
+async fn subagent_protocol_accepts_large_events_without_losing_completion() {
+    let f = Fixture::new();
+    let (_tx, abort) = watch::channel(false);
+    let agents: Vec<_> = ["claude", "codex", "grok"]
+        .into_iter()
+        .map(|cli| f.spawn(cli, "status=wide\nlabel=large-event-ok", &abort))
+        .collect();
+    let rows = f.done(&abort).await;
+    for cli in ["claude", "codex", "grok"] {
+        let row = rows.iter().find(|row| row.cli == cli).unwrap();
+        assert_eq!(row.status, "completed", "{}: {}", cli, row.output);
+        assert!(row.output.contains("label=large-event-ok"));
+        assert!(row.output.chars().count() <= 20_010);
+    }
+    let events = f.events.lock().unwrap();
+    for agent in &agents {
+        let run: Vec<_> = events.iter().filter(|event| event["id"] == agent.id).collect();
+        assert!(!run.is_empty());
+        assert!(run.iter().all(|event| {
+            event.get("content").and_then(Value::as_str).map_or(true, |text| text.chars().count() <= 20_010)
+                && event.get("toolInput").and_then(Value::as_str).map_or(true, |text| text.chars().count() <= 800)
+        }));
+    }
+    assert!(!serde_json::to_string(&*events).unwrap().contains(&"x".repeat(801)));
+}
+
+#[tokio::test]
 async fn story129_permissions_reach_cli_without_implicit_elevation() {
     let f = Fixture::new();
     let (_tx, abort) = watch::channel(false);

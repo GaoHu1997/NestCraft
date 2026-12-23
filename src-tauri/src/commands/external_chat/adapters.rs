@@ -25,6 +25,10 @@ impl Call {
         wire.notification(self.method, Some(self.params))
     }
 
+    pub(super) fn method(&self) -> &'static str {
+        self.method
+    }
+
     pub(super) fn mcp_servers(mut self, servers: &[Value]) -> Self {
         self.params["mcpServers"] = Value::Array(servers.to_vec());
         self

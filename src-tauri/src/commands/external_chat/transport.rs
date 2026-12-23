@@ -242,15 +242,21 @@ pub(crate) struct FrameReader<R> {
     input: R,
     partial: Vec<u8>,
     failed: bool,
+    limit: usize,
 }
 
 impl<R: AsyncBufRead + Unpin> FrameReader<R> {
     pub(crate) fn new(protocol: WireProtocol, input: R) -> Self {
+        Self::with_limit(protocol, input, MAX_FRAME_BYTES)
+    }
+
+    pub(crate) fn with_limit(protocol: WireProtocol, input: R, limit: usize) -> Self {
         Self {
             protocol,
             input,
             partial: Vec::new(),
             failed: false,
+            limit: limit.max(1),
         }
     }
 
@@ -286,7 +292,7 @@ impl<R: AsyncBufRead + Unpin> FrameReader<R> {
                     Err(ReadError::Truncated)
                 };
             }
-            let remaining = MAX_FRAME_BYTES - self.partial.len();
+            let remaining = self.limit.saturating_sub(self.partial.len());
             let bounded = &available[..available.len().min(remaining + 1)];
             let newline = bounded.iter().position(|byte| *byte == b'\n');
             let data_len = newline.unwrap_or(bounded.len());

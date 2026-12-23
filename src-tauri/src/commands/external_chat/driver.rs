@@ -139,9 +139,28 @@ impl PreparedDriver {
     pub(crate) async fn prepare(
         spec: DriverSpec,
         resume: Option<&str>,
+        abort: watch::Receiver<bool>,
+        events: EventSink,
+        approval: ApprovalSink,
+    ) -> Result<Self, DriverFailure> {
+        Self::prepare_with_limit(
+            spec,
+            resume,
+            abort,
+            events,
+            approval,
+            super::transport::MAX_FRAME_BYTES,
+        )
+        .await
+    }
+
+    pub(crate) async fn prepare_with_limit(
+        spec: DriverSpec,
+        resume: Option<&str>,
         mut abort: watch::Receiver<bool>,
         events: EventSink,
         approval: ApprovalSink,
+        max_frame_bytes: usize,
     ) -> Result<Self, DriverFailure> {
         if !matches!(spec.executor_id.as_str(), "mimo" | "dsh" | "kimi") {
             return Err(DriverFailure::new(
@@ -202,7 +221,11 @@ impl PreparedDriver {
         let mut driver = Self {
             child,
             tree,
-            reader: FrameReader::new(WireProtocol::Acp, BufReader::new(stdout)),
+            reader: FrameReader::with_limit(
+                WireProtocol::Acp,
+                BufReader::new(stdout),
+                max_frame_bytes,
+            ),
             writer: FrameWriter::new(stdin),
             stderr,
             executor: spec.executor_id,
@@ -334,11 +357,12 @@ impl PreparedDriver {
     ) -> Result<Value, DriverFailure> {
         let id = self.id();
         let deadline = Instant::now() + duration;
+        let method = call.method();
         self.writer
             .send(&call.request(WireProtocol::Acp, id), deadline)
             .await
             .map_err(|e| DriverFailure::new(e.to_string(), self.written))?;
-        self.response(id, abort, deadline, cancellable).await
+        self.response(id, abort, deadline, cancellable, method).await
     }
 
     async fn response(
@@ -347,6 +371,7 @@ impl PreparedDriver {
         abort: &mut watch::Receiver<bool>,
         deadline: Instant,
         cancellable: bool,
+        method: &str,
     ) -> Result<Value, DriverFailure> {
         loop {
             let frame = if cancellable {
@@ -368,8 +393,10 @@ impl PreparedDriver {
                 } if id.as_u64() == Some(expected) => {
                     return match reply {
                         RpcReply::Result(value) => Ok(value),
-                        RpcReply::Error(_) => Err(DriverFailure::new(
-                            "执行器拒绝了当前请求；输入未自动重试",
+                        RpcReply::Error(code) => Err(DriverFailure::new(
+                            format!(
+                                "执行器拒绝了 {method} 请求（RPC {code}）；输入未自动重试"
+                            ),
                             self.written,
                         )),
                     }
@@ -548,7 +575,7 @@ impl PreparedDriver {
             .await
             .map_err(|e| DriverFailure::new(e.to_string(), e.may_have_written()))?;
         let result = self
-            .response(id, &mut abort, Instant::now() + TURN_WAIT, true)
+            .response(id, &mut abort, Instant::now() + TURN_WAIT, true, "session/prompt")
             .await;
         let stopped = *abort.borrow();
         let result = if stopped {
@@ -563,7 +590,7 @@ impl PreparedDriver {
             match result {
                 Ok(terminal) => Ok(terminal),
                 Err(_) => {
-                    self.response(id, &mut abort, Instant::now() + STOP_WAIT, false)
+                    self.response(id, &mut abort, Instant::now() + STOP_WAIT, false, "session/prompt")
                         .await
                 }
             }

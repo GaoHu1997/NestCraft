@@ -23,7 +23,10 @@ const MAX_TASK_CHARS: usize = 16_000;
 const MAX_OUTPUT_CHARS: usize = 20_000;
 const MAX_RESULT_CHARS: usize = 8_000;
 const MAX_EVENT_CHARS: usize = 800;
-const MAX_LINE_BYTES: usize = 256 * 1024;
+// 入站协议帧可携带宿主允许的 8 MiB 内联图片（base64 约 10.7 MiB）和事件元数据。
+// 只放宽有界的原始帧读取；给父会话的输出仍只保留已截断的摘要与正文。
+pub(crate) const MAX_PROTOCOL_FRAME_BYTES: usize = 16 * 1024 * 1024;
+const MAX_TOOL_INPUT_BYTES: usize = 256 * 1024;
 const MAX_STDERR_BYTES: usize = 16 * 1024;
 
 #[derive(Default)]
@@ -1374,7 +1377,7 @@ fn parse_line_content(v: &Value, cli: &str, sink: &mut Sink) -> Vec<Value> {
                         "input_json_delta" => {
                             if let Some((_, _, partial)) = sink.partial_tools.get_mut(&index) {
                                 let fragment = delta["partial_json"].as_str().unwrap_or("");
-                                let available = MAX_LINE_BYTES.saturating_sub(partial.len());
+                                let available = MAX_TOOL_INPUT_BYTES.saturating_sub(partial.len());
                                 if fragment.len() <= available {
                                     partial.push_str(fragment);
                                 }
@@ -2010,7 +2013,7 @@ async fn run_agent_with_dispatch(
             agent_id: Some(run.agent_id.clone()),
             generation: Some(identity.generation),
         };
-        match super::grok::stream(
+        match super::grok::stream_for_subagent(
             &mut child,
             &mut abort_rx,
             &root,
@@ -2019,6 +2022,7 @@ async fn run_agent_with_dispatch(
             channel,
             Some(&run.task_summary),
             &approval_context,
+            MAX_PROTOCOL_FRAME_BYTES,
             |value| {
                 for payload in parse_line(&value, &run.cli, &mut sink) {
                     emit(channel, run, identity, sequence, "running", payload);
@@ -2090,7 +2094,7 @@ async fn run_agent_with_dispatch(
                     }
                 }
                 read = async {
-                    let mut bounded=(&mut stdout).take((MAX_LINE_BYTES+1) as u64);
+                    let mut bounded=(&mut stdout).take((MAX_PROTOCOL_FRAME_BYTES+1) as u64);
                     bounded.read_until(b'\n',&mut line).await
                 } => {
                     match read {
@@ -2100,8 +2104,11 @@ async fn run_agent_with_dispatch(
                             break;
                         }
                         Ok(_) => {
-                            if line.len()>MAX_LINE_BYTES {
-                                sink.failed=Some("子代理单条输出超过256KiB上限，已终止".into());
+                            if line.len()>MAX_PROTOCOL_FRAME_BYTES {
+                                sink.failed=Some(format!(
+                                    "子代理单条输出超过{}MiB协议上限，已终止",
+                                    MAX_PROTOCOL_FRAME_BYTES / (1024 * 1024)
+                                ));
                                 #[cfg(windows)]
                                 process_job.terminate();
                                 let _=child.kill().await;

@@ -504,13 +504,14 @@ pub(crate) async fn stream_scoped(
         mcp_servers,
         approval,
         Some(deadline),
+        MAX_FRAME,
         &mut frame,
     )
     .await
 }
 
 /// Preserve ordinary chat's channel-based approval events and unbounded turn lifetime.
-/// All ACP framing and model confirmation remains in `stream_with_policy`.
+/// All ACP framing and model confirmation remains in `stream_with_limit`.
 pub async fn stream(
     child: &mut Child,
     abort: &mut watch::Receiver<bool>,
@@ -520,6 +521,61 @@ pub async fn stream(
     channel: &Channel<Value>,
     task: Option<&str>,
     approval_context: &ApprovalContext,
+    mut frame: impl FnMut(Value) -> Result<(), String>,
+) -> Result<bool, String> {
+    stream_with_limit(
+        child,
+        abort,
+        cwd,
+        prompt,
+        model_id,
+        channel,
+        task,
+        approval_context,
+        MAX_FRAME,
+        &mut frame,
+    )
+    .await
+}
+
+/// 子代理独享的有界协议帧预算，容纳平台支持的内联图片结果。
+pub(crate) async fn stream_for_subagent(
+    child: &mut Child,
+    abort: &mut watch::Receiver<bool>,
+    cwd: &Path,
+    prompt: &str,
+    model_id: &str,
+    channel: &Channel<Value>,
+    task: Option<&str>,
+    approval_context: &ApprovalContext,
+    max_frame: usize,
+    mut frame: impl FnMut(Value) -> Result<(), String>,
+) -> Result<bool, String> {
+    stream_with_limit(
+        child,
+        abort,
+        cwd,
+        prompt,
+        model_id,
+        channel,
+        task,
+        approval_context,
+        max_frame,
+        &mut frame,
+    )
+    .await
+}
+
+async fn stream_with_limit(
+    child: &mut Child,
+    abort: &mut watch::Receiver<bool>,
+    cwd: &Path,
+    prompt: &str,
+    model_id: &str,
+    channel: &Channel<Value>,
+    task: Option<&str>,
+    approval_context: &ApprovalContext,
+    max_frame: usize,
     mut frame: impl FnMut(Value) -> Result<(), String>,
 ) -> Result<bool, String> {
     use std::sync::Arc;
@@ -557,6 +613,7 @@ pub async fn stream(
         &[],
         approval,
         None,
+        max_frame,
         &mut frame,
     )
     .await;
@@ -578,6 +635,7 @@ async fn stream_with_policy(
     mcp_servers: &[Value],
     approval: super::external_chat::driver::ApprovalSink,
     deadline: Option<tokio::time::Instant>,
+    max_frame: usize,
     frame: &mut impl FnMut(Value) -> Result<(), String>,
 ) -> Result<bool, String> {
     #[cfg(windows)]
@@ -630,7 +688,7 @@ async fn stream_with_policy(
             let mut startup_deadline = tokio::time::Instant::now() + Duration::from_secs(90);
             'session: loop {
                 line.clear();
-                let mut bounded = (&mut stdout).take((MAX_FRAME + 1) as u64);
+                let mut bounded = (&mut stdout).take((max_frame + 1) as u64);
                 let timeout_at = match phase {
                     Phase::Prompt => None,
                     Phase::WaitModelCatalog => {
@@ -677,7 +735,7 @@ async fn stream_with_policy(
                 if read == 0 {
                     return Err(denied.unwrap_or("Grok 进程退出前未返回本轮结果").into());
                 }
-                if line.len() > MAX_FRAME {
+                if line.len() > max_frame {
                     return Err("Grok 单条输出超过上限".into());
                 }
                 let Ok(v) = serde_json::from_slice::<Value>(&line) else {
