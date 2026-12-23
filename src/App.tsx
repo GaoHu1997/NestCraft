@@ -8,7 +8,6 @@ import { CommandPalette, type CommandPaletteCategory } from "@/components/Comman
 import { ActivityCenter, type ActivityFeedItem } from "@/components/ActivityCenter";
 import { listen } from "@tauri-apps/api/event";
 import { UserAvatar, normalizeAvatarStyle, type AvatarStyleId } from "@/components/icon-tiles";
-import { AvatarHoverEdit } from "@/components/avatar";
 import { usePaneWidth, ResizeHandle, PaneToggle } from "@/components/pane-resize";
 import { TopWindowTabsDropdown, useTopWindowTabs } from "@/components/top-window-tabs";
 import { useWindowChrome } from "@/store/window-chrome";
@@ -438,8 +437,6 @@ export default function App() {
             <button className="nc-side-user" onClick={() => { setSettingsPlugin(null); setSettingsOpenConfig(false); setSettingsOpen(true); }} aria-label="设置与账户">
               <UserAvatar size={30} photo={avatarPhoto} /><span className="grow"><b>{profile.name}</b><small>{profile.role}</small></span><Icon name="settings" size={15} />
             </button>
-            <AvatarHoverEdit style={normalizeAvatarStyle(avatarStyle)} photo={avatarPhoto}
-              onApply={next => { setAvatarStyle(next.style); setAvatarPhoto(api.avatarPhotoSrc(next.photo)); }} />
           </span>
           <ResizeHandle pane={navigation} label="管理导航" />
         </aside>

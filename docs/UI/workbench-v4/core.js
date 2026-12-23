@@ -829,7 +829,6 @@ window.UI = (function () {
             <span class="u-meta"><b>${esc(D.user.name)}</b><span>${esc(D.user.role)}</span></span>
             <span class="u-gear">${icon("settings", "ico-14")}</span>
           </button>
-          <button class="avatar-edit" type="button" data-act="avatar-edit" aria-label="更换头像" title="更换头像">${icon("camera", "ico-14")}</button>
         </span>
       </div>
     </aside>`;
@@ -948,7 +947,6 @@ window.UI = (function () {
 
   return { D, $, $$, esc, icon, iconNames: [...iconIds], iconAliases, cliLogo, fileIcon, fileMeta, avatarImg, avatarHtml, AVATAR_LABELS, projIconId, projTile, kbIconId, kbTileColor, iconColorPair, registeredIcon, registeredColor, ICON_GROUPS, ICON_COLORS, ICON_COLOR_LABELS, PROJECT_ICON_IDS, KB_ICON_IDS, md, toc, store, render, openWindow, switchWindow, closeWindow, windowControl, activeWindow, toast, openDialog, openSubDialog, closeDialog, closeSubDialog, closeTopDialog, dlgShell, renderReqMenu, renderAIMenu };
 })();
-
 
 
 

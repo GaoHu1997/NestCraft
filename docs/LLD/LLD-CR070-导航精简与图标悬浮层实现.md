@@ -1,14 +1,14 @@
 # LLD：CR-070 主界面导航精简与项目/知识库图标悬浮层实现方案
 
-- 关联需求：[CR-070](../PRD/CR-070-主界面导航精简与图标悬浮层.md)；Story：[STORY-092](../Plan/Story/STORY-092-主界面导航精简与图标悬浮层.md)；UI：[UI-CR070-v1](../UI/文档/UI-CR070-导航精简与图标悬浮层.md)。
-- 设计版本：UI-CR070-v1，资源指纹见 [cr070-design-baseline.json](../Test/cr070-design-baseline.json)；用户已授权编码（2026-11-24"改完需求/设计/方案之后调整代码"）。
+- 关联需求：[CR-070](../PRD/CR-070-主界面导航精简与图标悬浮层.md)；Story：[STORY-092](../Plan/Story/STORY-092-主界面导航精简与图标悬浮层.md)；UI：[UI-CR070-v1.1](../UI/文档/UI-CR070-导航精简与图标悬浮层.md)。
+- 设计版本：UI-CR070-v1.1（2026-12-22 左下头像入口收敛），资源指纹见 [cr070-design-baseline.json](../Test/cr070-design-baseline.json)；用户于 2026-12-22 明确「授权编码」，授权范围为移除左下头像悬停的相机按钮，不改变设置内头像编辑。
 - 本次设计范围：首页侧栏、顶栏、项目卡片与编辑弹窗、知识库卡片；不涉及项目窗口内部、设置中心、会话。
 
 ## 1. 当前实现与受影响模块
 
 | 模块 | 文件 | 变更 |
 | --- | --- | --- |
-| 首页侧栏 | `src/App.tsx:182-204` | 删除"当前项目"分区（`nc-nav-section` 标签、`nc-side-project`/`nc-side-empty`）与"快捷入口"分区（两个快捷按钮）；保留工作空间四项与底部 `nc-side-avatar-frame` |
+| 首页侧栏 | `src/App.tsx`（底部头像入口） | 删除"当前项目"与"快捷入口"分区；保留工作空间导航与 `nc-side-avatar-frame` 设置入口；不渲染 `AvatarHoverEdit`，头像编辑仅从设置内进入 |
 | 顶栏 | `src/App.tsx:146-170` | 删除 `nc-avatar-frame`（头像按钮 + `AvatarHoverEdit`）；`data-avatar-style` 根属性保留（侧栏/设置仍用） |
 | 侧栏派生状态 | `src/App.tsx:141`（`currentProject`）、`openProject` | `currentProject` 不再被侧栏使用后删除；`openProject` 仍被搜索弹窗等使用，保留 |
 | 图标悬浮层（新增） | `src/components/icon-tiles.tsx`（新组件 `IconPopover`） | 居中 mask + 弹层；props：`kind`、`target`（对象快照）、`onSave(icon,color)`、`onClose`；内部渲染 10 色卡 + 50 图标 6 组 + 预览 + 取消/保存 |
@@ -25,6 +25,7 @@
 4. **知识库默认图标推导**：悬浮层预览与"默认"格回退沿用 `libraryIconId`/`projectIconId` 现有推导，不新增第二套推导。
 5. **样式与主题**：颜色全部沿用 cr051-v6 的 `.cr51-color-*`（浅深各自取值）；悬浮层宽度 460px、上限 `calc(100dvh - 48px)`；窄窗（<520px）宽度 100%。
 6. **权限与数据**：无新增 IPC、无数据库变更（复用 `projects.icon/iconColor`、`kb.icon/iconColor`）；白名单校验在后端既有命令中，前端不做二次白名单硬编码（沿用 `ICON_GROUPS` 常量渲染）。
+7. **头像编辑入口**：侧栏底部整行只打开设置，不单独提供悬停/焦点相机按钮；设置中的 `AvatarButton`/头像弹窗保持不变。移除按钮后侧栏的 `.nc-side-avatar-frame` 仍负责底部定位。
 
 ## 3. 验证与交付
 
@@ -33,6 +34,7 @@
 - 视觉对照：同视口（1440×900、100%）浅/深主题，设计稿（workbench-v4 原型）与软件成对截图，覆盖侧栏、顶栏、项目悬浮层、知识库悬浮层；差异登记后交付。
 - UI-SCROLL-001：悬浮层正文滚动三帧（隐藏→滚动显示→停止隐藏）证据；无法取得时如实登记未验证。
 - 冒烟回归：`src/smoke/ui-suite.ts` 中 CR-051 断言（`nc-avatar`、`nc-side-project`、知识库图标弹窗选择器）随本次实现同步更新，避免用例漂移报假失败。
+- `UI-SCROLL-001`：本次仅移除一个绝对定位头像编辑按钮，不增删滚动容器；侧栏原滚动行为不变，UI-CR070 图标悬浮层的既有滚动验证义务不变。
 
 ## 4. 未决项与假设
 
