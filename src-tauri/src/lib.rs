@@ -36,6 +36,7 @@ pub fn run() {
     let _native_startup = startup_splash::start();
     tauri::Builder::default()
         .manage(commands::window::WindowCloseState::default())
+        .manage(commands::database::DatabaseState::default())
         .on_window_event(|window, event| {
             if matches!(event, tauri::WindowEvent::Destroyed) {
                 commands::fs::document::destroyed(window.label());
@@ -236,6 +237,23 @@ pub fn run() {
             browser::browser_image,
             // 通用
             commands::general::ping,
+            commands::general::startup_present_main,
+            commands::database::database_driver_inventory,
+            commands::database::database_source_list,
+            commands::database::database_source_save,
+            commands::database::database_source_delete,
+            commands::database::database_source_test,
+            commands::database::database_source_connect,
+            commands::database::database_source_disconnect,
+            commands::database::database_table_list,
+            commands::database::database_table_columns,
+            commands::database::database_table_primary_keys,
+            commands::database::database_update_row,
+            commands::database::database_delete_row,
+            commands::database::database_query,
+            commands::database::database_transaction_begin,
+            commands::database::database_transaction_commit,
+            commands::database::database_transaction_rollback,
             commands::orchestration::orchestration_capabilities,
             commands::orchestration::orchestration_tool_approvals,
             commands::orchestration::orchestration_tool_approval_decide,

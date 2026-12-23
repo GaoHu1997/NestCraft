@@ -29,6 +29,8 @@ const ProjectWorkspace = lazy(() => import("@/modules/projects/Workspace").then(
 const KnowledgeHome = lazy(() => import("@/modules/knowledge/KnowledgeHome").then(module => ({ default: module.Home })));
 const KnowledgeReader = lazy(() => import("@/modules/knowledge/Reader").then(module => ({ default: module.Reader })));
 const ServerWorkbench = lazy(() => import("@/modules/servers").then(module => ({ default: module.Workbench })));
+const DatabaseHome = lazy(() => import("@/modules/database").then(module => ({ default: module.DatabaseHome })));
+const DatabaseWorkbench = lazy(() => import("@/modules/database").then(module => ({ default: module.DatabaseWorkbench })));
 const ChatPanel = lazy(() => import("@/modules/chat/ChatPanel").then(module => ({ default: module.ChatPanel })));
 /* CR-163：设置中心默认关闭，其 10 个设置子页原本被打进首屏 App chunk（约 394KB 的主因之一）。
    改为按需加载：未打开设置时不下载，也不解析这些模块。 */
@@ -40,6 +42,7 @@ const NAV_ITEMS = [
   { page: "projects", label: "项目管理", icon: "folder" },
   { page: "knowledge", label: "知识库", icon: "book" },
   { page: "servers", label: "服务器管理", icon: "server" },
+  { page: "database", label: "数据库管理", icon: "database" },
 ] as const;
 
 export default function App() {
@@ -332,10 +335,11 @@ export default function App() {
     // Keep the queue DOM and receipts: closing is not a decision or deletion.
   };
 
-  const activePage = route.page === "project" ? "projects" : route.page === "knowledge-lib" ? "knowledge" : route.page === "server" ? "servers" : route.page;
+  const activePage = route.page === "project" ? "projects" : route.page === "knowledge-lib" ? "knowledge" : route.page === "server" ? "servers" : route.page === "database-source" ? "database" : route.page;
   const windowTitle = (item: Route) => item.page === "project" ? projects.find(project => project.id === item.projectId)?.name ?? "项目"
     : item.page === "knowledge-lib" ? libraries.find(library => library.id === item.libId)?.name ?? "知识库"
-      : item.page === "server" ? hosts.find(host => host.id === item.hostId)?.name ?? "服务器" : "概览";
+    : item.page === "server" ? hosts.find(host => host.id === item.hostId)?.name ?? "服务器"
+      : item.page === "database-source" ? item.sourceName ?? "数据库工作区" : item.page === "database" ? "数据库管理" : "概览";
   // CR-128：窗口标签页内嵌顶栏 Logo 右侧，移除原面包屑与下方独立页签行；
   // 定义固定「收起边界」，标签排到该边界溢出时折叠按钮固定贴右端边界、仅列出被折叠的标签页。
   const openWindows = windows.filter(window => window.open !== false);
@@ -374,7 +378,7 @@ export default function App() {
           {openWindows.map(window => (
             <div key={window.key} data-tab-key={window.key} className={`nc-window-tab ${window.key === "home" ? "home-tab" : "object-tab"} ${routeKey(route) === window.key ? "active" : ""}`}>
               <button className="nc-tab-focus" onClick={() => activateWindow(window.key)} title={window.key === "home" ? "首页" : windowTitle(window.route)} aria-label={window.key === "home" ? "首页" : undefined} aria-current={routeKey(route) === window.key ? "page" : undefined}>
-                {tabServerVisual(window) ?? <Icon name={window.key === "home" ? "home" : window.route.page === "project" ? "folder" : window.route.page === "knowledge-lib" ? "book" : "server"} size={window.key === "home" ? 15 : 14} />}
+                {tabServerVisual(window) ?? <Icon name={window.key === "home" ? "home" : window.route.page === "project" ? "folder" : window.route.page === "knowledge-lib" ? "book" : window.route.page === "database-source" || window.route.page === "database" ? "database" : "server"} size={window.key === "home" ? 15 : 14} />}
                 <span className="nc-tab-label">{window.key === "home" ? "首页" : windowTitle(window.route)}</span>
               </button>
               {window.key !== "home" && <button className="nc-tab-close" aria-label={`关闭 ${windowTitle(window.route)}`} title="关闭" onClick={() => setClosingTab(window.key)}><Icon name="close" size={12} /></button>}
@@ -429,7 +433,7 @@ export default function App() {
           {NAV_ITEMS.map(item => (
             <button key={item.page} className={`nav-item ${activePage === item.page ? "active" : ""}`} onClick={() => go({ page: item.page })}>
               <Icon name={item.icon} /><span>{item.label}</span>
-              {item.page !== "workbench" && <span className="nc-nav-count">{item.page === "projects" ? projects.length : item.page === "knowledge" ? libraries.length : hosts.length}</span>}
+              {item.page !== "workbench" && item.page !== "database" && <span className="nc-nav-count">{item.page === "projects" ? projects.length : item.page === "knowledge" ? libraries.length : hosts.length}</span>}
             </button>
           ))}
           {/* CR-070：侧栏「当前项目」「快捷入口」分区删除；仅保留工作空间导航与底部头像入口。 */}
@@ -528,10 +532,12 @@ function WindowContent({ route, visible, projects }: { route: Route; visible: bo
   if (route.page === "project") return <DeferredContent><ProjectWindow projectId={route.projectId} tab={route.tab} visible={visible} initialProject={projects.find(project => project.id === route.projectId) ?? null} /></DeferredContent>;
   if (route.page === "knowledge-lib") return <DeferredContent><KnowledgeReader libId={route.libId} noteId={route.noteId} visible={visible} /></DeferredContent>;
   if (route.page === "server") return <DeferredContent><ServerWorkbench hostId={route.hostId} visible={visible} /></DeferredContent>;
+  if (route.page === "database-source") return <DeferredContent><DatabaseWorkbench sourceId={route.sourceId} visible={visible} /></DeferredContent>;
+  if (route.page === "database") return <DeferredContent><DatabaseHome /></DeferredContent>;
   return <HomeWindow page={route.page} projects={projects} />;
 }
 
-type HomePage = Extract<Route, { page: "workbench" | "projects" | "knowledge" | "servers" }>["page"];
+type HomePage = Extract<Route, { page: "workbench" | "projects" | "knowledge" | "servers" | "database" }>["page"];
 
 function HomeWindow({ page, projects }: { page: HomePage; projects: api.Project[] }) {
   const [visited, setVisited] = useState<HomePage[]>(["workbench"]);
@@ -541,6 +547,7 @@ function HomeWindow({ page, projects }: { page: HomePage; projects: api.Project[
     {visited.includes("projects") && <section hidden={page !== "projects"}><DeferredContent><ProjectHome initialProjects={projects} /></DeferredContent></section>}
     {visited.includes("knowledge") && <section hidden={page !== "knowledge"}><DeferredContent><KnowledgeHome /></DeferredContent></section>}
     {visited.includes("servers") && <section hidden={page !== "servers"}><HostList /></section>}
+    {visited.includes("database") && <section hidden={page !== "database"}><DeferredContent><DatabaseHome /></DeferredContent></section>}
   </div>;
 }
 

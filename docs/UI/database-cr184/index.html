@@ -1,0 +1,286 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>数据库管理 · UI-CR184-v20</title>
+  <style>
+    *{box-sizing:border-box}body{margin:0;background:#f5f6f8;color:#1f2329;font:13px/1.55 "Segoe UI","Microsoft YaHei",sans-serif}button,input,select,textarea{font:inherit}button{cursor:pointer;color:inherit}.frame{height:100dvh;display:flex;flex-direction:column;overflow:hidden}.bar{height:48px;flex:0 0 48px;background:#fff;border-bottom:1px solid #e6e8eb;display:flex;align-items:center;gap:16px;padding:0 18px}.brand{font-weight:700;letter-spacing:.04em}.crumb{color:#697586}.right{margin-left:auto;display:flex;gap:8px;align-items:center}.btn{height:30px;padding:0 11px;background:#fff;border:1px solid #d7dbe0;border-radius:6px}.btn.primary{background:#2b6cf6;border-color:#2b6cf6;color:white}.content{flex:1;min-height:0;overflow:auto;padding:24px 28px}.heading{display:flex;align-items:center;justify-content:space-between;gap:16px;margin:0 auto 18px;max-width:1320px}.heading h1{font-size:21px;line-height:1.25;margin:0}.heading p{color:#86909c;font-size:12px;margin:5px 0 0}.barline{max-width:1320px;margin:0 auto 16px;display:flex;align-items:center;gap:16px;padding:10px 13px;border:1px solid #e6e8eb;border-radius:8px;background:white}.count{display:flex;align-items:center;gap:10px;font-weight:650}.badge{display:grid;place-items:center;width:32px;height:32px;background:#eef3ff;color:#1f5ee6;border:1px solid #c9dafd;border-radius:8px}.muted{color:#86909c;font-size:11px}.grow{flex:1}.search{width:230px;border:1px solid #e6e8eb;border-radius:6px;padding:7px 9px;background:#fafbfc}.cards{max-width:1320px;margin:0 auto;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:13px}.card{background:#fff;border:1px solid #e6e8eb;border-radius:9px;padding:15px;min-width:0}.card:hover{border-color:#c9dafd;box-shadow:0 5px 18px #17212d12}.cardtop{display:flex;align-items:center;gap:8px}.dbicon{display:grid;place-items:center;width:30px;height:30px;border-radius:8px;color:#1f5ee6;background:#eef3ff}.tag{margin-left:auto;border:1px solid #e6e8eb;border-radius:999px;padding:2px 8px;color:#4e5969;font-size:10px;background:#fafbfc}.card h2{font-size:14px;margin:13px 0 3px}.addr{color:#86909c;font:11px ui-monospace,Consolas,monospace}.meta{display:flex;gap:16px;border-top:1px solid #eff1f3;margin-top:13px;padding-top:10px;color:#86909c;font-size:10px}.actions{display:flex;gap:7px;margin-top:13px;align-items:center}.danger{margin-left:auto;border:0;background:none;color:#86909c;font-size:11px}.foot{max-width:1320px;margin:18px auto 0;color:#86909c;font-size:10.5px}.empty{max-width:1320px;margin:26px auto;padding:36px;border:1px dashed #d7dbe0;border-radius:8px;text-align:center;background:#fff}.empty h2{font-size:15px;margin:0}.empty p{font-size:11px;color:#86909c}.work{height:100%;display:flex;min-height:0}.tree{width:244px;flex:0 0 244px;display:flex;flex-direction:column;background:#fff;border-right:1px solid #e6e8eb}.treehead{height:48px;display:flex;align-items:center;gap:8px;padding:0 9px;border-bottom:1px solid #eff1f3}.treehead b{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.treehead small{display:block;color:#86909c;font:9px ui-monospace,Consolas,monospace}.back,.iconbtn{width:27px;height:27px;border:1px solid transparent;border-radius:6px;background:transparent;color:#697586}.treefilter{margin:10px 9px 4px;padding:6px 8px;border:1px solid #e6e8eb;border-radius:6px;background:#fafbfc}.treecap{padding:5px 12px;color:#86909c;font-size:10px}.treeitems{flex:1;min-height:0;overflow:auto;padding:2px 6px 10px}.table{width:100%;display:flex;gap:7px;align-items:center;text-align:left;padding:6px 8px;border:0;border-radius:5px;background:transparent;font-size:11px;color:#4e5969}.table:hover,.table.selected{background:#eef3ff;color:#1f5ee6}.table span{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.table small{color:#86909c;font-size:9px}.connectstate{height:34px;display:flex;align-items:center;gap:7px;padding:0 12px;border-top:1px solid #eff1f3;color:#86909c;font-size:10px}.dot{width:7px;height:7px;border-radius:50%;background:#1a9d5a}.main{flex:1;min-width:0;min-height:0;display:flex;flex-direction:column;background:#f5f6f8}.tabs{height:39px;flex:0 0 39px;display:flex;align-items:stretch;background:#fff;border-bottom:1px solid #e6e8eb}.tab{padding:0 13px;border:0;border-bottom:2px solid transparent;background:transparent;color:#86909c;font-size:11px}.tab.active{color:#1f5ee6;border-bottom-color:#2b6cf6}.workspace{flex:1;min-height:0;display:flex;flex-direction:column;gap:8px;padding:10px}.toolbar{height:30px;display:flex;align-items:center;gap:7px;font-size:11px;color:#4e5969}.toolbar .grow{flex:1}.editor{height:33%;min-height:105px;resize:vertical;border:1px solid #e6e8eb;border-radius:7px;padding:12px;background:white;color:#1f2329;font:12px/1.6 ui-monospace,Consolas,monospace}.result{flex:1;min-height:90px;overflow:auto;background:#fff;border:1px solid #e6e8eb;border-radius:7px}.grid{border-collapse:collapse;min-width:100%;width:max-content;font-size:11px}.grid th{position:sticky;top:0;background:#fafbfc;border-bottom:1px solid #e6e8eb;padding:8px 10px;text-align:left}.grid td{border-bottom:1px solid #eff1f3;padding:7px 10px;white-space:nowrap}.grid td:first-child{color:#86909c;font-family:monospace}.grid .type{color:#1f5ee6;font-family:monospace}.notice{max-width:1320px;margin:0 auto 14px;padding:8px 10px;border:1px solid #f0ddba;background:#fff6e6;color:#8e5700;border-radius:6px;font-size:10px}.modal{position:fixed;inset:0;z-index:3;display:grid;place-items:center;background:#17212d55;padding:16px}.dialog{width:min(620px,100%);padding:18px;background:#fff;border:1px solid #e6e8eb;border-radius:10px;box-shadow:0 12px 32px #17212d33}.dialog h2{margin:0 0 15px;font-size:16px}.fields{display:grid;grid-template-columns:1fr 1fr;gap:12px}.field{display:grid;gap:4px}.field label{font-size:11px;color:#4e5969}.field input,.field select{height:33px;padding:6px 8px;border:1px solid #d7dbe0;border-radius:6px;background:#fff}.dialogfoot{display:flex;justify-content:flex-end;gap:8px;margin-top:16px}.hidden{display:none!important}body.dark{background:#17191d;color:#e8eaee}body.dark .bar,body.dark .card,body.dark .empty,body.dark .tree,body.dark .tabs,body.dark .result,body.dark .dialog{background:#1e2126;border-color:#32373f}body.dark .barline,body.dark .tag,body.dark .search,body.dark .treefilter{background:#23262c;border-color:#32373f;color:#c2c8d0}body.dark .main{background:#17191d}body.dark .editor,body.dark .field input,body.dark .field select{background:#23262c;color:#e8eaee;border-color:#3a404a}body.dark .grid th{background:#23262c;border-color:#32373f}body.dark .grid td{border-color:#2a2e35}body.dark .notice{background:#2b2416;border-color:#4a3a1e;color:#e0a04a}body.dark .table:hover,body.dark .table.selected{background:#1e2a44;color:#7ba4ff}
+    @media(max-width:1000px){.cards{grid-template-columns:repeat(2,minmax(0,1fr))}.barline .muted{display:none}}
+    @media(max-width:720px){.content{padding:16px 12px}.heading{align-items:flex-start}.barline{flex-wrap:wrap}.search{width:auto;flex:1}.cards{grid-template-columns:1fr}.fields{grid-template-columns:1fr}.tree{width:190px;flex-basis:190px}.tab{padding:0 8px}}
+    *{scrollbar-width:thin;scrollbar-color:transparent transparent}.scrolling{scrollbar-color:#a4abb5 transparent}*::-webkit-scrollbar{width:10px;height:10px}*::-webkit-scrollbar-thumb{background:transparent;border:3px solid transparent;background-clip:content-box;border-radius:8px}.scrolling::-webkit-scrollbar-thumb{background:#a4abb5;background-clip:content-box}*::-webkit-scrollbar-track,*::-webkit-scrollbar-corner{background:transparent}
+  </style>
+  <style>
+    .sql-work-tabs{height:34px;display:flex;align-items:stretch;gap:3px;overflow-x:auto;border-bottom:1px solid #e6e8eb;background:#fff;padding:0 8px;scrollbar-width:thin;scrollbar-color:transparent transparent}.sql-work-tabs button{display:inline-flex;align-items:center;gap:8px;max-width:220px;padding:0 10px;color:#697586;border:0;border-bottom:2px solid transparent;background:transparent;white-space:nowrap}.sql-work-tabs button.active{color:#1f5ee6;border-bottom-color:#2b6cf6}.sql-work-tabs button .label{max-width:150px;overflow:hidden;text-overflow:ellipsis}.sql-work-tabs .dirty{color:#d37a1e}.sql-work-tabs .close{width:18px;height:18px;display:grid;place-items:center;border-radius:4px;font-size:14px}.sql-work-tabs .close:hover{background:#e9edf3}.sql-work-tabs .add{width:30px;justify-content:center;border:1px solid #e6e8eb;border-radius:5px;margin:auto 0 auto 3px;height:24px}.sql-work-tabs .context{margin-left:auto;align-self:center;color:#86909c;font-size:10px;white-space:nowrap}.dark .sql-work-tabs{background:#20242b;border-color:#343a44}.dark .sql-work-tabs button{color:#a6afbc}.dark .sql-work-tabs button.active{color:#8fb2ff;border-bottom-color:#6d9cff}.dark .sql-work-tabs .close:hover{background:#313842}.sql-state{margin-left:6px;color:#86909c;font-size:10px}.sql-state.running{color:#1f5ee6}.grid th button{padding:0;border:0;background:transparent;color:inherit;font:inherit;cursor:pointer}.grid th button:focus-visible{outline:2px solid #2b6cf6;outline-offset:2px}
+    @media(max-width:720px){.sql-work-tabs .context{display:none}.sql-work-tabs button{padding:0 7px}.result-toolbar{height:auto;min-height:32px;flex-wrap:wrap;gap:6px}.result-toolbar #resultFilter{order:3;flex:1 1 105px;width:auto}.result-toolbar #resultViewMeta{order:4}.result-toolbar #copyResultView{order:5}.result-toolbar #copyResultStatus{order:6}}
+    .history-panel{margin:4px 0;padding:8px 10px;border:1px solid #e6e8eb;border-radius:7px;background:#fff}.history-panel.hidden{display:none}
+    .history-head{display:flex;align-items:center;gap:8px;font-size:12px}.history-list{max-height:150px;overflow:auto;display:grid;gap:4px;margin-top:6px}
+    .history-item{display:flex;align-items:center;gap:8px;padding:5px 0;border-top:1px solid #e6e8eb;font-size:11px}.history-item code{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-family:monospace}
+    .dark .history-panel{background:#20242b;border-color:#343a44}.dark .history-item{border-color:#343a44}    #queryPane{position:relative}.completion-panel{position:absolute;z-index:6;background:#fff;border:1px solid #d7dbe0;border-radius:7px;box-shadow:0 6px 18px #17212d1a;padding:4px;min-width:220px;max-width:320px;max-height:190px;overflow:auto}
+    .completion-panel.hidden{display:none}.completion-item{display:block;width:100%;text-align:left;border:0;background:transparent;padding:4px 8px;border-radius:4px;font:12px monospace;color:#1f2329;cursor:pointer}
+    .completion-item.active{background:#eef3ff;color:#1f5ee6}.completion-hint{padding:4px 8px 2px;color:#86909c;font-size:10px}
+    .dark .completion-panel{background:#20242b;border-color:#343a44}.dark .completion-item{color:#e6e8eb}.dark .completion-item.active{background:#2b3a55;color:#8fb2ff}    .import-check{display:inline-flex;align-items:center;gap:6px;color:#4e5969;font-size:12px}.import-textarea{width:100%;box-sizing:border-box;border:1px solid #d7dbe0;border-radius:6px;padding:7px 8px;font:12px/1.5 monospace;resize:vertical}
+    .importbar{display:flex;align-items:center;gap:8px;margin:8px 0}.import-error{margin-top:8px;padding:7px 9px;border:1px solid #f4c8c1;border-radius:6px;background:#fff1ee;color:#c4432b;font-size:12px}
+    .import-preview{margin-top:8px;max-height:180px;overflow:auto;border:1px solid #e6e8eb;border-radius:7px;background:#fff}.import-preview table{border-collapse:collapse;font-size:11px;width:100%}.import-preview th,.import-preview td{border-bottom:1px solid #eef0f2;padding:5px 8px;text-align:left;white-space:pre-wrap}.import-preview th{background:#fafbfc;color:#4e5969}    .result-set-tabs{display:inline-flex;gap:4px}.result-set-tabs.hidden{display:none}.result-set-tabs .btn{padding:0 8px;height:24px;font-size:11px}.result-set-tabs .btn.active{border-color:#2b6cf6;color:#1f5ee6;background:#eef3ff}
+    .pkbadge{display:inline-block;padding:1px 6px;border-radius:999px;background:#eef3ff;color:#1f5ee6;border:1px solid #c9dafd;font-size:10px;font-weight:600;white-space:nowrap}
+    .cell-input{width:100%;box-sizing:border-box;padding:1px 3px;border:1px solid transparent;border-radius:3px;background:transparent;color:inherit;font:inherit}.cell-input:hover{border-color:#d7dbe0}.cell-input:focus{border-color:#2b6cf6;background:#fff;outline:none}.cell-input.changed{border-color:#f0b45b;background:#fff8ec}.pkcol{color:#697586}    .cell-wrap{display:flex;align-items:center;gap:4px}.cell-wrap .cell-input{flex:1;min-width:0}.cell-null-btn{flex:0 0 auto;padding:1px 6px;border:1px solid #d7dbe0;border-radius:4px;background:#fff;color:#697586;font-size:10px;cursor:pointer}.cell-null-btn:hover{border-color:#2b6cf6;color:#1f5ee6}.cell-input.null-draft::placeholder{color:#86909c;font-style:italic}
+    .cell-del-btn{flex:0 0 auto;padding:1px 7px;height:22px;border:1px solid #d7dbe0;border-radius:4px;background:#fff;color:#697586;font-size:10px;cursor:pointer}.cell-del-btn:hover{border-color:#c4432b;color:#c4432b}.cell-del-btn.confirm{border-color:#c4432b;color:#c4432b;background:#fff1ee}
+  </style>
+</head>
+<body>
+<div class="frame">
+  <header class="bar"><b class="brand">栖造</b><span class="crumb">/ 数据库管理</span><div class="right"><button class="btn" id="theme">切换深色</button><button class="btn" id="homeBtn">数据源</button><button class="btn" id="workBtn">工作区示例</button></div></header>
+  <main class="content" id="home">
+    <div class="heading"><div><h1>数据库管理</h1><p>集中管理数据源，并在数据源工作区浏览表、执行 SQL。</p></div><button class="btn primary" id="newSource">＋ 新建数据源</button></div>
+    <div class="barline"><div class="count"><span class="badge">▦</span><span>3<small class="muted"> 个数据源</small></span></div><span class="muted">MySQL · Oracle · SqlService · TiDB · PgSQL · 达梦 · 人大金仓</span><span class="grow"></span><input class="search" placeholder="搜索名称、地址或类型"></div>
+    <div class="cards">
+      <article class="card"><div class="cardtop"><span class="dbicon">▦</span><span class="tag">MySQL</span></div><h2>本地开发库</h2><div class="addr">127.0.0.1:3306</div><div class="meta"><span>用户　root</span><span>数据库　nestcraft_dev</span></div><div class="actions"><button class="btn primary go-work">连接</button><button class="btn">编辑</button><button class="danger">删除</button></div></article>
+      <article class="card"><div class="cardtop"><span class="dbicon">▦</span><span class="tag">PgSQL</span></div><h2>测试分析库</h2><div class="addr">db-test.local:5432</div><div class="meta"><span>用户　analyst</span><span>数据库　analytics</span></div><div class="actions"><button class="btn primary go-work">连接</button><button class="btn">编辑</button><button class="danger">删除</button></div></article>
+      <article class="card"><div class="cardtop"><span class="dbicon">▦</span><span class="tag">达梦</span></div><h2>联调环境</h2><div class="addr">192.168.1.20:5236</div><div class="meta"><span>用户　dev_user</span><span>数据库　APPDB</span></div><div class="actions"><button class="btn primary go-work">连接</button><button class="btn">编辑</button><button class="danger">删除</button></div></article>
+    </div>
+    <p class="foot">●　连接密码在本机加密保存；驱动名称按数据源类型选择并允许调整。以上数据为合成演示样例。</p>
+  </main>
+  <main class="work hidden" id="work">
+    <aside class="tree"><div class="treehead"><button class="back" id="back">←</button><span class="dbicon">▦</span><span><b>本地开发库</b><small>127.0.0.1:3306</small></span></div><input class="treefilter" placeholder="筛选表"><div class="treecap">表与视图　4</div><div class="treeitems"><button class="table selected" data-table="projects">▤ <span>projects</span><small>app</small></button><button class="table" data-table="sessions">▤ <span>sessions</span><small>app</small></button><button class="table" data-table="users">▤ <span>users</span><small>app</small></button><button class="table" data-table="v_project_summary">◉ <span>v_project_summary</span><small>app</small></button></div><div class="connectstate"><i class="dot"></i> 当前数据源 · ODBC</div></aside>
+    <section class="main"><nav class="tabs"><button class="tab" data-tab="query">▣ SQL 查询</button><button class="tab active" data-tab="data">▤ projects</button><button class="tab" data-tab="structure">☷ 表结构</button><span class="grow"></span><span class="tag">MySQL</span></nav>
+        <div class="workspace" id="queryPane"><div class="toolbar"><span>⌘　查询编辑器</span><span class="grow"></span><span class="tx-group" id="txControls"></span><span class="muted" id="txStatus" role="status" aria-live="polite"></span><button class="btn" id="openImport" type="button">导入 CSV</button><button class="btn" id="historyBtn" type="button" aria-expanded="false" aria-controls="historyPanel">历史 (3)</button><button class="btn" id="formatSqlButton" type="button" aria-label="格式化当前 SQL">格式化</button><button class="btn primary">▶ 执行</button></div><div class="sql-work-tabs" id="sqlTabs" aria-label="SQL 查询标签"><button class="active"><span class="label">查询 1</span><span class="close">×</span></button><button><span class="label">查询 2</span><span class="dirty">●</span><span class="close">×</span></button><button class="add" id="addSqlTab" aria-label="新建 SQL 标签">＋</button><span class="context">本地开发库 · nestcraft_dev</span></div><div class="history-panel hidden" id="historyPanel" aria-label="查询历史"><div class="history-head"><b>查询历史</b><span class="muted">仅本次会话 · 不写入磁盘</span><span class="grow"></span><button class="btn" id="closeHistory" type="button">关闭</button></div><div class="history-list" id="historyList"></div></div><textarea class="editor" id="sqlEditor">select id,name,kind from projects where kind='code' and id in ('prj_01','prj_02');</textarea><div class="completion-panel hidden" id="completionPanel" role="listbox" aria-label="SQL 补全建议"></div><div class="toolbar result-toolbar"><b>结果</b><span class="result-set-tabs hidden" id="resultSetTabs" role="group" aria-label="结果集切换"><button type="button" class="btn active" data-rs="0" aria-pressed="true">结果集 1</button><button type="button" class="btn" data-rs="1" aria-pressed="false">结果集 2</button></span><span class="muted" id="sqlResultMeta">查询 1 · 3 行</span><input id="resultFilter" class="search" style="width:190px;height:26px;padding:4px 7px" placeholder="筛选当前已加载结果"><span class="muted" id="resultViewMeta"></span><button class="btn" id="resultPrevPage" type="button" aria-label="上一页结果">上一页</button><span class="muted" id="resultPageMeta"></span><button class="btn" id="resultNextPage" type="button" aria-label="下一页结果">下一页</button><button class="btn" id="copyResultView" type="button" aria-label="复制当前结果视图">复制当前视图</button><span class="muted" id="copyResultStatus" role="status" aria-live="polite"></span><button class="btn" id="exportResultView" type="button" aria-label="导出当前结果视图为 CSV">导出 CSV</button><span class="muted" id="exportResultStatus" role="status" aria-live="polite"></span></div><div class="result"><table class="grid" id="sqlResultGrid"><thead><tr><th><button type="button" data-sort="0" aria-label="按 id 排序">id ↕</button></th><th><button type="button" data-sort="1" aria-label="按 name 排序">name ↕</button></th><th><button type="button" data-sort="2" aria-label="按 kind 排序">kind ↕</button></th><th><button type="button" data-sort="3" aria-label="按 updated_at 排序">updated_at ↕</button></th></tr></thead><tbody><tr><td>prj_01</td><td>工作台性能优化</td><td>code</td><td>2026-12-20</td></tr><tr><td>prj_02</td><td>数据库模型迁移</td><td>code</td><td>2026-12-21</td></tr><tr><td>prj_03</td><td>产品原型</td><td>work</td><td>2026-12-22</td></tr></tbody></table></div></div>
+      <div class="workspace hidden" id="structurePane"><div class="toolbar"><b>projects · 字段结构</b></div><div class="result"><table class="grid"><thead><tr><th>#</th><th>字段</th><th>主键</th><th>类型</th><th>可空</th><th>默认值</th></tr></thead><tbody><tr><td>1</td><td>id</td><td><span class="pkbadge">PK 1</span></td><td class="type">varchar(128)</td><td>否</td><td>—</td></tr><tr><td>2</td><td>name</td><td>—</td><td class="type">varchar(255)</td><td>否</td><td>—</td></tr><tr><td>3</td><td>kind</td><td>—</td><td class="type">text</td><td>否</td><td>code</td></tr><tr><td>4</td><td>updated_at</td><td>—</td><td class="type">timestamp</td><td>是</td><td>NULL</td></tr></tbody></table></div></div>
+      <div class="workspace hidden" id="dataPane"><div class="toolbar"><b>projects · 数据</b><span class="muted" id="editCount" role="status">未修改</span><span class="grow"></span><span class="muted" id="dataEditStatus" role="status" aria-live="polite"></span><button class="btn" id="exportPreview" type="button">导出 CSV</button><span class="muted" id="exportPreviewStatus" role="status" aria-live="polite"></span><button class="btn" id="undoCellEdits" type="button" disabled>撤销更改</button><button class="btn primary" id="saveCellEdits" type="button" disabled>保存更改</button><button class="btn">刷新</button></div><div class="result"><table class="grid" id="dataPreviewGrid"><thead><tr><th>id</th><th>name</th><th>kind</th><th>操作</th></tr></thead><tbody><tr><td>prj_01</td><td><span class="cell-wrap"><input class="cell-input" aria-label="编辑 name" value="工作台性能优化"><button class="cell-null-btn" type="button" aria-label="将 name 设为 NULL">置为 NULL</button></span></td><td><input class="cell-input" aria-label="编辑 kind" value="code"></td><td><button class="btn cell-del-btn" type="button" aria-label="删除该行">删除</button></td></tr><tr><td>prj_02</td><td><input class="cell-input" aria-label="编辑 name" value="数据库模型迁移"></td><td><input class="cell-input" aria-label="编辑 kind" value="code"></td><td><button class="btn cell-del-btn" type="button" aria-label="删除该行">删除</button></td></tr></tbody></table></div></div>
+    </section>
+  </main>
+</div>
+<div class="modal hidden" id="modal"><div class="dialog"><h2>新建数据源</h2><div class="fields"><div class="field"><label>数据源名称</label><input placeholder="本地开发库"></div><div class="field"><label>数据库类型</label><select><option>MySQL</option><option>Oracle</option><option>SqlService</option><option>TiDB</option><option>PgSQL</option><option>达梦</option><option>人大金仓</option></select></div><div class="field"><label>主机地址</label><input value="127.0.0.1"></div><div class="field"><label>端口</label><input value="3306"></div><div class="field"><label>用户名</label><input value="root"></div><div class="field"><label>数据库 / 服务名</label><input placeholder="数据库名"></div><div class="field"><label>ODBC 驱动名称</label><span class="driverrow"><input id="driverInput" list="driverOptions" value="MySQL ODBC 8.0 Unicode Driver"><datalist id="driverOptions"></datalist><button class="btn" id="detectDrivers" type="button" aria-label="检测本机 ODBC 驱动">检测驱动</button></span><span class="muted" id="driverStatus" role="status" aria-live="polite"></span><span class="muted" id="driverDetail" role="status" aria-live="polite"></span></div><div class="field"><label>密码</label><input type="password"></div></div><div class="dialogfoot"><button class="btn" id="cancel">取消</button><button class="btn">测试连接</button><button class="btn primary" id="save">保存并连接</button></div></div></div>
+<div class="modal hidden" id="importModal"><div class="dialog"><h2>导入 CSV 预览</h2><div class="field"><label>选择 CSV 文件</label><input type="file" id="importFile" accept=".csv,text/csv"></div><div class="field"><label class="import-check"><input type="checkbox" id="importHeader" checked> 首行作为列名</label></div><div class="field"><label>或粘贴 CSV 文本</label><textarea id="importText" class="import-textarea" rows="4" spellcheck="false" placeholder="id,name&#10;1,示例"></textarea></div><div class="importbar"><button class="btn" id="importClear" type="button">清除</button><span class="muted">仅本地预览 · 不执行导入、不写入数据库</span><span class="grow"></span><button class="btn primary" id="importParse" type="button">解析预览</button></div><div class="muted" id="importSummary" role="status" aria-live="polite"></div><div class="import-error hidden" id="importError" role="alert"></div><div class="import-preview hidden" id="importPreview"></div><div class="dialogfoot"><button class="btn" id="importClose" type="button">关闭</button></div></div></div>
+<script>
+  const home=document.getElementById('home'),work=document.getElementById('work'),modal=document.getElementById('modal');
+  function showWork(){home.classList.add('hidden');work.classList.remove('hidden')}
+  function showHome(){work.classList.add('hidden');home.classList.remove('hidden')}
+  document.getElementById('workBtn').onclick=showWork;document.getElementById('homeBtn').onclick=showHome;document.getElementById('back').onclick=showHome;
+  document.querySelectorAll('.go-work').forEach(button=>button.onclick=showWork);
+  document.getElementById('newSource').onclick=()=>modal.classList.remove('hidden');document.getElementById('cancel').onclick=()=>modal.classList.add('hidden');document.getElementById('save').onclick=()=>{modal.classList.add('hidden');showWork()};
+  document.getElementById('detectDrivers').onclick=()=>{const list=document.getElementById('driverOptions'),status=document.getElementById('driverStatus'),detail=document.getElementById('driverDetail');status.textContent='正在检测…';detail.textContent='';list.innerHTML='';setTimeout(()=>{const names=['MySQL ODBC 8.0 Unicode Driver','ODBC Driver 18 for SQL Server','PostgreSQL Unicode'];for(const name of names){const option=document.createElement('option');option.value=name;list.append(option)}status.textContent=names.length?`检测到 ${names.length} 个 64 位驱动（合成演示）`:'未检测到已安装的 ODBC 驱动；请确认驱动安装与位数。';const info={'MySQL ODBC 8.0 Unicode Driver':'驱动信息：ODBC 3.8 · 版本 8.0.32 · API 级别 2 · SQL 级别 1'}[document.getElementById('driverInput').value.trim()];detail.textContent=info?`${info}（合成演示）`:'';},500)};
+  document.getElementById('theme').onclick=()=>{document.body.classList.toggle('dark');document.getElementById('theme').textContent=document.body.classList.contains('dark')?'切换浅色':'切换深色'};
+  const panes={query:document.getElementById('queryPane'),data:document.getElementById('dataPane'),structure:document.getElementById('structurePane')};
+  document.querySelectorAll('.tab').forEach(button=>button.onclick=()=>{document.querySelectorAll('.tab').forEach(tab=>tab.classList.remove('active'));button.classList.add('active');Object.entries(panes).forEach(([key,pane])=>pane.classList.toggle('hidden',key!==button.dataset.tab))});
+  document.querySelectorAll('[data-table]').forEach(button=>button.onclick=()=>{document.querySelectorAll('[data-table]').forEach(row=>row.classList.remove('selected'));button.classList.add('selected');document.querySelectorAll('.tab').forEach(tab=>tab.classList.remove('active'));document.querySelector('[data-tab="data"]').classList.add('active');Object.entries(panes).forEach(([key,pane])=>pane.classList.toggle('hidden',key!=='data'))});
+  const timers=new WeakMap();document.addEventListener('scroll',event=>{const target=event.target instanceof HTMLElement?event.target:document.documentElement;target.classList.add('scrolling');clearTimeout(timers.get(target));timers.set(target,setTimeout(()=>target.classList.remove('scrolling'),700))},true);
+  if(new URLSearchParams(location.search).get('theme')==='dark')document.body.classList.add('dark');
+</script>
+<script>
+  const sqlTabs=document.getElementById('sqlTabs'),sqlEditor=document.getElementById('sqlEditor'),runButton=document.querySelector('#queryPane .btn.primary'),formatButton=document.getElementById('formatSqlButton');
+   function formatSql(sql){let text=sql.trim().replace(/\s+/g,' ');text=text.replace(/\s*,\s*/g,', ');text=text.replace(/\s*(=|<>|>=|<=)\s*/g,' $1 ');text=text.replace(/\s+(from|where|and|or|group by|order by|limit|having|left join|right join|inner join|outer join|join)\s+/gi,'\n$1 ');text=text.replace(/^\s*(select)\s+/i,'$1 ');return text.replace(/\n+/g,'\n').trim()}
+   const formatCurrentSql=()=>{const start=sqlEditor.selectionStart,end=sqlEditor.selectionEnd,hasSelection=start!==end,source=hasSelection?sqlEditor.value.slice(start,end):sqlEditor.value,formatted=formatSql(source);if(!formatted)return;const next=hasSelection?sqlEditor.value.slice(0,start)+formatted+sqlEditor.value.slice(end):formatted;sqlEditor.value=next;sqlEditor.dispatchEvent(new Event('input',{bubbles:true}));if(hasSelection)sqlEditor.setSelectionRange(start,start+formatted.length);document.getElementById('sqlState').textContent=hasSelection?'已格式化当前选区':'已格式化当前 SQL'};
+  let sqlDocs=[{id:1,name:'查询 1',sql:sqlEditor.value,baseline:sqlEditor.value,running:false,resultLabel:'最近执行 · 3 行',rows:[['prj_01','工作台性能优化','code','2026-12-20'],['prj_02','数据库模型迁移','code','2026-12-21'],['prj_03','产品原型','work','2026-12-22']]},{id:2,name:'查询 2',sql:'SELECT id, name, kind, updated_at FROM sessions WHERE updated_at >= CURRENT_DATE;',baseline:'',running:false,resultLabel:'最近执行 · 1 行',rows:[['ses_01','需求评审','chat','2026-12-22']]}],activeSql=1,nextSqlId=3;
+  const currentSql=()=>sqlDocs.find(item=>item.id===activeSql);
+  function renderSqlTabs(){sqlTabs.querySelectorAll('button:not(.add)').forEach(node=>node.remove());const add=document.getElementById('addSqlTab');for(const doc of sqlDocs){const button=document.createElement('button');button.className=doc.id===activeSql?'active':'';button.innerHTML=`<span class="label"></span>${doc.sql!==doc.baseline?'<span class="dirty" title="未保存修改">●</span>':''}<span class="close" aria-label="关闭 SQL 标签">×</span>`;button.querySelector('.label').textContent=doc.name;button.querySelector('.label').title=doc.name;button.onclick=event=>{if(event.target.closest('.close')){event.stopPropagation();if(doc.sql!==doc.baseline&&!confirm(`「${doc.name}」有未保存修改，确定关闭？`))return;sqlDocs=sqlDocs.filter(item=>item.id!==doc.id);if(!sqlDocs.length)sqlDocs.push({id:nextSqlId++,name:'查询',sql:'',baseline:'',running:false,resultLabel:'尚未执行',rows:[]});if(activeSql===doc.id)activeSql=sqlDocs[0].id;renderSqlTabs();activateSql();return}activeSql=doc.id;activateSql();renderSqlTabs()};sqlTabs.insertBefore(button,add)}}
+   function selectedSql(){const start=sqlEditor.selectionStart,end=sqlEditor.selectionEnd;return start===end?'':sqlEditor.value.slice(start,end).trim()}
+    function activateSql(){const doc=currentSql();sqlEditor.value=doc.sql;runButton.disabled=doc.running;runButton.textContent=doc.running?'执行中…':selectedSql()?'▶ 执行选中 SQL':'▶ 执行';let state=document.getElementById('sqlState');if(!state){state=document.createElement('span');state.id='sqlState';state.className='sql-state';runButton.parentElement.insertBefore(state,runButton)}state.textContent=doc.running?'当前标签正在执行':selectedSql()?'仅运行当前选中的 SQL；无选区时运行全文':'选中 SQL 片段可只运行选中部分';state.classList.toggle('running',doc.running);document.getElementById('sqlResultMeta').textContent=doc.resultLabel;const filter=document.getElementById('resultFilter');filter.value=doc.filter??'';const needle=(doc.filter??'').toLocaleLowerCase();let rows=(doc.rows??[]).filter(row=>!needle||row.some(value=>String(value??'').toLocaleLowerCase().includes(needle)));if(Number.isInteger(doc.sortColumn)&&doc.sortColumn>=0){const col=doc.sortColumn,dir=doc.sortDirection==='desc'?-1:1;rows=[...rows].sort((a,b)=>String(a[col]??'').localeCompare(String(b[col]??''),undefined,{numeric:true,sensitivity:'base'})*dir)}const hasView=needle.length>0||(Number.isInteger(doc.sortColumn)&&doc.sortColumn>=0);document.getElementById('resultViewMeta').textContent=hasView?`视图 ${rows.length}/${(doc.rows??[]).length} 行 · 仅当前已加载数据`:'';document.getElementById('copyResultView').disabled=!(doc.rows??[]).length;const body=document.querySelector('#sqlResultGrid tbody');if(!rows.length){const tr=document.createElement('tr'),td=document.createElement('td');td.colSpan=4;td.textContent='没有匹配当前筛选条件的已加载行。';tr.append(td);body.replaceChildren(tr)}else body.replaceChildren(...rows.map(row=>{const tr=document.createElement('tr');for(const value of row){const td=document.createElement('td');td.textContent=value;tr.append(td)}return tr}))}
+   function runCurrentSql(){const doc=currentSql();if(doc.running)return;const selected=selectedSql();const statement=selected||sqlEditor.value.trim();if(!statement){doc.resultLabel='没有可执行的 SQL';doc.rows=[];activateSql();return}doc.lastExecutedSql=statement;doc.running=true;const id=doc.id;renderSqlTabs();activateSql();setTimeout(()=>{const target=sqlDocs.find(item=>item.id===id);if(!target)return;target.running=false;target.resultLabel=`最近执行 · 1 行（演示）${selected?' · 选区':''}`;target.rows=[['demo_01','演示返回值','demo','模拟时间']];if(activeSql===id)activateSql();renderSqlTabs()},700)}
+    sqlEditor.addEventListener('input',()=>{const doc=currentSql();doc.sql=sqlEditor.value;renderSqlTabs();activateSql()});sqlEditor.addEventListener('select',activateSql);sqlEditor.addEventListener('keyup',activateSql);document.getElementById('addSqlTab').onclick=()=>{const id=nextSqlId++;sqlDocs.push({id,name:`查询 ${id}`,sql:'',baseline:'',running:false,resultLabel:'尚未执行',rows:[]});activeSql=id;renderSqlTabs();activateSql();sqlEditor.focus()};runButton.addEventListener('click',runCurrentSql);formatButton.addEventListener('click',formatCurrentSql);document.getElementById('resultFilter').addEventListener('input',event=>{currentSql().filter=event.currentTarget.value;activateSql()});document.getElementById('copyResultView').addEventListener('click',()=>{const doc=currentSql(),needle=(doc.filter??'').toLocaleLowerCase();let rows=(doc.rows??[]).filter(row=>!needle||row.some(value=>String(value??'').toLocaleLowerCase().includes(needle)));if(Number.isInteger(doc.sortColumn)&&doc.sortColumn>=0){const col=doc.sortColumn,dir=doc.sortDirection==='desc'?-1:1;rows=[...rows].sort((a,b)=>String(a[col]??'').localeCompare(String(b[col]??''),undefined,{numeric:true,sensitivity:'base'})*dir)}window.__databaseDemoClipboard=[['id','name','kind','updated_at'],...rows].map(row=>row.map(value=>{const text=value===null?'NULL':String(value??'');return /[\t\r\n"]/.test(text)?`"${text.replaceAll('"','""')}"`:text}).join('\t')).join('\n');document.getElementById('copyResultStatus').textContent=`已复制 ${rows.length} 行（合成演示）`});document.querySelectorAll('#sqlResultGrid [data-sort]').forEach(th=>{const sort=()=>{const doc=currentSql(),column=Number(th.dataset.sort);if(doc.sortColumn===column)doc.sortDirection=doc.sortDirection==='asc'?'desc':'asc';else{doc.sortColumn=column;doc.sortDirection='asc'}activateSql()};th.addEventListener('click',sort);th.addEventListener('keydown',event=>{if(event.key==='Enter'||event.key===' '){event.preventDefault();sort()}})});sqlEditor.addEventListener('keydown',event=>{if((event.ctrlKey||event.metaKey)&&event.key==='Enter'){event.preventDefault();runCurrentSql()}});renderSqlTabs();activateSql();
+</script>
+<script>
+  let queryHistory = [
+    { id: 1, sql: "select id, name from projects where kind = 'code';", at: '10:42', ok: true, rows: 2, favorite: true },
+    { id: 2, sql: 'select count(*) from projects;', at: '10:39', ok: true, rows: 1, favorite: false },
+    { id: 3, sql: 'select * from missing_table;', at: '10:35', ok: false, rows: 0, favorite: false }
+  ];
+  const historyPanel = document.getElementById('historyPanel'), historyList = document.getElementById('historyList'), historyBtn = document.getElementById('historyBtn');
+  function renderHistory() {
+    historyBtn.textContent = `历史 (${queryHistory.length})`;
+    historyBtn.setAttribute('aria-expanded', String(!historyPanel.classList.contains('hidden')));
+    const ordered = [...queryHistory].sort((a, b) => Number(b.favorite) - Number(a.favorite) || b.id - a.id);
+    historyList.replaceChildren(...ordered.map(item => {
+      const row = document.createElement('div'); row.className = 'history-item';
+      const star = document.createElement('button'); star.type = 'button'; star.className = 'btn'; star.textContent = item.favorite ? '★' : '☆'; star.setAttribute('aria-label', item.favorite ? '取消收藏' : '收藏');
+      star.onclick = () => { item.favorite = !item.favorite; renderHistory(); };
+      const code = document.createElement('code'); code.textContent = item.sql; code.title = item.sql;
+      const meta = document.createElement('span'); meta.className = 'muted'; meta.textContent = `${item.at} · ${item.ok ? `成功 · ${item.rows} 行` : '失败'}`;
+      const fill = document.createElement('button'); fill.type = 'button'; fill.className = 'btn'; fill.textContent = '填入当前标签';
+      fill.onclick = () => { const doc = currentSql(); if (doc.running) return; doc.sql = item.sql; renderSqlTabs(); activateSql(); };
+      row.append(star, code, meta, fill); return row;
+    }));
+  }
+  historyBtn.onclick = () => { historyPanel.classList.toggle('hidden'); renderHistory(); };
+  document.getElementById('closeHistory').onclick = () => { historyPanel.classList.add('hidden'); renderHistory(); };
+  renderHistory();
+</script>
+<script>
+  (function(){
+    const completionKeywords=["SELECT","FROM","WHERE","AND","OR","NOT","IN","IS","NULL","LIKE","ORDER BY","GROUP BY","HAVING","LIMIT","JOIN","LEFT JOIN","ON","AS","DISTINCT","INSERT","UPDATE","DELETE","SET","VALUES","INTO","TABLE","VIEW","INDEX","ASC","DESC","BETWEEN","CASE","WHEN","THEN","ELSE","END","COUNT"];
+    const demoCompletionContext={tables:["projects","sessions","users","v_project_summary"],columns:["id","name","kind","updated_at"]};
+    const completionPanel=document.getElementById('completionPanel'),completionEditor=document.getElementById('sqlEditor');
+    let completionState=null,suppressNextCompletion=false;
+    function closeCompletion(){completionState=null;completionPanel.classList.add('hidden');completionPanel.replaceChildren()}
+    function completionToken(text,caret){const m=/([A-Za-z_][A-Za-z0-9_]*)$/.exec(text.slice(0,caret));return m?{start:m.index,token:m[1]}:null}
+    function completionCandidates(token){const needle=token.toLowerCase(),seen=new Set(),out=[];for(const item of [...demoCompletionContext.tables,...demoCompletionContext.columns,...completionKeywords]){const key=item.toLowerCase();if(!key.startsWith(needle)||seen.has(key))continue;seen.add(key);out.push(item)}return out.slice(0,12)}
+    function renderCompletion(){completionPanel.replaceChildren(...completionState.items.map((item,index)=>{const b=document.createElement('button');b.type='button';b.className='completion-item'+(index===completionState.index?' active':'');b.setAttribute('role','option');b.setAttribute('aria-selected',String(index===completionState.index));b.textContent=item;b.onclick=()=>acceptCompletion(index);return b}));const hint=document.createElement('div');hint.className='completion-hint';hint.textContent='↑↓ 选择 · Enter/Tab 接受 · Esc 关闭';completionPanel.append(hint);completionPanel.classList.remove('hidden');completionPanel.style.left=completionEditor.offsetLeft+'px';completionPanel.style.top=(completionEditor.offsetTop+completionEditor.offsetHeight+4)+'px'}
+    function updateCompletion(){if(suppressNextCompletion){suppressNextCompletion=false;closeCompletion();return}const info=completionToken(completionEditor.value,completionEditor.selectionStart);if(!info){closeCompletion();return}const items=completionCandidates(info.token);if(!items.length){closeCompletion();return}completionState={...info,items,index:0};renderCompletion()}
+    function acceptCompletion(index=completionState.index){const item=completionState.items[index],v=completionEditor.value,start=completionState.start,caret=completionEditor.selectionStart;completionEditor.value=v.slice(0,start)+item+v.slice(caret);const next=start+item.length;completionEditor.focus();completionEditor.setSelectionRange(next,next);suppressNextCompletion=true;completionEditor.dispatchEvent(new Event('input',{bubbles:true}))}
+    completionEditor.addEventListener('keydown',event=>{if(!completionState)return;if(event.key==='ArrowDown'){event.preventDefault();completionState.index=(completionState.index+1)%completionState.items.length;renderCompletion();return}if(event.key==='ArrowUp'){event.preventDefault();completionState.index=(completionState.index+completionState.items.length-1)%completionState.items.length;renderCompletion();return}if(event.key==='Tab'||event.key==='Enter'){event.preventDefault();acceptCompletion();return}if(event.key==='Escape'){event.preventDefault();closeCompletion();return}});
+    completionEditor.addEventListener('input',updateCompletion);completionEditor.addEventListener('blur',()=>setTimeout(closeCompletion,150));
+  })();
+</script><script>
+  (function(){
+    const txControls=document.getElementById('txControls'),txStatus=document.getElementById('txStatus');
+    let txActive=false;
+    function renderTx(){
+      txControls.replaceChildren();
+      if(!txActive){
+        const begin=document.createElement('button');begin.type='button';begin.className='btn';begin.id='txBegin';begin.textContent='开始事务';
+        begin.onclick=()=>{txActive=true;txStatus.textContent='事务进行中 · 未提交';renderTx()};
+        txControls.append(begin);
+        return;
+      }
+      const commit=document.createElement('button');commit.type='button';commit.className='btn primary';commit.id='txCommit';commit.textContent='提交';
+      commit.onclick=()=>{txActive=false;txStatus.textContent='已提交（合成演示）';renderTx()};
+      const rollback=document.createElement('button');rollback.type='button';rollback.className='btn';rollback.id='txRollback';rollback.textContent='回滚';
+      rollback.onclick=()=>{txActive=false;txStatus.textContent='已回滚（合成演示）';renderTx()};
+      txControls.append(commit,rollback);
+    }
+    renderTx();
+  })();
+</script><script>
+  (function(){
+    const exportBtn=document.getElementById('exportResultView'),exportStatus=document.getElementById('exportResultStatus');
+    const baseActivate=activateSql;
+    activateSql=function(){baseActivate();exportBtn.disabled=!(currentSql().rows??[]).length};
+    exportBtn.addEventListener('click',()=>{
+      const doc=currentSql(),needle=(doc.filter??'').toLocaleLowerCase();
+      if(!(doc.rows??[]).length){exportStatus.textContent='';return}
+      let rows=(doc.rows??[]).filter(row=>!needle||row.some(value=>String(value??'').toLocaleLowerCase().includes(needle)));
+      if(Number.isInteger(doc.sortColumn)&&doc.sortColumn>=0){const col=doc.sortColumn,dir=doc.sortDirection==='desc'?-1:1;rows=[...rows].sort((a,b)=>String(a[col]??'').localeCompare(String(b[col]??''),undefined,{numeric:true,sensitivity:'base'})*dir)}
+      const cell=value=>{const text=value===null?'':String(value??'');return /[",\r\n]/.test(text)?`"${text.replaceAll('"','""')}"`:text};
+      window.__databaseDemoExport=[['id','name','kind','updated_at'],...rows].map(row=>row.map(cell).join(',')).join('\r\n')+'\r\n';
+      exportStatus.textContent=`已导出 ${rows.length} 行（合成演示）`;
+    });
+    document.getElementById('resultFilter').addEventListener('input',()=>{exportStatus.textContent=''});
+    activateSql();
+  })();
+</script><script>
+  (function(){
+    const PAGE_SIZE=2; // 原型演示每页 2 条，正式软件每页 100 条
+    const baseActivate=activateSql;
+    const prev=document.getElementById('resultPrevPage'),next=document.getElementById('resultNextPage'),label=document.getElementById('resultPageMeta');
+    let demoPage=1,lastKey='';
+    activateSql=function(){
+      const doc=currentSql();
+      const key=[doc.id,doc.filter??'',doc.sortColumn??'',doc.sortDirection??''].join('|');
+      if(key!==lastKey){lastKey=key;demoPage=1;}
+      baseActivate();
+      const needle=(doc.filter??'').toLocaleLowerCase();
+      let rows=(doc.rows??[]).filter(row=>!needle||row.some(value=>String(value??'').toLocaleLowerCase().includes(needle)));
+      if(Number.isInteger(doc.sortColumn)&&doc.sortColumn>=0){const col=doc.sortColumn,dir=doc.sortDirection==='desc'?-1:1;rows=[...rows].sort((a,b)=>String(a[col]??'').localeCompare(String(b[col]??''),undefined,{numeric:true,sensitivity:'base'})*dir);}
+      const total=rows.length,pages=Math.max(1,Math.ceil(total/PAGE_SIZE));
+      if(demoPage>pages)demoPage=pages; if(demoPage<1)demoPage=1;
+      if(total>0){
+        const slice=rows.slice((demoPage-1)*PAGE_SIZE,demoPage*PAGE_SIZE);
+        const tbody=document.querySelector('#sqlResultGrid tbody');
+        tbody.replaceChildren(...slice.map(row=>{const tr=document.createElement('tr');for(const value of row){const td=document.createElement('td');td.textContent=value;tr.append(td)}return tr;}));
+      }
+      label.textContent=`第 ${demoPage} / ${pages} 页（演示每页 ${PAGE_SIZE} 条）`;
+      prev.disabled=demoPage<=1; next.disabled=demoPage>=pages;
+    };
+    prev.onclick=()=>{demoPage-=1;activateSql()};
+    next.onclick=()=>{demoPage+=1;activateSql()};
+    activateSql();
+  })();
+</script><script>
+  (function(){
+    const importModal=document.getElementById('importModal'),importText=document.getElementById('importText'),importHeader=document.getElementById('importHeader'),importSummary=document.getElementById('importSummary'),importError=document.getElementById('importError'),importPreview=document.getElementById('importPreview'),importFile=document.getElementById('importFile');
+    function parseCsvDemo(text){
+      if(!text.trim())return {error:'没有可预览的 CSV 内容'};
+      const rows=[];let row=[],field='',inQuotes=false;
+      for(let i=0;i<text.length;i++){
+        const ch=text[i];
+        if(inQuotes){ if(ch==='"'){ if(text[i+1]==='"'){field+='"';i++;} else inQuotes=false; } else field+=ch; }
+        else if(ch==='"'){inQuotes=true}
+        else if(ch===','){row.push(field);field=''}
+        else if(ch==='\r'||ch==='\n'){ if(ch==='\r'&&text[i+1]==='\n')i++; row.push(field);field='';rows.push(row);row=[]; }
+        else field+=ch;
+      }
+      if(inQuotes)return {error:'存在未闭合的引号，请检查 CSV 文本'};
+      if(field.length||row.length){row.push(field);rows.push(row)}
+      if(!rows.length)return {error:'没有可预览的 CSV 内容'};
+      const hasHeader=importHeader.checked,width=Math.max(...rows.map(r=>r.length));
+      const headers=hasHeader?rows[0].map((h,i)=>h||'列 '+(i+1)):Array.from({length:width},(_,i)=>'列 '+(i+1));
+      const data=hasHeader?rows.slice(1):rows;
+      return {headers,data,width};
+    }
+    document.getElementById('openImport').onclick=()=>importModal.classList.remove('hidden');
+    document.getElementById('importClose').onclick=()=>importModal.classList.add('hidden');
+    document.getElementById('importClear').onclick=()=>{importText.value='';importFile.value='';importSummary.textContent='';importError.classList.add('hidden');importPreview.classList.add('hidden');importPreview.replaceChildren();};
+    importFile.onchange=()=>{const file=importFile.files&&importFile.files[0];if(!file)return;const reader=new FileReader();reader.onload=()=>{importText.value=String(reader.result||'');};reader.readAsText(file)};
+    document.getElementById('importParse').onclick=()=>{
+      importError.classList.add('hidden');importPreview.classList.add('hidden');importPreview.replaceChildren();importSummary.textContent='';
+      const result=parseCsvDemo(importText.value);
+      if(result.error){importError.textContent=result.error;importError.classList.remove('hidden');return}
+      importSummary.textContent=`解析 ${result.data.length} 行 × ${result.width} 列（预览前 3 行，演示限制）`;
+      const table=document.createElement('table'),thead=document.createElement('thead'),tr=document.createElement('tr');
+      for(const h of result.headers){const th=document.createElement('th');th.textContent=h;tr.append(th)} thead.append(tr); table.append(thead);
+      const tbody=document.createElement('tbody');for(const r of result.data.slice(0,3)){const tr=document.createElement('tr');for(let c=0;c<result.width;c++){const td=document.createElement('td');td.textContent=r[c]??'';tr.append(td)}tbody.append(tr)} table.append(tbody);
+      importPreview.append(table);importPreview.classList.remove('hidden');
+    };
+  })();
+</script><script>
+  (function(){
+    const resultSetTabs=document.getElementById('resultSetTabs'),previousActivate=activateSql;
+    let activeResultSet=0;
+    const secondSetRows=[['agg_01','汇总行 A','summary','2026-12-23'],['agg_02','汇总行 B','summary','2026-12-23']];
+    activateSql=function(){
+      previousActivate();
+      const doc=currentSql();
+      if(doc.id!==1){activeResultSet=0;resultSetTabs.classList.add('hidden');return}
+      resultSetTabs.classList.remove('hidden');
+      resultSetTabs.querySelectorAll('button').forEach(button=>{const on=Number(button.dataset.rs)===activeResultSet;button.classList.toggle('active',on);button.setAttribute('aria-pressed',String(on));});
+      if(activeResultSet===1){
+        const tbody=document.querySelector('#sqlResultGrid tbody');
+        tbody.replaceChildren(...secondSetRows.map(row=>{const tr=document.createElement('tr');for(const value of row){const td=document.createElement('td');td.textContent=value;tr.append(td)}return tr}));
+        document.getElementById('sqlResultMeta').textContent='查询 1 · 结果集 2 · 2 行';
+        document.getElementById('resultViewMeta').textContent='';
+        document.getElementById('resultPageMeta').textContent='';
+      }
+    };
+    resultSetTabs.querySelectorAll('button').forEach(button=>{button.onclick=()=>{activeResultSet=Number(button.dataset.rs);activateSql()}});
+    activateSql();
+  })();
+</script><script>
+  (function(){
+    const previewGrid=document.getElementById('dataPreviewGrid'),editCount=document.getElementById('editCount'),editStatus=document.getElementById('dataEditStatus'),saveEdits=document.getElementById('saveCellEdits'),undoEdits=document.getElementById('undoCellEdits');
+    const cellInputs=()=>[...previewGrid.querySelectorAll('input.cell-input')];
+    const isChanged=input=>input.dataset.null==='true'||input.value!==input.defaultValue;
+    function updateEdits(){
+      const changed=cellInputs().filter(isChanged);
+      cellInputs().forEach(input=>input.classList.toggle('changed',isChanged(input)));
+      editCount.textContent=changed.length?`待保存 ${changed.length} 项`:'未修改';
+      saveEdits.disabled=!changed.length; undoEdits.disabled=!changed.length;
+      return changed;
+    }
+    previewGrid.addEventListener('input',event=>{const input=event.target;if(input instanceof HTMLInputElement&&input.dataset.null==='true'){delete input.dataset.null;input.placeholder='';input.classList.remove('null-draft')}editStatus.textContent='';updateEdits()});
+    previewGrid.addEventListener('click',event=>{const button=event.target.closest&&event.target.closest('.cell-null-btn');if(!button)return;const input=button.closest('td').querySelector('input.cell-input');if(!input)return;input.dataset.null='true';input.value='';input.placeholder='NULL';input.classList.add('null-draft');editStatus.textContent='';updateEdits();});
+    undoEdits.onclick=()=>{cellInputs().forEach(input=>{delete input.dataset.null;input.value=input.defaultValue;input.placeholder='';input.classList.remove('null-draft')});updateEdits();editStatus.textContent='已撤销未保存更改（合成演示）'};
+    saveEdits.onclick=()=>{const changed=updateEdits();if(!changed.length)return;changed.forEach(input=>{if(input.dataset.null==='true'){input.defaultValue='';delete input.dataset.null;input.classList.remove('null-draft')}else input.defaultValue=input.value});updateEdits();editStatus.textContent=`已保存 ${changed.length} 项更改（合成演示）`};
+    updateEdits();
+  })();
+</script><script>
+  (function(){
+    const previewGrid=document.getElementById('dataPreviewGrid'),editStatus=document.getElementById('dataEditStatus');
+    previewGrid.addEventListener('click',event=>{
+      const button=event.target.closest&&event.target.closest('.cell-del-btn');if(!button)return;
+      if(button.dataset.confirm!=='1'){
+        previewGrid.querySelectorAll('.cell-del-btn').forEach(other=>{other.dataset.confirm='';other.textContent='删除';other.classList.remove('confirm')});
+        button.dataset.confirm='1';button.textContent='确认删除';button.classList.add('confirm');return;
+      }
+      const row=button.closest('tr');row.remove();
+      editStatus.textContent='已删除 1 行（合成演示）';
+    });
+  })();
+</script><script>
+  (function(){
+    document.getElementById('exportPreview').onclick=()=>{
+      window.__databaseDemoPreviewExport='id,name,kind\r\nprj_01,工作台性能优化,code\r\nprj_02,数据库模型迁移,code\r\n';
+      document.getElementById('exportPreviewStatus').textContent='已导出 2 行（合成演示）';
+    };
+  })();
+</script></body>
+</html>

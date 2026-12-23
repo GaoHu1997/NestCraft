@@ -8,7 +8,9 @@ export type Route =
   | { page: "knowledge" }
   | { page: "knowledge-lib"; libId: string; noteId?: string }
   | { page: "servers" }
-  | { page: "server"; hostId: string };
+  | { page: "server"; hostId: string }
+  | { page: "database" }
+  | { page: "database-source"; sourceId: string; sourceName?: string };
 
 export interface WorkspaceWindow {
   key: string;
@@ -24,6 +26,7 @@ export function routeKey(route: Route): string {
   if (route.page === "project") return `project:${route.projectId}`;
   if (route.page === "knowledge-lib") return `knowledge:${route.libId}`;
   if (route.page === "server") return `server:${route.hostId}`;
+  if (route.page === "database-source") return `database:${route.sourceId}`;
   return "home";
 }
 
@@ -165,6 +168,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       const hostId = key.slice("server:".length);
       if (hostId) void api.serverDisconnect(hostId).catch(() => {});
     }
+    if (key.startsWith("database:")) void api.databaseSourceDisconnect(key.slice("database:".length)).catch(() => {});
     // 关闭可见Tab，保留最近 Top 3 Warm 实例，超出自动 LRU 回收。
     setWindows(previous => trimColdClosedWindows(previous.map(window => window.key === key ? { ...window, open: false } : window)));
     setActiveKey(previous => previous === key ? "home" : previous);
@@ -175,6 +179,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       const hostId = key.slice("server:".length);
       if (hostId) void api.serverDisconnect(hostId).catch(() => {});
     }
+    if (key.startsWith("database:")) void api.databaseSourceDisconnect(key.slice("database:".length)).catch(() => {});
     setWindows(previous => previous.filter(window => window.key !== key));
     setActiveKey(previous => previous === key ? "home" : previous);
   }, []);

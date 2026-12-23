@@ -2,6 +2,7 @@
 
 pub mod ai_tools;
 pub mod capabilities;
+pub mod database;
 pub mod chat;
 pub mod chat_binding;
 pub mod chat_checkpoints;

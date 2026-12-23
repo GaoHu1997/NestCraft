@@ -44,6 +44,31 @@ export const ping = () => invoke<string>("ping");
 export const appDataDir = () => invoke<string>("app_data_dir");
 export const getSetting = (key: string) => invoke<string | null>("get_setting", { key });
 export const setSetting = (key: string, value: string | null) => invoke<void>("set_setting", { key, value });
+// 数据库管理：密码仅随相关 IPC 请求传输；后端在本机加密后随数据源配置保存。
+export type DatabaseKind = "mysql" | "oracle" | "sqlserver" | "tidb" | "postgresql" | "dameng" | "kingbase";
+export interface DatabaseSource { id: string; name: string; kind: DatabaseKind; host: string; port: number; user: string; database: string; driver: string; }
+export interface DatabaseTable { name: string; schema: string; kind: string; }
+export interface DatabaseColumn { name: string; dataType: string; size: number | null; nullable: boolean; defaultValue: string | null; position: number; }
+export interface DatabaseResultSet { columns: string[]; rows: (string | null)[][]; truncated: boolean; }
+export interface DatabaseQueryResult { columns: string[]; rows: (string | null)[][]; truncated: boolean; extraResultSets?: DatabaseResultSet[]; }
+export interface DatabaseDriverInfo { name: string; odbcVersion: string | null; driverVersion: string | null; apiLevel: string | null; sqlLevel: string | null; }
+export interface DatabaseDriverInventory { processBits: number; driverNames: string[]; drivers: DatabaseDriverInfo[]; }
+export const databaseDriverInventory = () => invoke<DatabaseDriverInventory>("database_driver_inventory");
+export const databaseSourceList = () => invoke<DatabaseSource[]>("database_source_list");
+export const databaseSourceSave = (source: DatabaseSource, password: string) => invoke<void>("database_source_save", { source, password: password || null });
+export const databaseSourceDelete = (id: string) => invoke<void>("database_source_delete", { id });
+export const databaseSourceTest = (source: DatabaseSource, password: string) => invoke<void>("database_source_test", { source, password: password || null });
+export const databaseSourceConnect = (source: DatabaseSource, password: string) => invoke<void>("database_source_connect", { source, password: password || null });
+export const databaseSourceDisconnect = (id: string) => invoke<void>("database_source_disconnect", { id });
+export const databaseTableList = (id: string) => invoke<DatabaseTable[]>("database_table_list", { id });
+export const databaseTableColumns = (id: string, schema: string, table: string) => invoke<DatabaseColumn[]>("database_table_columns", { id, schema, table });
+export const databaseTablePrimaryKeys = (id: string, schema: string, table: string) => invoke<string[]>("database_table_primary_keys", { id, schema, table });
+export const databaseUpdateRow = (id: string, schema: string, table: string, keyColumns: string[], keyValues: string[], setColumn: string, setValue: string | null) => invoke<number | null>("database_update_row", { id, schema, table, keyColumns, keyValues, setColumn, setValue });
+export const databaseDeleteRow = (id: string, schema: string, table: string, keyColumns: string[], keyValues: string[]) => invoke<number | null>("database_delete_row", { id, schema, table, keyColumns, keyValues });
+export const databaseQuery = (id: string, sql: string) => invoke<DatabaseQueryResult>("database_query", { id, sql });
+export const databaseTransactionBegin = (id: string) => invoke<void>("database_transaction_begin", { id });
+export const databaseTransactionCommit = (id: string) => invoke<void>("database_transaction_commit", { id });
+export const databaseTransactionRollback = (id: string) => invoke<void>("database_transaction_rollback", { id });
 export const getTheme = () => invoke<string>("get_theme");
 export const setThemeCmd = (theme: string) => invoke<void>("set_theme", { theme });
 
