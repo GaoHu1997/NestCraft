@@ -153,15 +153,14 @@ const prototypeToc = workspacePrototype.previewTocHtml({},prototypeData);
 check('原型预览目录包含缺父Epic和其Feature', prototypeToc.includes('Epic标题') && prototypeToc.includes('Feature标题'));
 const prototypeTree = workspacePrototype.treeRows({}, {query:'',collapsed:new Set(['project-root'])}, prototypeData.all);
 check('原型折叠项目根隐藏Epic及后代', !prototypeTree.includes('Epic标题') && !prototypeTree.includes('Feature标题'));
-const prototypeMap = prototypeFunctions('docs/UI/workbench-v4/requirements-mindmap.js',['textWidth','rawChildrenOf','childrenOf','layout','outlineHtml'],{
+const prototypeMap = prototypeFunctions('docs/UI/workbench-v4/requirements-mindmap.js',['textWidth','rawChildrenOf','childrenOf','layout'],{
   esc,icon:()=>'',KIND_ORDER:{project:0,vision:0,epic:1,feature:2,story:3},KIND_LABEL:{project:'项目',vision:'Vision',epic:'Epic',feature:'Feature',story:'Story'},H_GAP:58,V_GAP:16,NODE_H:46,stateOf:()=>({collapsed:new Set(),selected:null}),
 });
 const protoLayout = prototypeMap.layout(prototypeData.vision,node=>prototypeMap.childrenOf(prototypeData,node,new Set()));
 check('原型导图正常节点数量',protoLayout.nodes.length === 3);
 check('原型导图布局不修改原始实体',JSON.stringify(prototypeData) === prototypeBefore);
-const cyclicData = {vision:prototypeRoot,all:[prototypeRoot,{id:'E',kind:'epic',parent:'F',title:'循环Epic'},{id:'F',kind:'feature',parent:'E',title:'循环Feature'}]};
-const outline = prototypeMap.outlineHtml({id:'P1'},{},cyclicData);
-check('原型可达循环目录不递归溢出且无重复', (outline.match(/循环Epic/g) ?? []).length === 1 && (outline.match(/循环Feature/g) ?? []).length === 1);
+const prototypeMapSource = readFileSync('docs/UI/workbench-v4/requirements-mindmap.js','utf8');
+check('CR-188 原型导图不再导出或渲染导图目录', !/outlineHtml|req-map-outline/.test(prototypeMapSource));
 const disconnectedData = {vision:prototypeRoot,all:[prototypeRoot,{id:'F',kind:'feature',parent:'S',title:'独立循环特性'},{id:'S',kind:'story',parent:'F',title:'独立循环故事'}]};
 check('原型不可达循环完整呈现', prototypeMap.layout(prototypeRoot,node=>prototypeMap.childrenOf(disconnectedData,node,new Set())).nodes.length === 3);
 check('原型正常折叠不被兜底展开', prototypeMap.layout(prototypeRoot,node=>prototypeMap.childrenOf(prototypeData,node,new Set(['E']))).nodes.length === 2);

@@ -3,6 +3,8 @@
 - 关联需求：[CR-066](../PRD/CR-066-需求思维导图与阅读视图重构.md)；归属 [FEAT-003](../Plan/Feature/FEAT-003-需求维护与交付验收.md)／[STORY-010](../Plan/Story/STORY-010-需求树与详细文档预览.md#cr-066需求思维导图与阅读视图重构)；设计：[UI-CR066-v2](../UI/文档/UI-CR066-需求思维导图与阅读视图.md)。
 - 数据库：本轮**无数据结构变更**。需求正文、编号、父子关系沿用既有 Markdown 文件权威与 `requirement_index` 派生索引，DB 不适用。
 
+> **CR-187／CR-188 实现状态（2026-12-23，已授权编码，验证中）**：原 r2 的模型“Vision 子分支”、导图左侧目录和节点元数据详情已由 [CR-187](../PRD/CR-187-需求导图节点详情与模型特性关联.md)、[CR-188](../PRD/CR-188-需求导图折叠自动定位与去除目录.md)、[UI-CR066-v3.1 §7／§8](../UI/文档/UI-CR066-需求思维导图与阅读视图.md#7-cr-187节点正文与模型特性附属关联2026-12-22仅需求设计) 取代。用户 2026-12-23 明确“授权编码实现四项（推荐）”后，正式前端已按 §3.3、§3.4 实现并通过 `npm run build` 与隔离预览软件验证 29/29（见 [软件实现验证报告](../Test/REPORT-CR187-CR188-软件实现验证.md)）；真实 Tauri／WebView2、真实项目源与用户验收未执行。
+
 ## 1. 当前实现与受影响模块
 
 改动前（CR-045 遗留）：需求工作区三种阅读方式共用一个正文容器，导图是「上方 44% 高的 `.req-map-area` 树形列表 + 下方正文」的拼接；导图节点是 `ul/li` 树，没有连线、没有目录、没有悬浮详情，也没有页内新增；「愿景」中文命名；预览与导图模式下都并排需求树；顶部工具栏重复提供「全文预览／思维导图」按钮；预览正文所有实体一律 H1，目录没有父子层级。
@@ -77,6 +79,27 @@
 - 预览：正文末尾追加「数据库／领域设计模型」段落，逐个列出标题、编号与源文件，并提供跳转到「设计 → 数据库」页签的入口（`Workspace.tsx` 的 `designFocus` ＋ `DesignPane.focus`）。
 - 模型不是 Story 的第二父项，也不按名称猜需求关联；无 `docs/DB/` 时列表为空。
 
+## 3.3 CR-187：节点正文详情与模型附属关联（2026-12-22，仅设计方案）
+
+- **需求节点详情**：默认只读。节点点选时加载被选源的实际正文；Story/Bug 同步呈现完整 AC。状态/负责人/来源等结构元数据弱化置于正文之外。单击“编辑”才转入现有编辑表单，保存/取消复用既有路径；切换节点清除上一源内容。空正文、源缺失、读取失败保持不同状态。
+- **模型正文**：`docs/DB/` 文档仍是唯一模型内容来源，节点详情渲染源中已有表/实体、字段、类型、约束、关系与正文；源未提供则明确标注，禁止从模型标题合成。模型视图只读，表格宽度约束在详情容器内，超宽局部滚动。
+- **模型关系图投影**：需求 parent 链仍仅表示 Epic→Feature→Story。对有明确 Feature—模型关系的每一对，在该 Feature 的直接图节点集合中生成一个 `model-link` 展示投影，按 Story 兄弟节点布局，通过虚线关系边指向稳定模型源身份；不写入 `ReadingSource.parentId`、不参与需求层级/统计/目录。多个 Feature 可各生成关系投影，但共同指向同一模型源。未关联模型收纳在项目级“未关联模型”。
+- **关联数据来源已确认**：2026-12-22 用户选择“Feature 文档列模型编号”。正式实现只从 Feature Markdown 文档显式声明的 DB-xxx 编号构建 Feature—Model 关系；一个 Feature 可列多个编号，一个 DB 模型可被多个 Feature 引用。不从模型文档反向猜 Feature，不按名称/关键词推断；无效/不存在目标保留为待核对信息。只读投影和解析约定不新增数据库表；原型 `featureIds` 仅为合成夹具。
+- **实施顺序与验证**：关联来源已确认；2026-12-23 用户明确“授权编码实现四项（推荐）”后已与 CR-188 同批实现。实际实现：`requirementModels.ts` 保留模型源 Markdown 正文并提供 `declaredModelIds` 只读解析 Feature 文档显式 DB 编号（去掉代码围栏、Markdown 链接目标与 URL 后匹配 `DB-[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*`）；`requirementMindmap.ts` 按编号生成 `MODEL-LINK:<featureId>:<modelId>` 附属投影（`relationFeatureId` 与模型源身份分开，缺模型文档标 `missingModel`），不再把模型挂为项目级树分支；`RequirementsReading.tsx` 在地图模式读取 Feature 源文档、向面板提供同源读取状态；`RequirementMindmapPane.tsx` 渲染源正文/AC 详情与默认只读→「编辑」表单切换、模型源 Markdown（表格自动包本地横滚容器）及未关联模型独立区域，`projects.css` 增加对应样式。原型设计验证 27/27（[REPORT-CR187-CR188 设计](../Test/REPORT-CR187-CR188-设计验证.md)）；正式软件 `npm run build` 通过、隔离预览 29/29（[软件实现验证报告](../Test/REPORT-CR187-CR188-软件实现验证.md)），覆盖多 Feature 共享同一模型源、Feature/Story 详情、模型表字段、未关联无表提示、编辑/取消、折叠定位、UI-SCROLL-001 700ms 及窄屏；真实项目源缺源/空正文/读取错误与 Tauri／WebView2 尚未验证。
+
+## 3.4 CR-188：折叠自动定位与去除导图目录（2026-12-23，实现验证中）
+
+- 关联需求：[CR-188](../PRD/CR-188-需求导图折叠自动定位与去除目录.md)、[STORY-010 AC-45～46](../Plan/Story/STORY-010-需求树与详细文档预览.md#cr-188需求导图折叠自动定位与去除目录2026-12-23)、[UI-CR066-v3.1 §8](../UI/文档/UI-CR066-需求思维导图与阅读视图.md#8-cr-188折叠自动定位与去除导图目录2026-12-23仅需求设计)。
+- 状态：**2026-12-23 用户明确“授权编码实现四项（推荐）”后已按本节方案实现到正式前端，`npm run build`（含 `tsc --noEmit`）通过，隔离生产预览软件验证 29/29；真实 Tauri／WebView2、真实项目源与用户验收未执行（验证中／待验收）。**
+- 实现前软件事实（已修复）：`RequirementMindmapPane.tsx` 曾渲染 `<aside className="req-map-outline-pane req-tree-pane">` 导图目录与 `outline` memo；`RequirementsReading.tsx` 的 `setMapCollapsed` 仅更新集合、布局重排后不定位目标节点；`panOffset` 与画布滚动位置保持折叠前旧值；`selectedVisible` 仅控制详情是否渲染、`mapSelected` 状态未清除；节点详情为元数据 + 编辑入口摘要；模型由 `requirementMindmap.ts` 作为项目级独立分支挂在 Vision 下。
+- 已实现修改点：
+  1. **去除导图目录**：已删除 `RequirementMindmapPane.tsx` 的导图 `outline` memo、`<aside className="req-map-outline-pane req-tree-pane">` 及 `.req-map-outline*`／`.req-map-outline-pane` 样式（含 720px 窄屏规则）；`RequirementsReading.tsx` 导图模式不渲染需求树；`.req-body > .req-map-area` 直接占满左侧轨道之后全宽，右侧 320px 详情仍为 `position:absolute` 覆盖浮层，窄屏 `@media (max-width: 720px)` 回落底部。文档模式需求树、预览模式全文目录保持。
+  2. **折叠／展开自动定位**：`RequirementMindmapPane` 新增统一 `toggleFold(id)`：先将 `panOffset` 重置为 `{x:0,y:0}`，设置 `locate` 为被操作节点（`__all__` 为根节点 `rootId`），再调用父级 `onToggleFold`；布局按新 `collapsed` 重算后，`locate` effect 用目标节点 `offsetLeft/offsetTop/offsetWidth/offsetHeight`、`zoom`、已清零的 `panOffset` 与画布 `clientWidth/clientHeight` 计算 `scrollTo` 使目标完整可见并尽量居中，同步 `scrollRef`；折叠根节点后若旧滚动/平移使根节点不可见会被重新定位回视口且无空白。`selectedId` 不在新布局节点（含模型关联节点）且不属于未关联模型时调用 `onCloseDetail()` 清除 `mapSelected` 并关闭详情；展开不恢复已清除选区。BUG-060 的拖动阈值、平移、Ctrl/⌘ 滚轮缩放锚点、重置与适应窗口行为保持（软件验证含平移 `[-280,-200]` 后折叠复位与重置 `[1,0,0]`）。
+  3. **CR-187 同批实现**：需求节点详情与「需求→文档」同源：`RequirementsReading` 的 `mapSelectedSource` 触发原 `load` 读取链并把 `reads[key]` 传给面板；详情状态区分加载中、读取失败（含重试）、空正文与渲染错误；Story/Bug 从正文 `## 验收标准` 小节解析 AC 条目并在正文外单独渲染，正文移除重复小节；元数据置于正文之后；默认只读，「编辑」才进入既有 `NodeEditorPanel`，取消回到详情。模型详情用 `readDesignModels` 保留的完整源 Markdown，移除首个 H1 后经 `renderMarkdown(...,{restrictResources:true})` 渲染，`table` 自动包装 `.req-model-table-scroll` 局部横滚（无表格时明确说明源文档未提供表格形式的表／实体结构），保留「打开模型文档」。模型关联投影按 Feature 源文档显式 DB 编号生成 `MODEL-LINK:<featureId>:<modelId>`，与 Story 同列于 Feature 右侧、虚线连接；`MODEL-LINK` 内部 id 与模型源 `DesignModel.id` 分开，多 Feature 共享同一模型源；未关联模型集中在画布下方 `.req-map-unlinked` 区域并可打开只读模型详情；缺失模型文档显示「未找到模型文档（待核对）」，不按名称猜测。未修改需求 `parentId`、编号、统计或数据库持久化。
+  4. **已执行验证**：`npm run build`（`tsc --noEmit` + Vite build）通过；`node scripts/verify-cr187-cr188-software.mjs` **29/29**（1440×900 与 700×820 窄屏、Edge 159 headless、`?preview=design` 内存夹具）；`scripts/verify-cr066-project-root.mjs` 45/45、`scripts/verify-bug023-models.mjs` 6/6 通过；设计与软件截图见 [软件实现验证报告](../Test/REPORT-CR187-CR188-软件实现验证.md)。未执行：真实 Tauri／WebView2、真实项目 `docs/DB` 与 Feature 源解析、空正文/缺源/读取错误异常态、真实原生滚动与用户验收；发布/便携版替换不在授权范围。
+- 数据库：不适用；无持久化结构、索引、迁移或协议变更。Feature—模型关系为只读投影（来源为 Feature Markdown 显式 DB 编号），模型正文来自现有 `docs/DB/` 文档。
+- 未决项：`declaredModelIds` 采用去掉代码围栏、Markdown 链接目标与 URL 后的显式 `DB-…` 编号匹配；真实项目文档中若有其他语义的 DB 编号提及也会形成待核对关联，需在真实项目读取后复核；本轮未实测真实项目解析。
+
 ## 3.2 r3：无真实 Vision 时项目根节点回退
 
 - 仅当需求源中没有真实 `kind=vision` 时，`RequirementsReading` 创建不写入业务源的 `displayRoot` 投影：标题取 `project.name`，正文由项目根目录文件清单查找 `README.md` 并读取；README 不存在时以空正文呈现，读取权限或 IO 错误仍展示为读取错误，不伪装成文件缺失。
@@ -108,4 +131,4 @@
 
 - **假设**：导图「适应窗口」按画布可用区等比缩放，下限 40%（低于 50% 会导致节点不可读，故下限取 40%、上限 100%）。
 - **未验证**：真实 Tauri 端到端（本次用 `?preview=design` 隔离夹具验证 React 组件行为）；深色主题下的导图配色；真实项目下 Epic 缺失 `parent` 时的归位显示。
-- **后续**：CR-029 的数据库／领域设计模型分支仍未接入模型接口，本轮继续按缺口记录，不合成假分支。
+- **后续**：CR-187／CR-188 已于 2026-12-23 获授权后实现正式前端，隔离预览验证通过；真实 Tauri／WebView2、真实项目源解析、异常态与用户验收仍未完成，保持验证中／待验收。

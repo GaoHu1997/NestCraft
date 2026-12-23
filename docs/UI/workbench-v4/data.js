@@ -1280,12 +1280,14 @@ describe("容量", () => {
     /* UI-CR066 r2：数据库／领域设计模型（对应项目 docs/DB 下的设计文档）。
        合成夹具，只用于演示模型作为项目级独立分支在导图与预览中的位置。 */
     designModels: [
-      { id: "DB-001", title: "预约与容量模型", project: "PRJ-1042", relPath: "docs/DB/DB-001-预约与容量模型.md", summary: "booking、slot 与容量扣减的表结构与约束；取消回补在同一事务内提交。" },
-      { id: "DB-002", title: "用户与角色权限模型", project: "PRJ-1042", relPath: "docs/DB/DB-002-用户与角色权限模型.md", summary: "user、role 与只读运营角色的授权关系；操作审计留痕。" },
+      { id: "DB-001", title: "预约与容量模型", project: "PRJ-1042", relPath: "docs/DB/DB-001-预约与容量模型.md", featureIds: ["FEAT-011", "FEAT-012"], summary: "booking、slot 与容量扣减的表结构与约束；取消回补在同一事务内提交。", body: "# 预约与容量模型\n\n预约记录与活动时段容量分离。预约状态变更与容量扣减/回补在同一事务提交。", tables: [
+        { name: "booking", description: "预约主记录", fields: [ { name: "id", type: "UUID", constraint: "主键" }, { name: "slot_id", type: "UUID", constraint: "外键 → slot.id；非空" }, { name: "user_id", type: "UUID", constraint: "外键 → user.id；非空" }, { name: "status", type: "TEXT", constraint: "CHECK: pending / confirmed / cancelled" }, { name: "idempotency_key", type: "TEXT", constraint: "唯一；按用户与保留期作用" }, { name: "created_at", type: "TIMESTAMP", constraint: "非空" } ] },
+        { name: "slot", description: "活动时段及剩余容量", fields: [ { name: "id", type: "UUID", constraint: "主键" }, { name: "activity_id", type: "UUID", constraint: "外键 → activity.id" }, { name: "capacity", type: "INTEGER", constraint: "CHECK capacity >= 0" }, { name: "reserved_count", type: "INTEGER", constraint: "CHECK 0 <= reserved_count <= capacity" }, { name: "starts_at", type: "TIMESTAMP", constraint: "按活动时区解释" } ] }
+      ] },
+      { id: "DB-002", title: "用户与角色权限模型", project: "PRJ-1042", relPath: "docs/DB/DB-002-用户与角色权限模型.md", featureIds: ["FEAT-012"], summary: "user、role 与只读运营角色的授权关系；操作审计留痕。", body: "# 用户与角色权限模型\n\n用户通过 user_role 关联角色；运营只读权限不能执行写操作。", tables: [ { name: "user_role", description: "用户与角色的多对多关系", fields: [ { name: "user_id", type: "UUID", constraint: "复合主键之一；外键 → user.id" }, { name: "role_id", type: "UUID", constraint: "复合主键之一；外键 → role.id" }, { name: "granted_at", type: "TIMESTAMP", constraint: "非空" } ] } ] },
       { id: "DB-003", title: "通知与消息模型", project: "PRJ-1042", relPath: "docs/DB/DB-003-通知与消息模型.md", summary: "站内消息与回执的读写路径；当前受消息通道配置阻塞。" },
       { id: "DB-011", title: "主机与巡检模型", project: "PRJ-1031", relPath: "docs/DB/DB-011-主机与巡检模型.md", summary: "host、group 与巡检指标的存储；高风险命令逐次审批留档。" }
     ],
     clock: "14:32", date: "2026-11-19 周四"
   };
 })();
-

@@ -8,7 +8,12 @@ globalThis.__bug023ModelApi = {
   fsListTree: (...args) => { calls.push(args); return listing(...args); },
   fsReadFile: async (_root, path) => { if (path.endsWith('unreadable.md')) throw Error('FILE_BUSY'); return '# DB-001：项目模型'; },
 };
-const source = readFileSync('src/modules/projects/requirementModels.ts', 'utf8').replace('import * as api from "@/api";', 'const api = globalThis.__bug023ModelApi;');
+const displayPathModule = { exports: {} };
+new Function('module', 'exports', ts.transpileModule(readFileSync('src/utils/displayPath.ts', 'utf8'), { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } }).outputText)(displayPathModule, displayPathModule.exports);
+globalThis.__bug023DisplayPath = displayPathModule.exports.displayPath;
+const source = readFileSync('src/modules/projects/requirementModels.ts', 'utf8')
+  .replace('import * as api from "@/api";', 'const api = globalThis.__bug023ModelApi;')
+  .replace('import { displayPath } from "@/utils/displayPath";', 'const displayPath = globalThis.__bug023DisplayPath;');
 const code = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ES2022 } }).outputText;
 const { readDesignModels, projectRelativePath } = await import('data:text/javascript;base64,' + Buffer.from(code).toString('base64'));
 const results = [];

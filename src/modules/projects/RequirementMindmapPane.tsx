@@ -1,10 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Icon } from "@/components/icons";
-import { Empty } from "@/components/ui";
+import { Empty, renderMarkdown } from "@/components/ui";
 import {
   MINDMAP_CHILD_KIND, buildMindmapChildIndex, layoutMindmap, mindmapChildren,
   mindmapFoldableIds, mindmapKindLabel, mindmapSource,
-  type MindmapSourceNode,
+  type MindmapNode, type MindmapSourceNode,
 } from "./requirementMindmap";
 import type { ReadingSource } from "./requirementSources";
 import type { DesignModel } from "./requirementModels";
@@ -12,19 +12,31 @@ import type { DesignModel } from "./requirementModels";
 /** UI-CR073：拖拽判定位移阈值（像素）。 */
 const PAN_THRESHOLD = 4;
 
-/** UI-CR066：标准层级思维导图面板。
- *  整块为画布 + 右侧面板；层级 Vision → Epic → Feature → Story，模型为独立分支。
- *  左侧「导图目录」与画布同源；节点可直接新增下级；折叠控件在连线连接处，悬浮才显示。
- *  UI-CR073：画布支持空白处拖拽平移与 Ctrl/⌘ + 滚轮缩放；右侧面板改为可编辑表单，
- *  新建下级复用同一面板（不弹窗）。 */
+/** UI-CR066／CR-187／CR-188：标准层级思维导图面板。
+ *  整块为画布 + 右侧悬浮详情；层级 Vision → Epic → Feature → Story，
+ *  模型仅作为 Feature 显式关联的虚线附属节点与 Story 并列，未关联模型在独立区域。
+ *  CR-188：导图不需要目录；折叠/展开后被操作节点自动定位回视口，隐藏的选中后代清空选中。
+ *  UI-CR073：画布支持空白处拖拽平移与 Ctrl/⌘ + 滚轮缩放；右侧面板可查看详情或编辑，新建下级复用同一面板。 */
+
+export interface MindmapDetailRead {
+  state: "loading" | "ready" | "error";
+  text?: string;
+  body?: string;
+  error?: string;
+}
 
 interface MindmapPaneProps {
   sources: ReadingSource[];
   models: DesignModel[];
+  /** CR-187：Feature 实体编号 → Feature 源文档显式列出的 DB 模型编号。未加载完成时为 undefined。 */
+  featureModelIds?: Record<string, string[]>;
   vision: ReadingSource | null;
   zoom: number;
   collapsed: Set<string>;
   selectedId: string | null;
+  /** CR-187：当前选中需求节点的源文件读取状态（与「需求 → 文档」同源）。 */
+  selectedRead?: MindmapDetailRead | null;
+  onRetryRead?: () => void;
   onZoom: (next: number) => void;
   onToggleFold: (id: string) => void;
   onSelect: (id: string) => void;
@@ -46,27 +58,90 @@ interface MindmapPaneProps {
   creating?: { parentId: string; kind: string; title: string } | null;
 }
 
+/** 去掉源 Markdown 的首个标题（面板已单独展示标题）与前置 front matter。 */
+function sourceBodyMarkdown(raw: string): string {
+  return raw
+    .replace(/^\uFEFF?---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/, "")
+    .replace(/^\s*#\s+[^\r\n]*(?:\r?\n|$)/, "")
+    .trimStart();
+}
+
+/** Story／Bug 的验收条目从正文的「验收标准」小节拆出，避免与正文重复展示。 */
+function extractAcceptance(markdown: string): { id: string; text: string }[] {
+  const section = /(?:^|\n)##\s+验收标准[^\n]*\n([\s\S]*?)(?=\n##\s|$)/.exec(markdown)?.[1] ?? "";
+  return section.split(/\r?\n/).map(line => line.trim()).filter(Boolean).map((line, index) => {
+    const hit = /^[-*]\s*(AC-[\w-]+)\s*[：:]\s*(.*)$/.exec(line) ?? /^(AC-[\w-]+)\s*[：:]\s*(.*)$/.exec(line);
+    return hit ? { id: hit[1], text: hit[2] } : { id: `AC-${String(index + 1).padStart(2, "0")}`, text: line.replace(/^[-*]\s*/, "") };
+  });
+}
+
+function stripAcceptanceSection(markdown: string): string {
+  return markdown.replace(/\n?^##\s+验收标准[^\n]*\n[\s\S]*?(?=\n##\s|$)/m, "\n").trim();
+}
+
+/** 源文档是否含 Markdown 表格结构（用于明确提示「未提供表／实体结构」）。 */
+function markdownHasTable(markdown: string): boolean {
+  const lines = markdown.split(/\r?\n/);
+  return lines.some((line, index) => /\|/.test(line) && /^\s*\|?\s*:?-{2,}[-:|\s]*$/.test(lines[index + 1] ?? ""));
+}
+
+/** 详情 Markdown 渲染后处理：宽表放进局部横滚容器，并给锚点加面板前缀避免与正文页冲突。 */
+function prepareDetailHtml(html: string): string {
+  if (typeof DOMParser === "undefined") return html;
+  const doc = new DOMParser().parseFromString(html, "text/html");
+  doc.querySelectorAll("table").forEach(table => {
+    if (table.parentElement?.classList.contains("req-model-table-scroll")) return;
+    const wrapper = doc.createElement("div");
+    wrapper.className = "req-model-table-scroll";
+    table.replaceWith(wrapper);
+    wrapper.appendChild(table);
+  });
+  doc.querySelectorAll("[id]").forEach(element => { element.id = `req-map-detail-${element.id}`; });
+  doc.querySelectorAll<HTMLAnchorElement>('a[href^="#"]').forEach(link => {
+    const href = link.getAttribute("href") ?? "";
+    if (href.length > 1) link.setAttribute("href", `#req-map-detail-${href.slice(1)}`);
+  });
+  return doc.body.innerHTML;
+}
+
+function useDetailMarkdown(key: string | null, markdown: string | null) {
+  const [state, setState] = useState<{ key: string; markdown: string; status: "ready" | "loading" | "error"; html?: string; error?: string }>({ key: "", markdown: "", status: "ready", html: "" });
+  useEffect(() => {
+    if (!key || markdown == null) {
+      setState({ key: key ?? "", markdown: "", status: "ready", html: "" });
+      return;
+    }
+    let alive = true;
+    setState({ key, markdown, status: "loading" });
+    renderMarkdown(markdown, { restrictResources: true })
+      .then(html => { if (alive) setState({ key, markdown, status: "ready", html: prepareDetailHtml(html) }); })
+      .catch(error => { if (alive) setState({ key, markdown, status: "error", error: String(error) }); });
+    return () => { alive = false; };
+  }, [key, markdown]);
+  return state;
+}
+
 export function RequirementMindmapPane(props: MindmapPaneProps) {
-  const { sources, models, vision, zoom, collapsed, selectedId } = props;
+  const { sources, models, featureModelIds, vision, zoom, collapsed, selectedId } = props;
   const canvasRef = useRef<HTMLDivElement>(null);
   const [locate, setLocate] = useState<string | null>(null);
+  const [panOffset, setPanOffset] = useState({ x: 0, y: 0 });
   /* 画布滚动位置按项目保留；切换阅读方式回来时回到原处。 */
   const scrollRef = useRef<[number, number]>([0, 0]);
 
   const nodes = useMemo<MindmapSourceNode[]>(() => {
-    const entries = mindmapSource(sources, models);
+    const entries = mindmapSource(sources, models, featureModelIds);
     if (vision?.displayRoot) entries.push({ id: vision.key, kind: "project", parentId: null, title: vision.title });
     return entries;
-  }, [sources, models, vision]);
+  }, [sources, models, vision, featureModelIds]);
   const byId = useMemo(() => {
     const entries = new Map(sources.map(source => [source.entityId ?? source.key, source]));
     if (vision?.displayRoot) entries.set(vision.key, vision);
     return entries;
   }, [sources, vision]);
   const modelById = useMemo(() => new Map(models.map(model => [model.id, model])), [models]);
-  const modelIds = useMemo(() => new Set(models.map(model => model.id)), [models]);
 
-  /* CR-163：关系索引一次 O(N) 预编译；布局、目录、折叠点共用，避免 4×O(N²) 重算。 */
+  /* CR-163：关系索引一次 O(N) 预编译；布局、折叠点共用，避免 O(N²) 重算。 */
   const childIndex = useMemo(() => buildMindmapChildIndex(nodes), [nodes]);
   const rootId = vision ? vision.entityId ?? vision.key : "";
   const foldableIds = useMemo(
@@ -84,46 +159,68 @@ export function RequirementMindmapPane(props: MindmapPaneProps) {
     );
   }, [vision, nodes, collapsed, childIndex, rootId]);
 
-  const selected = selectedId ? byId.get(selectedId) ?? null : null;
-  const selectedVisible = selected && !selected.displayRoot && layout?.nodes.some(node => node.id === selectedId) ? selected : null;
-  /* 模型节点不在需求源集合里，单独取；模型被折叠隐藏时不显示详情。 */
-  const selectedModel = selectedId && !selected && modelIds.has(selectedId)
-    && layout?.nodes.some(node => node.id === selectedId) ? modelById.get(selectedId) ?? null : null;
+  /* CR-187：没有显式 Feature 关联的模型保留在独立「未关联模型」区域；关系来源未加载完前不误归为未关联。 */
+  const unlinkedModels = useMemo(() => {
+    if (featureModelIds === undefined) return [];
+    const referenced = new Set<string>();
+    for (const ids of Object.values(featureModelIds)) for (const id of ids) referenced.add(id);
+    return models.filter(model => !referenced.has(model.id));
+  }, [models, featureModelIds]);
 
-  // 目录与画布同源：折叠状态共享，点击目录即选中并定位画布节点。
-  const outline = useMemo(() => {
-    if (!vision) return [];
-    const rows: { id: string; kind: string; title: string; depth: number }[] = [];
-    const seen = new Set<string>();
-    const walk = (id: string, depth: number) => {
-      if (seen.has(id)) return;
-      seen.add(id);
-      const source = byId.get(id);
-      const model = modelById.get(id);
-      const displayProjectRoot = Boolean(vision?.displayRoot && id === vision.key);
-      if (!source && !model && !displayProjectRoot) return;
-      const kind = source?.kind ?? (displayProjectRoot ? "project" : "model");
-      rows.push({ id, kind, title: source?.title ?? model?.title ?? vision!.title, depth });
-      mindmapChildren(nodes, { id, kind }, childIndex)
-        .filter(child => !collapsed.has(id))
-        .forEach(child => walk(child.id, depth + 1));
-    };
-    walk(rootId, 0);
-    return rows;
-  }, [vision, byId, modelById, nodes, collapsed, childIndex, rootId]);
+  const selectedNode: MindmapNode | null = selectedId ? layout?.nodes.find(node => node.id === selectedId) ?? null : null;
+  const selectedSource = selectedNode && selectedNode.kind !== "model" ? byId.get(selectedNode.id) ?? null : null;
+  const selectedRelation = selectedNode?.kind === "model" && selectedNode.relationFeatureId ? selectedNode : null;
+  const selectedModel = selectedRelation ? (selectedRelation.modelId ? modelById.get(selectedRelation.modelId) ?? null : null) : null;
+  const selectedMissingModel = selectedRelation && !selectedModel ? selectedRelation : null;
+  const selectedUnlinked = selectedId ? unlinkedModels.find(model => model.id === selectedId) ?? null : null;
+  const detailModel = selectedModel ?? selectedUnlinked;
+  const readingSourceDetail = selectedSource && !props.creating && !props.editPanel;
 
+  /* CR-187／CR-188：折叠/展开或源重载后，被隐藏的选中节点作废（未关联模型不在树内，另行保留）。 */
+  useEffect(() => {
+    if (!selectedId || !layout || props.creating || props.editPanel) return;
+    const inLayout = layout.nodes.some(node => node.id === selectedId);
+    const unlinked = unlinkedModels.some(model => model.id === selectedId);
+    if (!inLayout && !unlinked) props.onCloseDetail();
+  }, [selectedId, layout, props.creating, props.editPanel, unlinkedModels, props.onCloseDetail]);
+
+  /* CR-187：需求节点详情与「需求 → 文档」同源，读取状态由阅读容器提供。 */
+  const selectedRead = readingSourceDetail ? props.selectedRead ?? null : null;
+  const sourceReady = Boolean(readingSourceDetail && selectedRead?.state === "ready");
+  const rawSourceBody = sourceReady ? sourceBodyMarkdown(selectedRead?.body ?? selectedRead?.text ?? "") : "";
+  const storyLike = readingSourceDetail && (selectedSource!.kind === "story" || selectedSource!.kind === "bug");
+  const pageAcs = storyLike ? extractAcceptance(rawSourceBody) : [];
+  const sourceDisplayMarkdown = sourceReady ? (storyLike ? stripAcceptanceSection(rawSourceBody) : rawSourceBody) : "";
+  const sourceBodyEmpty = sourceReady && !(selectedRead?.body ?? selectedRead?.text ?? "").trim();
+  const modelDisplayMarkdown = detailModel?.content ? sourceBodyMarkdown(detailModel.content) : "";
+  const detailKey = readingSourceDetail && selectedSource
+    ? `source:${selectedSource.key}`
+    : detailModel
+      ? `model:${detailModel.id}`
+      : null;
+  const detailMarkdown = readingSourceDetail && selectedSource
+    ? (sourceReady ? sourceDisplayMarkdown : null)
+    : detailModel
+      ? modelDisplayMarkdown
+      : null;
+  const detailRender = useDetailMarkdown(detailKey, detailMarkdown);
+  const detailRenderCurrent = detailRender.key === detailKey && detailRender.markdown === (detailMarkdown ?? "");
+  const detailRenderError = detailRender.status === "error" && detailRenderCurrent;
+  const detailRenderLoading = !detailRenderError && !(detailRender.status === "ready" && detailRenderCurrent);
+
+  /* 自动定位：折叠/展开后让被操作节点完整落入视口并尽量居中；根节点折叠后仍可见。 */
   useEffect(() => {
     if (!locate) return;
     const canvas = canvasRef.current;
     const target = canvas?.querySelector<HTMLElement>(`[data-node-id="${CSS.escape(locate)}"]`);
-    if (!canvas || !target) return;
+    if (!canvas || !target) { setLocate(null); return; }
     const scale = zoom || 1;
-    canvas.scrollTo({
-      left: Math.max(0, target.offsetLeft * scale - canvas.clientWidth / 2 + target.offsetWidth * scale / 2),
-      top: Math.max(0, target.offsetTop * scale - canvas.clientHeight / 2 + target.offsetHeight * scale / 2),
-    });
+    const left = Math.max(0, target.offsetLeft * scale + panOffset.x - canvas.clientWidth / 2 + target.offsetWidth * scale / 2);
+    const top = Math.max(0, target.offsetTop * scale + panOffset.y - canvas.clientHeight / 2 + target.offsetHeight * scale / 2);
+    canvas.scrollTo({ left, top });
+    scrollRef.current = [canvas.scrollLeft, canvas.scrollTop];
     setLocate(null);
-  }, [locate, zoom]);
+  }, [locate, zoom, panOffset, layout]);
 
   /* 恢复上次滚动位置（首次渲染不覆盖默认位置）。 */
   useEffect(() => {
@@ -135,26 +232,23 @@ export function RequirementMindmapPane(props: MindmapPaneProps) {
 
   /* UI-CR073：画布拖拽平移。只在空白处（未命中节点、折叠点、面板）开始；
      位移小于 PAN_THRESHOLD 视为点击，平移结束后抑制一次点击，避免误选节点。 */
-  const panRef = useRef<{ id: number; x: number; y: number; left: number; top: number; moved: boolean } | null>(null);
+  const panRef = useRef<{ id: number; x: number; y: number; offsetX: number; offsetY: number; moved: boolean } | null>(null);
   const [panning, setPanning] = useState(false);
   const onCanvasPointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
     if (event.button !== 0) return;
     const target = event.target as Element;
-    if (target.closest(".req-map-node, .req-map-foldpoint, .req-map-detail, .req-map-controls, a, input, textarea, select")) return;
+    if (target.closest(".req-map-node, .req-map-foldpoint, .req-map-detail, .req-map-controls, .req-map-unlinked, a, input, textarea, select")) return;
     const canvas = event.currentTarget;
-    panRef.current = { id: event.pointerId, x: event.clientX, y: event.clientY, left: canvas.scrollLeft, top: canvas.scrollTop, moved: false };
-    canvas.setPointerCapture?.(event.pointerId);
+    panRef.current = { id: event.pointerId, x: event.clientX, y: event.clientY, offsetX: panOffset.x, offsetY: panOffset.y, moved: false };
+    try { canvas.setPointerCapture?.(event.pointerId); } catch { /* 合成事件或浏览器不支持捕获时仍处理画布内拖动。 */ }
   };
   const onCanvasPointerMove = (event: React.PointerEvent<HTMLDivElement>) => {
     const pan = panRef.current;
     if (!pan || pan.id !== event.pointerId) return;
     const dx = event.clientX - pan.x, dy = event.clientY - pan.y;
     if (!pan.moved && Math.abs(dx) < PAN_THRESHOLD && Math.abs(dy) < PAN_THRESHOLD) return;
-    const canvas = event.currentTarget;
     if (!pan.moved) { pan.moved = true; setPanning(true); }
-    canvas.scrollLeft = pan.left - dx;
-    canvas.scrollTop = pan.top - dy;
-    scrollRef.current = [canvas.scrollLeft, canvas.scrollTop];
+    setPanOffset({ x: pan.offsetX + dx, y: pan.offsetY + dy });
   };
   const onCanvasPointerUp = (event: React.PointerEvent<HTMLDivElement>) => {
     const pan = panRef.current;
@@ -170,14 +264,29 @@ export function RequirementMindmapPane(props: MindmapPaneProps) {
     panRef.current = null;
     setPanning(false);
   };
-  /* UI-CR073：Ctrl／⌘ + 滚轮以画布中心为锚点缩放；不按修饰键保持原生滚动。 */
-  const onCanvasWheel = (event: React.WheelEvent<HTMLDivElement>) => {
-    if (!(event.ctrlKey || event.metaKey)) return;
-    event.preventDefault();
-    const delta = event.deltaY > 0 ? -0.1 : 0.1;
-    const next = Math.max(0.5, Math.min(1.8, Math.round((zoom + delta) * 10) / 10));
-    if (next !== zoom) props.onZoom(next);
-  };
+  /* React delegates wheel as a passive listener in some browsers. Bind natively so
+     Ctrl/⌘ zoom can prevent page zoom and keep the pointer's map point anchored. */
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const onWheel = (event: WheelEvent) => {
+      if (!(event.ctrlKey || event.metaKey) || event.deltaY === 0) return;
+      event.preventDefault();
+      const delta = event.deltaY > 0 ? -0.1 : 0.1;
+      const next = Math.max(0.5, Math.min(1.8, Math.round((zoom + delta) * 10) / 10));
+      if (next === zoom) return;
+      const rect = canvas.getBoundingClientRect();
+      const anchorX = event.clientX - rect.left + canvas.scrollLeft;
+      const anchorY = event.clientY - rect.top + canvas.scrollTop;
+      setPanOffset(current => ({
+        x: anchorX - ((anchorX - current.x) / zoom) * next,
+        y: anchorY - ((anchorY - current.y) / zoom) * next,
+      }));
+      props.onZoom(next);
+    };
+    canvas.addEventListener("wheel", onWheel, { passive: false });
+    return () => canvas.removeEventListener("wheel", onWheel);
+  }, [zoom, props.onZoom]);
 
   if (!vision || !layout) {
     return <section className="req-map-area"><div className="req-map-controls"><b>思维导图</b></div>
@@ -193,32 +302,140 @@ export function RequirementMindmapPane(props: MindmapPaneProps) {
     const availableW = canvas.clientWidth - 48, availableH = canvas.clientHeight - 48;
     if (availableW <= 0 || availableH <= 0) return;
     const ratio = Math.min(1, availableW / layout.width, availableH / layout.height);
+    setPanOffset({ x: 0, y: 0 });
     props.onFit(Math.max(0.4, Math.round(ratio * 20) / 20));
   };
 
+  /* CR-188：折叠/展开前清除残余平移并设置定位目标；根节点折叠后不会被旧偏移留在视口外。 */
+  const toggleFold = (id: string) => {
+    setPanOffset({ x: 0, y: 0 });
+    setLocate(id === "__all__" ? rootId : id);
+    props.onToggleFold(id);
+  };
+
+  const canEdit = Boolean(selectedSource?.node);
+  const detailPanel = (() => {
+    if (props.creating) return props.createPanel;
+    if (props.editPanel) return props.editPanel;
+
+    if (selectedSource && readingSourceDetail) {
+      const source = selectedSource;
+      const node = source.node;
+      const read = selectedRead;
+      const stateError = source.error ?? null;
+      return <aside className="req-map-detail" role="dialog" aria-label={`${source.title}详情`}>
+        <header className="req-map-detail-head">
+          <span className={`req-kind ${source.kind}`}>{mindmapKindLabel(source.kind)}</span>
+          <b>{source.entityId ?? "文件"}</b>
+          <span className="caption">详细内容</span>
+          <button className="icon-btn" aria-label="关闭面板" onClick={props.onCloseDetail}><Icon name="x" size={14} /></button>
+        </header>
+        <div className="req-map-detail-scroll">
+          <h3>{source.title}</h3>
+          {source.warning && <p className="req-source-warning">{source.warning}</p>}
+          {stateError && <div className="req-source-error" role="alert">{stateError}</div>}
+          {read?.state === "error"
+            ? <div className="req-source-error" role="alert"><b>读取文档失败</b><p>{read.error}</p>{props.onRetryRead && <button className="btn sm" onClick={props.onRetryRead}>重试读取</button>}</div>
+            : !read || read.state === "loading"
+              ? <p className="req-map-detail-empty" role="status">读取文档中…</p>
+              : sourceBodyEmpty
+                ? <p className="req-map-detail-empty">此源文件没有 Markdown 正文；不生成虚构内容。</p>
+                : <>
+                  {sourceDisplayMarkdown.trim() && <>
+                    <h4>正文</h4>
+                    {detailRenderError
+                      ? <div className="req-source-error" role="alert">正文渲染失败：{detailRender.error}</div>
+                      : detailRenderLoading
+                        ? <p className="req-map-detail-empty" role="status">正文渲染中…</p>
+                        : <div className="req-map-doc-body" dangerouslySetInnerHTML={{ __html: detailRender.html ?? "" }} />}
+                  </>}
+                  {pageAcs.length > 0 && <><h4>验收标准</h4><div className="req-map-detail-acs">
+                    {pageAcs.map(ac => <div className="req-ac" key={ac.id}><b>{ac.id}</b><p>{ac.text}</p></div>)}
+                  </div></>}
+                </>}
+          <dl className="req-map-detail-meta">
+            <dt>状态</dt><dd>{node?.status ?? "未登记状态"}</dd>
+            <dt>负责人</dt><dd>{node?.owner ?? "未提供"}</dd>
+            <dt>来源</dt><dd className="req-map-detail-uri">{source.sourceUri}</dd>
+          </dl>
+        </div>
+        <footer className="req-map-detail-foot">
+          {canEdit && <button className="btn sm primary" onClick={() => props.onEditNode?.(source)}><Icon name="edit" size={14} />编辑</button>}
+          <button className="btn sm" onClick={() => props.onOpenDoc(source)}><Icon name="fileText" size={14} />在文档中打开</button>
+        </footer>
+      </aside>;
+    }
+
+    if (selectedMissingModel) {
+      return <aside className="req-map-detail" role="dialog" aria-label={`${selectedMissingModel.modelId ?? "模型"}待核对`}>
+        <header className="req-map-detail-head">
+          <span className="req-kind model">模型</span>
+          <b>{selectedMissingModel.modelId ?? "模型"}</b>
+          <span className="caption">待核对</span>
+          <button className="icon-btn" aria-label="关闭面板" onClick={props.onCloseDetail}><Icon name="x" size={14} /></button>
+        </header>
+        <div className="req-map-detail-scroll">
+          <h3>未找到模型文档（待核对）</h3>
+          <p className="req-map-detail-empty">Feature {selectedMissingModel.relationFeatureId} 的源文档显式列出模型编号 {selectedMissingModel.modelId}，但未在 docs/DB 中找到对应模型文档；不按名称推测或合成内容。</p>
+          <dl className="req-map-detail-meta">
+            <dt>模型编号</dt><dd>{selectedMissingModel.modelId}</dd>
+            <dt>关联特性</dt><dd>{selectedMissingModel.relationFeatureId}（附属关联，非父子层级）</dd>
+          </dl>
+        </div>
+        <footer className="req-map-detail-foot" />
+      </aside>;
+    }
+
+    const model = detailModel;
+    if (model) {
+      const relationFeatureId = selectedModel ? selectedRelation?.relationFeatureId ?? null : null;
+      const modelBodyEmpty = !modelDisplayMarkdown.trim();
+      return <aside className="req-map-detail" role="dialog" aria-label={`${model.title}详情`}>
+        <header className="req-map-detail-head">
+          <span className="req-kind model">模型</span>
+          <b>{model.id}</b>
+          <span className="caption">详细内容</span>
+          <button className="icon-btn" aria-label="关闭面板" onClick={props.onCloseDetail}><Icon name="x" size={14} /></button>
+        </header>
+        <div className="req-map-detail-scroll">
+          <h3>{model.title}</h3>
+          {modelBodyEmpty
+            ? <p className="req-map-detail-empty">模型源文档未提供正文与表／实体结构。</p>
+            : <>
+              {!markdownHasTable(modelDisplayMarkdown) && <p className="req-map-detail-empty">模型源文档未提供表格形式的表／实体结构；以下为源文档正文。</p>}
+              <h4>模型文档正文</h4>
+              {detailRenderError
+                ? <div className="req-source-error" role="alert">模型正文渲染失败：{detailRender.error}</div>
+                : detailRenderLoading
+                  ? <p className="req-map-detail-empty" role="status">模型正文渲染中…</p>
+                  : <div className="req-map-doc-body" dangerouslySetInnerHTML={{ __html: detailRender.html ?? "" }} />}
+            </>}
+          <dl className="req-map-detail-meta">
+            <dt>模型编号</dt><dd>{model.id}</dd>
+            <dt>来源</dt><dd className="req-map-detail-uri">{model.relPath}</dd>
+            {relationFeatureId
+              ? <><dt>关联特性</dt><dd>{relationFeatureId}（附属关联，非父子层级）</dd></>
+              : <><dt>关联</dt><dd>项目级未关联模型</dd></>}
+          </dl>
+        </div>
+        <footer className="req-map-detail-foot">
+          <button className="btn sm" onClick={() => props.onOpenModel(model)}><Icon name="database" size={14} />打开模型文档</button>
+        </footer>
+      </aside>;
+    }
+    return null;
+  })();
+
   return <>
-    <aside className="req-map-outline-pane req-tree-pane">
-      <div className="req-tree-head"><b className="head-title">导图目录</b></div>
-      <div className="req-tree-scroll req-map-outline" role="tree" aria-label="思维导图目录">
-        {outline.map(row => <div key={row.id} className={`req-tree-row ${selectedId === row.id ? " on" : ""}`} style={{ "--req-depth": row.depth } as React.CSSProperties} role="treeitem" aria-selected={selectedId === row.id}>
-          <span className="req-tree-caret" />
-          <button className="req-tree-open" onClick={() => { props.onSelect(row.id); setLocate(row.id); }} title={row.kind === "project" ? row.title : `${row.id} ${row.title}`}>
-            <span className={`req-kind ${row.kind}`}>{mindmapKindLabel(row.kind)}</span>
-            <span className="ellipsis">{row.title}</span>
-            {row.kind !== "project" && <small>{row.id}</small>}
-          </button>
-        </div>)}
-      </div>
-    </aside>
     <section className="req-map-area" data-mode="map">
       <div className="req-map-controls">
         <b>思维导图</b>
         <button className="btn sm" aria-label="缩小" onClick={() => props.onZoom(Math.max(.5, Math.round((zoom - .1) * 10) / 10))}>−</button>
         <span className="req-map-zoom">{Math.round(zoom * 100)}%</span>
         <button className="btn sm" aria-label="放大" onClick={() => props.onZoom(Math.min(1.8, Math.round((zoom + .1) * 10) / 10))}>+</button>
-        <button className="btn sm" onClick={() => props.onFit(1)}>重置</button>
+        <button className="btn sm" onClick={() => { setPanOffset({ x: 0, y: 0 }); props.onFit(1); }}>重置</button>
         <button className="btn sm" onClick={fitToView}>适应窗口</button>
-        <button className="btn sm" onClick={() => props.onToggleFold("__all__")}>全部展开</button>
+        <button className="btn sm" onClick={() => toggleFold("__all__")}>全部展开</button>
         <span className="spacer" />
         <span className="caption">空白处拖动平移 · Ctrl+滚轮缩放</span>
         {!vision.displayRoot && <button className="btn sm" onClick={() => { const source = byId.get(vision.entityId ?? vision.key); if (source) props.onAddChild(source); }}><Icon name="plus" size={14} />新增 Epic</button>}
@@ -230,26 +447,27 @@ export function RequirementMindmapPane(props: MindmapPaneProps) {
           onPointerDown={onCanvasPointerDown}
           onPointerMove={onCanvasPointerMove}
           onPointerUp={onCanvasPointerUp}
-          onPointerCancel={onCanvasPointerUp}
-          onWheel={onCanvasWheel}>
+          onPointerCancel={onCanvasPointerUp}>
           <div className="req-map-scaled" style={{ width: scaledWidth, height: scaledHeight }}>
-            <div className="req-map-inner" style={{ width: layout.width, height: layout.height }}>
+            <div className="req-map-inner" style={{ width: layout.width, height: layout.height, transform: `translate(${panOffset.x}px, ${panOffset.y}px) scale(${zoom})`, transformOrigin: "top left" }}>
               <svg className="req-map-edges" width={layout.width} height={layout.height} aria-hidden="true">
                 {layout.edges.map(edge => <path key={`${edge.from}->${edge.to}`} className={edge.dashed ? "req-map-edge dashed" : "req-map-edge"} d={edge.d} />)}
               </svg>
               {layout.nodes.map(node => {
                 const source = byId.get(node.id);
-                const model = modelById.get(node.id);
+                const model = node.relationFeatureId && node.modelId ? modelById.get(node.modelId) ?? null : null;
+                const relation = Boolean(node.relationFeatureId);
                 const childKind = MINDMAP_CHILD_KIND[node.kind];
-                const shut = collapsed.has(node.id);
                 const on = selectedId === node.id;
-                return <div key={node.id} className={`req-map-node ${node.kind}${on ? " on" : ""}${node.broken ? " broken" : ""}`}
+                const labelKind = relation ? "模型关联" : mindmapKindLabel(node.kind);
+                const displayId = relation ? node.modelId ?? "" : node.kind !== "project" && node.id ? node.id : "";
+                return <div key={node.id} className={`req-map-node ${node.kind}${relation ? " relation" : ""}${node.missingModel ? " missing" : ""}${on ? " on" : ""}${node.broken ? " broken" : ""}`}
                   data-node-id={node.id}
                   style={{ left: node.x, top: node.y, width: node.width, height: node.height }}
                   tabIndex={0} role="treeitem" aria-selected={on}
-                  aria-label={`${mindmapKindLabel(node.kind)} ${node.kind === "project" ? "" : node.id} ${node.title}`}>
+                  aria-label={`${labelKind} ${displayId} ${node.title}`}>
                   <button className="req-map-node-hit" onClick={() => { if (source?.displayRoot) props.onOpenDoc(source); else props.onSelect(node.id); }}>
-                    <small>{mindmapKindLabel(node.kind)}{node.kind !== "project" && node.id ? ` · ${node.id}` : ""}</small>
+                    <small>{labelKind}{displayId ? ` · ${displayId}` : ""}</small>
                     <b>{node.title}</b>
                   </button>
                   <span className="req-map-node-tools">
@@ -277,62 +495,22 @@ export function RequirementMindmapPane(props: MindmapPaneProps) {
                 return <button key={`fold-${node.id}`} className="req-map-foldpoint" data-for={node.id} aria-expanded={!shut}
                   aria-label={`${shut ? "展开" : "折叠"}${node.title}的子级`} title={shut ? "展开子级" : "折叠子级"}
                   style={{ left: node.x + node.width, top: node.y + node.height / 2 }}
-                  onClick={() => props.onToggleFold(node.id)}>
+                  onClick={() => toggleFold(node.id)}>
                   <Icon name={shut ? "plus" : "minimize"} size={12} />
                 </button>;
               })}
             </div>
           </div>
         </div>
-        {/* UI-CR073：右侧面板改为可编辑——新建草稿用外层提供的表单，编辑用外层表单，否则给出编辑入口。 */}
-        {props.creating
-          ? props.createPanel
-          : props.editPanel
-            ? props.editPanel
-            : selectedVisible && (() => {
-              return <aside className="req-map-detail req-map-editor" role="dialog" aria-label={`${selectedVisible.title}编辑`}>
-                <header className="req-map-detail-head">
-                  <span className={`req-kind ${selectedVisible.kind}`}>{mindmapKindLabel(selectedVisible.kind)}</span>
-                  <b>{selectedVisible.entityId ?? "文件"}</b>
-                  <span className="caption">编辑</span>
-                  <button className="icon-btn" aria-label="关闭面板" onClick={props.onCloseDetail}><Icon name="x" size={14} /></button>
-                </header>
-                <div className="req-map-detail-scroll">
-                  <h3>{selectedVisible.title}</h3>
-                  <dl className="req-map-detail-meta">
-                    <dt>状态</dt><dd>{selectedVisible.node?.status ?? "未登记状态"}</dd>
-                    <dt>负责人</dt><dd>{selectedVisible.node?.owner ?? "未提供"}</dd>
-                    <dt>来源</dt><dd className="req-map-detail-uri">{selectedVisible.sourceUri}</dd>
-                  </dl>
-                  <p className="req-map-detail-summary muted">点下方「编辑」在此直接修改标题、状态、负责人、摘要、工作量、验收条目与正文；保存写回项目源文档，不弹窗。</p>
-                </div>
-                <footer className="req-map-detail-foot">
-                  <button className="btn sm primary" onClick={() => props.onEditNode?.(selectedVisible)}><Icon name="edit" size={14} />编辑</button>
-                  <button className="btn sm" onClick={() => props.onOpenDoc(selectedVisible)}><Icon name="fileText" size={14} />文档</button>
-                </footer>
-              </aside>;
-            })()}
-        {!props.creating && !props.editPanel && selectedModel && <aside className="req-map-detail" role="dialog" aria-label={`${selectedModel.title}详情`}>
-          <header className="req-map-detail-head">
-            <span className="req-kind model">模型</span>
-            <b>{selectedModel.id}</b>
-            <button className="icon-btn" aria-label="关闭详情" onClick={props.onCloseDetail}><Icon name="x" size={14} /></button>
-          </header>
-          <div className="req-map-detail-scroll">
-            <h3>{selectedModel.title}</h3>
-            <dl className="req-map-detail-meta">
-              <dt>类型</dt><dd>数据库／领域设计模型</dd>
-              <dt>关联</dt><dd>项目级独立分支，不作为 Story 的第二父项</dd>
-              <dt>来源</dt><dd className="req-map-detail-uri">{selectedModel.relPath}</dd>
-            </dl>
-            <p className="req-map-detail-summary muted">模型正文在「设计 → 数据库」页签阅读；此处只读展示身份与来源，不解析表结构、不执行迁移。</p>
-          </div>
-          <footer className="req-map-detail-foot">
-            <button className="btn sm" onClick={() => props.onOpenModel(selectedModel)}><Icon name="database" size={14} />打开模型文档</button>
-          </footer>
-        </aside>}
+        {detailPanel}
       </div>
-      <div className="req-map-help">整块为思维导图：{vision.displayRoot ? "项目名称" : "Vision"} 连接 Epic、Epic 连接 Feature、Feature 连接 Story，模型为项目级独立分支（虚线关联）；点击节点在右侧面板直接编辑，左侧「导图目录」可定位节点，节点上可直接新增下级（同样在右侧面板填写）。</div>
+      {featureModelIds !== undefined && unlinkedModels.length > 0 && <div className="req-map-unlinked" role="group" aria-label="未关联模型">
+        <span className="caption">未关联模型</span>
+        {unlinkedModels.map(model => <button type="button" key={model.id} className={`req-map-unlinked-item${selectedId === model.id ? " on" : ""}`} data-model-id={model.id} title={model.relPath} onClick={() => props.onSelect(model.id)}>
+          <Icon name="database" size={14} /><span className="req-kind model">模型</span><b>{model.id}</b><span className="ellipsis">{model.title}</span>
+        </button>)}
+      </div>}
+      <div className="req-map-help">需求实线：{vision.displayRoot ? "项目名称" : "Vision"} → Epic → Feature → Story；模型虚线：Feature 附属关联（与 Story 并列）。点击节点查看源正文；点击「编辑」后修改需求。</div>
     </section>
   </>;
 }

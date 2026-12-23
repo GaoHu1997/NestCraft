@@ -1,11 +1,11 @@
-/* UI-CR066-v1 · 需求思维导图：标准层级思维导图（Xmind / ProcessOn 式）。
+/* UI-CR066-v3 · 需求思维导图：源正文详情与 Feature 模型附属关系演示。
    仅可操作设计资源：不读取磁盘、不接模型／派发后端、不写正式软件。 */
 (function () {
   "use strict";
   const { D, store, esc, icon } = UI;
   const actions = window.__actions;
 
-  const KIND_LABEL = { project: "项目", vision: "Vision", epic: "Epic", feature: "Feature", story: "Story", bug: "Bug", model: "模型" };
+  const KIND_LABEL = { project: "项目", vision: "Vision", epic: "Epic", feature: "Feature", story: "Story", bug: "Bug", model: "模型", modelLink: "模型关联" };
   const KIND_ORDER = { vision: 0, epic: 1, feature: 2, story: 3, bug: 4, model: 5 };
   /* 导图内新增只允许一级下级：Vision→Epic→Feature→Story。 */
   const CHILD_KIND = { vision: "epic", epic: "feature", feature: "story" };
@@ -36,21 +36,23 @@
       if (candidate.id === node.id) return;
       if (candidate.parent === node.id) out.push(candidate);
     });
+    if (node.kind === "feature") {
+      (data.models || []).filter(model => (model.featureIds || []).includes(node.id)).forEach(model => {
+        out.push({ ...model, id: `MODEL-LINK:${node.id}:${model.id}`, modelId: model.id, kind: "model", relationFeatureId: node.id });
+      });
+    }
     if (node.kind === "vision" || node.displayRoot) {
       data.all.forEach(candidate => {
         if (candidate.id === node.id || candidate.kind === "vision") return;
-        const projectChild = node.displayRoot && (["epic", "model"].includes(candidate.kind) || !data.all.some(item => item.id === candidate.parent));
+        const projectChild = node.displayRoot && (["epic"].includes(candidate.kind) || !data.all.some(item => item.id === candidate.parent));
         if ((!candidate.parent || projectChild) && !out.some(item => item.id === candidate.id)) out.push(candidate);
       });
-      data.all.forEach(candidate => {
-        if (candidate.kind !== "model") return;
-        if (!out.some(item => item.id === candidate.id)) out.push(candidate);
-      });
+      /* UI-CR188：未关联模型不再挂在 Vision 下，改由「未关联模型」独立区域展示。 */
       const reached = new Set([node.id]);
       const visit = item => {
         if (reached.has(item.id)) return;
         reached.add(item.id);
-        data.all.filter(child => child.parent === item.id).forEach(visit);
+       data.all.filter(child => child.parent === item.id).forEach(visit);
       };
       out.forEach(visit);
       const byId = new Map(data.all.map(item => [item.id, item]));
@@ -119,17 +121,18 @@
   function nodeHtml(node, data, st) {
     const childKind = CHILD_KIND[node.kind];
     const on = st.selected === node.id;
+    const displayId = node.modelId || node.id;
     const broken = node.relationshipBroken || (node.kind !== "vision" && !!node.parent && !data.all.some(candidate => candidate.id === node.parent));
-    return `<div class="req-map-node ${esc(node.kind)}${on ? " on" : ""}${broken ? " broken" : ""}" data-node-id="${esc(node.id)}"
+    return `<div class="req-map-node ${esc(node.kind)}${node.relationFeatureId ? " relation" : ""}${on ? " on" : ""}${broken ? " broken" : ""}" data-node-id="${esc(node.id)}"
         style="left:${node._x}px;top:${node._y}px;width:${node._w}px;height:${node._h}px" tabindex="0" role="treeitem" aria-selected="${on}"
-        aria-label="${esc(KIND_LABEL[node.kind] || node.kind)} ${node.displayRoot ? "" : esc(node.id)} ${esc(node.title || "")}">
+         aria-label="${esc(node.relationFeatureId ? "模型关联" : KIND_LABEL[node.kind] || node.kind)} ${node.displayRoot ? "" : esc(displayId)} ${esc(node.title || "")}">
         <button class="req-map-node-hit" data-act="${node.displayRoot ? "req-map-open-doc" : "req-map-select"}" data-id="${esc(node.id)}" data-kind="${esc(node.kind)}">
-          <small>${esc(KIND_LABEL[node.kind] || node.kind)}${node.displayRoot ? "" : node.id ? ` · ${esc(node.id)}` : ""}</small>
+           <small>${esc(node.relationFeatureId ? "模型关联" : KIND_LABEL[node.kind] || node.kind)}${node.displayRoot ? "" : displayId ? ` · ${esc(displayId)}` : ""}</small>
           <b>${esc(node.title || node.id)}</b>
         </button>
         <span class="req-map-node-tools">
           ${childKind ? `<button data-act="req-map-add" data-id="${esc(node.id)}" data-kind="${childKind}" aria-label="在${esc(node.title || node.id)}下新增${esc(KIND_LABEL[childKind])}" title="新增下级${esc(KIND_LABEL[childKind])}">${icon("plus", "ico-14")}</button>` : ""}
-          ${node.kind === "model" ? `<button data-act="req-map-open-model" data-id="${esc(node.id)}" aria-label="打开模型文档${esc(node.title || node.id)}" title="打开模型文档">${icon("database", "ico-14")}</button>` : `<button data-act="req-map-open-doc" data-id="${esc(node.id)}" data-kind="${esc(node.kind)}" aria-label="在文档中打开${esc(node.title || node.id)}" title="在文档中打开">${icon("fileText", "ico-14")}</button>`}
+          ${node.kind === "model" ? `<button data-act="req-map-open-model" data-id="${esc(node.id)}" data-model-id="${esc(node.modelId || node.id)}" aria-label="打开模型文档${esc(node.title || node.id)}" title="打开模型文档">${icon("database", "ico-14")}</button>` : `<button data-act="req-map-open-doc" data-id="${esc(node.id)}" data-kind="${esc(node.kind)}" aria-label="在文档中打开${esc(node.title || node.id)}" title="在文档中打开">${icon("fileText", "ico-14")}</button>`}
         </span>
       </div>`;
   }
@@ -148,11 +151,13 @@
   function detailHtml(node) {
     const status = (D.statusMeta && D.statusMeta[node.status] && D.statusMeta[node.status].label) || node.status || "未提供";
     const acs = Array.isArray(node.acs) ? node.acs : [];
-    /* UI-CR073（用户第 7 项）：右侧悬浮栏由「查看」改为「编辑」。
-       有了右侧面板就不再弹窗：字段直接可改，底部保存/取消；模型节点保持只读。 */
-    const editable = node.kind !== "model";
+    const st = activeState();
+    const editing = node.kind !== "model" && st.editingId === node.id;
+    const sourceText = node.body ?? node.content ?? node.markdown;
+    const sourceHtml = sourceText == null ? null : window.RequirementsWorkspace.safeMarkdown(String(sourceText).replace(/^\s*#\s+[^\n]*(?:\n|$)/, ""));
+    const modelBodyHtml = node.body == null ? "" : window.RequirementsWorkspace.safeMarkdown(String(node.body));
     const statusOptions = Object.keys(D.statusMeta || {}).map(k => `<option value="${esc(k)}" ${node.status === k ? "selected" : ""}>${esc(D.statusMeta[k].label)}</option>`).join("");
-    const body = editable
+    const body = editing
       ? `<div class="req-map-editor-form" data-edit-id="${esc(node.id)}">
           <div><label for="rme-title">标题</label><input class="input" id="rme-title" data-field="title" value="${esc(node.title || "")}"></div>
           <div class="req-map-editor-fields">
@@ -166,28 +171,37 @@
           </div>
           ${node.kind === "story" || node.kind === "bug" ? `<div><label for="rme-acs">可观察验收（每行一条，保留已有 AC 编号）</label><textarea class="textarea mono" id="rme-acs" rows="4" data-field="acs">${esc(acs.map(a => `${a.id}：${a.text || ""}`).join("\n"))}</textarea></div>` : ""}
           <div><label for="rme-body">正文（Markdown）</label><textarea class="textarea mono" id="rme-body" rows="6" data-field="body">${esc(String(node.body ?? node.content ?? node.markdown ?? "").replace(/^\s*#\s+[^\n]*(?:\n|$)/, ""))}</textarea></div>
-          <p class="req-map-editor-note">保存写回该项目源文档；取消不改动。完整正文仍在「文档」页签可读。</p>
+          <p class="req-map-editor-note">保存写回该项目源文档；取消不改动。</p>
         </div>`
-      : `<div class="req-map-detail-scroll">
-          <h3>${esc(node.title || node.id)}</h3>
-          <dl class="req-map-detail-meta">
-            <dt>类型</dt><dd>数据库／领域设计模型</dd>
-            <dt>关联</dt><dd>项目级独立分支，不作为 Story 的第二父项</dd>
-            <dt>来源</dt><dd>${esc(node.relPath || "未提供")}</dd>
-          </dl>
-        </div>`;
-    return `<aside class="req-map-detail${editable ? " req-map-editor" : ""}" role="dialog" aria-label="${esc(node.title || node.id)}${editable ? "编辑" : "详情"}" data-edit-id="${esc(node.id)}">
+      : node.kind === "model"
+        ? `<div class="req-map-detail-content">
+            <h3>${esc(node.title || node.id)}</h3>
+            <div class="req-map-detail-summary">${esc(node.summary || "模型文档未提供摘要。")}</div>
+            ${(node.tables || []).length ? `<h4>表／实体结构</h4>${node.tables.map(table => `<section class="req-model-table"><h4>${esc(table.name)} <small>${esc(table.description || "")}</small></h4><div class="req-model-table-scroll"><table><thead><tr><th>字段</th><th>类型</th><th>约束／说明</th></tr></thead><tbody>${(table.fields || []).map(field => `<tr><td><code>${esc(field.name)}</code></td><td><code>${esc(field.type)}</code></td><td>${esc(field.constraint || "—")}</td></tr>`).join("")}</tbody></table></div></section>`).join("")}` : `<p class="req-empty">模型源文档未提供可展示的表／实体结构。</p>`}
+            ${node.body ? `<h4>模型文档正文</h4><div class="req-map-doc-body doc-body">${modelBodyHtml}</div>` : ""}
+            <dl class="req-map-detail-meta"><dt>模型编号</dt><dd>${esc(node.modelId || node.id)}</dd><dt>来源</dt><dd>${esc(node.relPath || "未提供")}</dd>${node.relationFeatureId ? `<dt>关联特性</dt><dd>${esc(node.relationFeatureId)}（附属关联，非父子层级）</dd>` : `<dt>关联</dt><dd>项目级未关联模型</dd>`}</dl>
+          </div>`
+        : `<div class="req-map-detail-content">
+            <h3>${esc(node.title || node.id)}</h3>
+            ${node.summary ? `<p class="req-map-detail-summary">${esc(node.summary)}</p>` : ""}
+            ${sourceHtml != null ? `<h4>正文</h4><div class="req-map-doc-body doc-body">${sourceHtml || `<p class="caption">空正文</p>`}</div>` : `<p class="req-empty">该节点源文档未提供正文。</p>`}
+            ${acs.length ? `<h4>验收标准</h4><div class="req-map-detail-acs">${acs.map(ac => `<div class="req-ac"><b>${esc(ac.id || "AC")}</b><p>${esc(ac.text || "")}</p></div>`).join("")}</div>` : ""}
+            <dl class="req-map-detail-meta"><dt>状态</dt><dd>${esc(status)}</dd><dt>负责人</dt><dd>${esc(node.owner || "未提供")}</dd><dt>来源</dt><dd>${esc(node.relPath || "源需求文档")}</dd></dl>
+          </div>`;
+    return `<aside class="req-map-detail${editing ? " req-map-editor" : ""}" role="dialog" aria-label="${esc(node.title || node.id)}${editing ? "编辑" : "详情"}" data-edit-id="${esc(node.id)}">
       <header class="req-map-detail-head">
         <span class="req-kind ${esc(node.kind)}">${esc(KIND_LABEL[node.kind] || node.kind)}</span>
-        <b>${esc(node.id)}</b>
-        <span class="caption">${editable ? "编辑" : "只读"}</span>
+        <b>${esc(node.modelId || node.id)}</b>
+        <span class="caption">${editing ? "编辑" : "详细内容"}</span>
         <button class="icon-btn" data-act="req-map-detail-close" aria-label="关闭面板">${icon("x", "ico-14")}</button>
       </header>
       <div class="req-map-detail-scroll">${body}</div>
       <footer class="req-map-detail-foot">
-        ${editable
-          ? `<button class="btn sm primary" data-act="req-map-save" data-id="${esc(node.id)}">保存</button><button class="btn sm" data-act="req-map-cancel" data-id="${esc(node.id)}">取消</button><span class="spacer"></span><button class="btn sm" data-act="req-map-open-doc" data-id="${esc(node.id)}" data-kind="${esc(node.kind)}">${icon("fileText", "ico-14")}文档</button>`
-          : `<button class="btn sm" data-act="req-map-open-model" data-id="${esc(node.id)}">${icon("database", "ico-14")}打开模型文档</button>`}
+        ${editing
+          ? `<button class="btn sm primary" data-act="req-map-save" data-id="${esc(node.id)}">保存</button><button class="btn sm" data-act="req-map-edit-cancel" data-id="${esc(node.id)}">取消</button>`
+          : node.kind === "model"
+            ? `<button class="btn sm" data-act="req-map-open-model" data-id="${esc(node.id)}" data-model-id="${esc(node.modelId || node.id)}">${icon("database", "ico-14")}打开模型文档</button>`
+            : `<button class="btn sm primary" data-act="req-map-edit" data-id="${esc(node.id)}">${icon("edit", "ico-14")}编辑</button><button class="btn sm" data-act="req-map-open-doc" data-id="${esc(node.id)}" data-kind="${esc(node.kind)}">${icon("fileText", "ico-14")}文档</button>`}
       </footer>
     </aside>`;
   }
@@ -243,8 +257,11 @@
     const st = stateOf(p.id);
     const zoom = s.mapZoom || 1;
     const graph = layout(data.vision, node => childrenOf(data, node, st.collapsed));
-    const selected = data.all.find(node => node.id === st.selected && !node.displayRoot) ?? null;
-    const selectedVisible = selected && graph.nodes.some(node => node.id === selected.id) ? selected : null;
+    /* UI-CR188：无显式 Feature 关联的模型收纳在独立区域，不画进需求树；选中后仍显示只读模型详情。 */
+    const unlinked = (data.models || []).filter(model => !(model.featureIds || []).length);
+    const selectedVisible = graph.nodes.find(node => node.id === st.selected && !node.displayRoot)
+      ?? unlinked.find(model => model.id === st.selected)
+      ?? null;
     const paths = graph.edges.map(edge => `<path class="req-map-edge${edge.to.kind === "model" ? " dashed" : ""}" d="${edgePath(edge.from, edge.to)}"/>`).join("");
     const folds = graph.nodes.map(node => foldHtml(node, data, st)).join("");
     const draft = st.draft || null;
@@ -273,29 +290,26 @@
         </div></div>
         ${draft ? draftPanelHtml(draft) : selectedVisible ? detailHtml(selectedVisible) : ""}
       </div>
-      <div class="req-map-help">整块为思维导图：${data.vision.displayRoot ? "项目名称" : "Vision"} 连接 Epic、Epic 连接 Feature、Feature 连接 Story；点击节点在右侧面板直接编辑，左侧「导图目录」可定位节点，节点上可直接新增下级（同样在右侧面板填写）。</div>
+      ${unlinked.length ? `<div class="req-map-unlinked" role="group" aria-label="未关联模型">
+        <span class="caption">未关联模型</span>
+        ${unlinked.map(model => `<button class="req-map-unlinked-item${st.selected === model.id ? " on" : ""}" data-act="req-map-select-unlinked" data-id="${esc(model.id)}" title="${esc(model.relPath || model.id)}">
+          ${icon("database", "ico-14")}<span class="req-kind model">模型</span><b>${esc(model.modelId || model.id)}</b><span class="ellipsis">${esc(model.title || "")}</span>
+        </button>`).join("")}
+      </div>` : ""}
+      <div class="req-map-help">需求实线：${data.vision.displayRoot ? "项目名称" : "Vision"} → Epic → Feature → Story；模型虚线：Feature 附属关联（与 Story 并列）。点击节点查看源正文；点击「编辑」后修改需求。</div>
     </section>`;
   }
 
-  /** 导图目录：与画布同源同一层级，点击定位并选中画布中对应节点。 */
-  function outlineHtml(p, s, data) {
-    const st = stateOf(p.id);
-    const rows = [], seen = new Set();
-    const walk = (node, depth) => {
-      if (seen.has(node.id)) return;
-      seen.add(node.id);
-      rows.push({ node, depth });
-      childrenOf(data, node, st.collapsed).forEach(child => walk(child, depth + 1));
+  /** 当前折叠状态下从根可达（可见）的节点 id 集合。 */
+  function visibleNodeIds(data, collapsed) {
+    const ids = new Set();
+    const walk = node => {
+      if (ids.has(node.id)) return;
+      ids.add(node.id);
+      childrenOf(data, node, collapsed).forEach(walk);
     };
-    walk(data.vision, 0);
-    return rows.map(({ node, depth }) => `<div class="req-tree-row${st.selected === node.id ? " on" : ""}" style="--req-depth:${depth}" role="treeitem" aria-selected="${st.selected === node.id}">
-      <span class="req-tree-caret"></span>
-      <button class="req-tree-open" data-act="req-map-locate" data-id="${esc(node.id)}" data-kind="${esc(node.kind)}">
-        <span class="req-kind ${esc(node.kind)}">${esc(KIND_LABEL[node.kind] || node.kind)}</span>
-        <span class="ellipsis">${esc(node.title || node.id)}</span>
-        ${node.displayRoot ? "" : `<small>${esc(node.id)}</small>`}
-      </button>
-    </div>`).join("");
+    walk(data.vision);
+    return ids;
   }
 
   /** 缩放到画布可见范围（导图类产品的标准「适应窗口」）。 */
@@ -318,21 +332,36 @@
   actions["req-map-select"] = el => {
     const st = activeState();
     st.selected = el.dataset.id;
+    st.editingId = null;
     st.locate = null;
     UI.render();
   };
-  actions["req-map-detail-close"] = () => { activeState().selected = null; UI.render(); };
-  actions["req-map-fit"] = () => { fitToView(store.projectId); UI.render(); };
-  actions["req-map-locate"] = el => {
+  actions["req-map-detail-close"] = () => { const st = activeState(); st.selected = null; st.editingId = null; UI.render(); };
+  actions["req-map-select-unlinked"] = el => {
     const st = activeState();
     st.selected = el.dataset.id;
-    st.locate = el.dataset.id;
+    st.editingId = null;
+    st.locate = null;
     UI.render();
   };
+  actions["req-map-edit"] = el => { activeState().editingId = el.dataset.id; UI.render(); };
+  actions["req-map-edit-cancel"] = () => { activeState().editingId = null; UI.render(); };
+  actions["req-map-fit"] = () => { fitToView(store.projectId); UI.render(); };
   actions["req-map-fold"] = el => {
     const st = activeState();
+    const p = D.projects.find(project => project.id === activeProjectId());
+    const data = p && window.RequirementsWorkspace.inventoryById(p.id);
     const id = el.dataset.id;
     st.collapsed.has(id) ? st.collapsed.delete(id) : st.collapsed.add(id);
+    /* UI-CR188：折叠/展开后被隐藏的选中后代作废；被操作节点本身始终自动定位回视口。 */
+    if (data && st.selected) {
+      const unlinkedSelected = (data.models || []).some(model => model.id === st.selected);
+      if (!unlinkedSelected && !visibleNodeIds(data, st.collapsed).has(st.selected)) {
+        st.selected = null;
+        st.editingId = null;
+      }
+    }
+    st.locate = id;
     UI.render();
   };
   actions["req-map-all"] = el => {
@@ -341,6 +370,14 @@
     const data = p && window.RequirementsWorkspace.inventoryById(p.id);
     if (!data) return;
     st.collapsed = new Set(el.dataset.collapse === "true" ? data.all.filter(node => node.kind !== "vision").map(node => node.id) : []);
+    if (st.selected) {
+      const unlinkedSelected = (data.models || []).some(model => model.id === st.selected);
+      if (!unlinkedSelected && !visibleNodeIds(data, st.collapsed).has(st.selected)) {
+        st.selected = null;
+        st.editingId = null;
+      }
+    }
+    st.locate = data.vision.id;
     UI.render();
   };
   actions["req-map-add"] = el => {
@@ -383,6 +420,7 @@
     const bodyText = read("body");
     if (node.body != null) node.body = bodyText; else if (node.content != null) node.content = bodyText; else node.markdown = bodyText;
     node.updated = "刚刚";
+    activeState().editingId = null;
     UI.toast("已保存 " + node.id);
     UI.render();
   };
@@ -417,6 +455,7 @@
     });
     st.draft = null;
     st.selected = id;
+    st.editingId = null;
     UI.toast("已创建 " + id + "：" + title);
     UI.render();
   };
@@ -433,12 +472,12 @@
   actions["req-map-open-model"] = el => {
     const p = D.projects.find(project => project.id === activeProjectId());
     const data = p && window.RequirementsWorkspace.inventoryById(p.id);
-    const model = data && data.all.find(node => node.id === el.dataset.id && node.kind === "model");
+    const model = data && data.models.find(node => node.id === (el.dataset.modelId || el.dataset.id) && node.kind === "model");
     if (!model) { UI.toast("模型源未提供"); return; }
     UI.toast("模型文档：" + (model.relPath || model.id) + "（设计夹具，无真实文件读取）");
   };
 
-  /** 目录定位后把画布滚动到目标节点。 */
+  /** UI-CR188：折叠/展开后把被操作节点滚动定位到画布可视区中央。 */
   function locateSelected() {
     const st = activeState();
     if (!st.locate) return;
@@ -451,6 +490,8 @@
       left: Math.max(0, target.offsetLeft * zoom - canvas.clientWidth / 2 + target.offsetWidth * zoom / 2),
       top: Math.max(0, target.offsetTop * zoom - canvas.clientHeight / 2 + target.offsetHeight * zoom / 2)
     });
+    const ws = window.RequirementsWorkspace.getState(activeProjectId());
+    if (ws) ws.mapScroll = [canvas.scrollLeft, canvas.scrollTop];
     st.locate = null;
   }
 
@@ -539,9 +580,8 @@
   }, { capture: true, passive: false });
 
   window.RequirementsMindmap = Object.freeze({
-    version: "UI-CR073-r1",
+    version: "UI-CR066-v3.1",
     mapHtml,
-    outlineHtml,
     locateSelected
   });
 })();

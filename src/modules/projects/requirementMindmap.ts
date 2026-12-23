@@ -20,6 +20,10 @@ export interface MindmapNode {
   depth: number;
   /** 父项编号缺失或不在集合内时为 true，表示关系待修复而非静默丢弃。 */
   broken: boolean;
+  /** CR-187：模型附属关联投影的模型编号与所属 Feature；关系 id 与模型源身份分开。 */
+  modelId?: string;
+  relationFeatureId?: string;
+  missingModel?: boolean;
 }
 
 export interface MindmapEdge { from: string; to: string; d: string; /** 模型关联是虚线，不是父子实线。 */ dashed?: boolean }
@@ -109,9 +113,9 @@ export function mindmapChildren(
       out.push(candidate);
     };
     if (node.kind === "project") {
-      // 项目视图：Epic／模型／断链条目都提升为一级。
+      // 项目视图：Epic／断链条目都提升为一级；模型不再作为项目级树分支。
       for (const candidate of source.nodes) {
-        if (candidate.kind === "epic" || candidate.kind === "model") adopt(candidate);
+        if (candidate.kind === "epic") adopt(candidate);
       }
       for (const candidate of source.orphans) adopt(candidate);
     } else {
@@ -119,8 +123,7 @@ export function mindmapChildren(
         if (!candidate.parentId) adopt(candidate);
       }
     }
-    // 模型是项目级独立分支，与 Epic 平级挂在 Vision 下；不按名称猜关联、不成为 Story 父项。
-    for (const candidate of source.models) adopt(candidate);
+    // CR-187/188：模型只以 Feature 附属关联投影出现，不再整体挂到 Vision／项目根下。
     // Reachability ignores folding so collapsed descendants never become fallback roots.
     const reached = new Set([node.id]);
     const visit = (item: MindmapSourceNode) => {
@@ -185,10 +188,14 @@ export function layoutMindmap(
       ? (childNodes[0].y + childNodes[0].height / 2 + childNodes[childNodes.length - 1].y + childNodes[childNodes.length - 1].height / 2) / 2 - MINDMAP_NODE_HEIGHT / 2
       : (cursor += MINDMAP_NODE_HEIGHT + MINDMAP_V_GAP) - MINDMAP_NODE_HEIGHT - MINDMAP_V_GAP;
     if (!childNodes.length) cursor = y + MINDMAP_NODE_HEIGHT + MINDMAP_V_GAP;
+    const sourceNode = byId.get(node.id);
     const entry: MindmapNode = {
       key: node.id, id: node.id, kind: node.kind as MindmapKind, title: node.title || node.id,
       x, y, width, height: MINDMAP_NODE_HEIGHT, depth,
       broken: Boolean(node.broken) || (node.kind !== "vision" && node.kind !== "project" && !!node.parentId && !byId.has(node.parentId)),
+      ...(sourceNode?.modelId ? { modelId: sourceNode.modelId } : {}),
+      ...(sourceNode?.relationFeatureId ? { relationFeatureId: sourceNode.relationFeatureId } : {}),
+      ...(sourceNode?.missingModel ? { missingModel: true } : {}),
     };
     placed.push(entry);
     /* 模型与 Vision 之间是关联线（虚线），不是父子实线。 */
@@ -216,19 +223,38 @@ export function mindmapEdgePath(from: MindmapNode, to: MindmapNode): string {
   return `M ${x1} ${y1} C ${x1 + bend} ${y1}, ${x2 - bend} ${y2}, ${x2} ${y2}`;
 }
 
-/** 把需求源摊平为导图可用的集合（Vision 在前，其余按已解析的父子关系）。 */
-export function mindmapSource(sources: ReadingSource[], models: DesignModel[] = []): MindmapSourceNode[] {
+/** 把需求源摊平为导图可用的集合（Vision 在前，其余按已解析的父子关系）；
+ *  CR-187：模型按 Feature 源文档显式列出的 DB 编号生成附属关联投影，与 Story 并列，
+ *  关系 id 与模型源身份分开，不是需求实体的父子项。 */
+export function mindmapSource(
+  sources: ReadingSource[],
+  models: DesignModel[] = [],
+  featureModelIds: Record<string, string[]> = {},
+): MindmapSourceNode[] {
   const nodes: MindmapSourceNode[] = sources.map(source => ({
     id: source.entityId ?? source.key,
     kind: source.kind,
     parentId: source.node?.parentId ?? null,
     title: source.title,
   }));
-  /* 模型作为项目级独立分支加入集合；不与需求条目混为一谈，也不覆盖同名需求条目。 */
-  models.forEach(model => {
-    if (nodes.some(node => node.id === model.id)) return;
-    nodes.push({ id: model.id, kind: "model", parentId: null, title: model.title });
-  });
+  const modelById = new Map(models.map(model => [model.id, model]));
+  for (const feature of nodes) {
+    if (feature.kind !== "feature" || !feature.id) continue;
+    for (const modelId of featureModelIds[feature.id] ?? []) {
+      const relationId = `MODEL-LINK:${feature.id}:${modelId}`;
+      if (nodes.some(node => node.id === relationId)) continue;
+      const model = modelById.get(modelId);
+      nodes.push({
+        id: relationId,
+        kind: "model",
+        parentId: feature.id,
+        title: model?.title ?? "未找到模型文档（待核对）",
+        modelId,
+        relationFeatureId: feature.id,
+        missingModel: !model,
+      });
+    }
+  }
   return nodes;
 }
 
@@ -239,6 +265,10 @@ export interface MindmapSourceNode {
   parentId: string | null;
   title: string;
   broken?: boolean;
+  /** CR-187：模型附属关联投影的源模型编号、所属 Feature 与目标缺失标记。 */
+  modelId?: string;
+  relationFeatureId?: string;
+  missingModel?: boolean;
 }
 
 /** 需求树（含 Vision 根）投影为导图集合；用于正式软件的树形数据。 */

@@ -176,3 +176,16 @@
 | A-073-03 | 导图编辑面板是否复用 `NodeFields` | 采用复用，保证校验规则单一来源 |
 | A-073-04 | 需求树/目录关闭后的恢复入口 | 采用「标题行开关 + 顶部兜底按钮」 |
 | 变更 | 2026-11-24 建立 | — |
+
+## BUG-060：需求导图平移与 Ctrl 滚轮缩放修复工作包
+
+- **工作层级／授权**：正式软件修复；用户 2026-12-22 明确回复「授权修复」，范围仅 [BUG-060](../PRD/BUG-060-需求导图平移与Ctrl滚轮缩放不可用.md) AC-BUG060-01～04。唯一执行身份 `projectId=AI_Delelovelop`、`featureId=FEAT-001`、`storyId=STORY-096`；不扩大到 FEAT-003 其它需求，不发布、不替换便携版。
+- **设计准入**：复用已确认 [UI-CR073-r1 SC-073-06](../UI/文档/UI-CR073-项目管理与需求工作区修正.md)（设计文件 SHA-256 `222372257F5868E3256FA25D6F3F1C050E7616F8A5096C068B52106E87F47A82`）；仅修实现，不改变既有抓手、空白拖动、50%～180%、10% 步进及 Ctrl／⌘ 指针锚定交互。已核对当前设计资源并确认无需改可视稿。CR-073 §3.7 与 STORY-096 AC-07 原先写“画布中心”为锚点，与 UI 稿的“以指针为锚点”冲突；本次对齐为指针锚点，更新需求／Story，而非改设计。
+- **基线与工作区保护**：基线 `HEAD=a34348ddab438dff4f7c472e6d6f96c539ec9160`。实现开始前 `RequirementMindmapPane.tsx` SHA-256 `0FD8EDE00BE2A0271B42091A5ACE7F8D12DE06EAEED86AA00F8B13275C9A4167`；`projects.css` SHA-256 `06BF8FF671B176454B87FCA79A194602F3384C99E15C2266A16A263D52BD4EDA`。这两个源码目标当时无工作区差异；仓库其它大量已修改／未跟踪文件属于既有工作，不触碰、不清理、不回退。
+- **调查得到的代码缺口**：现实现仅调节 `.req-map-scroll.scrollLeft/scrollTop`，当导图内容未溢出容器时该值无法变化，空白拖动表现为无效；缩放只改变 `.req-map-scaled` 的宽高，内部节点／连线未做等比缩放，故图上没有视觉缩放。现有 `onCanvasWheel` 还依赖 React 委托 wheel 事件执行 `preventDefault`，需改为对画布注册明确 `{ passive: false }` 的原生监听，确保组合滚轮不触发页面缩放。
+- **最小方案**：在 `.req-map-inner` 以左上为 transform origin 等比缩放图形，同时与缩放后虚拟宽高同步；用持久的局部平移偏移（translate）而非只改滚动位置，使内容未溢出时仍可平移；Ctrl／⌘ wheel 原生非被动监听下计算指针对应的图形坐标并更新 pan offset，保持指针锚定；普通滚轮继续原生滚动；重置／适应窗口清空平移偏移；目录定位计入缩放和平移坐标。保留 4px 点击阈值、节点／折叠／编辑控件命中排除和原有滚动行为。
+- **义务清单**：`R-BUG060-01` 空白区域实拖位移、点击阈值与不误选；`R-BUG060-02` 50%／100%／180%边界、10%步进、指针锚点和浏览器默认缩放被阻止；`R-BUG060-03` 节点、折叠点、面板、普通滚轮及模式切换回归；`R-BUG060-04 UI-SCROLL-001` 采用 UI-CR049-v1，涉及 `.req-map-scroll`、`.req-map-outline`、`.req-map-detail-scroll`，验证初始隐藏、真实滚动、连续滚动、停止 700ms 隐藏、父子隔离及编辑输入保持；`R-BUG060-05` 同视口／主题／夹具设计和软件成对截图，逐项目视说明差异。构建通过不能替代动态和视觉证据。
+- **允许修改范围**：`src/modules/projects/RequirementMindmapPane.tsx`、必要的 `src/modules/projects/projects.css`、本 Story / BUG-060 / 本 LLD，以及本缺陷专属验证脚本与证据。禁止改 `RequirementsReading.tsx`、共享滚动实现、其它 Feature、依赖、IPC、持久数据和发布物，除非验证发现必须扩大时先回到需求／设计决策。
+- **验证计划**：先运行定向脚本，使用实际浏览器 pointer/wheel 或 DOM 事件行为检测在内容溢出与未溢出时均可平移、图节点几何真实缩放、Ctrl 默认动作被阻止且锚点稳定；再做视口／主题下 UI 成对目视和 UI-SCROLL-001 动态记录；执行 `npm run build`。ego-browser 不可用时不得伪称真实桌面验收，说明采用的本地 Chromium／隔离方式及未验证范围。
+- **初始验证状态**：CR-073 现存 `verify-cr073-software.mjs` 只以 scroll offsets / 百分比文本检查交互，不能证明未溢出时平移或图本身等比变换；旧脚本以合成事件测试且会改写截图，未经调整不直接作为 BUG-060 的充分证据。此前 `ego-browser` 命令未在环境 PATH 上，UI Skills registry 请求失败（网络不可用）；需使用不干扰用户浏览器的本地隔离验证方式。
+- **验证结果**：`src/modules/projects/RequirementMindmapPane.tsx` 最终 SHA-256 `8AB395C98BEE6090B45C53818DEE92EF2B44532175DB91DF4CDE87B86FF3844C`；`UI-CR049-v1` 规范 SHA-256 `A7CFE6449D07A76B0C83C9F3C6DB280A3F42EB4AFE00DEB4D3882AF7EA3FBD7C`。`node scripts/verify-bug060-software.mjs` 在 Chrome 159／1440×900 下 15 项通过：含 50% 无溢出时真实 CDP 鼠标平移、3px 阈值、Ctrl wheel scale 与锚点、50／180 边界、普通滚轮、节点点击、重置及 UI-SCROLL-001 初始隐藏／滚动显示／700ms 隐藏。`npm run build` 通过（tsc + Vite 2333 modules，13.71s）。详细限制见 [REPORT-BUG060](../Test/REPORT-BUG060-需求导图平移缩放修复验证.md)：Tauri/WebView2、深色／窄屏、编辑面板嵌套滚动及同数据成对视觉仍未验；BUG-060 保持部分验证、待桌面补验／用户验收。

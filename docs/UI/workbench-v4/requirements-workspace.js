@@ -40,10 +40,10 @@
     const projectRoot = realVision ? null : { id: `PROJECT-${p.id}`, kind: "project", project: p.id, title: p.name, body: state(p.id).readmeMissing ? "" : D.projectReadmes?.[p.id] || "", displayRoot: true };
     /* 无真实 Vision 时，项目名和 README 只形成展示根节点，不合成为需求实体或确认事实。 */
     const root = realVision || projectRoot;
-    /* UI-CR066 r2：数据库／领域设计模型作为项目级独立分支进入同一实体集合。 */
+    /* UI-CR187：模型保持唯一源身份；Feature 关联只构成导图附属关系投影。 */
     const models = (Array.isArray(D.designModels) ? D.designModels : []).filter(m => m.project === p.id)
-      .map(m => ({ id: m.id, kind: "model", project: p.id, title: m.title, summary: m.summary || "", relPath: m.relPath, status: "running" }));
-    const all = [root, ...list.filter(r => r !== realVision), ...models].filter(Boolean);
+      .map(m => ({ ...m, kind: "model", project: p.id, title: m.title, summary: m.summary || "", relPath: m.relPath, status: "running" }));
+    const all = [root, ...list.filter(r => r !== realVision)].filter(Boolean);
     return { vision: root, all, models };
   }
   function key(p, node) { return identity(p.id, node.kind, node.id); }
@@ -82,7 +82,7 @@
       const pane = root.querySelector(selector), trigger = root.querySelector(`[data-act="${act}"]`);
       if (trigger) trigger.setAttribute("aria-expanded", String(Boolean(pane && getComputedStyle(pane).display !== "none")));
     });
-    /* UI-CR066：目录点击后把画布滚动到目标节点；只在导图模式执行。 */
+    /* UI-CR066：各阅读方式不再并排需求树；UI-CR188：导图无目录，折叠/展开后把被操作节点定位回视口。 */
     if (root.dataset.mode === "map" && window.RequirementsMindmap) window.RequirementsMindmap.locateSelected();
   }
   const oldProject = Screens.project;
@@ -228,14 +228,14 @@
     const raw=node.body??node.content??node.markdown;
     const editableBody=!node.displayRoot&&typeof raw==='string'?LiveDoc.render(liveId,raw,{write:(text,expected)=>{const current=node.body??node.content??node.markdown;if(current!==expected)return {ok:false,conflict:true,error:'源版本已变，停止覆盖。'};if(node.body!=null)node.body=text;else if(node.content!=null)node.content=text;else node.markdown=text;node.designSynced=false;return {ok:true};},onChange:()=>{/* UI-CR066：目录随正文重算，交给统一渲染，避免绕过目录折叠逻辑直接改 innerHTML。 */ const root=document.querySelector('.req-workspace');if(root?.dataset.project!==p.id)return;}}):null;
     const previewContent = ordered(data.all).map(({ node, depth }) => documentHtml(node, depth, true)).join("")
-      + (data.models && data.models.length ? `<section class="req-entity req-model-entity"><h2>数据库／领域设计模型</h2><p class="req-source">模型是项目级独立分支，与 Vision／Epic／Feature／Story 是关联关系，不是 Story 的第二父项。</p>${data.models.map(m => `<div class="req-model-item"><div class="req-entity-meta"><span>模型</span><span>${esc(m.id)}</span></div><h3>${esc(m.title)}</h3><p class="req-source">项目源文件：${esc(m.relPath)}</p></div>`).join("")}</section>` : "");
+       + (data.models && data.models.length ? `<section class="req-entity req-model-entity"><h2>数据库／领域设计模型</h2><p class="req-source">模型通过附属关联挂接到使用它的 Feature，与 Story 并列但不是需求子项；未关联模型列在此处。</p>${data.models.map(m => `<div class="req-model-item"><div class="req-entity-meta"><span>模型</span><span>${esc(m.id)}</span></div><h3>${esc(m.title)}</h3><p class="req-source">项目源文件：${esc(m.relPath)}</p></div>`).join("")}</section>` : "");
     const content = s.mode === "preview" ? previewContent : documentHtml(node);
     const doc = headings(content, "req-" + p.id + "-" + (s.mode === "preview" ? "all" : node.id));
     const chosen = s.mode === "map" ? "map" : s.mode === "preview" ? "preview" : "document";
     const isMap = s.mode === "map";
     const isPreview = s.mode === "preview";
-    /* UI-CR066：预览与导图都不再显示左侧需求树——两者是独立阅读方式，各有自己的导航：
-       预览用右侧目录，导图用「导图目录」。需求树只在「文档」模式出现。 */
+    /* UI-CR066：预览与导图都不再显示左侧需求树——两者是独立阅读方式；
+       预览用右侧目录，导图（UI-CR188）不需要目录、画布占满全宽。需求树只在「文档」模式出现。 */
     const showTree = !isMap && !isPreview;
     /* UI-CR073（用户第 6、8 项）：页签条与工具栏上移到 req-main 顶部，横贯「正文＋目录」两栏，
        不覆盖左侧需求树；需求树/目录开关从左侧轨道移到各自标题行，并在页签区右侧提供
@@ -243,9 +243,9 @@
     const treeToggleBtn = showTree ? button("req-workspace-tree", icon("panelLeft", "ico-14"), `aria-label="隐藏需求树" title="隐藏需求树" aria-expanded="true"`, "icon-btn") : "";
     const tocToggleBtn = isMap ? "" : button("req-workspace-toc", icon("panelRight", "ico-14"), `aria-label="隐藏目录" title="隐藏目录" aria-expanded="true"`, "icon-btn");
     const restoreRest = `${showTree && s.treeHidden ? button("req-workspace-tree", icon("panelLeft", "ico-14") + "需求树", `aria-label="显示需求树" title="显示需求树" aria-expanded="false"`, "btn sm") : ""}${!isMap && s.tocHidden ? button("req-workspace-toc", icon("panelRight", "ico-14") + "目录", `aria-label="显示目录" title="显示目录" aria-expanded="false"`, "btn sm") : ""}`;
-    const treePaneHtml = isMap
-      ? `<aside class="req-tree-pane req-map-outline-pane" data-pane="requirements-tree" data-default="280" data-min="200" data-max="480"><div class="req-tree-head"><b class="head-title">导图目录</b></div><div class="req-tree-scroll req-map-outline" role="tree" aria-label="思维导图目录">${window.RequirementsMindmap.outlineHtml(p, s, data)}</div></aside>`
-      : showTree ? `<aside class="req-tree-pane" data-pane="requirements-tree" data-default="320" data-min="200" data-max="480"><div class="req-tree-head"><b class="head-title">需求文档</b>${button("req-reload", icon("refresh", "ico-14"), 'aria-label="刷新需求源" title="刷新需求源"', "icon-btn")}${button("req-new", icon("plus", "ico-14"), 'data-kind="epic" data-parent="" aria-label="新增Epic" title="新增Epic"', "icon-btn")}${treeToggleBtn}</div><label class="req-search">${icon("search", "ico-14")}<input class="input" id="req-workspace-search" placeholder="搜索编号、标题" value="${esc(s.query)}"></label><div class="req-tree-scroll" role="tree">${treeRows(p, s, data.all)}</div></aside>` : "";
+    const treePaneHtml = showTree
+      ? `<aside class="req-tree-pane" data-pane="requirements-tree" data-default="320" data-min="200" data-max="480"><div class="req-tree-head"><b class="head-title">需求文档</b>${button("req-reload", icon("refresh", "ico-14"), 'aria-label="刷新需求源" title="刷新需求源"', "icon-btn")}${button("req-new", icon("plus", "ico-14"), 'data-kind="epic" data-parent="" aria-label="新增Epic" title="新增Epic"', "icon-btn")}${treeToggleBtn}</div><label class="req-search">${icon("search", "ico-14")}<input class="input" id="req-workspace-search" placeholder="搜索编号、标题" value="${esc(s.query)}"></label><div class="req-tree-scroll" role="tree">${treeRows(p, s, data.all)}</div></aside>`
+      : "";
     return `<div class="req-workspace ${s.treeHidden ? "req-tree-hidden" : ""} ${s.tocHidden ? "req-toc-hidden" : ""} ${s.treeOpened ? "req-tree-forced" : ""} ${s.tocOpened ? "req-toc-forced" : ""}" data-project="${esc(p.id)}" data-active="${esc(tab.key)}" data-mode="${s.mode}" data-ui-version="UI-CR073-r1">
       <nav class="req-rail" aria-label="需求工作区">${[["document", "fileText", "文档"], ["preview", "eye", "全文"], ["map", "workflow", "导图"]].map(([mode, ic, label]) => button("req-workspace-mode", icon(ic) + `<span>${label}</span>`, `data-mode="${mode}" aria-label="${mode === "preview" ? "全文预览" : mode === "map" ? "思维导图" : "需求文档"}"`, "rail-btn " + (chosen === mode ? "on" : ""))).join("")}</nav>
       ${treePaneHtml}
@@ -335,9 +335,9 @@
   document.addEventListener("click", capture, true);
   Screens.requirementsWorkspace = requirementsWorkspace;
   window.RequirementsWorkspace = Object.freeze({
-    version: "UI-CR066-v1", afterRender, capture, openNode, safeMarkdown,
+    version: "UI-CR066-v3.1/CR-187-CR188", afterRender, capture, openNode, safeMarkdown,
     getState: project => state(project),
-    /* UI-CR066：思维导图目录与画布共用同一份实体集合，避免两套关系来源。 */
+    /* UI-CR066／UI-CR188：导图与预览共用同一份实体集合与模型投影，导图不设目录栏。 */
     inventoryById: projectId => {
       const p = D.projects.find(item => item.id === projectId);
       return p ? inventory(p) : null;

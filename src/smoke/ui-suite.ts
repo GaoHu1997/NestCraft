@@ -684,26 +684,27 @@ export async function runUiSuite(): Promise<void> {
     return `项目 ${target.id} 已打开并进入全文预览`;
   });
 
-  /* ---------- CR-066：需求思维导图与阅读视图（真实 Tauri DOM） ---------- */
-  await ui("CR-066 思维导图", "进入导图：整块画布、父子连线、同源导图目录", async () => {
-    // UI-CR066：rail-btn 文字是「导图」，aria-label 才是「思维导图」。
+  /* ---------- CR-066／CR-188：需求思维导图与阅读视图（真实 Tauri DOM） ---------- */
+  await ui("CR-066 思维导图", "进入导图：整块画布、父子连线、无导图目录", async () => {
+    // UI-CR066：rail-btn 文字是「导图」，aria-label 才是「思维导图」。CR-188：导图不需要目录。
     const mapBtn = q('.rail-btn[aria-label="思维导图"]') ?? byText("导图");
     if (!mapBtn) throw new Error("缺思维导图入口");
     click(mapBtn, "思维导图");
     const area = await waitFor(() => q<HTMLElement>(".req-map-area"), 6000, "导图画布");
     if (q(".req-reader")) throw new Error("导图模式仍渲染正文容器");
+    if (q(".req-map-outline-pane") || q(".req-map-outline") || (document.querySelector(".req-workspace")?.textContent ?? "").includes("导图目录")) {
+      throw new Error("导图模式仍渲染导图目录");
+    }
     const paths = qa<SVGPathElement>(".req-map-edges path");
     if (paths.length < 2) throw new Error(`导图缺少父子连线（实际 ${paths.length} 条）`);
-    const outline = qa<HTMLElement>(".req-map-outline .req-tree-row");
-    if (outline.length < 3) throw new Error(`导图目录条目过少（${outline.length}）`);
-    const kinds = new Set(qa<HTMLElement>(".req-map-outline .req-kind").map((e) => (e.textContent ?? "").trim()));
-    for (const need of ["Vision", "Epic"]) {
-      if (!kinds.has(need)) throw new Error(`导图目录缺 ${need}（实际：${[...kinds].join(",")}）`);
-    }
     const nodes = qa<HTMLElement>(".req-map-node");
+    const kinds = new Set(nodes.map((n) => [...n.classList].find((c) => ["vision", "project", "epic", "feature", "story", "bug"].includes(c))).filter(Boolean));
+    for (const need of ["vision", "epic"]) {
+      if (!kinds.has(need)) throw new Error(`导图缺 ${need} 节点（实际：${[...kinds].join(",")}）`);
+    }
     const xs = nodes.map((n) => n.offsetLeft);
     if (!xs.length || Math.min(...xs) === Math.max(...xs)) throw new Error("节点未按层级横向展开");
-    return `连线 ${paths.length} 条、节点 ${nodes.length} 个、目录 ${outline.length} 条`;
+    return `连线 ${paths.length} 条、节点 ${nodes.length} 个、无导图目录`;
   });
 
   await ui("CR-066 思维导图", "折叠控件在连线连接处且默认隐藏", async () => {
@@ -724,7 +725,7 @@ export async function runUiSuite(): Promise<void> {
     return `折叠控件位于父节点右边缘，默认 opacity=0；节点内无折叠按钮`;
   });
 
-  await ui("CR-066 思维导图", "点击节点在右侧出现悬浮详情框", async () => {
+  await ui("CR-066 思维导图", "点击节点在右侧出现悬浮详情框并显示同源正文", async () => {
     const epic = q<HTMLElement>(".req-map-node.epic");
     if (!epic) throw new Error("导图缺 Epic 节点");
     click(epic.querySelector<HTMLElement>(".req-map-node-hit"), "Epic 节点");
@@ -733,23 +734,32 @@ export async function runUiSuite(): Promise<void> {
     const dr = detail.getBoundingClientRect(), ar = area.getBoundingClientRect();
     if (dr.left < ar.right - dr.width - 2) throw new Error("详情框未贴在画布右侧");
     if (dr.width < 200) throw new Error(`详情框宽度异常（${Math.round(dr.width)}）`);
+    await waitFor(() => q<HTMLElement>(".req-map-detail .req-map-doc-body"), 6000, "节点源正文");
+    const bodyText = q<HTMLElement>(".req-map-detail .req-map-doc-body")?.textContent ?? "";
+    if (!bodyText.includes("提供一致的全局导航与视觉")) throw new Error(`节点详情未显示同源正文：${bodyText.slice(0, 80)}`);
     const meta = qa<HTMLElement>(".req-map-detail-meta dt").length;
     if (meta < 3) throw new Error(`详情框元信息过少（${meta}）`);
     const close = q<HTMLElement>(".req-map-detail .icon-btn");
     click(close, "关闭详情");
     await sleep(200);
     if (q(".req-map-detail")) throw new Error("关闭后详情框仍在");
-    return `详情框宽 ${Math.round(dr.width)}、元信息 ${meta} 项、可关闭`;
+    return `详情框宽 ${Math.round(dr.width)}、同源正文 ${bodyText.trim().slice(0, 20)}…、元信息 ${meta} 项、可关闭`;
   });
 
-  await ui("CR-066 思维导图", "模型作为独立分支融入导图（虚线关联）", async () => {
+  await ui("CR-066 思维导图", "模型不挂成项目级树分支，未关联模型在独立区域", async () => {
     const modelNodes = qa<HTMLElement>(".req-map-node.model");
-    if (!modelNodes.length) throw new Error("导图未纳入数据库／领域设计模型节点");
-    const dashed = qa<SVGPathElement>(".req-map-edges path.dashed");
-    if (!dashed.length) throw new Error("模型关联未使用虚线");
-    const outlineText = qa<HTMLElement>(".req-map-outline .req-tree-row").map((r) => (r.textContent ?? "").trim()).join("|");
-    if (!outlineText.includes("模型")) throw new Error("模型未列入导图目录");
-    return `模型节点 ${modelNodes.length} 个、虚线 ${dashed.length} 条、已列入目录`;
+    if (modelNodes.length) throw new Error(`模型仍作为导图树节点出现（${modelNodes.length} 个）`);
+    const unlinked = await waitFor(() => q<HTMLElement>(".req-map-unlinked"), 4000, "未关联模型区域");
+    if (!(unlinked.textContent ?? "").includes("数据模型")) throw new Error("未关联模型区域缺夹具模型");
+    const item = q<HTMLElement>(".req-map-unlinked-item[data-model-id]");
+    click(item, "未关联模型");
+    const detail = await waitFor(() => q<HTMLElement>(".req-map-detail"), 4000, "模型详情");
+    await waitFor(() => qa<HTMLElement>(".req-map-detail footer button").some((b) => /打开模型文档/.test(b.textContent ?? "")), 4000, "打开模型文档按钮");
+    const detailText = detail.textContent ?? "";
+    if (!detailText.includes("项目级未关联模型")) throw new Error("模型详情未标明未关联归属");
+    click(q<HTMLElement>(".req-map-detail .icon-btn"), "关闭模型详情");
+    await sleep(200);
+    return `树内无模型节点；未关联模型区域含夹具模型，详情只读并保留打开模型文档`;
   });
 
   await ui("CR-066 预览", "预览为四级需求菜单且不含左侧需求树", async () => {

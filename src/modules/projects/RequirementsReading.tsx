@@ -7,7 +7,7 @@ import { TabMoreDropdown, TabMoreIcon, useTabOverflow } from "@/components/tab-o
 import { useApp } from "@/store/app";
 import { closeReadingTab, orderReadingSources, splitReadingFrontMatter, type ReadingSource } from "./requirementSources";
 import { RequirementMindmapPane } from "./RequirementMindmapPane";
-import { readDesignModels, type DesignModel } from "./requirementModels";
+import { declaredModelIds, readDesignModels, type DesignModel } from "./requirementModels";
 
 interface ReadState {
   state: "loading" | "ready" | "error";
@@ -55,9 +55,10 @@ export function RequirementsReading({ project, sources, loading, errors: sourceE
   /* UI-CR066：导图选中节点、目录折叠章节各自独立保存。 */
   const [mapSelected, setMapSelected] = useState<string | null>(null);
   const [tocCollapsed, setTocCollapsed] = useState<Set<string>>(new Set());
-  /* UI-CR066 r2：模型来自项目 docs/DB 的数据库／领域设计文档，作为项目级独立分支。 */
+  /* UI-CR066 r2：模型来自项目 docs/DB 的数据库／领域设计文档；CR-187 起按 Feature 显式 DB 编号作附属关联。 */
   const [models, setModels] = useState<DesignModel[]>([]);
   const [modelError, setModelError] = useState<string | null>(null);
+  const [featureModelIds, setFeatureModelIds] = useState<Record<string, string[]> | null>(null);
   const errors = modelError ? [...sourceErrors, modelError] : sourceErrors;
   useEffect(() => {
     let alive = true;
@@ -70,6 +71,28 @@ export function RequirementsReading({ project, sources, loading, errors: sourceE
       .catch(error => { if (alive) { setModels([]); setModelError(`设计模型读取失败：${String(error)}`); } });
     return () => { alive = false; };
   }, [project.rootUri, revision, loading, mode]);
+  /* CR-187：地图视图读取 Feature 源文档中显式列出的 DB 模型编号，作为 Feature—模型关联的唯一来源；
+     不按模型标题或反向关系猜测，读不到时保持空关联而不是缓存或伪关联。 */
+  useEffect(() => {
+    if (mode !== "map" || loading) { if (mode !== "map") setFeatureModelIds(null); return; }
+    let alive = true;
+    const features = sources.filter(source => source.kind === "feature" && source.node);
+    const refs: Record<string, string[]> = {};
+    let cursor = 0;
+    const worker = async () => {
+      while (cursor < features.length) {
+        const source = features[cursor++];
+        try {
+          const text = await api.fsReadFile(project.rootUri, source.sourceUri);
+          refs[source.node!.entityId] = declaredModelIds(text);
+        } catch {
+          refs[source.node!.entityId] = [];
+        }
+      }
+    };
+    void Promise.all(Array.from({ length: Math.min(8, features.length) }, worker)).then(() => { if (alive) setFeatureModelIds(refs); });
+    return () => { alive = false; };
+  }, [mode, sources, revision, project.rootUri, loading]);
 
   const scrolls = useRef(new Map<string, number>());
   const generations = useRef(new Map<string, number>()), alive = useRef(true), rootSequence = useRef(0);
@@ -86,6 +109,11 @@ export function RequirementsReading({ project, sources, loading, errors: sourceE
   const rows = useMemo(() => orderReadingSources(displaySources), [displaySources]);
   const byKey = useMemo(() => new Map(displaySources.map(source => [source.key, source])), [displaySources]);
   const current = active ? byKey.get(active) ?? null : null;
+  /* CR-187：导图选中的需求节点（按实体编号或文件键匹配）；模型关联／未关联模型不匹配任何源文件。 */
+  const mapSelectedSource = useMemo(() => {
+    if (mode !== "map" || !mapSelected) return null;
+    return displaySources.find(source => (source.entityId ?? source.key) === mapSelected || source.key === mapSelected) ?? null;
+  }, [mode, mapSelected, displaySources]);
   const readerKey = mode === "preview" ? "preview" : active ?? "project-root-missing";
   const treePane = usePaneWidth(`project:${project.id}`, "requirements-tree", {
     default: 320, min: 200, max: 480, side: "left", containerRef: rootRef,
@@ -147,7 +175,8 @@ export function RequirementsReading({ project, sources, loading, errors: sourceE
       return () => { cancelled = true; };
     }
     if (current) void load(current);
-  }, [revision, mode, current, displaySources, load]);
+    if (mapSelectedSource) void load(mapSelectedSource);
+  }, [revision, mode, current, displaySources, load, mapSelectedSource]);
 
   useEffect(() => {
     if (loading) return;
@@ -235,7 +264,7 @@ export function RequirementsReading({ project, sources, loading, errors: sourceE
   };
   const menuAction = (action: (node: api.RequirementNode) => void) => { if (menu?.source.node) action(menu.source.node); setMenu(null); };
   /* UI-CR066：预览与导图是独立阅读方式，各有自己的导航；需求树只在「文档」模式出现。
-     预览用右侧全文目录，导图用「导图目录」，都不再并排需求树。 */
+     CR-188：导图不需要目录，画布占满剩余宽度；预览保留右侧全文目录。 */
   const isMap = mode === "map", isPreview = mode === "preview", showTree = !isMap && !isPreview;
   const toggleToc = (id: string) => setTocCollapsed(previous => { const next = new Set(previous); next.has(id) ? next.delete(id) : next.add(id); return next; });
   /* UI-CR066 r2：预览目录按 Vision／Epic／Feature／Story 四级实体树组织，模型作为项目级分支。
@@ -371,7 +400,9 @@ export function RequirementsReading({ project, sources, loading, errors: sourceE
       {dispatchNotice}
       <div className="req-body">
         {isMap
-          ? <RequirementMindmapPane sources={sources} models={models} vision={root} zoom={zoom} collapsed={mapCollapsed} selectedId={mapSelected}
+          ? <RequirementMindmapPane sources={sources} models={models} featureModelIds={featureModelIds ?? undefined} vision={root} zoom={zoom} collapsed={mapCollapsed} selectedId={mapSelected}
+              selectedRead={mapSelectedSource ? reads[mapSelectedSource.key] ?? null : null}
+              onRetryRead={mapSelectedSource ? () => void load(mapSelectedSource, true) : undefined}
               onZoom={setZoom}
               onToggleFold={id => { if (id === "__all__") { setMapCollapsed(new Set()); return; } toggle(id, setMapCollapsed); }}
               onSelect={setMapSelected}
@@ -391,7 +422,7 @@ export function RequirementsReading({ project, sources, loading, errors: sourceE
               <article ref={readerRef} className="req-reader kb-content" aria-label={isPreview ? "全部需求全文" : "当前需求详情"} onScroll={event => { if (canCapture()) scrolls.current.set(readerKey, event.currentTarget.scrollTop); }}>
                 {isPreview ? <><header className="req-preview-intro"><h1 id={`${scope}-preview`}>全项目需求 · 全文预览</h1><p>{displaySources.length} 个项目展示文档，包含递归清单全部正文；不按搜索、折叠或派发资格过滤。{models.length > 0 && `另有 ${models.length} 个数据库／领域设计模型。`}{!complete && "源清单读取未完成，当前不能证明全文完整。"}</p>{warnings.map(warning => <p className="req-source-warning" key={warning}>{warning}</p>)}</header>{rows.map(row => document(row.source))}{models.length > 0 && <section className="req-entity req-model-entity" id={`${scope}-models`}>
                   <h2 id={`${scope}-models-title`}>数据库／领域设计模型</h2>
-                  <p className="req-source">模型是项目级独立分支，与 Vision／Epic／Feature／Story 是关联关系，不是 Story 的第二父项。</p>
+                  <p className="req-source">模型文档来自项目 docs/DB；模型不是 Story 的第二父项。导图按 Feature 文档显式列出的 DB 编号作附属关联，未关联模型保留在项目级。</p>
                   {models.map(model => <div key={model.id} className="req-model-item">
                     <div className="req-entity-meta"><span>模型</span><span>{model.id}</span></div>
                     <h3>{model.title}</h3>
