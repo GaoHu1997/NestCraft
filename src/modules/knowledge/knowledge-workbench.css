@@ -90,8 +90,10 @@
 .knowledge-workspace .kg-workspace .kg-sep {display:none;}
 .knowledge-workspace .kg-workspace-legend {display:flex;flex:none;flex-wrap:wrap;gap:12px;padding:9px 0 0;color:var(--muted);font-size:11px;}
 .knowledge-workspace .kg-workspace .kg-canvas {border:1px solid var(--line);border-radius:8px;background:var(--surface-2);}
-.knowledge-workspace .kw-onlyoffice {display:flex;flex-direction:column;min-height:640px;height:calc(100vh - 200px);min-width:0;}
-.knowledge-workspace .kw-onlyoffice-frame {width:100%;flex:1;min-height:500px;border:0;background:var(--surface);}
+/* CR-183: transmit Reader's bounded height through its real scroll slot; keep overflow:auto for native scrolling. */
+.knowledge-workspace .kw-scroll:has(> .kw-onlyoffice) {display:flex;flex-direction:column;}
+.knowledge-workspace .kw-onlyoffice {display:flex;flex:1 1 auto;flex-direction:column;min-width:0;min-height:0;height:auto;}
+.knowledge-workspace .kw-onlyoffice-frame {display:block;width:100%;flex:1 1 auto;min-width:0;min-height:0;border:0;background:var(--surface);}
 .knowledge-workspace .kw-onlyoffice-status {display:flex;gap:12px;align-items:center;padding:6px 10px;font-size:11px;color:var(--muted);border-bottom:1px solid var(--line);}
 .knowledge-workspace .kw-onlyoffice-state {max-width:620px;min-width:0;margin:auto;padding:24px;text-align:center;line-height:1.8;overflow-wrap:anywhere;}
 .knowledge-workspace .kw-onlyoffice-state h2 {font-size:18px;}
@@ -153,4 +155,4 @@
 .knowledge-workspace .kw-onlyoffice-wait {background:color-mix(in srgb,#fff 94%,transparent);}
 .knowledge-workspace .kw-onlyoffice-wait .btn {padding:5px 11px;}
 html[data-theme='dark'] .knowledge-workspace .kw-onlyoffice-wait {background:color-mix(in srgb,#171a1f 94%,transparent);}
-html[data-theme='dark'] .knowledge-workspace .kw-onlyoffice-wait .btn {background:#171a1f;border-color:#3a424e;color:#e8eaee;}@media(max-width:640px) {.knowledge-workspace .kw-onlyoffice-wait h2 {font-size:15.5px;} .knowledge-workspace .kw-onlyoffice {min-height:420px;height:calc(100vh - 190px);} .knowledge-workspace .kw-onlyoffice-frame {min-height:360px;}}
+html[data-theme='dark'] .knowledge-workspace .kw-onlyoffice-wait .btn {background:#171a1f;border-color:#3a424e;color:#e8eaee;}@media(max-width:640px) {.knowledge-workspace .kw-onlyoffice-wait h2 {font-size:15.5px;}}

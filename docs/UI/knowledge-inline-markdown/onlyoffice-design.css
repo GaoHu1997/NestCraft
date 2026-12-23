@@ -1,11 +1,11 @@
-/* UI-CR048-KB-v15.1: isolated, memory-only editor design. */
-.oo-reading-body { display:flex; flex-direction:column; flex:1; min-height:0; min-width:0; }
+/* UI-CR048-KB-v15.2: isolated, memory-only editor design; no reserved bottom blank band. */
+.oo-reading-body { display:flex; flex:1 1 auto; flex-direction:column; height:100%; min-height:0; min-width:0; }
 .oo-reading-body[hidden],.reading-body[hidden] { display:none!important; }
 .oo-engine-caption { padding:6px 16px; font-size:11px; color:var(--muted); background:var(--surface-2); border-bottom:1px solid var(--line); }
 .oo-ribbon { display:flex; gap:12px; align-items:center; padding:9px 16px; border-bottom:1px solid var(--line); font-size:12px; min-height:44px; flex:none; flex-wrap:wrap; }
 .oo-ribbon button,.oo-alert button,.oo-state button { padding:5px 12px; border:1px solid var(--line); border-radius:5px; background:var(--surface); color:var(--ink); }
-.oo-document-row { display:flex; flex:1; min-width:0; min-height:0; }
-.oo-scroll { flex:1; min-width:0; min-height:0; overflow:auto; background:var(--surface-2); padding:24px; }
+.oo-document-row { display:flex; flex:1 1 auto; min-width:0; min-height:0; }
+.oo-scroll { flex:1 1 auto; min-width:0; min-height:0; overflow:auto; background:var(--surface-2); padding:16px 24px 12px; }
 .oo-paper { background:var(--surface); color:var(--ink); padding:48px 54px; max-width:780px; min-height:620px; margin:0 auto 20px; border:1px solid var(--line); box-shadow:0 1px 3px #0000000c; font:14px/1.8 var(--font-body, sans-serif); outline-offset:3px; }
 .oo-paper h1 { font-size:25px; } .oo-paper h2 { font-size:20px; }
 .oo-paper:focus-visible { outline:2px solid var(--primary); }
