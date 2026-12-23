@@ -1,4 +1,5 @@
-import { useEffect, type ReactNode } from "react";
+import { useEffect } from "react";
+import type { ReactNode } from "react";
 import type { ChatWorktreeStatus, GitStatus } from "@/api";
 import { Icon } from "@/components/icons";
 import { ChatConfigPopup, useChatOverlay } from "./overlay";
@@ -12,9 +13,9 @@ export function ComposerHat(props: {
   creating?: boolean;
   creationFailed?: boolean;
   locked?: boolean;
+  workspaceChanges?: ReactNode;
   onWorktreeChange: (next: boolean) => void;
   onCopyWorktree: (path: string) => void;
-  capabilityControl?: ReactNode;
 }) {
   const overlay = useChatOverlay();
   const worktree = props.worktree;
@@ -36,7 +37,7 @@ export function ComposerHat(props: {
     if (overlay.activeOverlay === "workspace" && (!supported || props.creating)
       || overlay.activeOverlay === "branch" && !showGit) overlay.close(false);
   }, [supported, props.creating, showGit, overlay.activeOverlay, overlay.close]);
-  if (!supported && !props.capabilityControl) return null;
+  if (!supported) return null;
 
   const choose = (next: boolean) => {
     if (!canChange) return;
@@ -44,28 +45,27 @@ export function ComposerHat(props: {
     if (selected !== next) props.onWorktreeChange(next);
   };
   return <div className="chat-workspace" role="group" aria-label="工作区信息">
-    <div className="chat-workspace-leading">
-    {supported && <button type="button" className="chat-workspace-mode" data-worktree={selected}
+    <button type="button" className="chat-workspace-mode" data-worktree={selected}
       ref={button => overlay.registerTrigger("workspace", button)} data-chat-overlay-trigger="workspace"
       aria-label={`工作区：${selected ? "工作树" : "本地"}`} aria-haspopup="dialog" aria-expanded={overlay.activeOverlay === "workspace"}
       disabled={props.creating} title={canChange ? "选择会话工作区" : "查看会话工作区"}
       onClick={event => overlay.toggle("workspace", event.currentTarget)}>
       {selected ? <WorktreeIcon /> : <Icon name="monitor" size={12} />}
-      <span>{selected ? "Worktree" : "本地"}</span>{canChange && <Icon name="chevronDown" size={10} />}
-    </button>}
-    {props.capabilityControl}
-    </div>
+      <span>{selected ? "工作树" : "本地"}</span><Icon name="chevronDown" size={10} />
+    </button>
     <div className="chat-workspace-detail">
-      {worktree?.state === "planned" && <span className="chat-workspace-state" role="status" data-error={props.creationFailed}>
+      {worktree.state === "planned" && <span className="chat-workspace-state" role="status" data-error={props.creationFailed}>
         {props.creating ? "正在创建…" : props.creationFailed ? "创建失败" : "首发创建"}
       </span>}
-      {worktree?.state === "missing" && <span className="chat-workspace-state" role="status" data-error="true">目录失效</span>}
+      {worktree.state === "missing" && <span className="chat-workspace-state" role="status" data-error="true">目录失效</span>}
+      {props.workspaceChanges}
       {showGit && <button type="button" className="chat-workspace-repository"
         ref={button => overlay.registerTrigger("branch", button)} data-chat-overlay-trigger="branch"
         aria-label={gitDescription} title={gitDescription}
         aria-haspopup="dialog" aria-expanded={overlay.activeOverlay === "branch"}
         onClick={event => overlay.toggle("branch", event.currentTarget)}>
-        <span className="chat-workspace-branch-label">{gitLabel}</span>
+        <Icon name="branch" size={12} />
+        <span className="chat-workspace-branch-label">{gitLabel}</span><Icon name="chevronDown" size={10} />
       </button>}
     </div>
     {overlay.activeOverlay === "workspace" && <ChatConfigPopup name="workspace" className="chat-workspace-pop" label="会话工作区">
@@ -81,7 +81,7 @@ export function ComposerHat(props: {
       <p className="chat-workspace-note">{choiceNote}</p>
       {path && <div className="chat-workspace-directory">
         <code>{path}</code>
-        {worktree?.baseCommit && <p className="chat-workspace-note" title={worktree.baseCommit}>起始提交 {worktree.baseCommit.slice(0, 7)}</p>}
+        {worktree.baseCommit && <p className="chat-workspace-note" title={worktree.baseCommit}>起始提交 {worktree.baseCommit.slice(0, 7)}</p>}
         <button className="chat-workspace-copy" type="button" onClick={() => { overlay.close(true); props.onCopyWorktree(path); }}>复制路径</button>
       </div>}
     </ChatConfigPopup>}

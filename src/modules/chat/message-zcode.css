@@ -131,7 +131,6 @@ html[data-theme='dark'] .chat-msgs.chat-zcode-messages .chat-agent-cli-mark:is([
 .chat-panel .chat-msgs.chat-zcode-messages .chat-agent-state[data-agent-tone='good'] { color: var(--success); }
 .chat-panel .chat-msgs.chat-zcode-messages .chat-agent-state[data-agent-tone='warning'] { color: var(--warning); }
 .chat-panel .chat-msgs.chat-zcode-messages .chat-agent-meta > .chat-agent-cli-difference { margin: 6px 0; font-size: 11px; }
-.chat-panel .chat-msgs.chat-zcode-messages .chat-turn-process-body:has(.chat-agent-event) { padding-top: 16px; gap: 16px; }
 .chat-panel .chat-msgs.chat-zcode-messages .chat-agent-event > .chat-agent-details { margin: 0; padding: 8px 0 8px 27px; border-radius: 0; background: transparent; font-size: 12.5px; }
 .chat-panel .chat-msgs.chat-zcode-messages .chat-agent-details > .chat-agent-output { margin: 8px 0; padding: 0; border-radius: 0; background: transparent; font-size: 12.5px; line-height: 1.75; }
 .chat-msgs.chat-zcode-messages .chat-agent-source { font-size: 12px; }

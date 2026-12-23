@@ -178,9 +178,7 @@ export function StatsBar(props: { data: StatsData }) {
       overlay.close(false);
     }
   }, [open, hasSession, hasTokens, hasContext, overlay.close]);
-  // CR-101 R-CR101-1：三组全无可信数据时整条不渲染——不输出容器、不留 padding／min-height
-  // 空白、不提供只能打开空浮层的入口。可信零值仍会生成片段，因此不会被这里误隐藏。
-  if (!session && !tokens && !context) return null;
+  // CR-182：全未知保留固定几何槽位，但不渲染任何可聚焦、可点击或带文案的控件。
   const groupText = (g: StatGroup) => g.fragments.map(f => f.text).join(" · ");
   /** R-CR101-6：详情内未知字段写「未上报」，不用「—」冒充数值。 */
   const unknown = "未上报";
@@ -193,6 +191,7 @@ export function StatsBar(props: { data: StatsData }) {
   const countsText = [data.rounds != null ? `${data.rounds} 轮` : "", data.steps != null ? `${data.steps} 步` : ""].filter(Boolean).join(" ");
 
   return (
+    <div className="chat-stats-slot" data-testid="chat-stats-slot">
     <div className="chat-stats cr074-stats">
       {session && (
       <span className="chat-stat-wrap chat-session-stat-wrap">
@@ -297,6 +296,7 @@ export function StatsBar(props: { data: StatsData }) {
         )}
       </span>
       )}
+    </div>
     </div>
   );
 }

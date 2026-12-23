@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="zh-CN"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AI 会话区 · UI-CR182-v1</title>
+<link rel="stylesheet" href="../workbench-v4/tokens.css"><link rel="stylesheet" href="../workbench-v4/base.css"><link rel="stylesheet" href="./style.css">
+<script defer src="../workbench-v4/scrollbar.js"></script><script defer src="./app.js"></script>
+</head><body>
+<header class="review"><a href="../文档/UI-CR182-AI会话变更入口与底部布局稳定.md">UI-CR182 · 会话区布局稳定</a><div>
+<select id="state-select" aria-label="工作区状态"><option value="changed">有变更 · 106 文件</option><option value="clean">无变更</option><option value="loading">读取中</option><option value="error">读取失败</option></select>
+<select id="stats-select" aria-label="统计状态"><option value="empty">统计 · 初始预留</option><option value="full">统计 · 完整数据</option><option value="partial">统计 · 部分上报</option><option value="zero">统计 · 可信零值</option></select>
+<select id="handle-select" aria-label="拖动把手状态"><option value="idle">把手 · 静息</option><option value="active">把手 · 激活</option></select><button id="theme" type="button">切换深色</button>
+</div></header>
+<main class="chat" id="chat">
+  <header class="chat-heading"><div class="project">预约服务<span>/</span><strong>新会话</strong></div><span class="badge">设计演示</span></header>
+  <section class="messages" aria-label="会话内容"><div class="welcome"><img src="../brand-assets-v2/logo-sail.png" alt="栖造"><h1>从一个想法开始</h1><p>此处保留消息阅读区，验证底部布局变化不推挤会话内容。</p></div></section>
+  <section class="composer-area" aria-label="会话输入区域">
+    <div class="workspace-line" id="workspace-line" aria-label="工作区信息">
+      <button id="placement" type="button" aria-label="工作区：本地">▣ <span>本地</span>⌄</button>
+      <div class="workspace-detail"><button id="changes" type="button" aria-haspopup="dialog" aria-expanded="false" hidden><span class="changes-dot"></span><span id="changes-label"></span>⌃</button><button id="branch" type="button">⌘ feature/booking-idempotency⌄</button></div>
+    </div>
+    <div class="composer"><textarea aria-label="会话输入" placeholder="描述你想构建的内容…"></textarea><div class="toolbar"><div><button type="button" class="tool">＋</button><span class="divider"></span><button type="button" class="tool">栖造</button><button type="button" class="tool">盾 受限</button></div><div><button type="button" class="tool">GPT-6.1 · High⌄</button><button type="button" class="send">↑</button></div></div></div>
+    <div class="stats-reserve" id="stats-reserve" aria-label="会话统计预留区域"><div id="stats-line" hidden></div></div>
+  </section>
+  <button class="handle handle-left" type="button" aria-label="调整会话阅读列左边界"></button><button class="handle handle-right" type="button" aria-label="调整会话阅读列右边界"></button>
+</main>
+<div class="popover changes-popover" id="changes-popover" role="dialog" aria-label="工作区变更" hidden></div>
+<div class="toast" id="toast" role="status" hidden></div>
+</body></html>

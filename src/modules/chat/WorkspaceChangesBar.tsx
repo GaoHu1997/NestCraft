@@ -1,9 +1,10 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import * as api from "@/api";
 import type { WorkspaceChangesSummary } from "@/api";
 import { Confirm, Modal, useToast } from "@/components/ui";
 import { Icon } from "@/components/icons";
 import { requestLocate } from "@/modules/locate";
+import { ChatConfigPopup, useChatOverlay } from "./overlay";
 import "./workspace-changes.css";
 
 function classifyLine(line: string): "add" | "del" | "hunk" | "meta" | "ctx" {
@@ -19,17 +20,32 @@ export function WorkspaceChangesBar(props: {
   projectId?: string;
   rootUri?: string;
   summary: WorkspaceChangesSummary | null;
+  loading?: boolean;
+  error?: string | null;
   onRefresh: () => void;
 }) {
-  const { sessionId, projectId, rootUri, summary, onRefresh } = props;
+  const { sessionId, projectId, rootUri, summary, onRefresh, loading, error } = props;
   const toast = useToast();
-  const [expanded, setExpanded] = useState(false);
+  const overlay = useChatOverlay();
+  const expanded = overlay.activeOverlay === "workspace-changes";
   const [diffTarget, setDiffTarget] = useState<{ path: string; diff: string } | null>(null);
   const [diffLoading, setDiffLoading] = useState<string | null>(null);
   const [confirmApply, setConfirmApply] = useState(false);
   const [applying, setApplying] = useState(false);
 
-  if (!summary || summary.files.length === 0) return null;
+  const hasChanges = Boolean(summary?.files.length);
+  useEffect(() => {
+    if (!hasChanges && expanded) overlay.close(false);
+  }, [hasChanges, expanded, overlay.close]);
+
+  if (!hasChanges) {
+    if (loading) return <span className="chat-ws-changes-state" role="status">读取变更…</span>;
+    if (error) return <button type="button" className="chat-ws-changes-retry" title={error} onClick={onRefresh}>变更读取失败 · 重试</button>;
+    return null;
+  }
+  if (!summary) return null;
+  const compact = (value: number) => value >= 1_000_000 ? `${Number((value / 1_000_000).toFixed(1))}m` : value >= 1000 ? `${Number((value / 1000).toFixed(1))}k` : String(value);
+  const description = `${summary.isWorktree ? "Worktree 变更" : "工作区变更"}，${summary.files.length} 个文件，新增 ${summary.totalAdditions} 行，删除 ${summary.totalDeletions} 行`;
 
   const openDiff = async (path: string) => {
     setDiffLoading(path);
@@ -60,20 +76,26 @@ export function WorkspaceChangesBar(props: {
   return (
     <>
       <div className="chat-ws-changes" data-testid="chat-workspace-changes-bar">
-        <div className="chat-ws-changes-head">
           <button
             type="button"
             className="chat-ws-changes-toggle"
+            ref={button => overlay.registerTrigger("workspace-changes", button)}
+            data-chat-overlay-trigger="workspace-changes"
+            aria-label={description}
+            title={description}
+            aria-haspopup="dialog"
+            aria-controls={expanded ? `${overlay.scopeId}-config-workspace-changes` : undefined}
             aria-expanded={expanded}
-            onClick={() => setExpanded(v => !v)}
+            onClick={event => overlay.toggle("workspace-changes", event.currentTarget)}
           >
-            <Icon name={expanded ? "chevronDown" : "chevronRight"} size={13} />
-            <Icon name="git" size={13} />
-            <span>{summary.isWorktree ? "Worktree 变更" : "工作区变更"} {summary.files.length} 个文件</span>
-            <span className="chat-ws-stat-add">+{summary.totalAdditions}</span>
-            <span className="chat-ws-stat-del">-{summary.totalDeletions}</span>
+            <span>{summary.files.length} 文件</span>
+            <span className="chat-ws-stat-add" data-testid="chat-workspace-additions" aria-label={`新增 ${summary.totalAdditions} 行`}>+{compact(summary.totalAdditions)}</span>
+            <span className="chat-ws-stat-del" data-testid="chat-workspace-deletions" aria-label={`删除 ${summary.totalDeletions} 行`}>−{compact(summary.totalDeletions)}</span>
           </button>
-          <div className="chat-ws-changes-actions">
+        {expanded && <ChatConfigPopup name="workspace-changes" className="chat-ws-changes-pop" label="工作区变更文件">
+          <div className="chat-ws-changes-head">
+            <span>工作区变更 · {summary.files.length} 文件</span>
+            <div className="chat-ws-changes-actions">
             {summary.isWorktree && summary.sourceRoot && (
               <button
                 type="button"
@@ -87,10 +109,9 @@ export function WorkspaceChangesBar(props: {
                 <span>{applying ? "合并中…" : "合并回主目录"}</span>
               </button>
             )}
+            </div>
           </div>
-        </div>
-
-        {expanded && (
+          {error && <button type="button" className="chat-ws-changes-retry" title={error} onClick={onRefresh}>变更读取失败 · 重试</button>}
           <div className="chat-ws-files">
             {summary.files.map(file => {
               const st = (file.status || "M").charAt(0).toUpperCase();
@@ -107,8 +128,8 @@ export function WorkspaceChangesBar(props: {
                   </button>
                   {(file.additions > 0 || file.deletions > 0) && (
                     <>
-                      <span className="chat-ws-stat-add">+{file.additions}</span>
-                      <span className="chat-ws-stat-del">-{file.deletions}</span>
+                       <span className="chat-ws-stat-add" aria-label={`新增 ${file.additions} 行`}>+{file.additions}</span>
+                       <span className="chat-ws-stat-del" aria-label={`删除 ${file.deletions} 行`}>-{file.deletions}</span>
                     </>
                   )}
                   {projectId && (
@@ -124,14 +145,14 @@ export function WorkspaceChangesBar(props: {
               );
             })}
           </div>
-        )}
+        </ChatConfigPopup>}
       </div>
 
       {diffTarget && (
         <Modal
           title={`变更审阅 · ${diffTarget.path}`}
           width={780}
-          onClose={() => setDiffTarget(null)}
+          onClose={() => { setDiffTarget(null); overlay.getTrigger("workspace-changes")?.focus({ preventScroll: true }); }}
           footer={
             <>
               {projectId && (

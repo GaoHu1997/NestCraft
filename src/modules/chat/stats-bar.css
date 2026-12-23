@@ -1,15 +1,27 @@
 /* WP-074-F012 / UI-CR074-v1：仅统计展示，不覆盖其它会话组件。 */
+/* CR-182：空态与被统计组共享同一预留槽位，不让后续数据推挤 Composer。 */
+.chat-panel .chat-stats-slot {
+  height: 36px;
+  flex: 0 0 36px;
+  min-width: 0;
+  width: 100%;
+}
 .chat-panel .chat-stats.cr074-stats {
   justify-content: center;
   flex-wrap: wrap;
-  gap: 1px 10px;
+  align-content: center;
+  gap: 0 10px;
   font-size: 11px;
-  padding: 5px 3px 0;
+  padding: 0 3px;
   width: 100%;
+  height: 100%;
+  min-height: 0;
 }
-/* CR-101 R-CR101-1：空态一律不渲染容器；这里做防御，保证即使上游产出空容器也不留空白占位
-   （不用零高度裁切、不禁滚、不改变正文宽度）。 */
-.chat-stats.cr074-stats:empty { display: none; }
+@container chat-panel (max-width: 619px) {
+  .chat-panel .chat-stats-slot { height: 58px; flex-basis: 58px; }
+  .chat-panel .chat-stats.cr074-stats { gap: 1px 6px; padding-inline: 2px; }
+  .chat-panel .chat-stats.cr074-stats .chat-stat-btn { font-size: 10px; line-height: 14px; min-height: 24px; }
+}
 .chat-panel .chat-stats.cr074-stats .chat-stat-btn {
   display: inline-flex;
   align-items: center;

@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="ui-revision" content="UI-CR177-v1">
+  <meta http-equiv="Content-Security-Policy" content="connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>UI-CR177-v1 · 思考过程子智能体直跳与行距统一（设计稿）</title>
+  <link rel="icon" type="image/png" href="../brand-assets-v2/favicon.png">
+  <link rel="stylesheet" href="../workbench-v4/tokens.css">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="review-bar" aria-label="设计评审工具栏">
+    <strong>UI-CR177-v1</strong>
+    <span class="review-pill">思考过程子智能体直跳 · 统一 10px 行距</span>
+    <label>
+      场景
+      <select id="scene-select" aria-label="切换设计场景">
+        <option value="screenshot-match">截图同款 · 3 子智能体 + 思考 + 工具 + 过程正文</option>
+        <option value="no-subagent">无子智能体 · 普通思考与工具组（同为 10px）</option>
+        <option value="edge-states">子智能体边界态 · 可跳 / 启动失败 / 不可跳静态行</option>
+        <option value="expanded">展开态 · 思考正文与工具输出展开对齐</option>
+        <option value="scroll-long">长流与嵌套滚动 · UI-SCROLL-001 验证</option>
+      </select>
+    </label>
+    <label>
+      形态
+      <select id="layout-select" aria-label="切换面板宽度">
+        <option value="workbench">宽屏工作台（1440px）</option>
+        <option value="sidebar">标准 AI 侧栏（468px）</option>
+        <option value="narrow">窄 AI 侧栏（372px）</option>
+      </select>
+    </label>
+    <button id="theme-toggle" type="button">深色主题</button>
+    <span class="review-hint">合成演示 · 点击思考过程内子智能体行或顶部「子智能体」均直达同一只读详情页，支持 Esc 返回并保留草稿</span>
+  </header>
+
+  <main class="stage" id="stage" data-layout="workbench">
+    <aside class="wb-sidebar" id="wb-sidebar" aria-label="会话历史示意">
+      <div class="wb-brand">
+        <img src="../brand-assets-v2/logo-sail.png" alt="" width="20" height="20">
+        <b>栖造 NestCraft</b>
+      </div>
+      <div class="wb-hist-head">
+        <span>会话历史</span>
+        <button type="button" class="wb-new-btn" id="btn-demo-new">＋ 新会话</button>
+      </div>
+      <div class="wb-hist-list">
+        <button type="button" class="wb-hist-item active">副业赛道并行调研与分析</button>
+        <button type="button" class="wb-hist-item">核对知识库文档解析状态</button>
+        <button type="button" class="wb-hist-item">梳理设置中心交互调整</button>
+      </div>
+      <div class="wb-hist-foot">当前项目 · 仅设计演示</div>
+    </aside>
+
+    <section class="workspace-mock" id="workspace-mock" hidden aria-label="主工作区示意">
+      <div class="workspace-mock-tabs">工作区 / 需求与方案</div>
+      <div class="workspace-mock-body">
+        <h2>AI 侧栏语境示意</h2>
+        <p>右侧为 468px / 372px AI 侧栏形态，验证思考过程内子智能体行直跳与统一 10px 垂直行距在窄容器下不折行错位、无横向溢出。</p>
+      </div>
+    </section>
+
+    <section class="chat-host" id="chat-host" aria-label="AI 会话区">
+      <!-- 主会话面板（进入子智能体只读详情时 hidden 保活，保留草稿/选区/滚动位） -->
+      <div class="chat-panel" id="main-panel" data-view="main">
+        <header class="chat-head">
+          <button type="button" class="chat-iconbtn sidebar-only" title="会话历史" aria-label="会话历史">
+            <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15.5 14"/></svg>
+          </button>
+          <span class="chat-head-title ellipsis" id="chat-title">副业赛道并行调研与分析</span>
+          <div class="chat-agent-anchor" id="agents-anchor">
+            <button type="button" class="chat-count-btn" id="btn-top-agents" aria-expanded="false" aria-haspopup="dialog">
+              <svg viewBox="0 0 16 16"><circle cx="8" cy="3.5" r="1.75"/><circle cx="3.5" cy="12" r="1.75"/><circle cx="12.5" cy="12" r="1.75"/><path d="m7 5-2.5 5.5M9 5l2.5 5.5M5.5 12h5"/></svg>
+              <span id="top-agents-label">3 个子智能体</span>
+              <svg class="caret" viewBox="0 0 16 16"><path d="m4 6 4 4 4-4"/></svg>
+            </button>
+            <div class="chat-drop" id="top-agents-drop" role="dialog" aria-label="子智能体" hidden>
+              <div class="chat-drop-h">
+                <b>子智能体</b>
+                <span class="chat-drop-cap" id="top-agents-cap">仅本会话</span>
+              </div>
+              <div class="chat-drop-list" id="top-agents-list" tabindex="0"></div>
+            </div>
+          </div>
+          <span class="spacer"></span>
+          <button type="button" class="chat-iconbtn sidebar-only" title="新会话" aria-label="新会话">
+            <svg viewBox="0 0 24 24"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+          </button>
+        </header>
+
+        <div class="chat-msgs-wrap">
+          <nav class="chat-turn-nav" id="turn-nav" aria-label="回合导航"></nav>
+          <div class="chat-msgs chat-zcode-messages" id="main-msgs" tabindex="0" aria-label="主会话消息流"></div>
+        </div>
+
+        <div class="chat-composer-wrap">
+          <div class="chat-composer">
+            <div class="chat-composer-hat">
+              <span class="hat-badge">本地</span>
+              <span class="hat-sep">·</span>
+              <span class="hat-branch">main</span>
+            </div>
+            <textarea id="composer-draft" class="chat-ta" rows="2" aria-label="消息输入框" placeholder="输入消息…">等三个子智能体汇总后，再帮我做一版投入产出对比表</textarea>
+            <div class="chat-composer-tools">
+              <button type="button" class="ctl-chip" title="栖造平台">栖造平台</button>
+              <button type="button" class="ctl-chip" title="模型">Auto · High</button>
+              <button type="button" class="send-btn" id="btn-demo-send" title="演示发送" aria-label="演示发送">
+                <svg viewBox="0 0 24 24"><path d="M12 19V5M5 12l7-7 7 7"/></svg>
+              </button>
+            </div>
+          </div>
+          <div class="chat-stats">
+            <span>2 轮 8 步</span>
+            <span>·</span>
+            <span>合成演示</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- 子智能体只读详情页（复刻现行 SubagentPanel 结构，点击过程行与顶部行均进入此处） -->
+      <div class="chat-panel chat-agent-panel" id="subagent-panel" data-view="subagent" hidden aria-label="子智能体只读详情">
+        <header class="chat-head chat-agent-head">
+          <button type="button" class="chat-iconbtn" id="btn-sa-back-icon" title="返回主会话" aria-label="返回主会话">
+            <svg viewBox="0 0 24 24"><path d="M19 12H5M12 19l-7-7 7-7"/></svg>
+          </button>
+          <nav class="chat-crumb" aria-label="会话位置">
+            <button type="button" class="chat-crumb-link" id="btn-sa-back-crumb" title="返回主会话">主会话</button>
+            <span class="chat-crumb-sep" aria-hidden="true">/</span>
+            <span class="chat-crumb-current ellipsis" id="sa-title">子智能体任务</span>
+          </nav>
+          <span class="spacer"></span>
+          <span class="chat-agent-status-pill" id="sa-status" role="status"></span>
+        </header>
+        <div class="chat-agent-meta-bar" id="sa-meta"></div>
+        <div class="chat-msgs-wrap">
+          <div class="chat-msgs chat-zcode-messages" id="subagent-msgs" tabindex="0" aria-label="子智能体过程记录"></div>
+        </div>
+        <div class="chat-agent-readonly" role="note">
+          <svg viewBox="0 0 24 24"><path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg>
+          <span>子智能体由主会话派发，这里只读；输入与发送在主会话进行。</span>
+          <button type="button" class="sa-back-btn" id="btn-sa-back-foot">返回主会话</button>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+  <script src="../workbench-v4/scrollbar.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

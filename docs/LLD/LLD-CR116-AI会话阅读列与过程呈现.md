@@ -94,3 +94,32 @@ UI-CR116-v3：10px 命中区向留白侧外移 9px，1px 提示线位于命中�
 - 风险：`.chat-panel` 同时承载侧栏与工作台，变量需随容器宽度重算；已用 ResizeObserver + 容器查询双保险。
 - 风险：图标结构调整可能影响既有 `details[open]` 旋转选择器；已改为类选择器承担 chevron。
 - 回退：本轮为独立新文件＋局部样式覆盖，删除新样式导入即可恢复原布局；不改数据与接口，无迁移。
+
+---
+
+## 7. CR-177 增量：思考过程子智能体直跳与行距统一（2026-12-21，仅设计）
+
+- **关联**：[CR-177](../PRD/CR-177-思考过程子智能体直跳与行距统一.md)／[STORY-124 CR-177](../Plan/Story/STORY-124-AI会话布局与过程呈现优化.md#cr-177-增量思考过程子智能体直跳与行距统一2026-12-21仅需求与设计)／[UI-CR177-v1](../UI/文档/UI-CR177-思考过程子智能体直跳与行距统一.md)。
+- **工作层级**：前轮仅设计，2026-12-21 21:39用户「授权编码」后按[FEAT-010工作包](WP-CR177-FEAT010-思考过程两项局部调整.md)实施，当前验证中。只改过程组件、局部样式及本CR测试，不改后端/DB，不发布；章节标题保留历史锚点。
+
+### 7.1 拟变更模块与明确边界
+
+| 模块 | 现状问题 | 拟定调整（授权编码后） |
+| --- | --- | --- |
+| `src/modules/chat/MessageList.tsx` | ① `m.role === "subagent"` 一律渲染 `<details className="chat-agent-event">` 并在过程流内展开 `.chat-agent-details`；② `m.role === "assistant"` 在 `hasThinking && !m.content` 时仍渲染空 `<Md text="" />` | ① `m.role === "subagent"` 分三态：可跳转（`m.producerId && props.onOpenAgent`）渲染单行 `<button type="button" className="chat-agent-event-row is-clickable">` 点击直接调用 `props.onOpenAgent(m.producerId)`（与顶部 `AgentStatsMenu` 同源）；启动前失败且有失败说明（`!props.onOpenAgent && m.isError && hasOutput`）保留轻量 `<details className="chat-agent-event is-launch-fail">` 原地展开一行脱敏错误；其余无运行态记录渲染不可点击静态行（无右箭头）；② 仅在 `!!m.content` 时挂载 `<Md>`，纯思考消息不再输出空 `.chat-md` |
+| `src/modules/chat/message-zcode.css` | ① 第 134 行 `.chat-turn-process-body:has(.chat-agent-event)` 把 `gap` 与 `padding-top` 覆写为 `16px`；② 第 127 行 `.chat-agent-event-head` 为 `min-height: 28px; padding: 0` | 移除 `:has(.chat-agent-event)` 的特殊 `gap/padding-top` 覆写，由统一变量控制；补充 `.chat-agent-event-row` 单行按钮样式（与 `.chat-agent-event-head` 同高 `26px`、hover 轻底与 `focus-visible` 焦点环） |
+| `src/modules/chat/chat-reading-column.css` | ① `.chat-turn-process-body` `gap: 8px; padding-top: 8px` 与 `message-zcode.css` 冲突；② `.chat-thinking-block` `margin: 0 0 12px` 与父级 flex `gap` 双重叠加；③ `.chat-tool-detail > summary.chat-tool-summary` 多 `margin-top: 2px`；④ 各摘要行 `padding: 2px 0` 与子智能体行 `min-height: 28px; padding: 0` 参差 | ① 定义 `--chat-process-row-gap: 10px`，`.chat-turn-process-body { gap: var(--chat-process-row-gap); padding-top: var(--chat-process-row-gap); }`；② 过程体内 `.chat-thinking-block { margin: 0; }`、`.chat-tool-detail > summary.chat-tool-summary { margin: 0; }`、`.chat-msg.assistant .chat-card { display: flex; flex-direction: column; gap: var(--chat-process-row-gap); }`、`.chat-md:empty { display: none; }`；③ 全部过程摘要行（子智能体、思考、单工具、工具组）统一 `min-height: 26px; padding: 0; margin: 0; line-height: 20px; gap: 7px;`；④ 展开体（思考正文/工具详情/启动失败）上距 `6px`、底距 `0`、左缩进 `27px` |
+
+- **明确不改**：`AgentStatsMenu.tsx`、`SubagentPanel.tsx`、`ChatPanel.tsx` 头部与跳转状态机、`sessionRuntime.ts` 运行态事件模型、后端 Rust 与 SQLite（**DB 不适用**）。
+
+**三态判定前置合同**：上述表格的 `props.onOpenAgent` 专指 `MessageRow` 收到的、已经由 `MessageList.renderMessage` 按该条消息 `hasSubagentRuntime(m, subagents, orderedMsgs)` 过滤后的回调，不能直接使用父级 `MessageList` 回调的存在性推断记录可用。保留这一逐记录过滤；若未来改为独立行组件，则显式传入 `canOpen = hasSubagentRuntime(...) && !!父回调`。启动前失败分支只处理 `!canOpen && isError && 有脱敏失败摘要`；缺运行态但有 producerId 的历史/派发记录仍不可跳转。工具组展开后的组内工具行同样使用 `10px` gap，不另设 `6px` 行距。
+
+### 7.2 兼容性、测试与回退设计
+
+- **单测兼容**：同步核对 `src/modules/chat/MessageList.bug052.test.mjs`，确认 `mergeSubagentCalls`、`hasSubagentRuntime`、`isFinal` 过程折叠边界及 SSR 渲染在子智能体由 `<details>` 改为 `<button>` 后仍准确校验（`BUG052-01` 中的 `<details>` 嵌套深度计数不受外层过程块闭合影响）。
+- **视觉与动态滚动验证计划（授权编码后）**：在隔离 React 预览中复现截图同结构多行过程（3 子智能体 + 思考 + 工具 + 思考 + 过程正文 + 工具 + 思考 + 过程正文）、无子智能体过程、启动失败与静态历史，采集 1440px / 468px / 372px × 浅/深色成对截图，实测全部相邻行净距 `10px ± 1px`，并按 `UI-SCROLL-001`（700ms）复验真实滚轮显隐与嵌套隔离。
+- **回退**：改动集中于 3 个前端文件，不改协议与数据，随时可按文件还原。
+
+### 7.3 正式实现结果（2026-12-21～22）
+
+用户21:39「授权编码」后按UI-CR177-v1实施，正式源码/定向单测完成；聊天67项、组件130项/0异常、类型与build通过，局部视觉及五区域真实滚轮证据已核。[正式报告](../Test/REPORT-CR177-思考过程两项正式实现验证.md)逐AC记录已验/未验及差异。完整ChatPanel/Composer、原生WebView2、真实CLI/用户验收未执行，不提升Story为已完成，不发布/替换便携版；同文件并发CR179保留。

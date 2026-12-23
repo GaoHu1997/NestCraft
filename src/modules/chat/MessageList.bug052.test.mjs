@@ -22,7 +22,7 @@ const user = (id = "u1", turnId = "t1") => msg(id, "user", { turnId, content: id
 const call = (id = "call", turnId = "t1", rest = {}) => msg(id, "tool_use", { turnId, toolId: "tool", toolName: "subagent", inputJson: '{"task":"检查","cli":"grok"}', ...rest });
 const result = (id = "result", turnId = "t1", agentId = "agent", rest = {}) => msg(id, "tool_result", { turnId, toolId: "tool", content: JSON.stringify({ source: "nestcraft_dispatch", agentId, generation: 1, status: "done", processStarted: true, actualCli: "grok", output: agentId }), ...rest });
 const child = (id = "live", rest = {}) => msg(id, "subagent", { producerId: "agent", producerTask: "检查", parentToolCallId: "tool", agentGeneration: 1, sourceLabel: "运行中", ...rest });
-const html = (msgs, options = {}) => renderToStaticMarkup(React.createElement(MessageList, { msgs, ...options }));
+const html = msgs => renderToStaticMarkup(React.createElement(MessageList, { msgs }));
 const copyCount = markup => (markup.match(/title="复制这条回复的正文"/g) ?? []).length;
 
 test("BUG052-01：final后补回执，显式final仍在过程折叠外且唯一", () => {
@@ -178,3 +178,83 @@ test("BUG052-04：Codex新代只锚本代send_input，origin字段不参与旧sp
   assert.equal(cards[1].content, "");
   assert.equal(cards[1].sourceLabel, "运行中");
 });
+
+// CR-177：SSR只检查结构与可信跳转资格；浏览器交互/行距另由真实组件脚本验证。
+const runtime177 = (rest = {}) => ({ id: "agent", title: "检查", parentToolCallId: "tool", generation: 1,
+  turnId: "t1", status: "成功", stateLabel: "成功", startedCli: "grok", cli: "grok", model: null,
+  duration: null, tokens: null, output: "子会话原文不可内联", ...rest });
+const render177 = (msgs, subagents = []) => renderToStaticMarkup(React.createElement(MessageList,
+  { msgs, subagents, onOpenAgent: () => {}, sessionKey: "s" }));
+
+for (const state of ["运行中", "成功", "已完成", "等待审批", "执行失败", "已停止"]) {
+  test(`CR177-01：${state}有同轮运行态时为整行跳转按钮，无子原文或JSON展开`, () => {
+    const markup = render177([user(), child("c", { fullTask: "任务全文不可内联", agentRawInput: "原参数不可内联", agentRawResult: "原回执不可内联" })],
+      [runtime177({ stateLabel: state, status: state === "执行失败" ? "失败" : state })]);
+    assert.match(markup, /<button[^>]*class="chat-agent-event-head chat-agent-event-row is-clickable"/);
+    assert.match(markup, /aria-label="查看子会话 检查"/);
+    assert.doesNotMatch(markup, /子会话原文不可内联|任务全文不可内联|原参数不可内联|原回执不可内联|chat-agent-details|chat-agent-output|原始调用与结果/);
+  });
+}
+
+for (const state of ["派发中", "已完成", "已停止", "执行失败"]) {
+  test(`CR177-02：${state}只有producerId无运行态不产生无效跳转`, () => {
+    const markup = render177([user(), child("c", { sourceLabel: state, content: "历史原文不可内联" })]);
+    assert.match(markup, /class="chat-agent-event-head chat-agent-event-row is-static"/);
+    assert.doesNotMatch(markup, /is-clickable|chat-agent-chevron|历史原文不可内联/);
+  });
+}
+
+test("CR177-02：异轮/异代运行态不可作为当前卡片跳转依据", () => {
+  for (const other of [{ turnId: "t2" }, { generation: 2 }]) {
+    const markup = render177([user(), child()], [runtime177(other)]);
+    assert.match(markup, /chat-agent-event-row is-static/);
+    assert.doesNotMatch(markup, /is-clickable/);
+  }
+});
+
+test("CR177-02：启动前失败仅保留有界脱敏摘要，无任务全文与原始参数", () => {
+  const markup = render177([user(), child("failure", { sourceLabel: "启动失败", isError: true,
+    content: "CLI 未安装 authorization=Bearer-secret-123 api_key=sk-secret987654 " + "失败原因".repeat(120),
+    fullTask: "不得内联任务全文", agentRawInput: "不得内联参数", agentRawResult: "不得内联回执" })]);
+  assert.match(markup, /<details class="chat-agent-event is-launch-fail"/);
+  assert.match(markup, /CLI 未安装/);
+  assert.doesNotMatch(markup, /Bearer-secret-123|sk-secret987654|不得内联|is-clickable/);
+  const text = markup.match(/class="chat-agent-fail-detail">([^<]*)/)[1];
+  assert.ok(text.length <= 240);
+});
+
+test("CR177-02：仅errorDetail的启动失败仍有具体脱敏摘要", () => {
+  const markup = render177([user(), child("failure", { sourceLabel: "启动失败", isError: true,
+    content: "", errorDetail: "未检测到CLI token=synthetic-token-123" })]);
+  assert.match(markup, /未检测到CLI/);
+  assert.doesNotMatch(markup, /synthetic-token-123/);
+});
+
+test("CR177-03：纯思考不挂空Md；同消息思考和正文保留独立槽位", () => {
+  const thinking = msg("think", "assistant", { thinking: "思考原文", content: "", isFinal: false });
+  const pure = render177([user(), thinking]);
+  assert.match(pure, /chat-thinking-block/);
+  assert.doesNotMatch(pure, /class="chat-md"/);
+  const both = render177([user(), { ...thinking, content: "过程正文" }]);
+  assert.match(both, /chat-thinking-block/);
+  assert.equal((both.match(/class="chat-md"/g) ?? []).length, 1);
+});
+
+test("CR177-02：空白errorDetail不掩盖有效content中的失败原因", () => {
+  const markup = render177([user(), child("failure", { sourceLabel: "启动失败", isError: true,
+    content: "CLI启动检查未通过", errorDetail: "   " })]);
+  assert.match(markup, /is-launch-fail/);
+  assert.match(markup, /CLI启动检查未通过/);
+});
+
+for (const secret of ['{"api_key":"synthetic-secret-177"}', '{"token":"synthetic-secret-177"}',
+  '{"Authorization":"Bearer synthetic-secret-177"}', "{'password':'synthetic-secret-177'}",
+  '{"secret":"escaped\\\"synthetic-secret-177"}', '{"access_token":123456789}',
+  'https://fixture:synthetic-secret-177@example.invalid/endpoint']) {
+  test(`CR177-02：结构化或URL凭证不进入启动失败摘要 ${secret.split(':')[0]}`, () => {
+    const markup = render177([user(), child("failure", { sourceLabel: "启动失败", isError: true,
+      content: `CLI启动检查未通过 ${secret}` })]);
+    assert.match(markup, /CLI启动检查未通过/);
+    assert.doesNotMatch(markup, /synthetic-secret-177|123456789/);
+  });
+}

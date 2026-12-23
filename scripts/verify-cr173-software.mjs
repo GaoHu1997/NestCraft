@@ -325,6 +325,16 @@ try {
   await page.waitForSelector(".chat-ws-files");
   const fileRows = await page.locator(".chat-ws-file-row").count();
   check("真实 WorkspaceChangesBar 展开显示全部 7 个变更文件及增删行数", fileRows === 7);
+  const addStyle = await page.locator('[data-testid="chat-workspace-additions"]').evaluate(el => {
+    const style = getComputedStyle(el);
+    return { color: style.color, background: style.backgroundColor, label: el.getAttribute("aria-label") };
+  });
+  const delStyle = await page.locator('[data-testid="chat-workspace-deletions"]').evaluate(el => {
+    const style = getComputedStyle(el);
+    return { color: style.color, background: style.backgroundColor, label: el.getAttribute("aria-label") };
+  });
+  check("真实 WorkspaceChangesBar 新增数字使用绿色语义色并保留可访问标签", addStyle.background !== "rgba(0, 0, 0, 0)" && addStyle.color !== delStyle.color && addStyle.label === "新增 318 行");
+  check("真实 WorkspaceChangesBar 删除数字使用红色语义色并保留可访问标签", delStyle.background !== "rgba(0, 0, 0, 0)" && delStyle.color !== addStyle.color && delStyle.label === "删除 24 行");
 
   // UI-SCROLL-001 on .chat-ws-files
   const swBefore = await page.locator(".chat-ws-files").evaluate(el => el.classList.contains("scrollbar-active"));
@@ -353,6 +363,9 @@ try {
   // Dark theme ActivityCenter & CommandPalette paired screenshots
   await page.evaluate(() => { window.__setTheme("dark"); window.__setAct(true); });
   await page.waitForSelector('[data-testid="activity-center"]');
+  const darkAddStyle = await page.locator('[data-testid="chat-workspace-additions"]').evaluate(el => getComputedStyle(el).backgroundColor);
+  const darkDelStyle = await page.locator('[data-testid="chat-workspace-deletions"]').evaluate(el => getComputedStyle(el).backgroundColor);
+  check("真实 WorkspaceChangesBar 深色主题新增/删除背景仍保持区分", darkAddStyle !== darkDelStyle && darkAddStyle !== "rgba(0, 0, 0, 0)" && darkDelStyle !== "rgba(0, 0, 0, 0)");
   check("真实 ActivityCenter 深色主题展示待审批警告、活跃项目与进度条", true);
   await page.screenshot({ path: path.join(shotDir, "05-software-activity-dark.png") });
 
