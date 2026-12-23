@@ -62,3 +62,25 @@ OLE 对象交互（不可双击打开、不可就地编辑）、宏执行、Acti
 - 已获用户明确授权；完成本 Feature 实现、隔离验证及设计对照，未用户验收。
 - **未决 U2**：用户实际的 OLE 样件尚未取得。实现阶段需要用户提供该 docx（或经许可的脱敏样件）以复核真实内核渲染与占位外观；只有合成样件时须在验证报告中如实标注覆盖范围。
 - 兼容限制：带legacyDrawing的Excel OLE、Word同run混正文及未知对象类继续保守拒绝；不降低安全门禁以承诺所有含OLE文档可读。真实占位视觉和用户样件核对尚未完成。
+
+## BUG-054：Package（Ole10Native）docx 仍被类型校验拒绝（2026-12-21）
+
+- 类型：缺陷（STORY-180 惰性 OLE 兼容边界未覆盖）；归属 FEAT-009／[BUG-054](../../PRD/BUG-054-知识库Package嵌入对象docx打开受限.md)。
+- 来源与授权：2026-12-21 用户反馈「知识库仍然存在打不开docx」，报错 `UNSUPPORTED_RESTRICTED: 嵌入对象受限：OLE对象类型未知或不唯一（部件：word/embeddings/oleObject1.bin）`；沿用 CR-142 正式编码授权（STORY-178～181）与 2026-12-20 发布验收修复授权，仅修 STORY-180 范围内的 Package 惰性对象支持，不含执行/编辑嵌入对象、便携版替换或发布。
+- 负责人 / 优先级 / 状态：主代理 / P1 / 已实现，定向验证通过，待用户验收（2026-12-21）。
+- 本次包含：`kb_openxml_parts.rs::validate_ole` 在根 CLSID 为 OLE Package（`0003000C-0000-0000-C000-000000000046`）、流为 `\x01CompObj`／`\x01Ole10Native`／`\x03ObjInfo`（含既有 SummaryInformation 白名单）且 `\x01Ole10Native` 结构校验通过时，把 Package 对象纳入既有静态占位与逐字恢复流程；仅做结构边界校验，不解包、不执行、不落盘载荷。
+- 不包含：嵌入对象双击打开／编辑、宏/ActiveX/外链、UI 新状态、DB 字段、IPC 变更、便携版重建或发布。占位沿用 [UI-CR142-v2](../../UI/文档/UI-CR142-知识库四项修正.md) 的 SC-BUG022-05，无新设计。
+- 方案：[LLD-CR142 §5.2](../../LLD/LLD-CR142-知识库四项修正实现方案.md#52-bug-054packageole10native惰性对象)；工作包：[WP-FEAT009-BUG054](../../LLD/WP-FEAT009-BUG054-知识库Package嵌入对象降级打开.md)。
+
+### 验收标准
+
+- AC-STORY-180-BUG054-01：给定知识库中含 `word/embeddings/oleObject1.bin`（根 CLSID 为 Package、流为受检 `\x01Ole10Native` 嵌入包）的 docx，当打开文档时，不再返回「OLE对象类型未知或不唯一」；离线副本正文可读，对象位置显示「嵌入式对象 · 暂不支持预览」静态占位。
+- AC-STORY-180-BUG054-02：离线副本不携带原 OLE 部件、OLE 关系与可实例化对象节点；打开前后原件字节与 SHA-256 不变，全程不执行嵌入载荷、不访问外部路径。
+- AC-STORY-180-BUG054-03：`prepare` 后把离线副本作为已保存输入交给 `restore`，输出包的 OLE 部件字节与原件逐字一致，原对象节点/关系恢复，输出包通过既有 OpenXML 校验并仍可再次 prepare。
+- AC-STORY-180-BUG054-04：反例继续拒绝并返回具体受限原因：非 Word/Excel/Package 的未知对象类型、根 CLSID 不是 Package、`\x01Ole10Native` 缺失、flags 非嵌入（链接）、长度/字符串/临时路径/数据越界、夹带宏/ActiveX/活动链接或未知流/存储。
+- AC-STORY-180-BUG054-05：既有旧版 Word/Excel OLE、嵌入 ZIP 包、BUG-022 反例与 STORY-180 既有回归测试不退化。
+- AC-STORY-180-BUG054-06：使用合成 Package 样件与用户真实 `产品部术语字典修订.docx` 的本机临时副本验证，记录真实文件路径/哈希与结果；不把用户文件或载荷复制进仓库与正式文档。
+
+### 验证结果
+
+见 [REPORT-BUG054](../../Test/REPORT-BUG054-FEAT009-知识库Package嵌入对象降级打开验证.md)。`bug054` 合成回归 **2 passed / 0 failed / 2 ignored**；`embedded_tests` **35 passed / 0 failed / 6 ignored**；`knowledge::preview` **64 passed / 0 failed / 6 ignored**；用户真实 docx 的 `check`／`prepare`／`restore` 通过且原件 SHA-256 不变；隔离 x2t `open→save→restore→reopen` exit 0、OLE 逐字恢复。真实 Tauri 桌面端用户验收、占位视觉对照、全量 Rust 测试、便携版重建与发布未执行。

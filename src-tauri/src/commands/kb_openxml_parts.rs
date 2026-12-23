@@ -34,6 +34,9 @@ pub(super) fn embedded_relationship_source(name: &str) -> Option<String> {
 /// OLE 复合文档（CFB）头部签名。CR-142 第 3 条：`embeddings/` 下的真实 OLE 对象。
 const OLE_SIGNATURE: [u8; 8] = [0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1];
 
+/// BUG-054：OLE Package（Ole10Native）根存储 CLSID。
+const PACKAGE_CLSID: &str = "0003000c-0000-0000-c000-000000000046";
+
 /// `embeddings/` 下、非 ZIP 嵌入包的 OLE 复合文档候选。
 /// 扩展名必须是 `.bin`／`.ole`，避免把未知二进制误当 OLE 放行。
 pub(super) fn ole_part(name: &str) -> bool {
@@ -71,29 +74,53 @@ pub(super) fn validate_ole(bytes: &[u8]) -> Result<(), String> {
     if entries.len() > 8192 {
         return Err("OLE目录超限".into());
     }
-    let excel = cfb.is_stream("/Workbook") || cfb.is_stream("/Book");
-    let word = cfb.is_stream("/WordDocument");
-    if excel == word {
+    let has_stream = |wanted: &str| {
+        entries.iter().any(|(path, stream, ..)| {
+            *stream && path.to_string_lossy().eq_ignore_ascii_case(wanted)
+        })
+    };
+    let excel = has_stream("/Workbook") || has_stream("/Book");
+    let word = has_stream("/WordDocument");
+    if excel && word {
+        return Err("OLE对象类型未知或不唯一".into());
+    }
+    // BUG-054：OLE Package 对象以根 CLSID 与 `\x01Ole10Native` 流识别；其余未知对象仍拒绝。
+    let package = !excel
+        && !word
+        && has_stream("/\u{1}Ole10Native")
+        && cfb
+            .entry("/")
+            .map(|entry| entry.clsid().to_string() == PACKAGE_CLSID)
+            .unwrap_or(false);
+    if !excel && !word && !package {
         return Err("OLE对象类型未知或不唯一".into());
     }
     let mut expanded = 0u64;
     for (path, stream, len, clsid) in entries {
         checkpoint()?;
         let name = path.to_string_lossy().to_ascii_lowercase();
+        // Package 的标准元数据流名含 `\u{3}ObjInfo`；其它类型保持原控制字符门禁。
+        let control_allowed: &[char] = if package {
+            &['\u{1}', '\u{3}', '\u{5}']
+        } else {
+            &['\u{1}', '\u{5}']
+        };
         if name
             .chars()
-            .any(|c| c.is_control() && !['\u{1}', '\u{5}'].contains(&c))
+            .any(|c| c.is_control() && !control_allowed.contains(&c))
         {
             return Err("OLE目录含非法字符".into());
         }
         if name == "/" {
-            let allowed = if excel {
-                [
+            let allowed: &[&str] = if package {
+                &[PACKAGE_CLSID]
+            } else if excel {
+                &[
                     "00000000-0000-0000-0000-000000000000",
                     "00020820-0000-0000-c000-000000000046",
                 ]
             } else {
-                [
+                &[
                     "00000000-0000-0000-0000-000000000000",
                     "00020906-0000-0000-c000-000000000046",
                 ]
@@ -103,8 +130,16 @@ pub(super) fn validate_ole(bytes: &[u8]) -> Result<(), String> {
             }
             continue;
         }
-        if !stream
-            || ![
+        let allowed_streams: &[&str] = if package {
+            &[
+                "/\u{1}compobj",
+                "/\u{1}ole10native",
+                "/\u{3}objinfo",
+                "/\u{5}summaryinformation",
+                "/\u{5}documentsummaryinformation",
+            ]
+        } else {
+            &[
                 "/workbook",
                 "/book",
                 "/worddocument",
@@ -117,8 +152,8 @@ pub(super) fn validate_ole(bytes: &[u8]) -> Result<(), String> {
                 "/\u{5}summaryinformation",
                 "/\u{5}documentsummaryinformation",
             ]
-            .contains(&name.as_str())
-        {
+        };
+        if !stream || !allowed_streams.contains(&name.as_str()) {
             return Err("OLE含宏、控件、外链或未知流".into());
         }
         expanded = expanded.checked_add(len).ok_or("OLE展开量异常")?;
@@ -138,6 +173,9 @@ pub(super) fn validate_ole(bytes: &[u8]) -> Result<(), String> {
         }
         if data.len() as u64 != len {
             return Err("OLE流长度不符".into());
+        }
+        if package && name == "/\u{1}ole10native" {
+            validate_package_native(&data)?;
         }
         if name == "/\u{1}ole"
             && (data.len() < 8 || u32::from_le_bytes(data[4..8].try_into().unwrap()) & 1 != 0)
@@ -214,6 +252,59 @@ pub(super) fn validate_ole(bytes: &[u8]) -> Result<(), String> {
         {
             return Err("OLE Word字段含活动或外部引用".into());
         }
+    }
+    Ok(())
+}
+
+/// BUG-054：校验 OLE Package 的 `\x01Ole10Native` 结构。
+/// 只接受 flags=2 的嵌入包，对全部长度/偏移做有界检查；载荷只作不透明字节保存，
+/// 不解包、不执行、不落盘、不交给内核。
+fn validate_package_native(data: &[u8]) -> Result<(), String> {
+    let u32_at = |at: usize| -> Result<usize, String> {
+        let end = at.checked_add(4).ok_or("OLE包对象结构越界")?;
+        let raw: [u8; 4] = data
+            .get(at..end)
+            .ok_or("OLE包对象结构不完整")?
+            .try_into()
+            .map_err(|_| "OLE包对象结构不完整")?;
+        Ok(u32::from_le_bytes(raw) as usize)
+    };
+    if data.len() < 10 {
+        return Err("OLE包对象结构不完整".into());
+    }
+    let total = u32_at(0)?;
+    if total != data.len() - 4 {
+        return Err("OLE包对象总长度不符".into());
+    }
+    if u16::from_le_bytes([data[4], data[5]]) != 2 {
+        return Err("OLE包对象不是受检嵌入数据".into());
+    }
+    let mut at = 6usize;
+    let skip_cstring = |at: &mut usize| -> Result<(), String> {
+        let tail = data.get(*at..).ok_or("OLE包对象结构不完整")?;
+        let end = tail
+            .iter()
+            .position(|&b| b == 0)
+            .ok_or("OLE包对象字符串未结束")?;
+        *at = (*at).checked_add(end + 1).ok_or("OLE包对象结构越界")?;
+        Ok(())
+    };
+    skip_cstring(&mut at)?; // label
+    skip_cstring(&mut at)?; // source path
+    let _reserved = u32_at(at)?;
+    at = at.checked_add(4).ok_or("OLE包对象结构越界")?;
+    let temp_len = u32_at(at)?;
+    at = at.checked_add(4).ok_or("OLE包对象结构越界")?;
+    let temp_end = at.checked_add(temp_len).ok_or("OLE包对象临时路径越界")?;
+    if temp_len == 0 || temp_end > data.len() || data[temp_end - 1] != 0 {
+        return Err("OLE包对象临时路径越界".into());
+    }
+    at = temp_end;
+    let size = u32_at(at)?;
+    at = at.checked_add(4).ok_or("OLE包对象结构越界")?;
+    let end = at.checked_add(size).ok_or("OLE包对象嵌入数据越界")?;
+    if size == 0 || end > data.len() {
+        return Err("OLE包对象嵌入数据越界".into());
     }
     Ok(())
 }

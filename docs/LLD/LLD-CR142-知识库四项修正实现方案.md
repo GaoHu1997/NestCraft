@@ -74,6 +74,17 @@ FEAT-009／STORY-180；用户批准惰性阅读与占位，未授权对象执行
 - FEAT-009内文件所有权：`cr142-ole009`负责onlyoffice.rs的SessionView字段/初始化、chart_links只读递归方法及Rust序列化/计划判断回归；`cr142-feat009`负责OnlyOfficeDocument.tsx及局部样式/组件和原生状态验证。共享设计/接口由lead登记，二者不同时写相同源，不改lib/DB/权限/IPC输入。当前静态恢复独立review尚在进行，发现实质问题先闭环，不以提示掩盖恢复缺陷。
 - 验证：普通无对象flagfalse/惰性true/嵌套true/纯缓存外链false；前端八状态矩阵、唯一等待/无cancel及保存失败互斥、无滚动宽跳/草稿保持和同条件设计软件图。真实新候选对象文档编辑提示/保存等待与签名恢复要另取证，不用mock组件代内核。UI049/700ms适用原正文/错误区域；短提示不造新滚动容器。
 
+### 5.2 BUG-054：Package（Ole10Native）惰性对象
+
+FEAT-009／STORY-180；2026-12-21 用户真实 docx 报错 `OLE对象类型未知或不唯一（word/embeddings/oleObject1.bin）`。样件根 CLSID 为 OLE Package `0003000C-0000-0000-C000-000000000046`，流为 `\x01CompObj`、`\x01Ole10Native`、`\x03ObjInfo`，无 `/WordDocument`／`/Workbook`；`\x01Ole10Native` flags=2（嵌入），封装一份 PDF，尾部带 Office 追加的路径元数据。
+
+1. 仅扩展 `kb_openxml_parts.rs::validate_ole` 的类型分类：`word`／`excel` 流分类都不成立时，若根 CLSID 精确等于 Package GUID、存在 `\x01Ole10Native` 且无其他未知流，走 Package 分支；不按文件名、ProgID 或头部签名放行。
+2. Package 分支流白名单只含 `\x01CompObj`、`\x01Ole10Native`、`\x03ObjInfo` 与既有 `\x05SummaryInformation`／`\x05DocumentSummaryInformation`；任何 storage、宏、ActiveX、`\x01Ole`、未知流仍按原规则拒绝。
+3. `\x01Ole10Native` 严格校验（只读、有界）：首 4 字节 `total_size` 等于流长度减 4；`flags` 必须为 `0x0002`（嵌入，链接拒绝）；依次为 label、source path 两个零结尾 ANSI 字符串；两个 u32（第二个为临时路径长度）；临时路径长度必须落在流内且以零结尾；随后 `data_size` 必须大于 0 且数据不越界；数据之后允许 Office 追加的尾部元数据（样件为 496 字节），不做解释、不截断。所有偏移用 checked 运算，异常返回 `OLE包对象…` 具体原因。
+4. 校验通过后复用既有 `kb_office_ole.rs::prepare`：按关系/对象节点把 `<w:object>` 的 run 替换为「嵌入式对象 · 暂不支持预览」静态占位，移除 OLE 关系与部件，预览图作为依赖保存；`restore` 按稳定占位逐字恢复原 OLE 部件、关系与原对象 fragment。Package 载荷只作为不透明字节保存与恢复，不解包、不执行、不落盘、不交给内核；`check_openxml_package` 与 `prepare` 使用同一 `validate_ole`。
+5. 不做界面改动：沿用 UI-CR142-v2 的 SC-BUG022-05 占位与文案；不新增 DB/IPC/权限字段。验证用合成 CFB Package 反例矩阵与用户真实 docx 的临时副本；真实文件只记录路径/哈希，不复制进仓库。
+6. 已知边界：只支持 flags=2 的嵌入 Package；链接包、非 Package 的未知对象类、Word 同 run 混正文等继续拒绝。真实内核转换/桌面端用户验收、便携版重建与发布未包含在本修复的已验证范围，需如实记录。
+
 ## 6. 第 4 条：Office/PDF 打开等待与秒级计时
 
 FEAT-009／STORY-181；[独立前端工作包](../Test/WP-CR142-FEAT009.md)。
@@ -96,3 +107,5 @@ FEAT-009／STORY-181；[独立前端工作包](../Test/WP-CR142-FEAT009.md)。
 ## 8. 变更记录
 
 2026-12-07：最初为需求/设计；用户后续明确授权并补充自动抽取优先、四格式与点击计时。续修撤销“仅md、锚点即完成、无限多轮、零填CFB、组件挂载即点击、PDF元数据即首屏”等无证据假设，分Feature修复并以原生产代码回归。原设计演示报告保留历史范围，现行结果以本次受检证据为准。
+
+2026-12-21：BUG-054 用户真实 docx 的 OLE 为 Package（Ole10Native），原 `validate_ole` 仅分类旧版 Word/Excel，补 §5.2 的受检 Package 分支；不改占位/恢复协议与安全反例。
