@@ -223,7 +223,7 @@ fn parse_filter(filter_json: &str) -> Result<Option<Document>> {
     let v: serde_json::Value =
         serde_json::from_str(s).map_err(|e| anyhow!("查询条件不是合法 JSON: {e}"))?;
     let bson = json_to_bson(&v).ok_or_else(|| anyhow!("不支持的查询条件类型"))?;
-    let doc: Document = mongodb::bson::from_bson(bson)
+    let doc: Document = mongodb::bson::deserialize_from_bson(bson)
         .map_err(|e| anyhow!("查询条件转换失败: {e}"))?;
     Ok(Some(doc))
 }

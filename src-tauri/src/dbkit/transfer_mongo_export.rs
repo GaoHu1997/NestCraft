@@ -215,7 +215,7 @@ impl CsvSpool {
     /// 追加一个文档：序列化后按「u32 小端长度 + BSON 字节」写入 spool。
     fn push(&mut self, doc: &Document, max_record_bytes: u64) -> Result<()> {
         let bytes =
-            mongodb::bson::to_vec(doc).map_err(|e| anyhow!("MongoDB 文档序列化失败: {e}"))?;
+            doc.to_vec().map_err(|e| anyhow!("MongoDB 文档序列化失败: {e}"))?;
         if u64::try_from(bytes.len()).map_or(true, |n| n > max_record_bytes) {
             bail!(
                 "MongoDB 导出单条记录超过上限（{} 字节，上限 {} 字节）",
@@ -316,7 +316,7 @@ impl CsvSpool {
             reader
                 .read_exact(&mut buf)
                 .context("MongoDB spool 记录被截断")?;
-            let doc: Document = mongodb::bson::from_slice(&buf)
+            let doc: Document = mongodb::bson::deserialize_from_slice(&buf)
                 .map_err(|e| anyhow!("MongoDB spool 文档反序列化失败: {e}"))?;
             let row = csv_row(&doc, &columns);
             let written = sink.write_rows(std::slice::from_ref(&row))?;

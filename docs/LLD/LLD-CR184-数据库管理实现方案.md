@@ -261,3 +261,5 @@ MySQL/TiDB 使用 MySQL ODBC；PostgreSQL/PgSQL 与人大金仓走 PostgreSQL OD
 - 测试适配：`dbkit` 挂在 `dbkit::` 模块下，复制来的子进程夹具 `--exact` 名补前缀；`sqlite` 连接测试改为验证七类收敛下 `KIND_UNSUPPORTED` 拒绝；导出协议测试夹具脚本 `tools/tests/database-export-protocol-fixture.py`、`tools/acceptance/simulation/native/tds_server.py` 随仓库纳入（仅测试用的 MySQL/TDS 线路模拟器）。
 - 同时修复 main 既有 CI 4 项失败（评审提示断言空格、生图适配句改为仅工具可用时注入、cr115 夹具窗口 131072），详见 REPORT Round 31。
 - 流水线：`.github/workflows/ci.yml` 任务超时 60→180 分钟、`release-windows.yml` 90→180 分钟，以容纳新增依赖编译与约 1500 项 dbkit 单测的串行执行；检查项与跳过清单本身不变。
+
+- 2026-12-24 兼容性修复：首轮 CI 暴露 mongodb 默认依赖 bson 2.15 无条件启用 `serde_json/preserve_order`，改变全应用 JSON 键序与 cr107/receipt/policy 哈希契约（16 项失败）。已改 mongodb `bson-3` + `compat-3-3-0` 并直接依赖 bson 3.1（`serde_json-1` 用于扩展 JSON），适配 5 处 bson 3 API；`preserve_order` 归零，本地定向 93 项通过。另将 `@tauri-apps/api`、`@tauri-apps/plugin-dialog` 精确锁定为 2.12.5／2.8.4 以通过 Tauri CLI 版本校验（首轮 Release 失败原因）。

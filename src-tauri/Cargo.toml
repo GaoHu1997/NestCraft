@@ -106,7 +106,10 @@ rustls-pemfile = "2"
 rustls-native-certs = "0.8"
 webpki-roots = "0.26"
 redis = { version = "0.27", default-features = false, features = ["tokio-comp", "connection-manager"] }
-mongodb = "3"
+# bson-2 会无条件给 serde_json 打开 preserve_order，改变本项目既有 JSON 键序与哈希契约；改用 bson-3。
+mongodb = { version = "3", default-features = false, features = ["bson-3", "compat-3-3-0", "rustls-tls", "dns-resolver"] }
+# Mongo 扩展 JSON 转换（into_relaxed_extjson / into_canonical_extjson）需要 bson 3 的 serde_json-1 特性。
+bson = { version = "3.1", features = ["serde", "serde_json-1"] }
 scylla = "0.13"
 rskafka = { version = "0.6", features = ["transport-tls"] }
 rumqttc = "0.24"
