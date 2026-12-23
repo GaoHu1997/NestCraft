@@ -5,13 +5,17 @@ import { FileTypeIcon, fileKindOf } from '@/components/file-type-icon';
 import * as perf from '@/api/knowledge-performance';
 import type { KnowledgeEntry } from '@/api/knowledge-performance';
 import { DirectoryModel, directoryPathSegments, directoryUriAt, findDirectoryId, resolveTreeLead } from './performanceModel';
+import { isLibraryDocumentPath } from './documentLinks';
 import './knowledge-performance.css';
 import './zy-doc.css';
 
 const ROW = 35;
 const message = (error: unknown) => error instanceof Error ? error.message : String(error);
 const retryable = /BUSY_RETRY|DIRECTORY_CHANGED|database is locked/;
-export interface KnowledgeTreeHandle { refresh: (parentUri?: string) => Promise<void>; }
+export interface KnowledgeTreeHandle {
+  refresh: (parentUri?: string) => Promise<void>;
+  resolveFile: (relativeUri: string, current: () => boolean) => Promise<KnowledgeEntry | null>;
+}
 export type DocCreateKind = "markdown" | "html" | "folder" | "diagram";
 interface Props {
   libraryId: string; visible: boolean; model: DirectoryModel; selected: string | null; disabled?: boolean;
@@ -141,7 +145,55 @@ export const PagedKnowledgeTree = memo(forwardRef<KnowledgeTreeHandle, Props>(fu
     if (parent) { model.expanded.add(parent); model.version++; refresh(); }
     await load(parent);
   }, [load, locate, model, refresh]);
-  useImperativeHandle(ref, () => ({ refresh: refreshTree }), [refreshTree]);
+  // BUG-055: walk the same filtered parent chain/cursors as the visible tree. No guessed IDs,
+  // fuzzy basename fallback, arbitrary-parent IPC or second live-directory watcher.
+  const resolveFile = useCallback(async (uri: string, current: () => boolean): Promise<KnowledgeEntry | null> => {
+    if (!isLibraryDocumentPath(uri)) throw new Error('链接路径受限');
+    let parentId = '';
+    const segments = uri.split('/');
+    for (let index = 0; index < segments.length; index++) {
+      if (!current() || !live.current || !shown.current) return null;
+      const wanted = segments.slice(0, index + 1).join('/');
+      if (model.page(parentId).state !== 'ready' || model.page(parentId).error) await load(parentId);
+      if (requests.current.has(parentId)) await requests.current.get(parentId);
+      let found: KnowledgeEntry | undefined;
+      let rechecked = false;
+      for (let pages = 0; pages <= 50; pages++) {
+        if (!current() || !live.current || !shown.current) return null;
+        const page = model.page(parentId);
+        if (page.error || page.state !== 'ready') throw new Error(page.error ?? '目录尚未就绪');
+        found = page.ids.map(id => model.entries.get(id)).find(entry => entry?.relativeUri === wanted);
+        if (found) break;
+        if (!page.cursor) {
+          // A ready page may predate a just-created/external file; confirm against the live
+          // directory once before declaring it missing, awaiting shared in-flight refreshes.
+          if (rechecked) break;
+          rechecked = true; await load(parentId); continue;
+        }
+        if (pages === 50) throw new Error('目标目录分页超出本次查找预算，请从文件树定位');
+        const cursor = page.cursor;
+        await load(parentId, true);
+        if (model.page(parentId).cursor === cursor) throw new Error('目录分页未取得进展，请重试');
+      }
+      if (!found) return null;
+      if (index === segments.length - 1) return found.isDir ? null : found;
+      if (!found.isDir) return null;
+      parentId = found.id;
+    }
+    return null;
+  }, [load, model]);
+  useImperativeHandle(ref, () => ({ refresh: refreshTree, resolveFile }), [refreshTree, resolveFile]);
+
+  useEffect(() => {
+    const entry = [...model.entries.values()].find(item => item.noteId === props.selected && !item.isDir);
+    if (!entry) return;
+    let parent = model.parents.get(entry.id), changed = false;
+    while (parent) {
+      if (!model.expanded.has(parent)) { model.expanded.add(parent); changed = true; }
+      parent = model.parents.get(parent);
+    }
+    if (changed) { model.version++; refresh(); }
+  }, [props.selected, model, model.version, refresh]);
 
   useEffect(() => {
     live.current = true;

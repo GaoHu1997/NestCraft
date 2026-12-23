@@ -4,6 +4,12 @@
 .kw-link[data-state="unresolved"] { color: var(--danger); border-bottom: 1px dashed var(--danger); text-decoration: none; }
 .kw-link[data-state="ambiguous"] { color: var(--warning); border-bottom: 1px dashed var(--warning); text-decoration: none; }
 .kw-link:hover { text-decoration: underline; }
+.kb-md-file-link { color: var(--primary); cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
+.kw-link:focus-visible,.kb-md-file-link:focus-visible { outline: 2px solid var(--primary); outline-offset: 3px; }
+/* UI-BUG055-v1: navigation failure overlays the existing document; no remount/scroll reset. */
+.kw-doc-pane:has(> .kw-link-notice) { position: relative; }
+.kw-link-notice { position: absolute; z-index: 40; top: 8px; left: 12px; right: 12px; display: flex; align-items: flex-start; gap: 12px; padding: 8px 11px; border: 1px solid var(--line); border-left: 3px solid var(--danger); border-radius: 5px; background: var(--surface); color: var(--ink-2); box-shadow: var(--shadow-card); font-size: 12px; line-height: 1.6; }
+.kw-link-notice > span { flex: 1; overflow-wrap: anywhere; }
 
 .kw-link-tabs { display: flex; gap: 2px; border-bottom: 1px solid var(--line); background: var(--surface-2); padding: 0 6px; flex: none; }
 .kw-link-tabs button { padding: 8px 10px; font-size: 12px; color: var(--muted); border-bottom: 2px solid transparent; }

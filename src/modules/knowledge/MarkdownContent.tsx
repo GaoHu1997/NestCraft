@@ -5,15 +5,16 @@ import { allocateHeadingIds } from './performanceModel';
 import { decorateLinks } from './linkRender';
 import type { OutLink } from '@/api/knowledge-links';
 import { safeMarkdownDataImage } from './markdownImages';
+import { findDocumentAnchor, type DocumentLink } from './documentLinks';
 import './markdown-reading.css';
 import './markdown-extensions.css';
 
-interface Props { resolveImage?: (source: string) => Promise<string>; source: string; documentKey: string; compact?: boolean; active?: boolean; onToc: (toc: TocEntry[]) => void; onRetention?: (info: { blocks: number; nodes: number; htmlChars: number } | null) => void; links?: OutLink[]; onLinkClick?: (link: { name: string; heading: string | null; state: string; targetPath: string | null; targetNoteId: string | null }) => void; }
+interface Props { resolveImage?: (source: string) => Promise<string>; source: string; documentKey: string; compact?: boolean; active?: boolean; onToc: (toc: TocEntry[]) => void; onRetention?: (info: { blocks: number; nodes: number; htmlChars: number } | null) => void; links?: OutLink[]; onLinkClick?: (link: DocumentLink) => void; onLocalNavigation?: () => void; }
 interface ReadingResult { source: string; key: string; blocks: string[]; toc: TocEntry[]; done: boolean; limited: boolean; fallback: string; nodes: number; htmlChars: number; }
 interface SanitizedBatch { input: string; priorHeadings: string; html: string; nodes: number; toc: TocEntry[]; }
 const initial = (source: string, key: string): ReadingResult => ({ source, key, blocks: [], toc: [], done: false, limited: false, fallback: '', nodes: 0, htmlChars: 0 });
 /** CR-112-v2: preserve complete Markdown semantics across scheduling batches. */
-export const MarkdownContent = memo(function MarkdownContent({ source, documentKey, compact, active = true, onToc, onRetention, links, onLinkClick, resolveImage }: Props) {
+export const MarkdownContent = memo(function MarkdownContent({ source, documentKey, compact, active = true, onToc, onRetention, links, onLinkClick, onLocalNavigation, resolveImage }: Props) {
   const [result, setResult] = useState<ReadingResult>(() => initial(source, documentKey));
   const [view, setView] = useState<'reading' | 'source'>('reading');
   const [themeTick, setThemeTick] = useState(0);
@@ -78,8 +79,14 @@ export const MarkdownContent = memo(function MarkdownContent({ source, documentK
             const inert = document.createElement('template'); inert.innerHTML = data.html;
             inert.content.querySelectorAll('img').forEach(image => { image.dataset.mdSource = image.getAttribute('src') ?? ''; image.removeAttribute('src'); });
             const fragment = DOMPurify.sanitize(inert.innerHTML, { RETURN_DOM_FRAGMENT: true, FORBID_TAGS: ['video', 'audio', 'iframe', 'object', 'embed', 'source', 'svg', 'form', 'style'], FORBID_ATTR: ['style', 'src', 'srcset', 'background'] });
-            fragment.querySelectorAll<HTMLAnchorElement>('a[href]').forEach(anchor => {
-              if (!(anchor.getAttribute('href') ?? '').startsWith('#')) { anchor.removeAttribute('href'); anchor.title = '资料阅读不自动打开外部或本地资源'; }
+             fragment.querySelectorAll<HTMLAnchorElement>('a[href]').forEach(anchor => {
+              const href = anchor.getAttribute('href') ?? '';
+              // Keep navigation data, never an executable local/external browser destination.
+              if (!href.startsWith('#')) {
+                anchor.dataset.mdHref = href; anchor.removeAttribute('href');
+                anchor.setAttribute('role', 'link'); anchor.tabIndex = 0;
+                anchor.classList.add('kb-md-file-link'); anchor.title = href;
+              }
             });
             // Account for every retained node, including wrappers, in the shared cache ledger.
             const nodes = fragment.querySelectorAll('*').length + 1;
@@ -218,7 +225,11 @@ export const MarkdownContent = memo(function MarkdownContent({ source, documentK
       <button type="button" className="btn sm" aria-pressed={raw} onClick={() => setView('source')}>原文</button>
     </div>}
     {raw ? <pre className="cr084-markdown-source" data-source-start={0} data-source-end={source.length} data-source-eof="true">{source}</pre>
-      : <article className="kb-content kw-markdown kp-markdown" aria-busy={!current.done} onClick={event => {
+      : <article className="kb-content kw-markdown kp-markdown" aria-busy={!current.done} onKeyDown={event => {
+        if (event.key === 'Enter' && (event.target as Element).matches('a[role="link"]')) {
+          event.preventDefault(); (event.target as HTMLElement).click();
+        }
+      }} onClick={event => {
         const target = event.target as Element;
         const action = target.closest<HTMLElement>('[data-md-diagram-mode],[data-md-diagram-zoom],[data-md-diagram-copy],[data-md-code-copy],[data-md-fm-toggle]');
         if (action) {
@@ -259,6 +270,12 @@ export const MarkdownContent = memo(function MarkdownContent({ source, documentK
             return;
           }
         }
+        const fileLink = target.closest<HTMLAnchorElement>('a[data-md-href]');
+        if (fileLink) {
+          event.preventDefault();
+          onLinkClickRef.current?.({ syntax: 'markdown', name: fileLink.dataset.mdHref ?? '', heading: null, state: 'unresolved', targetPath: null, targetNoteId: null });
+          return;
+        }
         const wikilink = target.closest<HTMLAnchorElement>('a.kw-link');
         if (wikilink) {
           event.preventDefault();
@@ -267,7 +284,10 @@ export const MarkdownContent = memo(function MarkdownContent({ source, documentK
         }
         const anchor = (event.target as Element).closest<HTMLAnchorElement>('a[href]'); if (!anchor) return;
         event.preventDefault(); const href = anchor.getAttribute('href'); if (!href?.startsWith('#')) return;
-        try { const id = decodeURIComponent(href.slice(1)); event.currentTarget.querySelector<HTMLElement>(`#${CSS.escape(id)}`)?.scrollIntoView({ block: 'start' }); } catch { /* Invalid fragment remains inert. */ }
+        try {
+          onLocalNavigation?.();
+          findDocumentAnchor(event.currentTarget, decodeURIComponent(href.slice(1)))?.scrollIntoView({ block: 'start' });
+        } catch { /* Invalid fragment remains inert. */ }
       }}>
         {blocks.map((html, n) => <div className="kp-markdown-block" key={`${documentKey}:${n}`} dangerouslySetInnerHTML={{ __html: html }} />)}
         {current.done && current.blocks.length === 0 && <p className="muted">空文档</p>}

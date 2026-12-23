@@ -87,6 +87,8 @@ export function decorateLinks(root: ParentNode, links: OutLink[], options: LinkD
 
       const anchor = doc.createElement('a');
       anchor.className = 'kw-link';
+      anchor.setAttribute('role', 'link');
+      anchor.tabIndex = 0;
       anchor.dataset.state = info?.state ?? 'unresolved';
       anchor.dataset.name = parsed.name;
       if (parsed.heading) anchor.dataset.heading = parsed.heading;

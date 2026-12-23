@@ -34,6 +34,7 @@ import { prefetchCardGraph } from '@/api/knowledge-cards';
 import type { EntityEvidence } from '@/api/knowledge-entities';
 import './knowledge-workbench.css';
 import type { Backlink, OutLink, LinkCandidate } from '@/api/knowledge-links';
+import { findDocumentAnchor, isLibraryDocumentPath, resolveRelativeDocumentLink, type DocumentLink } from './documentLinks';
 import "./kb-links.css";
 import { CACHE_PRESSURE_NOTICE, cacheKnowledgeFile, canAdmitKnowledgeFile, clearKnowledgeDocumentRetention, getKnowledgeFile, trimKnowledgeCache, acceptSavedMarkdown, checkFileIdentity, dirty, errorText, expandParents, fileType, findNode, flattenTree, isConflict, isMarkdown, knowledgeSession, markdownName, nameError, nextDraftKey, parentOf, pathTaken, readableKind, recordKnowledgeDocumentRetention, renderKnowledgeMarkdown, safeImageSource, type KnowledgeDraft } from "./knowledgeWorkspace";
 import { draftReleaseConfirmed, externalChangeNotice, reachableNoteIds, reconcileKnownEntries, REFRESH_DIRECTORY_LABEL, sourceRevisionDecision, unlistedSelectionAction, type ReaderNoticeAction } from './performanceModel';
@@ -179,7 +180,15 @@ function ReaderView({ libId, initialNoteId, visible }: { libId: string; initialN
   const [outLinks, setOutLinks] = useState<OutLink[]>([]);
   const [referenceTarget, setReferenceTarget] = useState<{ sourceId: string; targetId: string; heading?: string | null; snippet: string } | null>(null);
   const [entitySourceTarget, setEntitySourceTarget] = useState<{ noteId: string; path: string; evidence: EntityEvidence } | null>(null);
-  const [linkCandidates, setLinkCandidates] = useState<LinkCandidate[] | null>(null);
+  const [linkCandidates, setLinkCandidates] = useState<{ items: LinkCandidate[]; heading: string | null; source: string; intent: number } | null>(null);
+  const [linkNotice, setLinkNotice] = useState('');
+  const linkIntent = useRef(0);
+  const stagedLinkFile = useRef<{ nodeId: string; file: KnowledgeFileData; revision?: string } | null>(null);
+  const [linkAnchor, setLinkAnchor] = useState<{ noteId: string; heading: string; intent: number } | null>(null);
+  const linkSelect = useRef<(key: string, heading: string | null) => void>(() => undefined);
+  const cancelLinkNavigation = useCallback(() => {
+    linkIntent.current++; stagedLinkFile.current = null; setLinkAnchor(null); setLinkCandidates(null);
+  }, []);
   /** refreshParent 在下方才定义，用 ref 承接避免前置引用。 */
   const refreshParentRef = useRef<(uri: string) => void>(() => undefined);
   const mounted = useRef(false);
@@ -247,28 +256,89 @@ function ReaderView({ libId, initialNoteId, visible }: { libId: string; initialN
     return () => { alive = false; };
   }, [md, info?.noteId, info?.hash, libId, visible, searchEpoch]);
 
-  const openDocumentLink = useCallback((link: { name: string; heading: string | null; state: string; targetPath: string | null; targetNoteId: string | null }) => {
-    if (link.state === 'resolved' && link.targetNoteId) {
-      const target = link.targetPath ?? '';
-      const title = (target.split('/').pop() ?? link.name).replace(/\.md$/i, '');
-      const node: NoteNode = { noteId: link.targetNoteId, title, relativeUri: target, isDir: false, children: [] };
-      setNoteError(null); void loadFile(node); return;
-    }
-    if (link.state === 'ambiguous') {
-      linksApi.kbLinksResolve(libId, link.name, info?.relativeUri ?? '')
-        .then(result => setLinkCandidates(result.candidates))
-        .catch(error => { session.notice = errorText(error); refresh(); });
-      return;
-    }
-    const baseDir = info?.relativeUri.includes('/') ? info.relativeUri.slice(0, info.relativeUri.lastIndexOf('/')) : '';
-    const parts = link.name.split('/').filter(Boolean);
-    const fileName = parts.pop() ?? link.name;
-    const parent = [baseDir, ...parts].filter(Boolean).join('/');
-    if (!window.confirm(`目标《${link.name}》还不存在，现在按该路径新建吗？`)) return;
-    api.kbCreateMarkdown(libId, parent, fileName, '')
-      .then(node => { if (session.current === info?.noteId) session.current = node.noteId; session.notice = `已新建：${node.title}`; refreshParentRef.current(node.relativeUri); void directoryHandle.current?.refresh(parent); refresh(); })
-      .catch(error => { session.notice = errorText(error); refresh(); });
-  }, [libId, info?.relativeUri, info?.noteId, session, refresh]);
+  const openDocumentLink = useCallback((link: DocumentLink) => {
+    if (!visibleRef.current || !session.current || !info?.relativeUri) return;
+    const source = session.current, intent = ++linkIntent.current;
+    setLinkAnchor(null); setLinkCandidates(null); setLinkNotice('');
+    const valid = () => mounted.current && visibleRef.current && session.current === source && linkIntent.current === intent;
+    const fail = (error: unknown) => { if (valid()) setLinkNotice(`链接未打开：${errorText(error)}。来源文档与滚动位置保留。`); };
+    void (async () => {
+      let targetPath = link.targetPath, targetNoteId = link.targetNoteId, heading = link.heading;
+      if (link.syntax === 'markdown') {
+        const parsed = resolveRelativeDocumentLink(link.name, info.relativeUri);
+        heading = parsed.heading;
+        if (!parsed.path) {
+          if (heading) setLinkAnchor({ noteId: source, heading, intent });
+          return;
+        }
+        const handle = directoryHandle.current;
+        if (!handle) throw new Error('文件目录尚未就绪，请重试');
+        const entry = await handle.resolveFile(parsed.path, valid);
+        if (!valid()) return;
+        if (!entry) throw new Error(`目标文件不存在：${parsed.path}`);
+        targetPath = entry.relativeUri; targetNoteId = entry.noteId;
+      } else if (link.state !== 'resolved' || !targetPath || !targetNoteId) {
+        // Preserve wiki precedence. A late/empty outgoing index must not trigger creation.
+        if (!isLibraryDocumentPath(link.name)) throw new Error('双链路径受限');
+        const resolution = await linksApi.kbLinksResolve(libId, link.name, info.relativeUri);
+        if (!valid()) return;
+        if (resolution.state === 'ambiguous') {
+          if (!resolution.candidates.length) throw new Error('同名候选暂不可用，请补充完整路径');
+          setLinkCandidates({ items: resolution.candidates, heading, source, intent }); return;
+        }
+        if (resolution.state === 'unresolved') {
+          if (!canSaveDocument.current) throw new Error('目标不存在，当前知识库不可新建');
+          const base = parentOf(info.relativeUri), parts = link.name.split('/');
+          const name = markdownName(parts.pop()!), parent = [base, ...parts].filter(Boolean).join('/');
+          if (!isLibraryDocumentPath([parent, name].filter(Boolean).join('/'))) throw new Error('新建路径受限');
+          if (!window.confirm(`目标《${link.name}》还不存在，现在按该路径新建吗？`)) return;
+          if (!valid()) return;
+          const node = await api.kbCreateMarkdown(libId, parent, name, '');
+          if (!valid()) return;
+          await directoryHandle.current?.refresh(parent);
+          if (!valid()) return;
+          targetPath = node.relativeUri; targetNoteId = node.noteId;
+        } else { targetPath = resolution.targetPath ?? null; targetNoteId = resolution.targetNoteId ?? null; }
+      }
+      if (!targetPath || !targetNoteId || !isLibraryDocumentPath(targetPath)) throw new Error('链接目标身份或路径无效');
+      const verifiedEntry = await directoryHandle.current?.resolveFile(targetPath, valid);
+      if (!valid()) return;
+      if (!verifiedEntry) throw new Error(`目标文件不存在或目录不可用：${targetPath}`);
+      targetNoteId = verifiedEntry.noteId;
+      if (targetNoteId === source) {
+        if (heading) setLinkAnchor({ noteId: source, heading, intent });
+        return;
+      }
+      const metadata = await api.kbFileInfo(libId, targetNoteId);
+      if (!valid()) return;
+      const node: KnownNode = { noteId: targetNoteId, relativeUri: targetPath, title: metadata.title, isDir: false, children: [], external: true };
+      checkFileIdentity(metadata, node);
+      // Pre-read small/editable text before touching the selected identity. Failure leaves A mounted.
+      let prepared: KnowledgeFileData = { info: metadata };
+      if (!session.drafts.has(targetNoteId) && readableKind(metadata) && !(['markdown', 'text'].includes(metadata.kind) && metadata.sizeBytes > DIRECT_TEXT_LIMIT && !metadata.editable)) {
+        const cached = getKnowledgeFile(session, targetNoteId);
+        if (cached?.info.relativeUri === targetPath && metadata.hash && cached.info.hash === metadata.hash && (typeof cached.text === 'string' || !!cached.base64)) prepared = cached;
+        else {
+          if (!canAdmitKnowledgeFile(session, targetNoteId, Math.max(1024, Math.ceil(metadata.sizeBytes * 11 / 4)))) throw new Error(CACHE_PRESSURE_NOTICE);
+          prepared = await api.kbReadFile(libId, targetNoteId);
+        }
+        if (!valid()) return;
+        checkFileIdentity(prepared.info, node);
+        if (prepared.info.kind !== metadata.kind) throw new Error('读取期间目标文件类型已变化，请重试');
+        if (['markdown', 'text', 'html', 'diagram'].includes(prepared.info.kind) && typeof prepared.text !== 'string') throw new Error('目标正文未返回');
+        if (prepared.info.kind === 'image') safeImageSource(prepared.info, prepared.base64);
+      }
+      if (!valid()) return;
+      if (!session.drafts.has(targetNoteId)) {
+        const weight = 1024 + 2 * (prepared.info.title.length + prepared.info.relativeUri.length + prepared.info.noteId.length + (prepared.text?.length ?? 0) + (prepared.base64?.length ?? 0));
+        if (!canAdmitKnowledgeFile(session, targetNoteId, weight)) throw new Error(CACHE_PRESSURE_NOTICE);
+      }
+      node.sourceRevision = verifiedEntry.sourceRevision;
+      knownEntries.current.set(targetNoteId, node);
+      if (!session.drafts.has(targetNoteId)) stagedLinkFile.current = { nodeId: targetNoteId, file: prepared, revision: verifiedEntry.sourceRevision };
+      linkSelect.current(targetNoteId, heading);
+    })().catch(fail);
+  }, [libId, info?.relativeUri, info?.noteId, session]);
   const ownerDisabled = library !== null && !library.enabled;
   const canWriteDiagram = library?.enabled === true && library.sourceKind === "managed-directory";
   canSaveDocument.current = !ownerDisabled && library?.enabled === true;
@@ -291,6 +361,16 @@ function ReaderView({ libId, initialNoteId, visible }: { libId: string; initialN
   }, [session, current, refresh]);
 
   const loadFile = useCallback(async (node: NoteNode, knownMeta?: KnowledgeFileInfo) => {
+    const staged = stagedLinkFile.current;
+    if (staged?.nodeId === node.noteId && session.current === node.noteId) {
+      stagedLinkFile.current = null;
+      if (!cacheKnowledgeFile(session, node.noteId, staged.file, staged.revision ?? null)) {
+        setNoteError(CACHE_PRESSURE_NOTICE); setNoteErrorKind('other'); setNoteLoading(false); refresh(); return;
+      }
+      lastSelected.current = { noteId: node.noteId, relativeUri: node.relativeUri, title: node.title };
+      setNoteError(null); setNoteErrorKind(null); setSelectionGone(false); setNoteLoading(false); refresh();
+      return;
+    }
     const knownRev = (node as KnownNode).sourceRevision ?? session.directory.entries.get(node.noteId)?.sourceRevision;
     const cached = getKnowledgeFile(session, node.noteId);
     if (!knownMeta && cached && knownRev && session.fileRevisions.get(node.noteId) === knownRev) {
@@ -429,6 +509,7 @@ function ReaderView({ libId, initialNoteId, visible }: { libId: string; initialN
   };
   useEffect(() => {
     session.visible = visible;
+    if (!visible) { linkIntent.current++; stagedLinkFile.current = null; setLinkAnchor(null); setLinkCandidates(null); }
     if (!visible) clearKnowledgeDocumentRetention(session);
     trimKnowledgeCache(session);
     if (!visible) { requestSeq.current += 1; setNoteLoading(false); setFolderMenu(null); setConfirm(null); return; }
@@ -578,10 +659,15 @@ function ReaderView({ libId, initialNoteId, visible }: { libId: string; initialN
   }, [folderMenu, visible]);
 
   const select = (key: string, officeSaved=false, onSelected?: () => void) => {
+    linkIntent.current++; setLinkAnchor(null); setLinkCandidates(null); setLinkNotice('');
+    if (stagedLinkFile.current?.nodeId !== key) stagedLinkFile.current = null;
     if (!officeSaved && key !== session.current) openingAction.current = { noteId: key, startedAt: performance.now(), pending: true };
     if(key!==session.current&&!officeSaved&&officeHandle.current){
       if (fileEditingId === session.current) {
-        void officeHandle.current.close().then(ok=>{if(ok)select(key,true,onSelected);});
+        const intent = linkIntent.current, source = session.current;
+        void officeHandle.current.close().then(ok => {
+          if (ok && mounted.current && visibleRef.current && session.current === source && linkIntent.current === intent) select(key, true, onSelected);
+        }).catch(error => { if (linkIntent.current === intent && mounted.current) setLinkNotice(errorText(error)); });
         return;
       }
       const closingHandle = officeHandle.current;
@@ -620,6 +706,41 @@ function ReaderView({ libId, initialNoteId, visible }: { libId: string; initialN
     if (tocPane.overlay) tocPane.setVisible(false);
     setFolderMenu(null); refresh();
   };
+  linkSelect.current = (key, heading) => {
+    setQuery('');
+    select(key, false, () => { if (heading) setLinkAnchor({ noteId: key, heading, intent: linkIntent.current }); });
+  };
+  useEffect(() => {
+    if (!linkAnchor || !visible || current !== linkAnchor.noteId || linkIntent.current !== linkAnchor.intent || noteLoading || info?.noteId !== current) return;
+    const container = mainRef.current;
+    if (!container) return;
+    let frame = 0, done = false;
+    const locate = () => {
+      if (done || !mounted.current || !visibleRef.current || session.current !== linkAnchor.noteId || linkIntent.current !== linkAnchor.intent) return;
+      const article = [...container.querySelectorAll<HTMLElement>('.kw-markdown[aria-busy="false"],.ProseMirror[contenteditable="true"]')].find(el => !el.closest('[hidden]'));
+      if (!article) return;
+      const target = findDocumentAnchor(article, linkAnchor.heading);
+      done = true;
+      if (!target) { setLinkNotice(`已打开目标文件，但未找到章节：${linkAnchor.heading}。`); setLinkAnchor(null); return; }
+      // content-visibility may defer geometry until the target is scrolled into view.
+      target.scrollIntoView({ block: 'start' });
+      frame = requestAnimationFrame(() => {
+        if (session.current === linkAnchor.noteId && linkIntent.current === linkAnchor.intent && target.isConnected) {
+          target.scrollIntoView({ block: 'start' });
+          const toolbar = article.matches('.ProseMirror') ? container.querySelector<HTMLElement>('.kb-format-bar') : null;
+          if (toolbar && !toolbar.closest('[hidden]')) container.scrollTop -= toolbar.getBoundingClientRect().height + 10;
+          setLinkAnchor(null);
+        } else if (session.current === linkAnchor.noteId && linkIntent.current === linkAnchor.intent) { done = false; locate(); }
+      });
+    };
+    const observer = new MutationObserver(locate);
+    observer.observe(container, { childList: true, subtree: true, attributes: true, attributeFilter: ['aria-busy'] });
+    locate();
+    const timer = window.setTimeout(() => {
+      if (!done && session.current === linkAnchor.noteId && linkIntent.current === linkAnchor.intent) { setLinkNotice('目标正文尚未就绪，未能定位章节。'); setLinkAnchor(null); }
+    }, 15000);
+    return () => { observer.disconnect(); cancelAnimationFrame(frame); clearTimeout(timer); };
+  }, [linkAnchor, current, visible, noteLoading, info?.noteId]);
   const openReference = (row: Backlink) => {
     knownEntries.current.set(row.sourceNoteId, { noteId: row.sourceNoteId, title: row.sourceTitle, relativeUri: row.sourcePath, isDir: false, children: [] });
     setReferenceTarget({ sourceId: row.sourceNoteId, targetId: info?.noteId ?? '', heading: row.heading, snippet: row.snippet });
@@ -964,7 +1085,15 @@ function ReaderView({ libId, initialNoteId, visible }: { libId: string; initialN
   };
 
 
-  const jumpToHeading = (id: string) => { requestAnimationFrame(() => { Array.from(mainRef.current?.querySelectorAll<HTMLElement>("[id]") ?? []).find(element => element.id === id && !element.closest("[hidden]"))?.scrollIntoView({ behavior: "smooth", block: "start" }); }); if (tocPane.overlay) tocPane.setVisible(false); };
+  const jumpToHeading = (id: string) => {
+    const intent = ++linkIntent.current, source = session.current;
+    setLinkAnchor(null); setLinkCandidates(null); stagedLinkFile.current = null;
+    requestAnimationFrame(() => {
+      if (session.current !== source || linkIntent.current !== intent) return;
+      Array.from(mainRef.current?.querySelectorAll<HTMLElement>("[id]") ?? []).find(element => element.id === id && !element.closest("[hidden]"))?.scrollIntoView({ behavior: "smooth", block: "start" });
+    });
+    if (tocPane.overlay) tocPane.setVisible(false);
+  };
   const folderEditor = (parent: string, depth: number) => {
     const input = session.folderInput;
     if (!input || input.parent !== parent) return null;
@@ -1181,7 +1310,7 @@ function ReaderView({ libId, initialNoteId, visible }: { libId: string; initialN
   />{!diagramDraft && session.diagramDrafts.size >= 8 && <div className="kw-notice" role="status">已有 8 份未保存绘图草稿。请先打开并保存或放弃其中一份，再编辑其它绘图；现有草稿保留。</div>}</Suspense> : null;
   const directoryUnavailable = !!directorySourceError && (!draft || (draft.mode === 'read' && !dirty(draft)));
   const activeDocumentEditing = draft?.mode === 'edit';
-  const preview = directoryUnavailable ? <Empty title="知识库源不可用" desc="无法访问原目录，恢复后自动重新读取。" /> : graphPreview && diagramDraft ? graphPreview : noteLoading && !draft ? <div className="kw-metadata-wait"><span className="kw-open-announcement" role="status">正在准备文档…</span><DocumentOpenWait title="正在准备文档…" detail="正在读取文件信息。" startedAt={openingAction.current.startedAt} onCancel={() => { requestSeq.current += 1; setNoteLoading(false); setNoteError("已取消打开"); }}/></div> : noteError && !draft ? <Empty title={selectionGone ? "所选文件不存在" : noteErrorKind === "identity" ? "知识索引身份不一致" : noteErrorKind === "source" ? "知识库源不可用" : "无法显示原件"} desc={noteError} action={selectionGone ? <button type="button" className="btn" id="refresh-directory" data-action="refresh-directory" onClick={() => void refreshDirectory()}>{REFRESH_DIRECTORY_LABEL}</button> : retryNode ? <button className="btn" onClick={() => void loadFile(retryNode)}>重试</button> : undefined} /> : graphPreview ? graphPreview : info?.kind === "markdown" && typeof body !== "string" ? <div className="kb-inline-reading" id="pageContentBox"><ContinuousMarkdownDocument libraryId={libId} noteId={info.noteId} visible={visible} documentKey={info.noteId} resolveImage={resolveMarkdownImage} compact onToc={updateToc} onRetention={reportRetention} links={outLinks} onLinkClick={openDocumentLink}/></div> : md ? <div className="kb-inline-reading" id="pageContentBox"><MarkdownContent key={current ?? 'empty'} documentKey={current ?? 'empty'} source={body ?? ''} active={!activeDocumentEditing} resolveImage={resolveMarkdownImage} compact onToc={updateToc} onRetention={reportRetention} links={outLinks} onLinkClick={openDocumentLink} /></div> : (info?.kind === 'html' || draft?.kind === 'html') ? <div className="kb-html-paper" id="pageContentBox" dangerouslySetInnerHTML={{ __html: safeKnowledgeHtml(body ?? '') }} /> : info?.kind === "text" && /\.(csv|tsv)$/i.test(info.relativeUri) && typeof data?.text === "string" ? <CsvPreview key={info.noteId} text={data.text} tsv={/\.tsv$/i.test(info.relativeUri)} /> : info?.kind === "text" && typeof data?.text === "string" ? <pre className="kw-source"><code>{data.text}</code></pre> : info?.kind === "image" && imageSource && !imageError ? <figure className="kw-image"><button type="button" className="kw-image-open" title="点击查看大图，可缩放与平移" aria-label={`查看图片 ${info.title}`} onClick={event => openImageViewer(event.currentTarget)}><img src={imageSource} alt={info.title} onError={() => setImageError(true)} /><span className="kw-image-hint">点击查看 · 可缩放</span></button></figure> : paged && info ? <Suspense fallback={null}><PagedDocumentPreview openedAt={openingAction.current.startedAt} key={libId + ':' + info.noteId} libraryId={libId} info={info} visible={visible} exporting={exporting} onExport={() => exportOriginal()} onNavigation={setPreviewNav} requestedPage={previewPage} onRefreshDirectory={() => void refreshDirectory()} /></Suspense> : info && /\.(csv|tsv)$/i.test(info.relativeUri) ? <LocalFilePreview key={libId + ":" + info.noteId} libraryId={libId} info={info} visible={visible} /> : info && ['markdown', 'text'].includes(info.kind) && info.sizeBytes > 1024 * 1024 && !info.editable ? <WindowDocument key={libId + ':' + info.noteId} libraryId={libId} fileId={info.noteId} visible={visible} onExport={() => exportOriginal()} /> : info ? <LocalFilePreview key={libId + ":" + info.noteId} libraryId={libId} info={info} visible={visible} /> : <div className="kw-empty kw-welcome"><Icon name="bookOpen" size={24} /><h2>{session.selectedFolder || "开始整理知识资料"}</h2><p>从左侧选择文件；新 MD 直接在这里编辑，确认文件名后出现在目录树。</p><button className="btn primary" disabled={ownerDisabled} onClick={() => newMarkdown(session.selectedFolder)}><Icon name="filePlus" size={14} />新建 MD</button></div>;
+  const preview = directoryUnavailable ? <Empty title="知识库源不可用" desc="无法访问原目录，恢复后自动重新读取。" /> : graphPreview && diagramDraft ? graphPreview : noteLoading && !draft ? <div className="kw-metadata-wait"><span className="kw-open-announcement" role="status">正在准备文档…</span><DocumentOpenWait title="正在准备文档…" detail="正在读取文件信息。" startedAt={openingAction.current.startedAt} onCancel={() => { requestSeq.current += 1; setNoteLoading(false); setNoteError("已取消打开"); }}/></div> : noteError && !draft ? <Empty title={selectionGone ? "所选文件不存在" : noteErrorKind === "identity" ? "知识索引身份不一致" : noteErrorKind === "source" ? "知识库源不可用" : "无法显示原件"} desc={noteError} action={selectionGone ? <button type="button" className="btn" id="refresh-directory" data-action="refresh-directory" onClick={() => void refreshDirectory()}>{REFRESH_DIRECTORY_LABEL}</button> : retryNode ? <button className="btn" onClick={() => void loadFile(retryNode)}>重试</button> : undefined} /> : graphPreview ? graphPreview : info?.kind === "markdown" && typeof body !== "string" ? <div className="kb-inline-reading" id="pageContentBox"><ContinuousMarkdownDocument libraryId={libId} noteId={info.noteId} visible={visible} documentKey={info.noteId} resolveImage={resolveMarkdownImage} compact onToc={updateToc} onRetention={reportRetention} links={outLinks} onLinkClick={openDocumentLink} onLocalNavigation={cancelLinkNavigation}/></div> : md ? <div className="kb-inline-reading" id="pageContentBox"><MarkdownContent key={current ?? 'empty'} documentKey={current ?? 'empty'} source={body ?? ''} active={!activeDocumentEditing} resolveImage={resolveMarkdownImage} compact onToc={updateToc} onRetention={reportRetention} links={outLinks} onLinkClick={openDocumentLink} onLocalNavigation={cancelLinkNavigation} /></div> : (info?.kind === 'html' || draft?.kind === 'html') ? <div className="kb-html-paper" id="pageContentBox" dangerouslySetInnerHTML={{ __html: safeKnowledgeHtml(body ?? '') }} /> : info?.kind === "text" && /\.(csv|tsv)$/i.test(info.relativeUri) && typeof data?.text === "string" ? <CsvPreview key={info.noteId} text={data.text} tsv={/\.tsv$/i.test(info.relativeUri)} /> : info?.kind === "text" && typeof data?.text === "string" ? <pre className="kw-source"><code>{data.text}</code></pre> : info?.kind === "image" && imageSource && !imageError ? <figure className="kw-image"><button type="button" className="kw-image-open" title="点击查看大图，可缩放与平移" aria-label={`查看图片 ${info.title}`} onClick={event => openImageViewer(event.currentTarget)}><img src={imageSource} alt={info.title} onError={() => setImageError(true)} /><span className="kw-image-hint">点击查看 · 可缩放</span></button></figure> : paged && info ? <Suspense fallback={null}><PagedDocumentPreview openedAt={openingAction.current.startedAt} key={libId + ':' + info.noteId} libraryId={libId} info={info} visible={visible} exporting={exporting} onExport={() => exportOriginal()} onNavigation={setPreviewNav} requestedPage={previewPage} onRefreshDirectory={() => void refreshDirectory()} /></Suspense> : info && /\.(csv|tsv)$/i.test(info.relativeUri) ? <LocalFilePreview key={libId + ":" + info.noteId} libraryId={libId} info={info} visible={visible} /> : info && ['markdown', 'text'].includes(info.kind) && info.sizeBytes > 1024 * 1024 && !info.editable ? <WindowDocument key={libId + ':' + info.noteId} libraryId={libId} fileId={info.noteId} visible={visible} onExport={() => exportOriginal()} /> : info ? <LocalFilePreview key={libId + ":" + info.noteId} libraryId={libId} info={info} visible={visible} /> : <div className="kw-empty kw-welcome"><Icon name="bookOpen" size={24} /><h2>{session.selectedFolder || "开始整理知识资料"}</h2><p>从左侧选择文件；新 MD 直接在这里编辑，确认文件名后出现在目录树。</p><button className="btn primary" disabled={ownerDisabled} onClick={() => newMarkdown(session.selectedFolder)}><Icon name="filePlus" size={14} />新建 MD</button></div>;
 
   const csvFile=!!info&&/\.(csv|tsv)$/i.test(info.relativeUri)&&typeof data?.text==='string'&&info.editable&&canWriteDiagram;
   const officeView=!!info&&/\.(doc|dot|docx|rtf|xls|xlsx|ppt|pps|pot|pptx)$/i.test(info.relativeUri);
@@ -1230,8 +1359,8 @@ function ReaderView({ libId, initialNoteId, visible }: { libId: string; initialN
           {coverage && <div className="kp-coverage" role="status">{coverage.coverage.state === 'not_indexed' ? '当前尚无可查询的正文索引；目录盘点不等于全文索引。' : `索引快照 v${coverage.indexEpoch} · 原件待核验${coverage.coverage.incomplete ? ' · 结果覆盖不完整' : ''}${coverage.coverage.metadataOnlyCount ? ' · 含仅元信息命中' : ''}。已变化源核验前不发送给 AI。`}</div>}
           {!searching && coverage?.coverage.state === 'ready' && hits?.length === 0 && <div className="kw-empty">当前索引范围内无匹配结果</div>}
           {hits?.map(hit => <button className="kb-search-hit" key={hit.libraryId + ':' + hit.noteId} onClick={() => { knownEntries.current.set(hit.noteId, { noteId: hit.noteId, title: hit.title, relativeUri: hit.relativeUri, isDir: false, children: [], external: true }); select(hit.noteId); }}><b>{hit.title}</b><small>{hit.relativeUri}</small><span>{hit.snippet}</span></button>)}
-        </> : <PagedKnowledgeTree ref={directoryHandle} libraryId={libId} visible={visible} model={session.directory} selected={current} disabled={ownerDisabled} canCreateDiagram={canWriteDiagram} onEntries={acceptEntries} onSourceError={setDirectorySourceError}
-          onOpen={treeOpen} onFolder={treeFolder} onCreateFolder={treeNewFolder} onCreateDocument={treeNewDocument} onCreate={(parent, kind) => void createDoc(parent, kind)} onRename={renameDoc} onDelete={entry => void deleteDoc(entry)} onMove={(entry, parent) => void moveDoc(entry, parent)} onImport={parent => void importDocs(parent)} onUpload={parent => void upload(parent)} onCopy={entry => void copyDoc(entry)} onMigrate={setMigrate} />}
+        </> : null}<div hidden={!!query.trim()} style={{ display: query.trim() ? 'none' : 'contents' }}><PagedKnowledgeTree ref={directoryHandle} libraryId={libId} visible={visible} model={session.directory} selected={current} disabled={ownerDisabled} canCreateDiagram={canWriteDiagram} onEntries={acceptEntries} onSourceError={setDirectorySourceError}
+          onOpen={treeOpen} onFolder={treeFolder} onCreateFolder={treeNewFolder} onCreateDocument={treeNewDocument} onCreate={(parent, kind) => void createDoc(parent, kind)} onRename={renameDoc} onDelete={entry => void deleteDoc(entry)} onMove={(entry, parent) => void moveDoc(entry, parent)} onImport={parent => void importDocs(parent)} onUpload={parent => void upload(parent)} onCopy={entry => void copyDoc(entry)} onMigrate={setMigrate} /></div>
       </div>
       <div className="wiki-page-footer">
         <button type="button" className="footer-btn" onClick={() => openTool('recycle')}><Icon name="trash" size={14} /> 回收站</button>
@@ -1259,7 +1388,7 @@ function ReaderView({ libId, initialNoteId, visible }: { libId: string; initialN
           ...(draft ? [{ id: 'discard-draft', label: '放弃草稿…', danger: true, disabled: draft.saving, run: () => { if (dirty(draft)) setConfirm('discard'); else void discardDraft(false); } }] : []),
         ]} />
         {!officeView && <PaneToggle pane={tocPane} label="本页目录" className="icon-btn" controls={`kb-toc-${libId}`} onClick={() => { if (!tocPane.visible && compactPanes()) treePane.setVisible(false); }}><Icon name="panelRight" size={14} /></PaneToggle>}
-      </header><div className="kw-reading-body"><section className="kb-main kw-document" data-pane="kb-document" aria-label="正文阅读与编辑区"><div className="kw-doc-pane" hidden={docPanel !== "doc"}>{!!session.diagramDrafts.size && <nav className="kw-draft-tabs" aria-label="保留的绘图草稿">{Array.from(session.diagramDrafts.entries()).map(([id,item]) => <button key={id} aria-selected={current === id} onClick={() => select(id)}>{item.base.title} *</button>)}</nav>}{Array.from(session.drafts.values()).some(item => dirty(item) && item.key !== current) && <nav className="kw-draft-tabs" aria-label="保留的编辑草稿">{Array.from(session.drafts.values()).filter(item => dirty(item) && item.key !== current).map(item => <button key={item.key} aria-selected={current === item.key} onClick={() => select(item.key)}><Icon name="edit" size={14} />{item.title || "未命名 MD"}{dirty(item) ? " *" : ""}{item.noteId ? "" : "（未落盘）"}</button>)}</nav>}{session.cachePressure && <div className="kw-notice kw-notice-pressure" role="status"><span>{CACHE_PRESSURE_NOTICE}</span></div>}{session.notice && <div className="kw-notice kw-notice-action" role={noticeAction ? "alert" : "status"}><span>{session.notice}</span>{noticeAction && <button type="button" className="btn sm" id={noticeAction.id} data-action={noticeAction.id} onClick={() => { if (noticeAction.confirm) setConfirm("reload-original"); else void refreshDirectory(); }}>{noticeAction.label}</button>}<button className="icon-btn" aria-label="关闭消息" onClick={() => { session.notice = ""; setNoticeAction(null); setSelectionGone(false); refresh(); }}><Icon name="x" size={14} /></button></div>}<KnowledgeTransferPanel state={transfer} disabled={ownerDisabled} />{draft?.error && <div id="kw-save-error" className="kw-save-error" role="alert">{draft.error}{!draft.conflict && (draft.noteId || draft.nameConfirmed) && <button type="button" className="btn sm" onClick={() => void saveDraft(draft, true)}>重试</button>}</div>}{draft?.recoveryError && <div className="kw-save-error" role="alert">{draft.recoveryError}</div>}{confirm && <div className="kw-confirm" role="alert"><b>{confirm === "latest" ? "放弃当前草稿并读取最新原文？" : confirm === "reload-original" ? "放弃草稿并重新读取原件？" : "放弃未保存草稿？"}</b><span>{confirm === "reload-original" ? "将释放本文档未保存的草稿并从原件重新读取；不修改已保存原文，此操作不可撤销。" : "不修改已保存原文，此操作不可撤销。"}</span><div className="row"><button className="btn sm danger" onClick={() => confirm === "reload-original" ? void reloadOriginal() : void discardDraft(confirm === "latest")}>确认放弃</button><button className="btn sm" onClick={() => setConfirm(null)}>保留草稿</button></div></div>}<div className="kw-scroll" id={contentId} role={fileSelected ? "tabpanel" : undefined} aria-labelledby={fileSelected ? `${contentId}-${editingMode ? "edit" : "read"}` : undefined} ref={mainRef} onScroll={event => { if (current) session.scroll.set(current, event.currentTarget.scrollTop); }}>
+      </header><div className="kw-reading-body"><section className="kb-main kw-document" data-pane="kb-document" aria-label="正文阅读与编辑区"><div className="kw-doc-pane" hidden={docPanel !== "doc"}>{linkNotice && <div className="kw-link-notice" role="alert"><span>{linkNotice}</span><button type="button" className="icon-btn" aria-label="关闭链接提示" onClick={() => setLinkNotice('')}><Icon name="x" size={14}/></button></div>}{!!session.diagramDrafts.size && <nav className="kw-draft-tabs" aria-label="保留的绘图草稿">{Array.from(session.diagramDrafts.entries()).map(([id,item]) => <button key={id} aria-selected={current === id} onClick={() => select(id)}>{item.base.title} *</button>)}</nav>}{Array.from(session.drafts.values()).some(item => dirty(item) && item.key !== current) && <nav className="kw-draft-tabs" aria-label="保留的编辑草稿">{Array.from(session.drafts.values()).filter(item => dirty(item) && item.key !== current).map(item => <button key={item.key} aria-selected={current === item.key} onClick={() => select(item.key)}><Icon name="edit" size={14} />{item.title || "未命名 MD"}{dirty(item) ? " *" : ""}{item.noteId ? "" : "（未落盘）"}</button>)}</nav>}{session.cachePressure && <div className="kw-notice kw-notice-pressure" role="status"><span>{CACHE_PRESSURE_NOTICE}</span></div>}{session.notice && <div className="kw-notice kw-notice-action" role={noticeAction ? "alert" : "status"}><span>{session.notice}</span>{noticeAction && <button type="button" className="btn sm" id={noticeAction.id} data-action={noticeAction.id} onClick={() => { if (noticeAction.confirm) setConfirm("reload-original"); else void refreshDirectory(); }}>{noticeAction.label}</button>}<button className="icon-btn" aria-label="关闭消息" onClick={() => { session.notice = ""; setNoticeAction(null); setSelectionGone(false); refresh(); }}><Icon name="x" size={14} /></button></div>}<KnowledgeTransferPanel state={transfer} disabled={ownerDisabled} />{draft?.error && <div id="kw-save-error" className="kw-save-error" role="alert">{draft.error}{!draft.conflict && (draft.noteId || draft.nameConfirmed) && <button type="button" className="btn sm" onClick={() => void saveDraft(draft, true)}>重试</button>}</div>}{draft?.recoveryError && <div className="kw-save-error" role="alert">{draft.recoveryError}</div>}{confirm && <div className="kw-confirm" role="alert"><b>{confirm === "latest" ? "放弃当前草稿并读取最新原文？" : confirm === "reload-original" ? "放弃草稿并重新读取原件？" : "放弃未保存草稿？"}</b><span>{confirm === "reload-original" ? "将释放本文档未保存的草稿并从原件重新读取；不修改已保存原文，此操作不可撤销。" : "不修改已保存原文，此操作不可撤销。"}</span><div className="row"><button className="btn sm danger" onClick={() => confirm === "reload-original" ? void reloadOriginal() : void discardDraft(confirm === "latest")}>确认放弃</button><button className="btn sm" onClick={() => setConfirm(null)}>保留草稿</button></div></div>}<div className="kw-scroll" id={contentId} role={fileSelected ? "tabpanel" : undefined} aria-labelledby={fileSelected ? `${contentId}-${editingMode ? "edit" : "read"}` : undefined} ref={mainRef} onScroll={event => { if (current) session.scroll.set(current, event.currentTarget.scrollTop); }}>
       {csvFile&&info&&typeof data?.text==='string'?<Suspense fallback={null}><CsvEditor key={info.noteId} libraryId={libId} info={info} text={data.text} editing={editingMode} onSaved={result=>{cacheKnowledgeFile(session,result.info.noteId,result);refresh();}}/></Suspense>:officeView&&info?<OnlyOfficeDocument openedAt={openingAction.current.startedAt} ref={officeHandle} key={libId+info.noteId} libraryId={libId} info={info} editing={editingMode} visible={visible} onCommitted={reloadAfterOffice} onExport={()=>void exportOriginal()} onPlugins={()=>window.dispatchEvent(new CustomEvent('app:open-settings',{detail:{tab:'plugins',plugin:'onlyoffice'}}))}/>:<>{activeDraftEditor}{(!draft || !editingMode || md) && <div key={officeRevision} className={paged ? 'kw-paged-content' : undefined} hidden={!!draft && editingMode}>{preview}</div>}</>}{richDocument&&info&&!noteError&&!noteLoading&&<DocumentReferences key={info.noteId} libraryId={libId} noteId={info.noteId} visible={visible&&activity==='outline'} revision={searchEpoch} onOpen={openReference}/>}</div>{draft?.conflict && docPanel === "doc" && <section className="kw-conflict"><h3>保存冲突 · 原件基线已改变</h3><p>编辑基线、当前草稿及可读取的最新版本均保留，不会静默覆盖。</p><details><summary>查看编辑基线与最新版本</summary><b>编辑基线</b><pre>{draft.baseBody}</pre><b>当前草稿</b><pre>{draft.body}</pre><b>最新原文</b><pre>{draft.latest?.text ?? draft.latestError ?? "最新原文未提供"}</pre></details><button className="btn sm danger" onClick={() => setConfirm("latest")}>放弃草稿并载入最新原文…</button></section>}</div></section>
     {!officeView && <aside {...tocPane.paneProps} ref={tocRef} className={`kb-toc kw-toc ${tocPane.paneProps.className}`} data-pane="kb-toc" id={`kb-toc-${libId}`} aria-label="本页目录"><ResizeHandle pane={tocPane} label="本页目录" controls={`kb-toc-${libId}`} />{!(md || info?.kind === "markdown") && <div className="kw-sidebar-head"><b>本页目录</b><PaneClose pane={tocPane} label="本页目录" className="icon-btn"><Icon name="x" size={14}/></PaneClose></div>}<div className="kw-sidebar-scroll" data-side-panel="outline" role="tabpanel" id={`kb-outline-panel-${libId}`} aria-label="文档大纲" >{!(md || info?.kind === "markdown") && <div className="kw-toc-head"><b>{paged ? previewOutlineLabel : "目录"}</b></div>}{paged ? <DocumentOutline key={info?.noteId} navigation={previewNav?.noteId === info?.noteId ? outlineNavigation : null} unavailable={ownerDisabled || !!noteError} slides={false} onJump={(page, outlineId) => { if (!previewNav || previewNav.noteId !== info?.noteId) return; const entry = previewNav.outline.find(item => item.id === outlineId); setPreviewPage({ page, fraction: entry?.fraction, itemId: outlineId, sequence: ++previewJumpSequence.current, focus: tocPane.overlay }); if (tocPane.overlay) tocPane.setVisible(false); }} /> : (md || info?.kind === "markdown") ? <TocPanel key={current ?? 'empty'} toc={toc} onJump={jumpToHeading} /> : <p className="caption kp-outline-state">此文件没有可用目录。</p>}</div></aside>}</div></div><section className="kw-tool-workspace" hidden={activity==='outline'}><header className="kw-tool-head"><PaneToggle pane={treePane} label="知识工作区" className="icon-btn" controls={`kb-tree-${libId}`}><Icon name="panelLeft" size={14}/></PaneToggle><b>{({graph:'知识图谱',grant:'AI 授权',recycle:'回收站'}[manageView])}</b><span className="spacer"/><button className="btn sm" onClick={()=>{setActivity('outline');setDocPanel('doc');}}>返回文档</button></header><div className={`kw-tool-scroll${activity==='manage'&&manageView==='graph'?' kw-tool-scroll-graph':''}`}><div className={`kw-tool-content${activity==='manage'&&manageView==='graph'?' kw-tool-content-graph':''}`}>{activity === 'manage' && directorySourceError && <p className="kw-tool-lead" role="status">知识库源不可用。{directorySourceError.replace(/^[A-Z_]+:\s*/, '')}。恢复后自动重新读取。</p>}<div hidden aria-hidden="true"><KnowledgeIndexStatus libraryId={libId} visible={visible} disabled={ownerDisabled} onPublished={indexPublished}/></div>{activity==='manage'&&manageView==='recycle' && <div className="zy-recycle"><div className="zy-recycle-head"><span><button type="button" className="btn sm" disabled={!recycleItems.length} onClick={() => { if (!window.confirm("确定要恢复此页面吗？如果该页面的父页面也被删除，则需父页面恢复后才可看见此页面")) return; void Promise.all(recycleItems.map(item => api.kbRecycleRestore(libId, item.id))).then(() => loadRecycle()); }}>恢复</button> <button type="button" className="btn sm" disabled={!recycleItems.length} onClick={() => { if (!window.confirm("确定要彻底删除此页面吗?")) return; void Promise.all(recycleItems.map(item => api.kbRecyclePurge(libId, item.id))).then(() => loadRecycle()); }}>彻底删除</button></span><button type="button" className="btn sm primary" onClick={() => void loadRecycle()}>查询</button></div><table><thead><tr><th>名字</th><th>删除时间</th><th>操作人</th><th></th></tr></thead><tbody>{recycleItems.map(item => <tr key={item.id}><td>{item.name}</td><td>{new Date(item.deletedAt).toLocaleString()}</td><td>本人</td><td><button type="button" className="btn sm" onClick={() => { if (!window.confirm("确定要恢复此页面吗？如果该页面的父页面也被删除，则需父页面恢复后才可看见此页面")) return; void api.kbRecycleRestore(libId, item.id).then(() => { void directoryHandle.current?.refresh(""); void loadRecycle(); }); }}>恢复</button> <button type="button" className="btn sm" onClick={() => { if (!window.confirm("确定要彻底删除此页面吗?")) return; void api.kbRecyclePurge(libId, item.id).then(() => loadRecycle()); }}>彻底删除</button></td></tr>)}{!recycleItems.length && <tr><td colSpan={4}>回收站是空的</td></tr>}</tbody></table><button type="button" className="btn" onClick={() => {setDocPanel("doc");setActivity("outline");}}>返回文档</button></div>}<div hidden={activity!=='manage'||manageView!=='graph'}>{graphMounted && <Suspense fallback={null}><CardGraph libraryId={libId} visible={visible&&activity==='manage'&&manageView==='graph'} revision={searchEpoch} noteId={current} notePath={info?.relativeUri} onOpen={openGraphSource}/></Suspense>}</div><div hidden={activity!=='manage'||manageView!=='grant'}><div className='kw-tool-kicker'>管理 / AI 授权</div><h1>AI 授权</h1><p className='kw-tool-lead'>按项目分别选择读、写、删权限。默认全部关闭；写入需版本校验，删除进入回收站；AI 不能修改授权。</p>{library&&<GrantPanel library={library} disabled={ownerDisabled} visible={visible&&activity==='manage'&&manageView==='grant'}/>}</div></div></div></section></div>
 
@@ -1267,7 +1396,7 @@ function ReaderView({ libId, initialNoteId, visible }: { libId: string; initialN
     {migrate && <Modal title="迁移文档" onClose={() => setMigrate(null)} footer={<button className="btn" onClick={() => setMigrate(null)}>取消</button>}><p>选择目标文件夹。拖到目录上也会迁移。</p>{[{ relativeUri: "", title: "空间根" }, ...[...session.directory.entries.values()].filter(item => item.isDir)].map(item => <button className="btn" key={item.relativeUri || "root"} onClick={() => { void moveDoc(migrate, item.relativeUri); setMigrate(null); }}>{item.title || item.relativeUri}</button>)}</Modal>}
     {diagramParent !== null && <Modal title="新建绘图" onClose={() => setDiagramParent(null)}><p className="caption">选择绘图类型</p><div className="kd-choices"><button type="button" className="btn" onClick={() => nameDiagram(diagramParent, "mind")}>脑图 · 层级分支</button><button type="button" className="btn" onClick={() => nameDiagram(diagramParent, "flow")}>流程图 · 节点与连线</button></div></Modal>}
     {namePrompt && <Modal title={namePrompt.title} onClose={() => setNamePrompt(null)} footer={<><button className="btn" onClick={() => setNamePrompt(null)}>取消</button><button className="btn primary" onClick={() => void namePrompt.run(namePrompt.value).then(error => { if (error) setNamePrompt(current => current ? { ...current, error } : current); else setNamePrompt(null); }).catch(error => setNamePrompt(current => current ? { ...current, error: errorText(error) } : current))}>确定</button></>}><label>{namePrompt.label}</label><input className="input" autoFocus value={namePrompt.value} placeholder={namePrompt.label} onChange={event => setNamePrompt(current => current ? { ...current, value: event.target.value, error: "" } : current)} /><small className="kw-error-text">{namePrompt.error}</small></Modal>}
-    {linkCandidates && <Modal title="选择要打开的笔记" onClose={() => setLinkCandidates(null)}>{linkCandidates.map(candidate => <button type="button" className="kw-candidate" key={candidate.path} onClick={() => { setLinkCandidates(null); void loadFile({ noteId: candidate.noteId, title: candidate.title, relativeUri: candidate.path, isDir: false, children: [] } as NoteNode); }}><b>{candidate.title}</b><span className="path">{candidate.path}</span></button>)}</Modal>}
+    {linkCandidates && <Modal title="选择要打开的文件" onClose={() => { linkIntent.current++; setLinkCandidates(null); }} footer={<button type="button" className="btn" onClick={() => { linkIntent.current++; setLinkCandidates(null); }}>取消</button>}>{linkCandidates.items.map(candidate => <button type="button" className="kw-candidate" key={candidate.path} onClick={() => { if (session.current !== linkCandidates.source || linkIntent.current !== linkCandidates.intent) return; openDocumentLink({ name: candidate.title, heading: linkCandidates.heading, state: 'resolved', targetPath: candidate.path, targetNoteId: candidate.noteId }); }}><b>{candidate.title}</b><span className="path">{candidate.path}</span></button>)}</Modal>}
     {refOpen && info && visible && <ReferenceDialog libId={libId} noteId={info.noteId} title={info.title} onClose={() => setRefOpen(false)} />}
   </div>;
 }

@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>UI-BUG055 · 知识库内部链接导航设计</title>
+  <link rel="stylesheet" href="../workbench-v4/tokens.css">
+  <link rel="stylesheet" href="../workbench-v4/base.css">
+  <link rel="stylesheet" href="../knowledge-inline-markdown/style.css">
+  <link rel="stylesheet" href="../knowledge-inline-markdown/workbench.css">
+  <link rel="stylesheet" href="../knowledge-inline-markdown/reader-cr112.css">
+  <link rel="stylesheet" href="links.css">
+</head>
+<body>
+  <header class="review" aria-label="设计稿控制">
+    <strong class="design-version">UI-BUG055-v1</strong>
+    <label for="demo-mode">链接场景</label>
+    <select id="demo-mode" aria-label="链接演示场景">
+      <option value="normal">正常解析与安全拒绝</option>
+      <option value="read-error">模拟目标读取失败</option>
+    </select>
+    <button id="theme-toggle" type="button" class="theme-toggle" aria-pressed="false">切换深色</button>
+    <span class="privacy-note">合成样例 · 不读取个人库或访问网络</span>
+  </header>
+
+  <div id="reader-shell" class="shell activity-layout" data-design-version="UI-BUG055-v1" data-reader-baseline="UI-CR112-v2">
+    <nav class="activity-rail" aria-label="知识库导航">
+      <button id="panel-toggle" class="activity-btn" type="button" aria-controls="file-panel" aria-expanded="true" title="显示或收起文件树">
+        <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 5h7l2 2h9v12H3z"/><path d="M3 5V3h7l2 2"/></svg>
+        <span>文件</span>
+      </button>
+    </nav>
+
+    <aside id="file-panel" class="left-workspace" aria-label="知识库文件树">
+      <div class="workspace-top">
+        <b>知识库</b>
+        <span class="tree-source">本地文件</span>
+        <button id="panel-close" class="icon" type="button" aria-label="收起文件树" title="收起文件树">×</button>
+      </div>
+      <div class="library-label">演示资料库</div>
+      <div class="tree-root"><span aria-hidden="true">⌄</span> 项目资料 <small>合成夹具</small></div>
+      <div id="file-list" class="file-list side-list" role="list" aria-label="合成 Markdown 文件">
+        <div class="tree-folder">指南</div>
+        <button class="file selected" type="button" role="listitem" data-doc-id="entry" aria-current="page"><span class="file-mark">M</span><span>入口说明.md</span></button>
+        <button class="file" type="button" role="listitem" data-doc-id="release"><span class="file-mark">M</span><span>发布流程.md</span></button>
+        <div class="tree-folder">项目</div>
+        <button class="file" type="button" role="listitem" data-doc-id="project-index"><span class="file-mark">M</span><span>索引说明.md</span></button>
+        <button class="file" type="button" role="listitem" data-doc-id="api"><span class="file-mark">M</span><span>接口 约定.md</span></button>
+        <button class="file" type="button" role="listitem" data-doc-id="project-config"><span class="file-mark">M</span><span>配置规范.md</span></button>
+        <div class="tree-folder">归档</div>
+        <button class="file" type="button" role="listitem" data-doc-id="archive-index"><span class="file-mark">M</span><span>索引说明.md</span></button>
+        <button class="file" type="button" role="listitem" data-doc-id="archive-config"><span class="file-mark">M</span><span>配置规范.md</span></button>
+        <button class="file" type="button" role="listitem" data-doc-id="archive-history"><span class="file-mark">M</span><span>维护记录.md</span></button>
+        <div class="tree-folder">参考</div>
+        <button class="file" type="button" role="listitem" data-doc-id="glossary"><span class="file-mark">M</span><span>术语表.md</span></button>
+        <button class="file" type="button" role="listitem" data-doc-id="decisions"><span class="file-mark">M</span><span>决策记录.md</span></button>
+        <button class="file" type="button" role="listitem" data-doc-id="checklist"><span class="file-mark">M</span><span>检查清单.md</span></button>
+      </div>
+    </aside>
+
+    <section class="reading-area" aria-label="Markdown 阅读器">
+      <header class="head reader-head">
+        <div class="current-file">
+          <strong id="filename">入口说明.md</strong>
+        </div>
+        <span class="spacer"></span>
+        <span id="reader-status" class="reader-status" role="status" aria-live="polite">阅读 · 合成样例</span>
+        <div class="mode-tabs" role="tablist" aria-label="文档模式">
+          <button type="button" role="tab" aria-selected="true" tabindex="0">阅读</button>
+        <button type="button" role="tab" aria-selected="false" tabindex="-1" disabled title="编辑交互沿用现有阅读器设计">编辑</button>
+        </div>
+        <button id="toc-toggle" class="icon toc-toggle" type="button" aria-controls="toc-panel" aria-expanded="true" title="显示或收起本页目录">目录</button>
+      </header>
+
+      <div class="reading-body">
+        <main>
+          <div id="link-feedback" class="notice link-notice" role="alert" aria-live="assertive" hidden>
+            <span id="feedback-message"></span>
+            <button id="feedback-close" type="button" aria-label="关闭提示">×</button>
+          </div>
+          <div id="reader-scroll" class="scroll" tabindex="0" aria-label="Markdown 正文滚动区域">
+            <article id="reader-article" aria-label="Markdown 文档正文" tabindex="-1"></article>
+          </div>
+        </main>
+        <aside id="toc-panel" class="toc" aria-label="本页目录">
+          <div class="sidebar-head"><strong>本页目录</strong><span class="muted small">标题定位</span></div>
+          <nav id="toc-list" class="sidebar-scroll" aria-label="当前文档标题"></nav>
+        </aside>
+      </div>
+    </section>
+  </div>
+
+  <div id="candidate-backdrop" class="candidate-backdrop" hidden>
+    <section class="candidate-dialog" role="dialog" aria-modal="true" aria-labelledby="candidate-title" aria-describedby="candidate-description">
+      <header class="candidate-head">
+        <div>
+          <p class="dialog-kicker">链接目标不唯一</p>
+          <h2 id="candidate-title">选择要打开的文件</h2>
+        </div>
+        <button id="candidate-close" class="icon" type="button" aria-label="取消并关闭候选">×</button>
+      </header>
+      <p id="candidate-description" class="candidate-description">找到多个同名文件。请按完整路径选择；选择前不会切换正文或左侧文件。</p>
+      <div id="candidate-options" class="candidate-options" role="group" aria-label="可用的同名目标"></div>
+      <footer class="candidate-actions">
+        <button id="candidate-cancel" type="button">取消</button>
+      </footer>
+    </section>
+  </div>
+
+  <script src="../workbench-v4/scrollbar.js"></script>
+  <script src="links.js"></script>
+</body>
+</html>
