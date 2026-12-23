@@ -2690,7 +2690,9 @@ fn bug017_all_project_kinds_send_full_catalog_in_both_protocols() {
 #[test]
 fn cr115_completion_during_model_request_reaches_parent_and_persists_cleanly() {
     for protocol in ["openai", "anthropic"] {
-        let (c, mut s) = fixture(0, 65536);
+        // 本用例只验证请求期间完成的子代理通知不丢失，与上下文预算无关；
+        // 工具目录体积已超过 64K 窗口，使用能容纳完整目录的窗口值避免夹具误报。
+        let (c, mut s) = fixture(0, 131_072);
         let session_id = crate::models::new_id("cr115-parent");
         c.execute("UPDATE session SET id=?1 WHERE id='s'", [&session_id])
             .unwrap();

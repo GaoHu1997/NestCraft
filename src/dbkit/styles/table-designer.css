@@ -1,0 +1,234 @@
+.dbkit-root .table-designer { min-height: 0; color: var(--text-primary); font-size: var(--fs-12); }
+.dbkit-root .table-designer .designer-tabs { min-height: 32px; overflow-x: auto; }
+.dbkit-root .table-designer .designer-tab { flex: 0 0 auto; height: 32px; line-height: normal; background: transparent; }
+/* 页面留白交给首个元素的 margin：滚动容器自身不要上下 padding，
+   否则 sticky 表头只能吸附在 padding 内侧，滚动的行会从表头上方 padding 带里透出来。 */
+.dbkit-root .table-designer .designer-body { padding: 0 8px 8px; }
+.dbkit-root .table-designer .designer-body > :first-child { margin-top: 8px; }
+.dbkit-root .table-designer input:not([type=checkbox]), .dbkit-root .table-designer select, .dbkit-root .table-designer button:not(.designer-tab), .dbkit-root .table-plan-dialog input, .dbkit-root .table-plan-dialog select, .dbkit-root .table-plan-dialog button { box-sizing: border-box; min-height: 26px; height: 26px; font: inherit; }
+.dbkit-root .table-designer input:not([type=checkbox]), .dbkit-root .table-designer select, .dbkit-root .table-designer textarea, .dbkit-root .table-plan-dialog input { border: 1px solid var(--border); border-radius: 2px; background: var(--bg-surface); color: var(--text-primary); padding: 3px 6px; }
+.dbkit-root .table-designer input[type=checkbox] { width: 14px; height: 14px; margin: 0; accent-color: var(--accent-500); }
+.dbkit-root .table-designer textarea { box-sizing: border-box; min-height: 94px; width: 100%; resize: vertical; font: inherit; }
+.dbkit-root .table-designer :is(input, select, textarea, button, summary):focus-visible, .dbkit-root .table-plan-dialog :is(input, select, textarea, button, pre):focus-visible { outline: 2px solid var(--accent-500); outline-offset: 1px; }
+.dbkit-root .table-designer :disabled { color: var(--text-tertiary); background: var(--bg-subtle); cursor: not-allowed; }
+.dbkit-root .table-designer .designer-grid { table-layout: auto; width: 100%; min-width: 0; }
+/* 字段页列多，保留横向滚动宽度；索引/外键/检查/触发器按内容自适应 */
+.dbkit-root .table-designer .designer-grid.wide { min-width: 980px; }
+/* 表头：滚动时保持吸附，并完全遮住下方滚过的行。
+   这里显式给 sticky 表头一个数值 z-index（不依赖主题变量）——
+   一旦 z-index 失效，thead 会先于 tbody 绘制，行内容就会“穿过”表头显示。 */
+.dbkit-root .table-designer .designer-grid thead { position: relative; z-index: 20; }
+.dbkit-root .table-designer .designer-grid thead th {
+  position: sticky;
+  top: 0;
+  z-index: 30;
+  background: var(--bg-subtle);
+  background-clip: padding-box;
+  box-shadow: inset 0 -1px 0 var(--border);
+  border-bottom: 0;
+}
+.dbkit-root .table-designer .designer-grid th { text-align: left; }
+.dbkit-root .table-designer .designer-grid :is(td, th) { padding: 4px; vertical-align: middle; }
+.dbkit-root .table-designer .designer-grid input:not([type=checkbox]) { width: 100%; min-width: 64px; }
+.dbkit-root .table-designer .designer-grid td:nth-child(1) { min-width: 140px; }
+.dbkit-root .table-designer .designer-grid.wide td:nth-child(2) { min-width: 180px; }
+/* 字段页：列多，用固定布局 + colgroup 列宽，输入框与默认值单元格才有稳定宽度 */
+.dbkit-root .table-designer .designer-grid.designer-fields { table-layout: fixed; width: 100%; min-width: 1160px; }
+.dbkit-root .table-designer .designer-grid.designer-fields :is(td, th) { overflow: hidden; }
+.dbkit-root .table-designer .designer-body { overflow: auto; }
+.dbkit-root .table-designer .designer-empty { margin: 0; padding: 24px 8px; color: var(--text-tertiary); text-align: center; }
+/* 类型单元格：下拉与（自定义 / 表达式）输入并排 */
+.dbkit-root .table-designer .designer-type { display: flex; gap: 4px; align-items: center; }
+.dbkit-root .table-designer .designer-type select { flex: 1 1 110px; min-width: 0; width: auto; }
+.dbkit-root .table-designer .designer-type input { flex: 1 1 100px; min-width: 0; }
+/* 默认值单元格：整格是一个可输入的下拉（点任意位置展开、输入即筛选、无匹配保留手输） */
+.dbkit-root .table-designer .designer-default-cell { display: flex; align-items: center; width: 100%; min-width: 0; position: relative; }
+.dbkit-root .table-designer .designer-default-cell .designer-default-input { flex: 1 1 auto; min-width: 0; }
+.dbkit-root .table-designer .designer-default-chevron {
+  position: absolute; right: 7px; top: 50%; transform: translateY(-50%);
+  display: grid; place-items: center; color: var(--text-tertiary); pointer-events: none;
+}
+/* 列表页操作列：行尾不再放删除按钮，删除统一由顶部操作栏完成（保留类名给其它列表页复用）。 */
+.dbkit-root .table-designer .designer-grid .designer-op { white-space: nowrap; width: 1%; }
+.dbkit-root .table-designer .designer-grid .designer-op .btn { min-width: 0; padding: 0 10px; }
+/* 主键行：区别于普通索引行 */
+.dbkit-root .table-designer .designer-grid tr.designer-pk td { background: var(--bg-subtle); }
+.dbkit-root .table-designer .designer-grid tr.designer-pk td:first-child { white-space: nowrap; }
+.dbkit-root .table-designer .designer-deleted { opacity: .6; text-decoration: line-through; }
+.dbkit-root .table-designer .designer-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+.dbkit-root .table-designer .designer-actions strong { margin-right: auto; font-size: inherit; }
+.dbkit-root .table-designer .designer-check { display: inline-flex; align-items: center; gap: 5px; min-height: 26px; white-space: nowrap; }
+.dbkit-root .table-designer .designer-check-bare { justify-content: center; }
+/* 主键钥匙图标：替代复选框，选中态高亮 */
+.dbkit-root .table-designer .designer-key { min-width: 26px; height: 24px; padding: 0 4px; border: 1px solid transparent; border-radius: 4px; background: transparent; line-height: 1; display: inline-grid; place-items: center; opacity: .5; cursor: pointer; }
+.dbkit-root .table-designer .designer-key:hover { opacity: 1; background: var(--bg-hover); border-color: var(--border); }
+.dbkit-root .table-designer .designer-key.active { opacity: 1; color: var(--accent-600); background: var(--accent-50); border-color: var(--accent-200); }
+.dbkit-root .table-designer .designer-key svg { display: block; }
+.dbkit-root .table-designer .designer-key.empty { opacity: 1; }
+.dbkit-root .table-designer .designer-key.empty:hover { background: var(--bg-hover); border-color: var(--border); }
+.dbkit-root .table-designer .designer-key.empty:focus-visible { border-color: var(--accent-500); }
+.dbkit-root .table-designer .designer-key:disabled { opacity: .35; cursor: not-allowed; }
+/* 字段页：字段属性已并入表格列（默认值 / 自增 / 无符号 / 填充零），不再有底部属性面板 */
+/* 索引字段顺序编辑器：字段 / 排序 / 上移 / 删除 + 添加字段（浮层内固定列宽，行数变化不改变弹窗尺寸） */
+/* 索引字段浮层：表头 + 定高滚动列表 + 底部工具条（尺寸固定，增删字段只滚动内容） */
+.dbkit-root .popover .designer-index-cols { display: flex; flex-direction: column; width: 100%; min-width: 0; }
+.dbkit-root .popover .designer-index-head { display: flex; align-items: center; gap: 8px; height: 24px; padding: 0 8px; border-bottom: 1px solid var(--border); background: var(--bg-subtle); font-size: 11px; font-weight: 600; color: var(--text-secondary); }
+.dbkit-root .popover .designer-index-head span:first-child { flex: 1 1 auto; }
+.dbkit-root .popover .designer-index-head span:nth-child(2) { flex: 0 0 84px; }
+.dbkit-root .popover .designer-index-head span:last-child { flex: 0 0 24px; }
+.dbkit-root .popover .designer-index-list { height: 128px; overflow: auto; }
+.dbkit-root .popover .designer-index-col-row { display: flex; align-items: center; gap: 8px; padding: 2px 8px; }
+.dbkit-root .popover .designer-index-col-row.current { background: var(--accent-50); }
+.dbkit-root .popover .designer-index-col-row select { height: 26px; min-width: 0; }
+.dbkit-root .popover .designer-index-col-row .designer-index-field { flex: 1 1 auto; min-width: 0; }
+.dbkit-root .popover .designer-index-col-row .designer-index-order { flex: 0 0 84px; width: 84px; }
+.dbkit-root .popover .designer-index-col-row .designer-index-remove {
+  flex: 0 0 24px; width: 24px; height: 24px; display: grid; place-items: center; border: 1px solid transparent; border-radius: var(--r-2);
+  background: transparent; color: var(--text-tertiary); font: inherit; cursor: pointer;
+}
+.dbkit-root .popover .designer-index-col-row .designer-index-remove:hover { color: var(--danger-600); background: var(--danger-50); }
+.dbkit-root .popover .designer-index-tools { display: flex; align-items: center; gap: 2px; padding: 4px 6px 6px; border-top: 1px solid var(--border-subtle); }
+.dbkit-root .popover .designer-index-tools .designer-index-tool {
+  height: 24px; min-width: 24px; padding: 0 8px; display: inline-flex; align-items: center; justify-content: center; border: 1px solid transparent;
+  border-radius: var(--r-2); background: transparent; color: var(--text-secondary); font: 12px var(--font-ui); cursor: pointer;
+}
+.dbkit-root .popover .designer-index-tools .designer-index-tool:hover { background: var(--bg-hover); border-color: var(--border); }
+.dbkit-root .popover .designer-index-tools .designer-add-col { margin-left: 4px; }
+
+.dbkit-root .table-designer .designer-control, .dbkit-root .table-plan-dialog .designer-control { display: flex; flex-direction: column; align-items: stretch; gap: 4px; margin-bottom: 10px; max-width: 720px; }
+.dbkit-root .table-designer .designer-options .designer-control { flex-direction: row; align-items: center; gaps: 0; }
+.dbkit-root .table-designer .designer-options .designer-control > span { flex: 0 0 140px; color: var(--text-secondary); }
+.dbkit-root .table-designer .designer-options .designer-control > :is(input, select, textarea) { flex: 1 1 auto; max-width: 560px; }
+.dbkit-root .table-designer .designer-control > span { color: var(--text-secondary); }
+.dbkit-root .table-designer .designer-control small { color: var(--text-tertiary); line-height: 1.5; }
+.dbkit-root .table-designer .designer-status { flex: 0 0 auto; border-top: 1px solid var(--border); padding: 6px 10px; color: var(--text-secondary); background: var(--bg-subtle); }
+.dbkit-root .table-designer .designer-notice, .dbkit-root .table-plan-dialog .designer-notice { border: 1px solid var(--border); padding: 8px; line-height: 1.6; background: var(--bg-subtle); white-space: pre-line; }
+.dbkit-root .table-designer .designer-sql, .dbkit-root .table-plan-dialog .designer-sql { white-space: pre-wrap; overflow-wrap: anywhere; overflow: auto; max-height: 52vh; border: 1px solid var(--border); padding: 10px; font-family: var(--font-mono, monospace); line-height: 1.5; tab-size: 2; }
+.dbkit-root .table-plan-dialog .dialog-body { overflow: auto; max-height: 72vh; }
+
+/* 设计器页签统一为分段按钮：字段与索引 / 外键 / 触发器视觉一致，
+   不再让当前页签用下划线单独强调。 */
+.dbkit-root .table-designer .designer-tabs {
+  gap: 2px;
+  padding: var(--sp-1) var(--sp-2);
+  background: var(--bg-subtle);
+  border-bottom: 1px solid var(--border);
+}
+.dbkit-root .table-designer .designer-tab {
+  height: 26px;
+  line-height: 24px;
+  padding: 0 var(--sp-3);
+  border: 1px solid transparent;
+  border-radius: var(--r-2);
+  color: var(--text-secondary);
+  background: transparent;
+  font-weight: 400;
+}
+.dbkit-root .table-designer .designer-tab:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+.dbkit-root .table-designer .designer-tab.active {
+  background: var(--bg-surface);
+  border-color: var(--border-strong);
+  color: var(--text);
+  font-weight: 600;
+  margin-bottom: 0;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
+}
+
+/* 字段/索引等表格：单元格即编辑框——去掉内嵌输入框的独立描边，让单元格本身成为编辑区域（参考 通用数据库客户端） */
+.dbkit-root .table-designer .designer-grid td { padding: 0; }
+.dbkit-root .table-designer .designer-grid th { padding: 4px 8px; }
+/* 列线加强：行线保持发丝线，纵向用 --border，列多的时候也能一眼分清边界 */
+.dbkit-root .table-designer .designer-grid th, .dbkit-root .table-designer .designer-grid td { border-right: 1px solid var(--border); }
+.dbkit-root .table-designer .designer-grid th:last-child, .dbkit-root .table-designer .designer-grid td:last-child { border-right: 0; }
+.dbkit-root .table-designer .designer-grid th { background: var(--bg-subtle); color: var(--text-secondary); font-size: var(--fs-12); font-weight: 600; }
+.dbkit-root .table-designer .designer-grid tbody tr:nth-child(even) td { background: var(--bg-surface); }
+.dbkit-root .table-designer .designer-grid tbody tr:hover td { background: var(--n-25); }
+/* 选中行：顶部操作栏的「删除 X」作用在这一行，需要和普通偶数行区分开 */
+.dbkit-root .table-designer .designer-grid tbody tr.selected td, .dbkit-root .table-designer .designer-grid tbody tr:nth-child(even).selected td { background: var(--accent-50); }
+.dbkit-root .table-designer .designer-grid tbody tr.selected td:first-child { box-shadow: inset 2px 0 0 var(--accent-500); }
+.dbkit-root .table-designer .designer-grid td > :is(input:not([type=checkbox]), select) {
+  width: 100%; min-width: 0; height: 30px; border: 1px solid transparent; border-radius: 0; background: transparent; padding: 0 8px; box-shadow: none;
+}
+.dbkit-root .table-designer .designer-grid td > :is(input:not([type=checkbox]), select):hover { background: var(--bg-hover); }
+.dbkit-root .table-designer .designer-grid td > :is(input:not([type=checkbox]), select):focus { border-color: var(--accent-500); background: var(--bg-surface); outline: none; }
+.dbkit-root .table-designer .designer-grid td .designer-check { display: flex; justify-content: center; align-items: center; height: 100%; padding: 0; }
+.dbkit-root .table-designer .designer-grid td .designer-key { margin: 0 auto; display: grid; }
+/* 索引/主键字段：单元格是「摘要 + 右侧 … 按钮」，点任意位置都打开字段选择浮层 */
+.dbkit-root .table-designer .designer-grid .designer-picker { width: 100%; display: flex; align-items: center; gap: 6px; height: 30px; padding: 0 4px 0 8px; color: var(--text-primary); cursor: pointer; }
+.dbkit-root .table-designer .designer-grid .designer-picker:hover { background: var(--bg-hover); }
+.dbkit-root .table-designer .designer-grid .designer-picker .designer-picker-text { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dbkit-root .table-designer .designer-grid .designer-picker .designer-picker-text.empty { color: var(--text-tertiary); }
+.dbkit-root .table-designer .designer-picker-more {
+  flex: 0 0 24px; height: 24px; display: grid; place-items: center; border: 1px solid var(--border); border-radius: var(--r-2);
+  background: var(--bg-surface); color: var(--text-secondary); cursor: pointer;
+}
+.dbkit-root .table-designer .designer-picker-more:hover, .dbkit-root .table-designer .designer-picker-more.open { border-color: var(--accent-500); color: var(--accent-600); background: var(--accent-50); }
+.dbkit-root .table-designer .designer-picker-more:disabled { opacity: .45; cursor: not-allowed; }
+.dbkit-root .table-designer .designer-pk-clear { margin-left: 8px; }
+
+/* 默认值：整格是可输入下拉，箭头只作装饰（pointer-events:none，点击落在输入框上） */
+.dbkit-root .table-designer .designer-grid td .designer-default-cell { height: 100%; }
+.dbkit-root .table-designer .designer-grid td .designer-default-cell .designer-default-input {
+  width: 100%; height: 30px; padding: 0 22px 0 8px; border: 1px solid transparent; border-radius: 0; background: transparent; box-shadow: none; cursor: pointer;
+}
+.dbkit-root .table-designer .designer-grid td .designer-default-cell .designer-default-input:hover { background: var(--bg-hover); }
+.dbkit-root .table-designer .designer-grid td .designer-default-cell .designer-default-input:focus { border-color: var(--accent-500); background: var(--bg-surface); cursor: text; }
+.dbkit-root .table-designer .designer-grid td .designer-default-cell .designer-default-input:disabled { cursor: not-allowed; }
+
+/* 扩展列：自增 / 无符号 / 填充零只在浮层里改，单元格只显示已启用的标签 */
+.dbkit-root .table-designer .designer-ext {
+  display: flex; align-items: center; gap: 4px; width: 100%; height: 30px; padding: 0 6px 0 8px;
+  border: 0; background: transparent; color: var(--text-primary); font: inherit; text-align: left; cursor: pointer; overflow: hidden;
+}
+.dbkit-root .table-designer .designer-ext:hover { background: var(--bg-hover); }
+.dbkit-root .table-designer .designer-ext:disabled { cursor: not-allowed; }
+.dbkit-root .table-designer .designer-ext-text { flex: 1 1 auto; min-width: 0; display: flex; align-items: center; gap: 4px; overflow: hidden; }
+.dbkit-root .table-designer .designer-ext-text.empty { color: var(--text-tertiary); }
+.dbkit-root .table-designer .designer-ext-tag {
+  flex: 0 0 auto; height: 18px; display: inline-flex; align-items: center; padding: 0 5px; border: 1px solid var(--accent-200);
+  border-radius: var(--r-1); background: var(--accent-50); color: var(--accent-700); font-size: 11px; line-height: 1;
+}
+.dbkit-root .table-designer .designer-ext-chevron { flex: 0 0 auto; display: grid; place-items: center; color: var(--text-tertiary); }
+
+/* 外键页：引用库 / 引用表 / 引用字段都是自由文本，按内容自适应列宽 */
+.dbkit-root .table-designer .designer-grid.fk-grid { table-layout: auto; }
+.dbkit-root .table-designer .designer-grid.fk-grid td input { min-width: 96px; }
+
+/* 锚定浮层（默认值候选 / 扩展属性 / 索引字段）：非模态，点外部或 Esc 关闭 */
+.dbkit-root .popover {
+  position: fixed; z-index: 1200; min-width: 180px; max-height: min(64vh, 460px); display: flex; flex-direction: column;
+  background: var(--bg-surface); border: 1px solid var(--border-strong); border-radius: var(--r-3); box-shadow: var(--shadow-pop); overflow: hidden;
+}
+.dbkit-root .popover-body { overflow: auto; padding: 3px 0; }
+.dbkit-root .popover-option {
+  width: 100%; height: 26px; display: flex; align-items: center; gap: 8px; padding: 0 10px; border: 0; background: transparent;
+  color: var(--text); font: 12px var(--font-ui); text-align: left; cursor: pointer; white-space: nowrap;
+}
+.dbkit-root .popover-option:hover { background: var(--bg-hover); }
+.dbkit-root .popover-option.current { background: var(--bg-selected); color: var(--accent-700); }
+.dbkit-root .popover-option-value { font-family: var(--font-mono); font-size: 11.5px; }
+.dbkit-root .popover-hint { margin: 0; padding: 6px 10px 8px; border-top: 1px solid var(--border-subtle); background: var(--bg-subtle); color: var(--text-tertiary); font-size: 11px; line-height: 1.6; }
+.dbkit-root .popover-check { display: flex; align-items: center; gap: 8px; height: 28px; padding: 0 10px; font-size: 12px; cursor: pointer; }
+.dbkit-root .popover-check:hover { background: var(--bg-hover); }
+.dbkit-root .popover-check input { width: 14px; height: 14px; margin: 0; accent-color: var(--accent-500); }
+.dbkit-root .popover-check-title { flex: 0 0 auto; min-width: 42px; }
+.dbkit-root .popover-check-tag { margin-left: auto; font-family: var(--font-mono); font-size: 11px; color: var(--text-tertiary); }
+.dbkit-root .popover-check.disabled { color: var(--text-disabled); cursor: not-allowed; }
+.dbkit-root .popover-check.disabled:hover { background: transparent; }
+.dbkit-root .popover.index-cols .popover-body { padding: 0; display: flex; flex-direction: column; }
+.dbkit-root .popover-index-cols { padding: 0; }
+.dbkit-root .popover-footer { display: flex; justify-content: flex-end; gap: 6px; padding: 6px 8px; border-top: 1px solid var(--border-subtle); background: var(--bg-subtle); }
+.dbkit-root .popover-footer .btn.primary { background: var(--accent-500); border-color: var(--accent-500); color: #fff; }
+.dbkit-root .popover .designer-index-col-row select { height: 26px; }
+.dbkit-root .popover .designer-index-col-row .designer-mini { height: 24px; }
+
+.dbkit-root .table-designer .designer-sql.error { color: var(--danger-600); }
+
+/* SQL 预览：只放 SQL 本体——不要外框、不要说明，像代码区一样铺满 */
+.dbkit-root .table-designer .designer-sql {
+  white-space: pre; overflow-wrap: normal; border: 0; padding: 12px 14px; background: var(--bg-surface);
+  font-size: 12.5px; line-height: 1.75;
+}

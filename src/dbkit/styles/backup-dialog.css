@@ -1,0 +1,70 @@
+/* 备份执行页：保留汇总表单，仅在原状态区域展示成功结果。 */
+.dbkit-root .backup-dialog .backup-execution {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.dbkit-root .backup-dialog .backup-status {
+  flex: 1;
+  min-height: 18px;
+  margin-top: var(--sp-2);
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+
+/* 成功结果：左图标 + 右文案，存储位置单独一行；紧凑到不触发滚动条。 */
+.dbkit-root .backup-dialog .backup-status.is-success {
+  display: flex;
+  flex: 0 0 auto;
+  flex-direction: column;
+  gap: var(--sp-2);
+  min-height: 0;
+  padding: var(--sp-3) var(--sp-4);
+  border: 1px solid var(--ok-100);
+  border-radius: var(--r-3);
+  background: var(--ok-50);
+  text-align: left;
+  color: var(--text);
+}
+
+.dbkit-root .backup-dialog .backup-success-main { display: flex; align-items: center; gap: var(--sp-3); min-width: 0; }
+.dbkit-root .backup-dialog .backup-success-icon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  background: var(--ok-500);
+  color: #fff;
+}
+.dbkit-root .backup-dialog .backup-success-icon svg { width: 20px; height: 20px; }
+.dbkit-root .backup-dialog .backup-success-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.dbkit-root .backup-dialog .backup-success-title { font-size: var(--fs-15); font-weight: 600; line-height: 1.4; }
+.dbkit-root .backup-dialog .backup-success-result {
+  font-size: var(--fs-12);
+  line-height: 1.5;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+.dbkit-root .backup-dialog .backup-success-location {
+  padding-top: var(--sp-2);
+  border-top: 1px solid var(--ok-100);
+  font-size: var(--fs-12);
+  line-height: 1.6;
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.dbkit-root .backup-dialog .backup-success-warning {
+  max-height: 120px;
+  overflow: auto;
+  white-space: pre-wrap;
+  font-size: var(--fs-12);
+  line-height: 1.6;
+  color: var(--warn-600);
+}

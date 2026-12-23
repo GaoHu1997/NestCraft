@@ -177,3 +177,49 @@
 .db-password-lifetime { display: none; }
 @media (max-width: 1000px) { .db-source-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } .db-overview-note { display: none; } }
 @media (max-width: 720px) { .db-heading { align-items: flex-start; } .db-heading .btn { padding-inline: 8px; } .db-overview-row { flex-wrap: wrap; } .db-search { flex: 1; min-width: 160px; width: auto; } .db-source-grid { grid-template-columns: minmax(0,1fr); } .db-form-grid { grid-template-columns: minmax(0,1fr); } .db-object-sidebar { flex-basis: 190px; width: 190px; } .db-workspace-tabs button { padding-inline: 8px; } .db-sql-context { display: none; } .db-sql-tab { max-width: 180px; padding-inline: 7px; } .db-result-header { flex-wrap: wrap; gap: 6px; } .db-result-filter { order: 3; flex: 1 1 105px; max-width: none; margin-left: 0; } .db-result-view-meta { order: 4; } .db-copy-result { order: 5; } .db-copy-result-status { order: 6; } }
+
+/* CR-184 第二批：表数据分页/新增行、CSV 写入、查询构造器 */
+.db-data-pager { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; color: var(--muted); font-size: 10.5px; }
+.db-data-pager small[role="status"] { color: var(--ink-2); font-size: 10.5px; }
+.db-page-size { display: inline-flex; align-items: center; gap: 5px; }
+.db-page-size .input { height: 25px; padding: 0 6px; font-size: 11px; }
+.db-new-rows { border: 1px solid var(--line); border-radius: 7px; background: var(--surface); }
+.db-new-rows-head { display: flex; align-items: baseline; gap: 10px; padding: 6px 10px; border-bottom: 1px solid var(--line-soft); font-size: 11px; color: var(--ink-2); }
+.db-new-rows-head small { color: var(--muted); font-size: 10px; }
+.db-new-rows-scroll { max-height: 170px; overflow: auto; }
+.db-new-rows .db-cell-input { min-width: 90px; }
+.db-qb-form { display: grid; gap: 14px; }
+.db-qb-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 11px 14px; }
+.db-qb-field { display: grid; gap: 5px; min-width: 0; }
+.db-qb-field > span { color: var(--ink-2); font-size: 11.5px; }
+.db-qb-field .input { width: 100%; height: 32px; }
+.db-qb-section { display: grid; gap: 7px; padding: 10px; border: 1px solid var(--line-soft); border-radius: 7px; background: var(--surface); }
+.db-qb-section-head { display: flex; align-items: center; gap: 8px; font-size: 11.5px; }
+.db-qb-section-head small { color: var(--muted); font-size: 10.5px; }
+.db-qb-section-head .grow { flex: 1; }
+.db-qb-note { color: var(--muted); font-size: 11px; }
+.db-qb-columns { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 4px 10px; }
+.db-qb-column { display: flex; align-items: center; gap: 5px; min-width: 0; font-size: 11px; color: var(--ink); }
+.db-qb-column span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.db-qb-column small { margin-left: auto; color: var(--muted); font-size: 9.5px; white-space: nowrap; }
+.db-qb-filters { display: grid; gap: 6px; }
+.db-qb-filter { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.db-qb-filter .input { height: 29px; font-size: 11px; }
+.db-qb-join { width: 70px; flex: 0 0 70px; }
+.db-qb-filter-column { width: 130px; flex: 0 1 130px; min-width: 80px; }
+.db-qb-filter-operator { width: 112px; flex: 0 0 112px; }
+.db-qb-filter-kind { width: 76px; flex: 0 0 76px; }
+.db-qb-filter-value { flex: 1 1 150px; min-width: 110px; }
+.db-qb-preview { margin: 0; padding: 10px; max-height: 180px; overflow: auto; color: var(--ink); background: var(--surface-2); border: 1px solid var(--line-soft); border-radius: 6px; font: 11.5px/1.6 var(--mono); white-space: pre; }
+.db-qb-foot-note { color: var(--muted); font-size: 10.5px; }
+.db-import-section { display: grid; gap: 9px; padding: 10px; border: 1px solid var(--line-soft); border-radius: 7px; background: var(--surface); }
+.db-import-section + .db-import-section { margin-top: 12px; }
+.db-import-section-head { display: flex; align-items: baseline; gap: 10px; font-size: 11.5px; }
+.db-import-section-head small { color: var(--muted); font-size: 10.5px; }
+.db-import-mapping { display: grid; gap: 5px; max-height: 190px; overflow: auto; }
+.db-import-map-row { display: flex; align-items: center; gap: 7px; font-size: 11px; color: var(--ink-2); }
+.db-import-map-row > span:first-child { flex: 0 0 170px; max-width: 170px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--mono); }
+.db-import-map-row .input { flex: 1; min-width: 0; height: 29px; font-size: 11px; }
+.db-import-map-foot { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; color: var(--muted); font-size: 10.5px; }
+.db-import-success { padding: 9px 11px; color: var(--success); background: var(--success-soft); border: 1px solid color-mix(in srgb, var(--success) 30%, transparent); border-radius: 6px; font-size: 12px; }
+@media (max-width: 720px) { .db-qb-grid { grid-template-columns: minmax(0, 1fr); } }

@@ -1,0 +1,89 @@
+/* 关系图右侧紧凑表设计器（按设计稿视觉） */
+.dbkit-root .er-te { display: flex; flex-direction: column; min-height: 0; min-width: 0; height: 100%; font-size: 12px; color: var(--text-primary); }
+.dbkit-root .er-te-tabs { display: flex; gap: 22px; border-bottom: 1px solid var(--border-subtle); padding: 0 12px; flex: 0 0 auto; }
+.dbkit-root .er-te-tab { height: 36px; border: 0; background: transparent; color: var(--text-secondary); font-size: 13px; cursor: pointer; border-bottom: 2px solid transparent; }
+.dbkit-root .er-te-tab.active { color: var(--accent-600, #2f7de1); font-weight: 600; border-bottom-color: var(--accent-600, #2f7de1); }
+.dbkit-root .er-te-body { flex: 1; min-height: 0; overflow: auto; padding: 12px; }
+.dbkit-root .er-te-notice { background: var(--danger-50); color: var(--danger-600); border: 1px solid var(--danger-100); border-radius: 6px; padding: 7px 9px; margin-bottom: 10px; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.5; }
+.dbkit-root .er-te-notice[data-tone="success"] { background: var(--ok-50); color: var(--ok-600); border-color: var(--ok-100); }
+.dbkit-root .er-te-retry { margin-bottom: 10px; }
+.dbkit-root .er-te button:disabled { opacity: .5; cursor: default; }
+.dbkit-root .er-te button:focus-visible { outline: 2px solid var(--accent-500); outline-offset: 2px; }
+.dbkit-root .er-te-empty { color: var(--text-tertiary); padding: 12px 0; }
+.dbkit-root .er-te-namefield { margin-bottom: 12px; }
+.dbkit-root .er-te-lbl { font-size: 11px; color: var(--text-tertiary); margin: 0 0 4px; }
+.dbkit-root .er-te-input { height: 30px; width: 100%; border: 1px solid var(--border); border-radius: 6px; padding: 0 9px; font-size: 13px; background: var(--bg-subtle); color: var(--text-primary); }
+.dbkit-root .er-te-subhead { display: flex; align-items: center; margin: 4px 0 10px; }
+.dbkit-root .er-te-subhead h4 { margin: 0; font-size: 13px; }
+.dbkit-root .er-te-add { margin-left: auto; height: 27px; padding: 0 9px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg-surface); font-size: 12px; cursor: pointer; color: var(--text-primary); }
+.dbkit-root .er-fedit { border: 1px solid var(--border-subtle); border-radius: 8px; padding: 8px 9px; margin-bottom: 9px; background: var(--bg-subtle); }
+.dbkit-root .er-fedit.deleted { opacity: .55; text-decoration: line-through; }
+.dbkit-root .er-fedit-l1 { display: flex; align-items: center; gap: 6px; }
+.dbkit-root .er-fedit-key { width: 16px; text-align: center; }
+.dbkit-root .er-fedit-key.pk { color: #c9a227; }
+.dbkit-root .er-fedit-key.fk { color: var(--accent-600, #2f7de1); }
+.dbkit-root .er-te-mini { height: 27px; border: 1px solid var(--border); border-radius: 5px; padding: 0 7px; font-size: 12px; background: var(--bg-surface); color: var(--text-primary); box-sizing: border-box; }
+.dbkit-root .er-fedit-l1 .er-te-mini { flex: 1; min-width: 0; }
+.dbkit-root .er-fedit-del { width: 24px; height: 24px; flex: 0 0 auto; border: 0; background: transparent; color: var(--danger-600, #c05b5b); cursor: pointer; font-size: 12px; border-radius: 4px; }
+.dbkit-root .er-fedit-del:hover { background: var(--danger-50, #fdeceb); }
+.dbkit-root .er-fedit-l2 { display: flex; align-items: center; gap: 7px; margin-top: 7px; flex-wrap: wrap; }
+.dbkit-root .er-fedit-type { width: 116px; flex: 0 0 116px; }
+.dbkit-root .er-fedit-len { width: 64px; flex: 0 0 64px; }
+.dbkit-root .er-fedit-l3 { margin-top: 7px; }
+.dbkit-root .er-fedit-note { width: 100%; }
+.dbkit-root .er-te-check { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; color: var(--text-secondary); white-space: nowrap; }
+.dbkit-root .er-te-check input { width: 14px; height: 14px; margin: 0; accent-color: var(--accent-500, #2f7de1); }
+.dbkit-root .er-fkchip { display: inline-flex; align-items: center; height: 24px; padding: 0 7px; border: 1px solid var(--accent-200, #bcd4f6); border-radius: 6px; background: var(--accent-50, #eef4fe); color: var(--accent-600, #2f7de1); font-size: 11px; }
+.dbkit-root .er-te-pkrow { display: flex; gap: 10px; align-items: center; padding: 6px 8px; border: 1px solid var(--border-subtle); border-radius: 6px; background: var(--bg-subtle); margin-bottom: 9px; }
+.dbkit-root .er-te-pklabel { font-weight: 600; white-space: nowrap; }
+.dbkit-root .er-te-pkcols { color: var(--text-secondary); font-family: var(--font-mono); }
+.dbkit-root .er-te-idxrow { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 86px 24px; align-items: center; gap: 6px; margin-bottom: 8px; }
+.dbkit-root .er-te-idxrow .er-te-mini { width: 100%; min-width: 0; }
+.dbkit-root .er-fkitem { border: 1px solid var(--border-subtle); border-radius: 8px; padding: 9px 10px; margin-bottom: 9px; background: var(--bg-surface); }
+.dbkit-root .er-fkitem-r1 { display: flex; align-items: center; gap: 7px; }
+.dbkit-root .er-fkitem-name { font-weight: 600; font-size: 12.5px; }
+.dbkit-root .er-fkitem-r1 .er-fedit-del { margin-left: auto; }
+.dbkit-root .er-fkitem-r2 { color: var(--text-secondary); font-size: 12px; margin-top: 5px; }
+.dbkit-root .er-fkitem-r2 code { background: var(--bg-subtle); border-radius: 4px; padding: 1px 5px; font-family: var(--font-mono); font-size: 11.5px; color: var(--text-primary); }
+.dbkit-root .er-fkchips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 7px; }
+.dbkit-root .er-tag { font-size: 11px; padding: 2px 7px; border-radius: 5px; background: var(--bg-subtle); color: var(--text-secondary); }
+.dbkit-root .er-tag.b { background: var(--accent-50, #eef4fe); color: var(--accent-600, #2f7de1); font-weight: 600; }
+.dbkit-root .er-fkform { border: 1px solid var(--accent-200, #cfe0fb); border-radius: 9px; padding: 11px; background: var(--accent-50, #f8fbff); margin-top: 4px; }
+.dbkit-root .er-fkform-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 9px; }
+.dbkit-root .er-fkform-field .er-te-mini { width: 100%; }
+.dbkit-root .er-fkform-btns { display: flex; gap: 8px; justify-content: flex-end; margin-top: 11px; }
+.dbkit-root .er-te-btn { height: 27px; padding: 0 11px; border: 1px solid var(--border); border-radius: 5px; background: var(--bg-surface); font-size: 12px; cursor: pointer; color: var(--text-primary); }
+.dbkit-root .er-te-btn.pri { background: var(--accent-500, #2f7de1); border-color: var(--accent-500, #2f7de1); color: #fff; font-weight: 600; }
+.dbkit-root .er-fkform-hint { color: var(--text-tertiary); font-size: 11px; margin: 9px 0 0; line-height: 1.5; }
+.dbkit-root .er-te-status { flex: 0 0 auto; padding: 8px 12px; border-top: 1px solid var(--border-subtle); color: var(--text-tertiary); font-size: 11px; }
+.dbkit-root .er-te-summary-note { color: var(--text-secondary); margin: 0 0 10px; line-height: 1.5; overflow-wrap: anywhere; }
+.dbkit-root .er-te-summary-list { list-style: none; margin: 0; padding: 0; }
+.dbkit-root .er-te-summary-item { border: 1px solid var(--border-subtle); border-radius: 8px; padding: 8px 9px; margin-bottom: 9px; background: var(--bg-subtle); overflow-wrap: anywhere; }
+.dbkit-root .er-te-summary-line { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 10px; }
+.dbkit-root .er-te-summary-line code { font-family: var(--font-mono); color: var(--text-secondary); }
+.dbkit-root .er-te-summary-meta { margin: 5px 0 0; color: var(--text-secondary); line-height: 1.5; }
+
+@media (max-width: 1000px) {
+  .dbkit-root .er-te-idxrow { grid-template-columns: minmax(0, 1fr) 86px 24px; }
+  .dbkit-root .er-te-idxrow .er-te-mini:first-child { grid-column: 1 / -1; }
+}
+
+/* 同步到数据库弹窗 */
+.dbkit-root .er-sync-body { padding: 0; }
+.dbkit-root .er-sync { padding: 16px 20px; }
+.dbkit-root .er-sync-sub { color: var(--text-tertiary); font-size: 12px; margin-bottom: 12px; }
+.dbkit-root .er-sync-risk { background: var(--danger-50, #fdeceb); border: 1px solid var(--danger-200, #f3c4c1); color: var(--danger-600, #b23b36); border-radius: 8px; padding: 9px 12px; font-size: 12px; margin-bottom: 12px; }
+.dbkit-root .er-sync-empty { color: var(--text-tertiary); padding: 10px 0; }
+.dbkit-root .er-sync-chg { display: flex; gap: 11px; align-items: flex-start; border: 1px solid var(--border-subtle); border-radius: 9px; padding: 11px 12px; margin-bottom: 9px; background: var(--bg-surface); }
+.dbkit-root .er-sync-chg.danger { border-color: var(--danger-200, #f3c4c1); }
+.dbkit-root .er-sync-main { flex: 1; min-width: 0; }
+.dbkit-root .er-sync-t1 { display: flex; align-items: center; gap: 8px; }
+.dbkit-root .er-sync-t1 b { font-size: 13px; }
+.dbkit-root .er-pill { padding: 2px 8px; border-radius: 6px; font-size: 11px; font-weight: 600; white-space: nowrap; }
+.dbkit-root .er-pill.new { background: #e7f4ec; color: #1f7a45; }
+.dbkit-root .er-pill.alter { background: #eaf2fd; color: #2f7de1; }
+.dbkit-root .er-pill.drop { background: #fdeceb; color: #d64545; }
+.dbkit-root .er-sync-code { margin: 8px 0 0; background: var(--bg-subtle); border: 1px solid var(--border-subtle); border-radius: 7px; padding: 8px 10px; font-family: var(--font-mono); font-size: 12px; color: var(--text-primary); white-space: pre-wrap; word-break: break-all; }
+.dbkit-root .er-sync-sec { font-size: 12px; color: var(--text-tertiary); font-weight: 600; margin: 14px 0 6px; }
+.dbkit-root .er-sync-sql { background: var(--bg-subtle); border: 1px solid var(--border-subtle); border-radius: 8px; padding: 12px; font-family: var(--font-mono); font-size: 12px; color: var(--text-primary); white-space: pre; overflow: auto; margin: 0; }
+.dbkit-root .er-sync-body input[type=checkbox] { width: 15px; height: 15px; margin-top: 2px; accent-color: var(--accent-500, #2f7de1); }

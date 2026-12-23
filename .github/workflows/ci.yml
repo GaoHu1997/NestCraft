@@ -21,7 +21,9 @@ jobs:
   checks:
     name: 前端与 Rust 检查（Windows x64）
     runs-on: windows-latest
-    timeout-minutes: 60
+    # CR-184 引入数据库工作台 dbkit 后新增约 1500 项单测与 sqlx/scylla/mongodb 等依赖；
+    # 单线程串行执行需要更长运行窗口，避免完整套件在 60 分钟处被截断。
+    timeout-minutes: 180
     defaults:
       run:
         shell: pwsh

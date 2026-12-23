@@ -1,0 +1,70 @@
+.dbkit-root .data-grid-controls .data-grid-body, .dbkit-root .qr-column-body { display: flex; flex: 1; min-height: 0; min-width: 0; overflow: hidden; }
+.dbkit-root .data-grid-body > .data-grid-surface, .dbkit-root .qr-column-body > .qr-body { flex: 1; min-width: 0; }
+.dbkit-root .data-grid-surface { position: relative; display: flex; min-height: 0; overflow: hidden; }
+.dbkit-root .grid-loading-overlay { position: absolute; inset: 0; z-index: calc(var(--z-sticky) + 3); display: flex; align-items: center; justify-content: center; padding: var(--sp-4); background: color-mix(in srgb, var(--bg-surface) 88%, transparent); color: var(--text-secondary); font-size: var(--fs-12); text-align: center; overflow-wrap: anywhere; cursor: progress; }
+.dbkit-root .grid-loading-overlay[hidden] { display: none; }
+.dbkit-root .query-result-body { position: relative; }
+.dbkit-root .query-result-loading, .dbkit-root .data-loading-overlay { gap: var(--sp-2); }
+.dbkit-root .query-loading-timer, .dbkit-root .data-loading-timer { font-variant-numeric: tabular-nums; }
+.dbkit-root .query-loading-timer[hidden] { display: none; }
+.dbkit-root .column-sidebar { box-sizing: border-box; width: 260px; max-width: 45%; flex: 0 0 260px; min-height: 0; display: flex; flex-direction: column; gap: var(--sp-2); padding: var(--sp-2); border-left: 1px solid var(--border); background: var(--bg-surface); color: var(--text); font-size: var(--fs-11); }
+.dbkit-root .column-sidebar[hidden] { display: none; }
+.dbkit-root .column-sidebar-heading { display: flex; align-items: center; justify-content: space-between; }
+.dbkit-root .column-sidebar button, .dbkit-root .column-sidebar input[type=search] { min-height: 26px; font: inherit; color: inherit; border: 1px solid var(--border); border-radius: var(--r-1); background: var(--bg-surface); }
+.dbkit-root .column-sidebar input[type=search] { width: 100%; min-width: 0; padding: 0 var(--sp-2); }
+.dbkit-root .column-sidebar .column-sidebar-list { display: flex; flex: 1; flex-direction: column; flex-wrap: nowrap; align-items: stretch; min-height: 0; max-height: none; overflow: auto; padding: 0; gap: 0; }
+/* 名称、复选框和拖拽块共享首行轨道；备注只向下扩展，不改变控件位置。 */
+.dbkit-root .column-sidebar-row { box-sizing: border-box; display: flex; align-items: flex-start; gap: var(--sp-2); min-height: 26px; padding: var(--sp-1); flex-shrink: 0; cursor: pointer; }
+.dbkit-root .column-sidebar-text { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 2px; }
+.dbkit-root .column-sidebar-name { font-size: var(--fs-12); line-height: var(--h-tree-row); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dbkit-root .column-sidebar-comment { color: var(--text-secondary); font-size: var(--fs-11); line-height: 1.4; white-space: pre-wrap; overflow-wrap: anywhere; }
+.dbkit-root .column-sidebar .column-sidebar-row input[type=checkbox] { width: var(--sp-4); height: var(--sp-4); margin: calc((var(--h-tree-row) - var(--sp-4)) / 2) 0 0; flex-shrink: 0; accent-color: var(--accent-500); }
+.dbkit-root .column-sidebar-item { display: flex; align-items: flex-start; gap: var(--sp-2); flex: 0 0 auto; padding: 0 var(--sp-1); }
+.dbkit-root .column-sidebar-list > .column-sidebar-item:not(:last-child), .dbkit-root .column-sidebar-list > .column-sidebar-row:not(:last-child) { border-bottom: 1px solid var(--border-subtle); }
+.dbkit-root .column-sidebar-item:hover, .dbkit-root .column-sidebar-item:focus-within, .dbkit-root .column-sidebar-list > .column-sidebar-row:hover, .dbkit-root .column-sidebar-list > .column-sidebar-row:focus-within { background: var(--bg-hover); }
+.dbkit-root .column-sidebar-item > .column-sidebar-row { flex: 1; min-width: 0; padding: var(--sp-1) 0; }
+.dbkit-root .column-sidebar .column-sidebar-drag { flex: 0 0 var(--h-tree-row); width: var(--h-tree-row); height: var(--h-tree-row); min-height: var(--h-tree-row); margin: var(--sp-1) 0 0; padding: 0; border-color: transparent; background: transparent; color: var(--text-tertiary); font-size: 18px; line-height: 1; cursor: grab; }
+.dbkit-root .column-sidebar .column-sidebar-drag:hover { background: var(--bg-hover); color: var(--text); }
+.dbkit-root .column-sidebar-item.dragging .column-sidebar-drag { cursor: grabbing; }
+.dbkit-root .column-sidebar-item.drag-over { background: var(--accent-50); box-shadow: inset 0 -2px var(--accent-500); }
+.dbkit-root .column-sidebar button:focus-visible, .dbkit-root .column-sidebar input:focus-visible, .dbkit-root .data-grid-controls button:focus-visible { outline: 2px solid var(--accent-500); outline-offset: 1px; }
+.dbkit-root .qr-tools > .qr-column-trigger { margin-left: auto; align-self: flex-start; height: 26px; }
+.dbkit-root .qr-column-trigger svg { width: 16px; height: 16px; }
+.dbkit-root .data-grid-controls .fb-act, .dbkit-root .data-grid-controls .fb-txt, .dbkit-root .data-grid-controls .fb-join-text { min-height: 26px; font: inherit; color: inherit; }
+.dbkit-root .data-grid-controls select.fb-txt, .dbkit-root .data-grid-controls button.fb-txt, .dbkit-root .data-grid-controls button.fb-join-text { border: 1px solid transparent; background: transparent; text-align: left; }
+.dbkit-root .data-grid-controls .fb-val { min-width: 72px; }
+.dbkit-root .data-grid-controls .fb-edit { min-width: 110px; height: 26px; }
+.dbkit-root .data-grid-controls .filter-placeholder { display: block; line-height: 1.5; }
+.dbkit-root .data-grid-controls .sort-line { flex-wrap: nowrap; }
+.dbkit-root .data-grid-controls .fb-act svg { width: 14px; height: 14px; }
+.dbkit-root .data-load-status { flex-shrink: 0; padding: var(--sp-3); border-bottom: 1px solid var(--border); background: var(--bg-surface); color: var(--text); font-size: var(--fs-12); }
+.dbkit-root .data-load-status[hidden] { display: none; }
+
+/* 生效摘要以无框文本显示；宽度从 320px 扩为 640px，窄窗优先让出分页空间。 */
+.dbkit-root .data-grid-controls .grid-filter-summary {
+  display: block;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 640px;
+  margin-left: var(--sp-2);
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+.dbkit-root .statusbar-query-elapsed { flex: 0 0 auto; font-variant-numeric: tabular-nums; }
+/* 等待期间旧结果保留但不可交互；状态行说明即将自动更新，不伪装为空结果。 */
+.dbkit-root .data-query-busy tbody { opacity: 0.55; }
+.dbkit-root .data-query-busy [inert] { cursor: progress; }
+.dbkit-root .data-query-busy .data-load-status { color: var(--accent-500); }
+.dbkit-root .data-query-busy .fb-query-action { cursor: progress; }
+.dbkit-root .data-query-busy .fb-query-action:disabled { opacity: 0.65; }
+

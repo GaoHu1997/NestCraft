@@ -29,8 +29,7 @@ const ProjectWorkspace = lazy(() => import("@/modules/projects/Workspace").then(
 const KnowledgeHome = lazy(() => import("@/modules/knowledge/KnowledgeHome").then(module => ({ default: module.Home })));
 const KnowledgeReader = lazy(() => import("@/modules/knowledge/Reader").then(module => ({ default: module.Reader })));
 const ServerWorkbench = lazy(() => import("@/modules/servers").then(module => ({ default: module.Workbench })));
-const DatabaseHome = lazy(() => import("@/modules/database").then(module => ({ default: module.DatabaseHome })));
-const DatabaseWorkbench = lazy(() => import("@/modules/database").then(module => ({ default: module.DatabaseWorkbench })));
+const DbKitPage = lazy(() => import("@/dbkit-mount/DbKitPage").then(module => ({ default: module.DbKitPage })));
 const ChatPanel = lazy(() => import("@/modules/chat/ChatPanel").then(module => ({ default: module.ChatPanel })));
 /* CR-163：设置中心默认关闭，其 10 个设置子页原本被打进首屏 App chunk（约 394KB 的主因之一）。
    改为按需加载：未打开设置时不下载，也不解析这些模块。 */
@@ -532,8 +531,8 @@ function WindowContent({ route, visible, projects }: { route: Route; visible: bo
   if (route.page === "project") return <DeferredContent><ProjectWindow projectId={route.projectId} tab={route.tab} visible={visible} initialProject={projects.find(project => project.id === route.projectId) ?? null} /></DeferredContent>;
   if (route.page === "knowledge-lib") return <DeferredContent><KnowledgeReader libId={route.libId} noteId={route.noteId} visible={visible} /></DeferredContent>;
   if (route.page === "server") return <DeferredContent><ServerWorkbench hostId={route.hostId} visible={visible} /></DeferredContent>;
-  if (route.page === "database-source") return <DeferredContent><DatabaseWorkbench sourceId={route.sourceId} visible={visible} /></DeferredContent>;
-  if (route.page === "database") return <DeferredContent><DatabaseHome /></DeferredContent>;
+  if (route.page === "database-source") return <DeferredContent><DbKitPage /></DeferredContent>;
+  if (route.page === "database") return <DeferredContent><DbKitPage /></DeferredContent>;
   return <HomeWindow page={route.page} projects={projects} />;
 }
 
@@ -547,7 +546,7 @@ function HomeWindow({ page, projects }: { page: HomePage; projects: api.Project[
     {visited.includes("projects") && <section hidden={page !== "projects"}><DeferredContent><ProjectHome initialProjects={projects} /></DeferredContent></section>}
     {visited.includes("knowledge") && <section hidden={page !== "knowledge"}><DeferredContent><KnowledgeHome /></DeferredContent></section>}
     {visited.includes("servers") && <section hidden={page !== "servers"}><HostList /></section>}
-    {visited.includes("database") && <section hidden={page !== "database"}><DeferredContent><DatabaseHome /></DeferredContent></section>}
+    {visited.includes("database") && <section hidden={page !== "database"}><DeferredContent><DbKitPage /></DeferredContent></section>}
   </div>;
 }
 

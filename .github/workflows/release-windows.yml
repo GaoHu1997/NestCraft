@@ -29,7 +29,8 @@ jobs:
   build:
     name: 构建 Windows x64 免安装 exe
     runs-on: windows-latest
-    timeout-minutes: 90
+    # CR-184 dbkit 依赖（sqlx/scylla/mongodb/tiberius 等）显著增加 release 编译时间。
+    timeout-minutes: 180
     defaults:
       run:
         shell: pwsh

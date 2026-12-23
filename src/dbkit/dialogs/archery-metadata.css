@@ -1,0 +1,14 @@
+.dbkit-root .archery-metadata { min-height: 0; overflow: auto; }
+.dbkit-root .archery-metadata p { overflow-wrap: anywhere; }
+.dbkit-root .archery-metadata h3 { font-size: 13px; margin: 16px 0 8px; }
+.dbkit-root .archery-metadata-note { color: var(--text-secondary); }
+.dbkit-root .archery-metadata-scroll { overflow: auto; max-height: 280px; border: 1px solid var(--border); }
+.dbkit-root .archery-metadata table { border-collapse: collapse; white-space: nowrap; font-size: 12px; width: 100%; }
+.dbkit-root .archery-metadata caption { text-align: left; padding: 6px 8px; }
+.dbkit-root .archery-metadata th, .dbkit-root .archery-metadata td { border: 1px solid var(--border); padding: 4px 8px; text-align: left; font-variant-numeric: tabular-nums; }
+.dbkit-root .archery-metadata th { background: var(--bg-subtle); }
+.dbkit-root .archery-metadata details { margin: 8px 0; }
+.dbkit-root .archery-metadata pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+.dbkit-root .archery-metadata textarea { display: block; width: 100%; resize: vertical; font-family: var(--font-mono); }
+.dbkit-root .archery-metadata label { display: block; margin-top: 16px; }
+.dbkit-root .dialog:has(.archery-metadata) .dialog-title-close { background: none; border: none; }

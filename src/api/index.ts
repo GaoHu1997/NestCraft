@@ -65,6 +65,11 @@ export const databaseTableColumns = (id: string, schema: string, table: string) 
 export const databaseTablePrimaryKeys = (id: string, schema: string, table: string) => invoke<string[]>("database_table_primary_keys", { id, schema, table });
 export const databaseUpdateRow = (id: string, schema: string, table: string, keyColumns: string[], keyValues: string[], setColumn: string, setValue: string | null) => invoke<number | null>("database_update_row", { id, schema, table, keyColumns, keyValues, setColumn, setValue });
 export const databaseDeleteRow = (id: string, schema: string, table: string, keyColumns: string[], keyValues: string[]) => invoke<number | null>("database_delete_row", { id, schema, table, keyColumns, keyValues });
+export interface DatabaseRowEdit { keyColumns: string[]; keyValues: string[]; setColumn: string; setValue: string | null; }
+export interface DatabaseTablePage { columns: string[]; rows: (string | null)[][]; hasMore: boolean; }
+export const databaseApplyRowEdits = (id: string, schema: string, table: string, edits: DatabaseRowEdit[]) => invoke<number>("database_apply_row_edits", { id, schema, table, edits });
+export const databaseInsertRows = (id: string, schema: string, table: string, columns: string[], rows: (string | null)[][]) => invoke<number>("database_insert_rows", { id, schema, table, columns, rows });
+export const databaseTablePage = (id: string, schema: string, table: string, limit: number, offset: number) => invoke<DatabaseTablePage>("database_table_page", { id, schema, table, limit, offset });
 export const databaseQuery = (id: string, sql: string) => invoke<DatabaseQueryResult>("database_query", { id, sql });
 export const databaseTransactionBegin = (id: string) => invoke<void>("database_transaction_begin", { id });
 export const databaseTransactionCommit = (id: string) => invoke<void>("database_transaction_commit", { id });

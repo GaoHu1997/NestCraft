@@ -292,7 +292,7 @@ impl Prepared {
             }
             text.push_str("\n\n技能是作业指导，不会注册工具；技能中其他环境的工具名或脚本不代表本平台具备该能力。工具名不一致时，依据本轮工具目录的描述和参数 schema，使用实际存在且能力等价的工具；不支持的参数或操作不得臆造。工具可见不等于取得项目文件、知识库或服务器的访问授权，仍须遵守各工具校验。");
             if names.iter().any(|name| name == "generate_image") {
-                text.push_str("本平台生成图片使用 generate_image；外部技能提及 image_gen 时，生成图片应使用此实际工具及其 schema，不要因此声称没有生图能力，也不要要求用户另供环境密钥；编辑图片等未声明的能力不作等价承诺。");
+                text.push_str("本平台生成图片使用 generate_image；外部技能提及 image_gen 时，生成图片应使用此实际工具及其 schema，不要因此声称没有生图能力，也不要要求用户另供环境密钥；编辑图片等未声明的能力不作等价承诺。生成图片时优先用平台 generate_image 一次完成用户请求的数量；生成成功后把工具回执中的 Markdown 图片放入最终回复，使图片在会话中回显。");
             }
         }
         if !self.skills.is_empty() {

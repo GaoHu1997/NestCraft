@@ -1037,9 +1037,9 @@ mod restricted_tests {
         );
         let prompt = &restricted_calls[0].prompt;
         assert!(prompt.contains("review_artifact_read"));
-        assert!(prompt.contains("按nextCursor列尽全部条目"));
-        assert!(prompt.contains("按nextOffset顺序分页"));
-        assert!(prompt.contains("只有所有required条目在本次调用内实际读完后才能提交JSON结论"));
+        assert!(prompt.contains("按 nextCursor 列尽全部条目"));
+        assert!(prompt.contains("按 nextOffset 顺序分页"));
+        assert!(prompt.contains("只有所有 required 条目在本次调用内实际读完后才能提交 JSON 结论"));
         assert!(!prompt.contains("不得读取其它会话、文件、知识或调用工具"));
         assert!(prompt.contains("每次成员调用（含讨论轮）都是全新独立会话"));
         assert!(prompt.contains("上一轮读过不计入本轮"));

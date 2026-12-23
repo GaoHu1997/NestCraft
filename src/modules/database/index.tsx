@@ -2,18 +2,19 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Confirm, Empty, Field, Modal, useToast } from "@/components/ui";
 import { Icon } from "@/components/icons";
 import { useApp } from "@/store/app";
-import { databaseDriverInventory, databaseQuery, databaseSourceConnect, databaseSourceDelete, databaseSourceDisconnect, databaseSourceList, databaseSourceSave, databaseSourceTest, databaseTableColumns, databaseTableList, databaseTablePrimaryKeys, databaseTransactionBegin, databaseTransactionCommit, databaseTransactionRollback, databaseDeleteRow, databaseUpdateRow, type DatabaseColumn, type DatabaseDriverInventory, type DatabaseKind, type DatabaseQueryResult, type DatabaseSource, type DatabaseTable } from "@/api";
+import { databaseApplyRowEdits, databaseDriverInventory, databaseInsertRows, databaseQuery, databaseSourceConnect, databaseSourceDelete, databaseSourceDisconnect, databaseSourceList, databaseSourceSave, databaseSourceTest, databaseTableColumns, databaseTableList, databaseTablePage, databaseTablePrimaryKeys, databaseTransactionBegin, databaseTransactionCommit, databaseTransactionRollback, databaseDeleteRow, type DatabaseColumn, type DatabaseDriverInventory, type DatabaseKind, type DatabaseQueryResult, type DatabaseRowEdit, type DatabaseSource, type DatabaseTable } from "@/api";
 import { beginQueryTab, createQueryTab, queryTabDirty, queryTabNeedsCloseConfirmation, removeQueryTab, replaceQueryTab, settleQueryTab, sqlToExecute, type QueryTabState } from "./queryTabs";
 import { nextResultSort, viewResultRows } from "./resultView";
 import { resultViewToTsv } from "./resultCopy";
 import { csvDownloadName, resultViewToCsv } from "./resultExport";
 import { clampResultPage, pageResultRows, resultPageCount } from "./resultPage";
-import { CSV_IMPORT_MAX_BYTES, CSV_PREVIEW_ROW_LIMIT, previewCsv, type CsvPreviewResult } from "./csvImport";
 import { resultSetAt, resultSetsOf } from "./resultSets";
 import { formatSqlText } from "./sqlFormat";
 import { addQueryHistory, orderedQueryHistory, queryHistoryEntry, toggleQueryFavorite, type QueryHistoryEntry } from "./queryHistory";
 import { acceptCompletion, completionCandidates, completionToken } from "./sqlCompletion";
 import { isCurrentSourceRequest } from "./requestGuards";
+import { CsvImportDialog } from "./CsvImportDialog";
+import { QueryBuilderDialog } from "./QueryBuilderDialog";
 import "./database.css";
 
 const KINDS: { value: DatabaseKind; label: string; port: number }[] = [
@@ -218,12 +219,6 @@ function ConnectDialog({ source, busy, onClose, onConnect }: { source: DatabaseS
   </Modal>;
 }
 
-function quoteIdentifier(kind: DatabaseKind, value: string) {
-  if (kind === "mysql" || kind === "tidb") return `\`${value.replaceAll("`", "``")}\``;
-  if (kind === "sqlserver") return "[" + value.replaceAll("]", "]]") + "]";
-  return `"${value.replaceAll('"', '""')}"`;
-}
-
 export function DatabaseWorkbench({ sourceId, visible }: { sourceId: string; visible: boolean }) {
   const toast = useToast();
   const { go } = useApp();
@@ -237,6 +232,11 @@ export function DatabaseWorkbench({ sourceId, visible }: { sourceId: string; vis
   const [savingEdits, setSavingEdits] = useState(false);
   const [deletingRow, setDeletingRow] = useState<number | null>(null);
   const [previewExportText, setPreviewExportText] = useState("");
+  const [previewPage, setPreviewPage] = useState(0);
+  const [pageSize, setPageSize] = useState(100);
+  const [hasMore, setHasMore] = useState(false);
+  const [newRows, setNewRows] = useState<string[][]>([]);
+  const [builderOpen, setBuilderOpen] = useState(false);
   const [selected, setSelected] = useState<DatabaseTable | null>(null);
   const [filter, setFilter] = useState("");
   const [queryTabs, setQueryTabs] = useState<QueryTabState<DatabaseQueryResult>[]>(() => [createQueryTab<DatabaseQueryResult>(1, "查询 1", "SELECT 1;")]);
@@ -293,6 +293,10 @@ export function DatabaseWorkbench({ sourceId, visible }: { sourceId: string; vis
     setSavingEdits(false);
     setDeletingRow(null);
     setPreviewExportText("");
+    setPreviewPage(0);
+    setHasMore(false);
+    setNewRows([]);
+    setBuilderOpen(false);
     setHistory([]);
     setHistoryOpen(false);
     nextHistoryId.current = 1;
@@ -397,6 +401,17 @@ export function DatabaseWorkbench({ sourceId, visible }: { sourceId: string; vis
       if (hasSelection) sqlEditorRef.current.setSelectionRange(start, start + formatted.length);
       else sqlEditorRef.current.setSelectionRange(nextSql.length, nextSql.length);
     });
+  };
+  const applyBuilderSql = (sql: string) => {
+    if (activeQuery?.running) return;
+    setCompletion(null);
+    setFormatFeedback("已由查询构造器生成 SQL");
+    setCopyFeedback(null);
+    setExportFeedback(null);
+    setQueryTabs(current => replaceQueryTab(current, activeQueryId, { sql }));
+    setPane("query");
+    setBuilderOpen(false);
+    requestAnimationFrame(() => sqlEditorRef.current?.focus());
   };
   const selectResultSet = (index: number) => {
     if (!activeQuery?.result || index === activeSetIndex || index < 0 || index >= activeSets.length) return;
@@ -507,20 +522,46 @@ export function DatabaseWorkbench({ sourceId, visible }: { sourceId: string; vis
       sqlEditorRef.current?.setSelectionRange(next.caret, next.caret);
     });
   };
-  const openTable = (table: DatabaseTable) => {
+  const openTable = (table: DatabaseTable, options?: { page?: number; size?: number }) => {
     if (!source) return;
     const requestId = ++tableRequestId.current;
-    const name = [table.schema, table.name].filter(Boolean).map(part => quoteIdentifier(source.kind, part)).join(".");
-   const statement = source.kind === "sqlserver" ? `SELECT TOP 100 * FROM ${name};` : source.kind === "mysql" || source.kind === "tidb" ? `SELECT * FROM ${name} LIMIT 100;` : `SELECT * FROM ${name} FETCH FIRST 100 ROWS ONLY;`;
-   setSelected(table); setPane("data"); setLoading(true); setError(""); setResult(null); setColumns([]); setPrimaryKeys([]); setEditingCell(null); setEditingValue(""); setPendingEdits([]); setDeletingRow(null); setPreviewExportText("");
+    const page = Math.max(0, options?.page ?? previewPage);
+    const size = options?.size ?? pageSize;
+    setSelected(table); setPane("data"); setLoading(true); setError(""); setResult(null); setColumns([]); setPrimaryKeys([]); setEditingCell(null); setEditingValue(""); setPendingEdits([]); setDeletingRow(null); setPreviewExportText(""); setNewRows([]); setPreviewPage(page); setPageSize(size); setHasMore(false);
     const isCurrentTableRequest = () => isCurrentSourceRequest(requestId, sourceId, tableRequestId.current, sourceIdRef.current);
-    void Promise.all([databaseQuery(sourceId, statement), databaseTableColumns(sourceId, table.schema, table.name), databaseTablePrimaryKeys(sourceId, table.schema, table.name).catch(() => [] as string[])])
-      .then(([next, details, keys]) => {
+    void Promise.all([
+      databaseTablePage(sourceId, table.schema, table.name, size, page * size),
+      databaseTableColumns(sourceId, table.schema, table.name),
+      databaseTablePrimaryKeys(sourceId, table.schema, table.name).catch(() => [] as string[]),
+    ])
+      .then(([pageData, details, keys]) => {
         if (!isCurrentTableRequest()) return;
-        setResult(next); setColumns(details); setPrimaryKeys(keys);
+        setResult({ columns: pageData.columns, rows: pageData.rows, truncated: false });
+        setHasMore(pageData.hasMore);
+        setColumns(details); setPrimaryKeys(keys);
       })
       .catch(e => { if (isCurrentTableRequest()) setError(errText(e)); })
       .finally(() => { if (isCurrentTableRequest()) setLoading(false); });
+  };
+  const changePreviewPage = (next: number) => {
+    if (!selected || loading || next < 0) return;
+    openTable(selected, { page: next });
+  };
+  const changePreviewPageSize = (size: number) => {
+    if (!selected || loading) return;
+    openTable(selected, { page: 0, size });
+  };
+  const addNewRow = () => {
+    if (!result?.columns.length || savingEdits) return;
+    setPreviewExportText("");
+    setNewRows(current => [...current, result.columns.map(() => "")]);
+  };
+  const updateNewRowCell = (rowIndex: number, colIndex: number, value: string) => {
+    setNewRows(current => current.map((row, index) => index === rowIndex ? row.map((cell, col) => col === colIndex ? value : cell) : row));
+  };
+  const removeNewRow = (rowIndex: number) => {
+    setPreviewExportText("");
+    setNewRows(current => current.filter((_, index) => index !== rowIndex));
   };
   const startEditCell = (row: number, col: number) => {
     if (!result || savingEdits) return;
@@ -553,37 +594,44 @@ export function DatabaseWorkbench({ sourceId, visible }: { sourceId: string; vis
     setEditingValue("");
   };
   const savePendingEdits = async () => {
-    if (!selected || !result || savingEdits || !pendingEdits.length) return;
+    if (!selected || !result || savingEdits || (!pendingEdits.length && !newRows.length)) return;
     const ownerSourceId = sourceId;
     const table = selected;
     const originalResult = result;
     const keys = primaryKeys;
-    const snapshot = [...pendingEdits];
+    const editsSnapshot = [...pendingEdits];
+    const insertColumns = [...originalResult.columns];
+    const insertSnapshot = newRows.map(row => row.map(cell => (cell === "" ? null : cell)));
     setSavingEdits(true);
     setEditingCell(null);
-    let applied = 0;
+    let inserted = 0;
     try {
-      for (const edit of snapshot) {
-        const keyValues: string[] = [];
-        for (const name of keys) {
-          const index = originalResult.columns.indexOf(name);
-          const value = index >= 0 ? originalResult.rows[edit.row]?.[index] : null;
-          if (value === null || value === undefined) throw new Error("主键值为空，无法定位行");
-          keyValues.push(value);
-        }
-        const column = originalResult.columns[edit.col];
-        if (!column) throw new Error("列序号无效");
-        const affected = await databaseUpdateRow(ownerSourceId, table.schema, table.name, keys, keyValues, column, edit.value);
+      if (insertSnapshot.length) {
+        inserted = await databaseInsertRows(ownerSourceId, table.schema, table.name, insertColumns, insertSnapshot);
         if (sourceIdRef.current !== ownerSourceId) return;
-        if (affected === 0) throw new Error(`第 ${edit.row + 1} 行未匹配主键（可能已被修改或删除）`);
-        applied += 1;
       }
-      toast(`已保存 ${applied} 项更改`);
+      if (editsSnapshot.length) {
+        const edits: DatabaseRowEdit[] = editsSnapshot.map(edit => {
+          const keyValues: string[] = [];
+          for (const name of keys) {
+            const index = originalResult.columns.indexOf(name);
+            const value = index >= 0 ? originalResult.rows[edit.row]?.[index] : null;
+            if (value === null || value === undefined) throw new Error("主键值为空，无法定位行");
+            keyValues.push(value);
+          }
+          const column = originalResult.columns[edit.col];
+          if (!column) throw new Error("列序号无效");
+          return { keyColumns: keys, keyValues, setColumn: column, setValue: edit.value };
+        });
+        await databaseApplyRowEdits(ownerSourceId, table.schema, table.name, edits);
+        if (sourceIdRef.current !== ownerSourceId) return;
+      }
+      toast(`已保存更改${inserted ? `：新增 ${inserted} 行` : ""}${editsSnapshot.length ? `${inserted ? "、" : "："}更新 ${editsSnapshot.length} 项` : ""}`);
     } catch (e) {
-      toast(`保存更改失败：${errText(e)}${applied ? `（已应用 ${applied} 项）` : ""}`, "err");
+      toast(`保存更改失败：${errText(e)}${inserted ? `（已新增 ${inserted} 行）` : ""}`, "err");
     } finally {
       setSavingEdits(false);
-      if (sourceIdRef.current === ownerSourceId) openTable(table);
+      if (sourceIdRef.current === ownerSourceId) openTable(table, { page: 0 });
     }
   };
   const exportTablePreviewCsv = () => {
@@ -632,7 +680,10 @@ export function DatabaseWorkbench({ sourceId, visible }: { sourceId: string; vis
       if (sourceIdRef.current === ownerSourceId) openTable(table);
     }
   };  const visibleTables = tables.filter(table => `${table.schema}.${table.name}`.toLowerCase().includes(filter.toLowerCase()));
-  const canEditPreview = pane === "data" && !!selected && primaryKeys.length > 0 && !loading && !error && !!result && result.columns.length > 0;
+  const hasPreviewTable = pane === "data" && !!selected && !loading && !error && !!result && result.columns.length > 0;
+  const canEditPreview = hasPreviewTable && primaryKeys.length > 0;
+  const canInsertRows = hasPreviewTable && !savingEdits;
+  const pendingCount = pendingEdits.length + newRows.length;
 
     const activeViewRows = activeSet ? viewResultRows(activeSet.rows, activeQuery?.resultFilter ?? "", activeQuery?.resultSortColumn ?? null, activeQuery?.resultSortDirection ?? "asc") : [];
   const activePageCount = resultPageCount(activeViewRows.length);
@@ -661,15 +712,17 @@ if (!source) return <div className="db-workbench-state">{error || "正在打开�
          <span className="db-sql-context">{source.name} · {source.database}</span>
        </div>
         <section className="db-query-pane" id="db-query-panel" aria-label="SQL 查询工作区" hidden={pane !== "query"}>
-           <div className="db-query-toolbar"><span><Icon name="code" size={14} /> {activeQuery?.name ?? "查询编辑器"}</span><span className="db-query-run-state" role="status">{formatFeedback || (activeQuery?.running ? "当前标签正在执行；其它标签状态独立" : selectionActive ? "只执行当前选区；取消选区后执行全文" : "选中一段 SQL 可只执行该部分")}</span><span className="grow" /><span className="db-tx-controls">{transactionActive ? <><button className="btn primary sm" type="button" disabled={transactionBusy} onClick={() => void commitTransaction()}>{transactionBusy ? "处理中…" : "提交"}</button><button className="btn sm" type="button" disabled={transactionBusy} onClick={() => void rollbackTransaction()}>回滚</button></> : <button className="btn sm" type="button" disabled={transactionBusy} onClick={() => void beginTransaction()}>{transactionBusy ? "处理中…" : "开始事务"}</button>}</span><span className="db-tx-status" role="status" aria-live="polite">{transactionActive ? "事务进行中 · 未提交" : transactionFeedback}</span><button className="btn sm" type="button" onClick={() => setImportOpen(true)}>导入 CSV</button><button className="btn sm" type="button" aria-expanded={historyOpen} aria-controls="db-query-history" title="查询历史：仅本次会话" onClick={() => setHistoryOpen(open => !open)}>历史 ({history.length})</button><button className="btn sm" type="button" disabled={!activeQuery || activeQuery.running || !activeQuery.sql.trim()} title="格式化当前 SQL 或选区" onClick={formatActiveSql}>格式化</button><button className="btn primary sm" disabled={!activeQuery || activeQuery.running || !activeQuery.sql.trim()} title={selectionActive ? "执行选中的 SQL；无选区时执行全文" : "执行当前 SQL"} onClick={event => { const editor = event.currentTarget.closest(".db-query-pane")?.querySelector("textarea.db-sql-editor"); if (editor instanceof HTMLTextAreaElement) { const hasSelection = editor.selectionStart !== editor.selectionEnd; void run(executeSelection(editor) ?? "", hasSelection ? "selection" : "full"); } }}><Icon name="play" size={13} /> {activeQuery?.running ? "执行中…" : selectionActive ? "执行选中 SQL" : "执行"}</button></div>
+           <div className="db-query-toolbar"><span><Icon name="code" size={14} /> {activeQuery?.name ?? "查询编辑器"}</span><span className="db-query-run-state" role="status">{formatFeedback || (activeQuery?.running ? "当前标签正在执行；其它标签状态独立" : selectionActive ? "只执行当前选区；取消选区后执行全文" : "选中一段 SQL 可只执行该部分")}</span><span className="grow" /><span className="db-tx-controls">{transactionActive ? <><button className="btn primary sm" type="button" disabled={transactionBusy} onClick={() => void commitTransaction()}>{transactionBusy ? "处理中…" : "提交"}</button><button className="btn sm" type="button" disabled={transactionBusy} onClick={() => void rollbackTransaction()}>回滚</button></> : <button className="btn sm" type="button" disabled={transactionBusy} onClick={() => void beginTransaction()}>{transactionBusy ? "处理中…" : "开始事务"}</button>}</span><span className="db-tx-status" role="status" aria-live="polite">{transactionActive ? "事务进行中 · 未提交" : transactionFeedback}</span><button className="btn sm" type="button" title="可视化选择表、字段、过滤条件和排序生成 SELECT，写入当前标签" onClick={() => setBuilderOpen(true)}>查询构造器</button><button className="btn sm" type="button" onClick={() => setImportOpen(true)}>导入 CSV</button><button className="btn sm" type="button" aria-expanded={historyOpen} aria-controls="db-query-history" title="查询历史：仅本次会话" onClick={() => setHistoryOpen(open => !open)}>历史 ({history.length})</button><button className="btn sm" type="button" disabled={!activeQuery || activeQuery.running || !activeQuery.sql.trim()} title="格式化当前 SQL 或选区" onClick={formatActiveSql}>格式化</button><button className="btn primary sm" disabled={!activeQuery || activeQuery.running || !activeQuery.sql.trim()} title={selectionActive ? "执行选中的 SQL；无选区时执行全文" : "执行当前 SQL"} onClick={event => { const editor = event.currentTarget.closest(".db-query-pane")?.querySelector("textarea.db-sql-editor"); if (editor instanceof HTMLTextAreaElement) { const hasSelection = editor.selectionStart !== editor.selectionEnd; void run(executeSelection(editor) ?? "", hasSelection ? "selection" : "full"); } }}><Icon name="play" size={13} /> {activeQuery?.running ? "执行中…" : selectionActive ? "执行选中 SQL" : "执行"}</button></div>
 {historyOpen && <section className="db-history-panel" id="db-query-history" aria-label="查询历史"><div className="db-history-head"><b>查询历史</b><span className="db-history-note">仅本次会话 · 不写入磁盘</span><span className="grow" /><button className="btn sm" type="button" onClick={() => setHistoryOpen(false)}>关闭</button></div>{history.length ? <div className="db-history-list">{orderedQueryHistory(history).map(item => <div className="db-history-item" key={item.id}><button className="btn sm" type="button" aria-label={item.favorite ? "取消收藏" : "收藏"} aria-pressed={item.favorite} onClick={() => setHistory(current => toggleQueryFavorite(current, item.id))}>{item.favorite ? "★" : "☆"}</button><code title={item.sql}>{item.sql}</code><small className={item.ok ? "" : "db-query-error-label"} title={item.error}>{new Date(item.at).toLocaleTimeString()} · {item.ok ? `成功 · ${item.rowCount ?? 0} 行` : "失败"}</small><button className="btn sm" type="button" disabled={activeQuery?.running} onClick={() => fillFromHistory(item)}>填入当前标签</button></div>)}</div> : <div className="db-history-empty">还没有查询历史。执行 SQL 后，最近 200 次执行会出现在这里。</div>}</section>}           <textarea ref={sqlEditorRef} className="db-sql-editor" spellCheck={false} aria-label={`${activeQuery?.name ?? "SQL"} 查询编辑器`} value={activeQuery?.sql ?? ""} onChange={event => { const value = event.target.value; setFormatFeedback(""); setQueryTabs(current => replaceQueryTab(current, activeQueryId, { sql: value })); updateCompletion(event.target); }} onSelect={event => { setSelectionActive(event.currentTarget.selectionStart !== event.currentTarget.selectionEnd); if (completion) updateCompletion(event.currentTarget); }} onBlur={() => window.setTimeout(() => setCompletion(null), 150)} onKeyDown={event => { if ((event.ctrlKey || event.metaKey) && event.key === "Enter") { event.preventDefault(); const hasSelection = event.currentTarget.selectionStart !== event.currentTarget.selectionEnd; void run(executeSelection(event.currentTarget) ?? "", hasSelection ? "selection" : "full"); return; } if (!completion) return; if (event.key === "ArrowDown") { event.preventDefault(); setCompletion({ ...completion, index: (completion.index + 1) % completion.items.length }); return; } if (event.key === "ArrowUp") { event.preventDefault(); setCompletion({ ...completion, index: (completion.index + completion.items.length - 1) % completion.items.length }); return; } if (event.key === "Tab" || event.key === "Enter") { event.preventDefault(); acceptCompletionAt(); return; } if (event.key === "Escape") { event.preventDefault(); setCompletion(null); } }} />
           {completion && <div className="db-completion-panel" id="db-sql-completion" role="listbox" aria-label="SQL 补全建议" style={{ top: completion.top, left: completion.left }}>{completion.items.map((item, index) => <button key={item} type="button" role="option" aria-selected={index === completion.index} className={`db-completion-item${index === completion.index ? " active" : ""}`} onMouseDown={event => { event.preventDefault(); acceptCompletionAt(index); }} onMouseEnter={() => setCompletion(current => current ? { ...current, index } : current)}>{item}</button>)}<div className="db-completion-hint">↑↓ 选择 · Enter/Tab 接受 · Esc 关闭</div></div>}
          <div className="db-result-header"><b>结果</b>{activeSets.length > 1 && <span className="db-result-set-tabs" role="group" aria-label="结果集切换">{activeSets.map((_, index) => <button key={index} className={`btn sm${index === activeSetIndex ? " active" : ""}`} type="button" aria-pressed={index === activeSetIndex} onClick={() => selectResultSet(index)}>结果集 {index + 1}</button>)}</span>}{activeSet && <small>{activeSet.rows.length} 行{activeSet.truncated ? " · 已截断至 1,000 行" : ""}</small>}{activeQuery?.error && <small className="db-query-error-label">该标签执行失败</small>}<label className="db-result-filter"><Icon name="search" size={12} /><input aria-label="筛选当前已加载结果" placeholder="筛选当前已加载结果" disabled={!activeSet?.columns.length} value={activeQuery?.resultFilter ?? ""} onChange={event => { setCopyFeedback(null); setExportFeedback(null); setQueryTabs(current => replaceQueryTab(current, activeQueryId, { resultFilter: event.target.value, resultPage: 1 })); }} /></label>{activeSet && activeQuery && (activeQuery.resultFilter || activeQuery.resultSortColumn !== null) && <small className="db-result-view-meta">视图 {viewResultRows(activeSet.rows, activeQuery.resultFilter, activeQuery.resultSortColumn, activeQuery.resultSortDirection).length}/{activeSet.rows.length} 行 · 仅当前已加载数据</small>}{activeSet?.columns.length ? <span className="db-result-pager"><button className="btn sm" type="button" disabled={activePage <= 1} onClick={() => setQueryTabs(current => replaceQueryTab(current, activeQueryId, { resultPage: Math.max(1, activePage - 1) }))}>上一页</button><small role="status">第 {activePage}/{activePageCount} 页</small><button className="btn sm" type="button" disabled={activePage >= activePageCount} onClick={() => setQueryTabs(current => replaceQueryTab(current, activeQueryId, { resultPage: Math.min(activePageCount, activePage + 1) }))}>下一页</button></span> : null}<button className="btn sm db-copy-result" type="button" disabled={!activeSet?.columns.length || copyingQueryId === activeQuery?.id} onClick={() => void copyCurrentResultView()}>{copyingQueryId === activeQuery?.id ? "复制中…" : "复制当前视图"}</button>{copyFeedback && copyFeedback.queryId === activeQuery?.id && <small className="db-copy-result-status" role="status" aria-live="polite">{copyFeedback.text}</small>}<button className="btn sm db-export-result" type="button" disabled={!activeSet?.columns.length} onClick={exportCurrentResultView}>导出 CSV</button>{exportFeedback && exportFeedback.queryId === activeQuery?.id && <small className="db-copy-result-status" role="status" aria-live="polite">{exportFeedback.text}</small>}</div>
            <ResultGrid result={activeSet} error={activeQuery?.error ?? ""} sortColumn={activeQuery?.resultSortColumn ?? null} sortDirection={activeQuery?.resultSortDirection ?? "asc"} filterText={activeQuery?.resultFilter ?? ""} onSort={column => { setCopyFeedback(null); setExportFeedback(null); setQueryTabs(current => { const tab = current.find(item => item.id === activeQueryId); if (!tab) return current; const next = nextResultSort(tab.resultSortColumn, tab.resultSortDirection, column); return replaceQueryTab(current, activeQueryId, { resultSortColumn: next.column, resultSortDirection: next.direction, resultPage: 1 }); }); }} page={activePage} />
        </section>
       <section className="db-query-pane" hidden={pane !== "data"}>
-        <div className="db-query-toolbar"><span><Icon name="grid" size={14} /> {selected ? `${selected.schema ? `${selected.schema}.` : ""}${selected.name}` : "表数据"}</span>{canEditPreview && <span className="db-edit-count" role="status">{pendingEdits.length ? `待保存 ${pendingEdits.length} 项` : "未修改"}</span>}<span className="grow" />{canEditPreview && <><button className="btn sm" type="button" disabled={!pendingEdits.length || savingEdits} onClick={() => { setPendingEdits([]); setEditingCell(null); setEditingValue(""); }}>撤销更改</button><button className="btn primary sm" type="button" disabled={!pendingEdits.length || savingEdits} onClick={() => void savePendingEdits()}>{savingEdits ? "保存中…" : `保存更改${pendingEdits.length ? ` (${pendingEdits.length})` : ""}`}</button></>}{result && result.columns.length > 0 && <button className="btn sm" type="button" onClick={exportTablePreviewCsv}>导出 CSV</button>}{previewExportText && <small role="status">{previewExportText}</small>}{result && result.columns.length > 0 && <button className="btn sm" type="button" onClick={exportTablePreviewCsv}>导出 CSV</button>}{previewExportText && <small role="status">{previewExportText}</small>}<button className="btn sm" disabled={loading || !selected} onClick={() => selected && openTable(selected)}><Icon name="refresh" size={13} /> 刷新</button></div>
-        <ResultGrid result={result} error={error} editing={canEditPreview ? { primaryKeys, pending: pendingEdits, editingCell, editingValue, onStart: startEditCell, onChange: setEditingValue, onCommit: commitEditCell, onCancel: cancelEditCell, onSetNull: setNullEditCell, onDeleteRow: (rowIndex) => setDeletingRow(rowIndex), deleteDisabled: pendingEdits.length > 0 || savingEdits || !!editingCell } : undefined} />
+        <div className="db-query-toolbar"><span><Icon name="grid" size={14} /> {selected ? `${selected.schema ? `${selected.schema}.` : ""}${selected.name}` : "表数据"}</span>{hasPreviewTable && <span className="db-edit-count" role="status">{pendingCount ? `待保存 ${pendingCount} 项` : "未修改"}</span>}<span className="grow" />{hasPreviewTable && <><button className="btn sm" type="button" disabled={!pendingCount || savingEdits} onClick={() => { setPendingEdits([]); setNewRows([]); setEditingCell(null); setEditingValue(""); }}>撤销更改</button><button className="btn primary sm" type="button" disabled={!pendingCount || savingEdits} onClick={() => void savePendingEdits()}>{savingEdits ? "保存中…" : `保存更改${pendingCount ? ` (${pendingCount})` : ""}`}</button>{canInsertRows && <button className="btn sm" type="button" disabled={!!editingCell} title="添加一行待新增数据，空单元格保存时写入 NULL" onClick={addNewRow}><Icon name="plus" size={12} /> 新增行</button>}</>}{result && result.columns.length > 0 && <button className="btn sm" type="button" onClick={exportTablePreviewCsv}>导出 CSV</button>}{previewExportText && <small role="status">{previewExportText}</small>}<button className="btn sm" disabled={loading || !selected} onClick={() => selected && openTable(selected)}><Icon name="refresh" size={13} /> 刷新</button></div>
+        {hasPreviewTable && <div className="db-data-pager"><button className="btn sm" type="button" disabled={previewPage <= 0 || loading || savingEdits} onClick={() => changePreviewPage(previewPage - 1)}>上一页</button><small role="status">第 {previewPage + 1} 页</small><button className="btn sm" type="button" disabled={!hasMore || loading || savingEdits} onClick={() => changePreviewPage(previewPage + 1)}>下一页</button><label className="db-page-size">每页 <select className="input" value={pageSize} disabled={loading || savingEdits} onChange={event => changePreviewPageSize(Number(event.target.value))}>{[50, 100, 200, 500].map(size => <option key={size} value={size}>{size} 行</option>)}</select></label><small>{loading ? "正在加载…" : `本页 ${result?.rows.length ?? 0} 行 · ${hasMore ? "还有下一页" : "已到末尾"}`}</small></div>}
+        {newRows.length > 0 && result && <div className="db-new-rows" aria-label="待新增行"><div className="db-new-rows-head"><b>待新增 {newRows.length} 行</b><small>空单元格保存时写入 NULL；点击「保存更改」后才会写库。</small></div><div className="db-new-rows-scroll"><table className="db-result-table"><thead><tr>{result.columns.map((column, index) => <th key={index}>{column}</th>)}<th>操作</th></tr></thead><tbody>{newRows.map((row, rowIndex) => <tr key={rowIndex}>{row.map((cell, colIndex) => <td key={colIndex}><input className="db-cell-input" aria-label={`新增行 ${rowIndex + 1} ${result.columns[colIndex] ?? ""}`} placeholder="NULL" value={cell} disabled={savingEdits} onChange={event => updateNewRowCell(rowIndex, colIndex, event.target.value)} /></td>)}<td className="db-row-action"><button className="btn sm" type="button" disabled={savingEdits} onClick={() => removeNewRow(rowIndex)}>移除</button></td></tr>)}</tbody></table></div></div>}
+        <ResultGrid result={result} error={error} editing={canEditPreview ? { primaryKeys, pending: pendingEdits, editingCell, editingValue, onStart: startEditCell, onChange: setEditingValue, onCommit: commitEditCell, onCancel: cancelEditCell, onSetNull: setNullEditCell, onDeleteRow: (rowIndex) => setDeletingRow(rowIndex), deleteDisabled: pendingEdits.length > 0 || newRows.length > 0 || savingEdits || !!editingCell } : undefined} />
       </section>
       <section className="db-query-pane" hidden={pane !== "structure"}>
         <div className="db-query-toolbar"><span><Icon name="list" size={14} /> {selected ? `${selected.schema ? `${selected.schema}.` : ""}${selected.name} · 字段` : "表结构"}</span><span className="grow" /></div>
@@ -678,6 +731,8 @@ if (!source) return <div className="db-workbench-state">{error || "正在打开�
     </main>
     {deletingRow !== null && selected && <Confirm title="删除这一行？" message={`将从「${selected.name}」删除第 ${deletingRow + 1} 行（按主键定位）。此操作不可撤销。`} danger onCancel={() => setDeletingRow(null)} onOk={() => void confirmDeleteRow()} />}
     {connectOpen && <ConnectDialog source={source} busy={loading} onClose={() => setConnectOpen(false)} onConnect={async value => { setLoading(true); try { await databaseSourceConnect(source, value); setTransactionActive(false); setTransactionFeedback(""); setConnectOpen(false); await loadTables(sourceId); } catch (e) { setError(errText(e)); throw e; } finally { setLoading(false); } }} />}
+    {importOpen && <CsvImportDialog sourceId={sourceId} tables={tables} defaultTable={selected} onClose={() => setImportOpen(false)} onImported={(table, count) => { toast(`已导入 ${count} 行到 ${table.schema ? `${table.schema}.` : ""}${table.name}`); if (selected && selected.schema === table.schema && selected.name === table.name) openTable(table, { page: 0 }); }} />}
+    {builderOpen && <QueryBuilderDialog kind={source.kind} tables={tables} initialTable={selected} loadColumns={(schema, table) => databaseTableColumns(sourceId, schema, table)} busy={!!activeQuery?.running} onApply={applyBuilderSql} onClose={() => setBuilderOpen(false)} />}
   </div>;
 }
 
@@ -704,42 +759,4 @@ function StructureGrid({ columns, primaryKeys, error }: { columns: DatabaseColum
   if (error) return <div className="db-result-error" role="alert">{error}</div>;
   if (!columns.length) return <div className="db-result-empty"><Icon name="list" size={22} /><span>该表没有可显示的字段信息。</span></div>;
   return <div className="db-result-scroll"><table className="db-result-table db-structure-table"><thead><tr><th>#</th><th>字段</th><th>主键</th><th>类型</th><th>可空</th><th>默认值</th></tr></thead><tbody>{columns.map(column => <tr key={`${column.position}-${column.name}`}><td>{column.position}</td><td><b>{column.name}</b></td><td>{primaryKeys.includes(column.name) ? <span className="db-pk-badge">PK {primaryKeys.indexOf(column.name) + 1}</span> : "—"}</td><td>{column.dataType}{column.size ? `(${column.size})` : ""}</td><td>{column.nullable ? "是" : "否"}</td><td>{column.defaultValue ?? <i>—</i>}</td></tr>)}</tbody></table></div>;
-}
-
-function CsvImportPreview({ onClose }: { onClose: () => void }) {
-  const [text, setText] = useState("");
-  const [hasHeader, setHasHeader] = useState(true);
-  const [result, setResult] = useState<CsvPreviewResult | null>(null);
-  const [fileName, setFileName] = useState("");
-  const [fileError, setFileError] = useState("");
-  const readFile = async (file: File) => {
-    setFileName(file.name);
-    setFileError("");
-    if (file.size > CSV_IMPORT_MAX_BYTES) {
-      setText("");
-      setResult({ ok: false, error: "CSV 文件超过 1 MiB 预览上限" });
-      return;
-    }
-    try {
-      setText(await file.text());
-      setResult(null);
-    } catch (e) {
-      setFileError(`读取文件失败：${errText(e)}`);
-    }
-  };
-  const clear = () => { setText(""); setResult(null); setFileName(""); setFileError(""); };
-  return <Modal title="导入 CSV 预览" onClose={onClose} width={680} footer={<><span className="db-import-note">仅本地预览 · 不执行导入、不写入数据库</span><span className="grow" /><button className="btn" type="button" onClick={onClose}>关闭</button></>}>
-    <div className="db-import-body">
-      <label className="db-import-field"><span>选择 CSV 文件</span><input type="file" accept=".csv,text/csv" onChange={event => { const file = event.target.files?.[0]; if (file) void readFile(file); }} /></label>
-      <label className="db-import-check"><input type="checkbox" checked={hasHeader} onChange={event => { const next = event.target.checked; setHasHeader(next); if (text.trim()) setResult(previewCsv(text, next)); }} /> 首行作为列名</label>
-      <label className="db-import-field"><span>或粘贴 CSV 文本</span><textarea className="db-import-textarea" rows={4} spellCheck={false} value={text} onChange={event => { setText(event.target.value); setResult(null); setFileError(""); }} placeholder={"id,name\n1,示例"} /></label>
-      <div className="db-import-bar"><button className="btn sm" type="button" onClick={clear}>清除</button><span className="db-import-note">{fileName}</span><span className="grow" /><button className="btn primary sm" type="button" onClick={() => setResult(previewCsv(text, hasHeader))}>解析预览</button></div>
-      {fileError && <div className="db-inline-error" role="alert">{fileError}</div>}
-      {result && !result.ok && <div className="db-inline-error" role="alert">{result.error}</div>}
-      {result?.ok && <>
-        <div className="db-import-summary" role="status">解析 {result.preview.totalRows} 行 × {result.preview.headers.length} 列{result.preview.truncated ? ` · 仅预览前 ${CSV_PREVIEW_ROW_LIMIT} 行` : ""}</div>
-        <div className="db-import-preview"><table className="db-result-table"><thead><tr>{result.preview.headers.map((h, index) => <th key={index}>{h}</th>)}</tr></thead><tbody>{result.preview.rows.length ? result.preview.rows.map((row, r) => <tr key={r}>{row.map((cell, c) => <td key={c}>{cell}</td>)}</tr>) : <tr><td colSpan={Math.max(1, result.preview.headers.length)}>只有列头，没有数据行。</td></tr>}</tbody></table></div>
-      </>}
-    </div>
-  </Modal>;
 }

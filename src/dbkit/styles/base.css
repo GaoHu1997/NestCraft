@@ -1,0 +1,5641 @@
+/* ==========================================================================
+   NavKit —— 全局样式（v3 · 专业桌面版）
+   设计语言：docs/design/DESIGN.md（v3）
+     · DataGrip/IDEA New UI 血统：安静灰阶 chrome + 白色内容面 + 发丝级分隔线
+     · 单一强调色 --accent-500 #3574F0；状态色 muted
+     · 操作类图标 = 单色线性（currentColor），对象类图标 = 扁平双色
+     · 密度：标题栏 36 / 命令条 44 / 标签条 32 / 页工具栏 32 / 状态栏 26
+             网格表头 28 / 行 26；树行 24；控件 26（sm 22）
+     · 全部颜色走语义令牌（深色主题就绪）
+   类名沿用 v1/v2（验收脚本选择器依赖）。
+   ========================================================================== */
+
+.dbkit-root {
+  /* ------------------------------------------------------------ 中性色 */
+  --n-0: #ffffff;
+  --n-25: #fbfcfd;
+  --n-50: #f7f8fa;
+  --n-100: #f1f3f6;
+  --n-150: #e8ebef;
+  --n-200: #e4e7ec;
+  --n-300: #d3d8e0;
+  --n-400: #a8b3c1;
+  --n-500: #7d8794;
+  --n-600: #5c6673;
+  --n-700: #3c434e;
+  --n-800: #23272f;
+  --n-900: #14171c;
+
+  /* ------------------------------------------------------------ 强调色 */
+  --accent-50: #f2f7fe;
+  --accent-100: #e3edfd;
+  --accent-200: #c4d9fa;
+  --accent-300: #9abef6;
+  --accent-400: #6396f3;
+  --accent-500: #3574f0;
+  --accent-600: #2b62d9;
+  --accent-700: #2450b4;
+
+  /* ------------------------------------------------------------ 语义色 */
+  --ok-50: #e9f7ef;
+  --ok-100: #d3eedd;
+  --ok-500: #1f9254;
+  --ok-600: #177346;
+  --warn-50: #fdf1e5;
+  --warn-100: #f9e0c3;
+  --warn-500: #b54708;
+  --warn-600: #8f3a08;
+  --danger-50: #fdeceb;
+  --danger-100: #fad8d5;
+  --danger-500: #d92d20;
+  --danger-600: #b42318;
+
+  /* -------------------------------------------------------- 语义别名 */
+  --bg-app: var(--n-50);
+  --bg-chrome: var(--n-50);
+  --bg-surface: var(--n-0);
+  --bg-subtle: var(--n-50);
+  --bg-sunken: var(--n-100);
+  --bg-hover: var(--n-100);
+  --bg-pressed: var(--n-150);
+  --bg-selected: var(--accent-100);
+  --bg-selected-hover: var(--accent-200);
+
+  --border: var(--n-200);
+  --border-subtle: var(--n-150);
+  --border-strong: var(--n-300);
+
+  --text: var(--n-800);
+  --text-secondary: var(--n-600);
+  --text-tertiary: var(--n-500);
+  --text-disabled: var(--n-400);
+  --text-inverse: #ffffff;
+  --text-accent: var(--accent-600);
+
+  /* 焦点环（输入类） */
+  --ring: rgba(53, 116, 240, 0.16);
+
+  /* ------------------------------------------------------------ 字体 */
+  --font-ui: "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei",
+    "PingFang SC", "Hiragino Sans GB", system-ui, sans-serif;
+  --font-mono: "Cascadia Mono", "JetBrains Mono", Consolas, "Courier New", monospace;
+
+  /* ------------------------------------------------------------ 字号 */
+  --fs-11: 11px;
+  --fs-12: 12px;
+  --fs-13: 13px;
+  --fs-15: 15px;
+  --fs-18: 18px;
+  --fs-22: 22px;
+
+  --lh-tight: 1.25;
+  --lh-normal: 1.5;
+
+  /* ------------------------------------------------------------ 间距 */
+  --sp-1: 4px;
+  --sp-2: 8px;
+  --sp-3: 12px;
+  --sp-4: 16px;
+  --sp-5: 20px;
+  --sp-6: 24px;
+  --sp-8: 32px;
+
+  /* ------------------------------------------------------------ 圆角 */
+  --r-1: 3px;
+  --r-2: 4px;
+  --r-3: 6px;
+  --r-4: 8px;
+  --r-5: 10px;
+  --r-full: 999px;
+
+  /* ------------------------------------------------------------ 阴影 */
+  --shadow-1: 0 1px 2px rgba(16, 24, 40, 0.05);
+  --shadow-2: 0 2px 6px rgba(16, 24, 40, 0.07), 0 1px 2px rgba(16, 24, 40, 0.04);
+  --shadow-3: 0 12px 32px rgba(16, 24, 40, 0.14), 0 2px 8px rgba(16, 24, 40, 0.06);
+  --shadow-pop: 0 4px 16px rgba(16, 24, 40, 0.13), 0 1px 4px rgba(16, 24, 40, 0.08);
+
+  /* ------------------------------------------------------------ 尺寸 */
+  --h-titlebar: 36px;
+  --h-command: 44px;
+  --h-tabstrip: 32px;
+  --h-toolbar: 32px;
+  --h-statusbar: 26px;
+  --h-row: 26px;
+  --h-header: 28px;
+  --h-tree-row: 24px;
+  --h-control: 26px;
+  --h-control-sm: 22px;
+  --w-sidebar: 264px;
+  --w-info: 292px;
+
+  /* ------------------------------------------------------------ 动效 */
+  --ease-out: cubic-bezier(0.2, 0.7, 0.3, 1);
+  --dur-fast: 100ms;
+  --dur-base: 150ms;
+
+  /* ------------------------------------------------------------ 层级 */
+  --z-sticky: 10;
+  --z-menu: 100;
+  --z-toast: 200;
+  --z-dialog: 300;
+
+  /* ---------------------------------------------- v1 别名（兼容存量规则） */
+  --bg-window: var(--bg-app);
+  --bg-panel: var(--bg-chrome);
+  --bg-titlebar: var(--bg-chrome);
+  --fg-default: var(--text);
+  --fg-muted: var(--text-tertiary);
+  --fg-disabled: var(--text-disabled);
+  --line: var(--border);
+  --line-strong: var(--border-strong);
+  --line-grid: var(--border-subtle);
+  --line-status: var(--border);
+  --focus-blue: var(--accent-500);
+  --bg-selected-soft: var(--accent-50);
+  --bg-ribbon-active: var(--accent-100);
+  --bg-ribbon-hover: var(--bg-hover);
+  --bg-ribbon-hover-line: var(--border);
+  --tree-width: var(--w-sidebar);
+  --info-width: var(--w-info);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dbkit-root * {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+.dbkit-root * {
+  box-sizing: border-box;
+}
+
+.dbkit-root, .dbkit-root {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  font-family: var(--font-ui);
+  font-size: var(--fs-13);
+  line-height: var(--lh-normal);
+  color: var(--text);
+  background: var(--bg-app);
+  -webkit-font-smoothing: antialiased;
+  user-select: none;
+}
+
+.dbkit-root #app {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+}
+
+.dbkit-root button {
+  font: inherit;
+  color: inherit;
+}
+
+.dbkit-root svg {
+  display: block;
+  flex: 0 0 auto;
+}
+
+.dbkit-root ::selection {
+  background: var(--accent-100);
+}
+
+/* 细滚动条（浮层式观感） */
+.dbkit-root ::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+.dbkit-root ::-webkit-scrollbar-track {
+  background: transparent;
+}
+.dbkit-root ::-webkit-scrollbar-thumb {
+  background: var(--n-300);
+  border: 3px solid transparent;
+  border-radius: var(--r-full);
+  background-clip: padding-box;
+}
+.dbkit-root ::-webkit-scrollbar-thumb:hover {
+  background: var(--n-400);
+  border: 3px solid transparent;
+  background-clip: padding-box;
+}
+.dbkit-root ::-webkit-scrollbar-corner {
+  background: transparent;
+}
+.dbkit-root ::-webkit-scrollbar-button {
+  display: none;
+}
+
+/* ==========================================================================
+   应用骨架
+   ========================================================================== */
+
+.dbkit-root .app-shell {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  background: var(--bg-surface);
+  overflow: hidden;
+}
+
+/* ==========================================================================
+   标题栏（36px，含菜单：logo + 产品名 + 分隔线 + 菜单 + spacer + 工具 + 窗口钮）
+   ========================================================================== */
+
+.dbkit-root .titlebar {
+  height: var(--h-titlebar);
+  min-height: var(--h-titlebar);
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  padding-left: var(--sp-3);
+  background: var(--bg-chrome);
+  border-bottom: 1px solid var(--border);
+  user-select: none;
+  flex: 0 0 auto;
+}
+.dbkit-root .titlebar-logo {
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  flex: 0 0 auto;
+}
+.dbkit-root .titlebar-logo .navkit-logo {
+  display: block;
+}
+.dbkit-root .titlebar-name {
+  font-size: var(--fs-13);
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  color: var(--text);
+  white-space: nowrap;
+}
+.dbkit-root .titlebar-sep {
+  width: 1px;
+  height: 14px;
+  background: var(--border);
+  flex: 0 0 auto;
+}
+.dbkit-root .titlebar-spacer {
+  flex: 1;
+  align-self: stretch;
+}
+.dbkit-root .titlebar-tools {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  margin-right: var(--sp-2);
+}
+.dbkit-root .titlebar-tools .tb-icon {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 24px;
+  border: 0;
+  border-radius: var(--r-2);
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: default;
+  padding: 0;
+}
+.dbkit-root .titlebar-tools .tb-icon:hover {
+  background: var(--bg-pressed);
+  color: var(--text);
+}
+.dbkit-root .titlebar-btns {
+  display: flex;
+  align-self: stretch;
+  flex: 0 0 auto;
+}
+.dbkit-root .titlebar-btn {
+  border: 0;
+  background: transparent;
+  padding: 0;
+  color: var(--text-secondary);
+  width: 44px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: default;
+}
+.dbkit-root .titlebar-btn svg {
+  stroke: currentColor;
+}
+.dbkit-root .titlebar-btn:hover {
+  background: var(--bg-pressed);
+  color: var(--text);
+}
+.dbkit-root .titlebar-btn.close:hover {
+  background: #e81123;
+  color: #ffffff;
+}
+.dbkit-root .titlebar-btn.close:hover svg path {
+  stroke: #ffffff;
+}
+.dbkit-root .titlebar-btn:focus-visible, .dbkit-root .titlebar-tools .tb-icon:focus-visible, .dbkit-root .tree-node:focus-visible, .dbkit-root .ribbon-btn:focus-visible, .dbkit-root .snippet-item:focus-visible {
+  outline: 2px solid var(--accent-500);
+  outline-offset: 1px;
+}
+
+/* ==========================================================================
+   菜单栏（并入标题栏：内联项 24px 高，悬停灰底）
+   ========================================================================== */
+
+.dbkit-root .menubar {
+  display: flex;
+  align-items: center;
+  gap: 1px;
+  height: 100%;
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+}
+.dbkit-root .menubar-item {
+  display: flex;
+  align-items: center;
+  padding: 0 var(--sp-2);
+  border-radius: var(--r-2);
+  font-size: var(--fs-12);
+  color: var(--n-700);
+  cursor: default;
+  white-space: nowrap;
+  height: 24px;
+}
+.dbkit-root .menubar-item:hover, .dbkit-root .menubar-item.open {
+  background: var(--bg-pressed);
+  color: var(--text);
+}
+/* 末尾文字项容器（数据源同步/选项）：与菜单项同行水平排列，避免缺省块级堆叠溢出标题栏 */
+.dbkit-root .menubar-tail {
+  display: flex;
+  align-items: center;
+  gap: 1px;
+  flex: 0 0 auto;
+}
+
+/* ==========================================================================
+   下拉菜单（26px 项 / 图标列 / 快捷键列 / 悬停强调实底白字）
+   ========================================================================== */
+
+.dbkit-root .menu-popup {
+  position: fixed;
+  z-index: 1000;
+  min-width: 210px;
+  padding: var(--sp-1);
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  border-radius: var(--r-3);
+  box-shadow: var(--shadow-pop);
+  font-size: var(--fs-12);
+  color: var(--text);
+}
+
+.dbkit-root .menu-entry {
+  height: 26px;
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  padding: 0 var(--sp-2);
+  border-radius: var(--r-2);
+  font-size: var(--fs-12);
+  white-space: nowrap;
+  cursor: default;
+  color: var(--text);
+}
+.dbkit-root .menu-entry:hover:not(.disabled) {
+  background: var(--accent-500);
+  color: #ffffff;
+}
+.dbkit-root .menu-entry:hover:not(.disabled) .menu-entry-icon, .dbkit-root .menu-entry:hover:not(.disabled) .menu-entry-shortcut, .dbkit-root .menu-entry:hover:not(.disabled) .menu-entry-subarrow, .dbkit-root .menu-entry:hover:not(.disabled) .menu-entry-check {
+  color: rgba(255, 255, 255, 0.85);
+}
+.dbkit-root .menu-entry.disabled {
+  color: var(--text-disabled);
+  pointer-events: none;
+}
+.dbkit-root .menu-entry-icon {
+  width: 18px;
+  min-width: 18px;
+  height: 18px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-tertiary);
+}
+.dbkit-root .menu-entry-icon img, .dbkit-root .menu-entry-icon svg {
+  width: 15px;
+  height: 15px;
+}
+.dbkit-root .menu-entry-label {
+  flex: 1;
+  padding-right: var(--sp-4);
+}
+.dbkit-root .menu-entry-shortcut {
+  color: var(--text-tertiary);
+  font-size: var(--fs-11);
+  padding-left: var(--sp-4);
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.dbkit-root .menu-entry-check {
+  width: 18px;
+  min-width: 18px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--accent-600);
+}
+.dbkit-root .menu-entry-check svg {
+  width: 13px;
+  height: 13px;
+}
+.dbkit-root .menu-entry-subarrow {
+  width: 16px;
+  min-width: 16px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-tertiary);
+}
+.dbkit-root .menu-sep {
+  height: 1px;
+  margin: var(--sp-1) 6px;
+  background: var(--border-subtle);
+}
+
+/* ==========================================================================
+   命令条（44px · 图标 20px + 标签 11px；激活 = 强调浅底，禁用 = 降级）
+   ========================================================================== */
+
+.dbkit-root .ribbon {
+  height: var(--h-command);
+  min-height: var(--h-command);
+  display: flex;
+  align-items: stretch;
+  gap: 1px;
+  background: var(--bg-chrome);
+  border-bottom: 1px solid var(--border);
+  padding: 0 var(--sp-2);
+  overflow: hidden;
+  flex: 0 0 auto;
+}
+
+.dbkit-root .ribbon-btn {
+  border: 0;
+  background: transparent;
+  color: var(--text-secondary);
+  font: inherit;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  flex: 0 0 auto;
+  min-width: 58px;
+  padding: 0 var(--sp-2);
+  border-radius: var(--r-3);
+  cursor: default;
+  position: relative;
+}
+.dbkit-root .ribbon-icon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 20px;
+}
+.dbkit-root .ribbon-btn:hover:not(.disabled):not(.active) {
+  background: var(--bg-pressed);
+}
+.dbkit-root .ribbon-btn:hover:not(.disabled) .ribbon-label {
+  color: var(--text);
+}
+.dbkit-root .ribbon-btn.active {
+  background: var(--accent-100);
+}
+.dbkit-root .ribbon-btn.active .ribbon-label {
+  color: var(--accent-700);
+  font-weight: 600;
+}
+.dbkit-root .ribbon-btn.disabled, .dbkit-root .ribbon-btn:disabled {
+  color: var(--text-disabled);
+  pointer-events: none;
+}
+.dbkit-root .ribbon-btn.disabled .ribbon-icon svg {
+  filter: grayscale(1);
+  opacity: 0.4;
+}
+.dbkit-root .ribbon-btn.disabled .ribbon-label {
+  color: var(--text-disabled);
+}
+.dbkit-root .ribbon-label {
+  font-size: var(--fs-11);
+  line-height: 1;
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+.dbkit-root .ribbon-drop {
+  position: absolute;
+  right: 5px;
+  top: 5px;
+  z-index: 2;
+  line-height: 0;
+  color: var(--text-tertiary);
+}
+.dbkit-root .ribbon-btn.active .ribbon-drop {
+  color: var(--accent-700);
+}
+.dbkit-root .ribbon-sep {
+  width: 1px;
+  margin: var(--sp-2) var(--sp-2);
+  background: var(--border);
+  flex: 0 0 auto;
+}
+
+/* ==========================================================================
+   三栏工作区（灰阶侧栏 + 白色主区 + 灰阶信息栏）
+   ========================================================================== */
+
+.dbkit-root .workarea {
+  flex: 1;
+  display: flex;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.dbkit-root .sidebar {
+  width: var(--w-sidebar);
+  flex: 0 0 auto;
+  min-width: 200px;
+  max-width: 420px;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-chrome);
+  border-right: 1px solid var(--border);
+  overflow: hidden;
+  min-height: 0;
+}
+
+.dbkit-root .splitter {
+  width: 1px;
+  background: var(--border);
+  flex: 0 0 1px;
+  cursor: col-resize;
+  position: relative;
+  z-index: 5;
+}
+.dbkit-root .splitter::after {
+  content: "";
+  position: absolute;
+  inset: 0 -3px;
+}
+.dbkit-root .splitter:hover, .dbkit-root .splitter.dragging {
+  background: var(--accent-500);
+}
+
+/* 纵向分隔条（查询页编辑器 / 结果区之间，上下拖） */
+.dbkit-root .splitter.splitter-v {
+  width: auto;
+  height: 1px;
+  cursor: row-resize;
+}
+.dbkit-root .splitter.splitter-v::after {
+  inset: -3px 0;
+}
+
+.dbkit-root .main-panel {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-surface);
+  min-height: 0;
+  position: relative;
+}
+
+/* 右侧信息面板（292px，可拖 240–400） */
+.dbkit-root .info-panel {
+  width: var(--w-info);
+  min-width: 240px;
+  max-width: 400px;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-chrome);
+  border-left: 1px solid var(--border);
+  overflow: hidden;
+  min-height: 0;
+}
+.dbkit-root .info-panel.hidden, .dbkit-root .sidebar.hidden {
+  display: none;
+}
+
+/* ==========================================================================
+   连接树（行 24px / 悬停灰底 / 选中强调浅底 / 组名加粗）
+   ========================================================================== */
+
+.dbkit-root .tree-panel {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+}
+
+.dbkit-root .tree-search {
+  flex: 0 0 auto;
+  padding: var(--sp-2) var(--sp-2) var(--sp-2);
+  background: var(--bg-chrome);
+}
+/* 侧栏搜索：单层白底细描边框 + 透明输入区，聚焦整框高亮。
+   （全局 input[type="text"] 规则会覆盖 input 自身的 background/border，
+    故这里用同等特异性的 .tree-search-box input[type="text"] 显式复位，
+    避免「灰框里再嵌一个白色输入卡片」的双框观感） */
+.dbkit-root .tree-search-box {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  border-radius: var(--r-2);
+  padding: 0 var(--sp-2);
+  color: var(--text-tertiary);
+  transition: border-color var(--dur-fast) var(--ease-out),
+    box-shadow var(--dur-fast) var(--ease-out),
+    background var(--dur-fast) var(--ease-out);
+}
+.dbkit-root .tree-search-box:hover {
+  border-color: var(--border-strong);
+}
+.dbkit-root .tree-search-box:focus-within {
+  border-color: var(--accent-500);
+  box-shadow: 0 0 0 3px var(--ring);
+}
+.dbkit-root .tree-search-box svg {
+  width: 13px;
+  height: 13px;
+  flex: 0 0 auto;
+  color: var(--text-tertiary);
+}
+.dbkit-root .tree-search-box input, .dbkit-root .tree-search-box input[type="text"] {
+  flex: 1 1 auto;
+  min-width: 0;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  padding: 0;
+  margin: 0;
+  font-family: var(--font-ui);
+  font-size: var(--fs-12);
+  color: var(--text);
+  user-select: text;
+  appearance: none;
+  -webkit-appearance: none;
+}
+.dbkit-root .tree-search-box input:focus, .dbkit-root .tree-search-box input[type="text"]:focus {
+  border: 0;
+  outline: none;
+  box-shadow: none;
+}
+.dbkit-root .tree-search-box input::placeholder {
+  color: var(--text-tertiary);
+}
+
+.dbkit-root .tree-scroll {
+  flex: 1;
+  overflow: auto;
+  padding: var(--sp-1) 0 var(--sp-3);
+}
+
+.dbkit-root .tree-node {
+  display: flex;
+  align-items: center;
+  height: var(--h-tree-row);
+  padding-right: var(--sp-2);
+  font-size: var(--fs-13);
+  color: var(--n-700);
+  white-space: nowrap;
+  cursor: default;
+  position: relative;
+}
+.dbkit-root .tree-node.drop-target {
+  background: var(--accent-50);
+  outline: 1px solid var(--accent-400);
+  outline-offset: -1px;
+}
+.dbkit-root .tree-node.drop-before::before, .dbkit-root .tree-node.drop-after::after {
+  content: "";
+  position: absolute;
+  left: 4px;
+  right: 4px;
+  height: 2px;
+  background: var(--accent-500);
+  pointer-events: none;
+  z-index: 1;
+}
+.dbkit-root .tree-node.drop-before::before { top: 0; }
+.dbkit-root .tree-node.drop-after::after { bottom: 0; }
+.dbkit-root .tree-node.dragging { opacity: 0.55; }
+.dbkit-root .tree-node.move-picked { box-shadow: inset 3px 0 var(--accent-500); }
+.dbkit-root .tree-scroll.drop-root { box-shadow: inset 0 -2px var(--accent-500); }
+.dbkit-root .tree-node:hover {
+  background: var(--bg-hover);
+}
+.dbkit-root .tree-node.selected {
+  background: var(--bg-selected);
+}
+.dbkit-root .tree-node.selected .tree-label {
+  color: var(--text);
+  font-weight: 500;
+}
+.dbkit-root .tree-node.group > .tree-label {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.dbkit-root .tree-arrow {
+  width: 16px;
+  min-width: 16px;
+  height: 16px;
+  margin-left: 6px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  color: var(--text-tertiary);
+}
+.dbkit-root .tree-arrow svg {
+  width: 10px;
+  height: 10px;
+  transition: transform var(--dur-fast) var(--ease-out);
+}
+.dbkit-root .tree-arrow.collapsed svg {
+  transform: rotate(-90deg);
+}
+.dbkit-root .tree-arrow.empty {
+  visibility: hidden;
+}
+
+.dbkit-root .tree-icon {
+  width: 20px;
+  min-width: 20px;
+  height: 20px;
+  margin: 0 6px 0 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+}
+.dbkit-root .tree-icon svg {
+  display: block;
+  width: 16px;
+  height: 16px;
+}
+/* 命令条同源图标（pict_*）：树分组入口略大以保证与命令条视觉一致 */
+.dbkit-root .tree-icon svg.pict-icon {
+  width: 17px;
+  height: 17px;
+}
+
+.dbkit-root .tree-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.dbkit-root .tree-badge {
+  margin-left: auto;
+  padding-left: var(--sp-2);
+  font-size: var(--fs-11);
+  color: var(--text-tertiary);
+  font-variant-numeric: tabular-nums;
+}
+
+/* 连接状态：完全由 logo 本体表达 —— 已打开=品牌原色，已关闭=灰阶 _off 变体。
+   官方 logo 自带轮廓，不叠加外框 / 环 / 角标，避免双层边框与视觉噪声。 */
+
+/* ==========================================================================
+   标签条（32px · 活动标签白底 + 顶部 2px 强调线）
+   ========================================================================== */
+
+.dbkit-root .tabstrip {
+  height: var(--h-tabstrip);
+  min-height: var(--h-tabstrip);
+  display: flex;
+  align-items: stretch;
+  gap: 1px;
+  background: var(--bg-chrome);
+  border-bottom: 1px solid var(--border);
+  padding: 0 var(--sp-2);
+  overflow-x: auto;
+  overflow-y: hidden;
+  flex: 0 0 auto;
+}
+.dbkit-root .tabstrip::-webkit-scrollbar {
+  height: 0;
+}
+
+.dbkit-root .tab {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  max-width: 220px;
+  padding: 0 var(--sp-2) 0 var(--sp-3);
+  border: 0;
+  border-radius: var(--r-3) var(--r-3) 0 0;
+  background: transparent;
+  color: var(--text-tertiary);
+  font-size: var(--fs-12);
+  white-space: nowrap;
+  cursor: default;
+  flex: 0 0 auto;
+  position: relative;
+}
+.dbkit-root .tab:hover:not(.active) {
+  background: var(--bg-hover);
+  color: var(--text-secondary);
+}
+.dbkit-root .tab.active {
+  background: var(--bg-surface);
+  box-shadow: inset 0 2px 0 var(--accent-500), 0 1px 0 var(--bg-surface);
+  color: var(--text);
+  font-weight: 500;
+}
+.dbkit-root .tab.dirty .tab-title::after {
+  content: " •";
+  color: var(--accent-500);
+}
+.dbkit-root .tab-icon {
+  width: 14px;
+  min-width: 14px;
+  height: 14px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.dbkit-root .tab-icon svg {
+  display: block;
+  width: 14px;
+  height: 14px;
+}
+.dbkit-root .tab-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.dbkit-root .tab-close {
+  display: grid;
+  place-items: center;
+  width: 16px;
+  min-width: 16px;
+  height: 16px;
+  border-radius: var(--r-1);
+  color: var(--text-tertiary);
+  visibility: hidden;
+}
+.dbkit-root .tab:hover .tab-close, .dbkit-root .tab.active:hover .tab-close {
+  visibility: visible;
+}
+.dbkit-root .tab-close:hover {
+  background: var(--bg-pressed);
+  color: var(--text);
+}
+.dbkit-root .tab-close svg {
+  width: 9px;
+  height: 9px;
+}
+.dbkit-root .tab.dirty .tab-close {
+  visibility: visible;
+  color: var(--accent-500);
+}
+.dbkit-root .tabstrip-empty {
+  display: flex;
+  align-items: center;
+  padding: 0 var(--sp-2);
+  color: var(--text-tertiary);
+  font-size: var(--fs-12);
+}
+
+/* ==========================================================================
+   页工具栏（32px · 图标钮 24px / 主操作强调实底）
+   ========================================================================== */
+
+.dbkit-root .tab-toolbar {
+  height: var(--h-toolbar);
+  min-height: var(--h-toolbar);
+  display: flex;
+  align-items: center;
+  gap: 1px;
+  padding: 0 var(--sp-2);
+  background: var(--bg-surface);
+  border-bottom: 1px solid var(--border-subtle);
+  overflow: hidden;
+  flex: 0 0 auto;
+}
+
+.dbkit-root .tab-tool-btn {
+  background: transparent;
+  font-family: inherit;
+  height: var(--h-control-sm);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 var(--sp-2);
+  border: 0;
+  border-radius: var(--r-2);
+  font-size: var(--fs-12);
+  color: var(--text-secondary);
+  cursor: default;
+  white-space: nowrap;
+}
+
+/* 对象浏览器只消费既有密度与颜色令牌。窄窗保留全部动作的滚动入口。 */
+.dbkit-root .app-shell:has(.object-browser) .tab-toolbar { overflow-x: auto; }
+.dbkit-root .app-shell:has(.object-browser) .tab-tool-btn { flex-shrink: 0; }
+
+/* 工具栏内联搜索框（对象页搜索图标就地展开）。 */
+.dbkit-root .tab-tool-search {
+  height: var(--h-control-sm);
+  font-size: var(--fs-12);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r-2);
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  padding: 0 8px;
+  width: 220px;
+  margin-left: 6px;
+}
+.dbkit-root .tab-tool-search:focus {
+  outline: 1px solid var(--accent-500);
+  outline-offset: -1px;
+}
+.dbkit-root .object-browser-heading { display: flex; align-items: center; flex-wrap: wrap; gap: var(--sp-2); padding: var(--sp-2) var(--sp-3); border-bottom: 1px solid var(--border); background: var(--bg-surface); }
+.dbkit-root .object-browser-context { flex: 1 1 220px; min-width: 0; overflow-wrap: anywhere; color: var(--text-secondary); font-size: var(--fs-12); }
+.dbkit-root .object-browser-heading input { width: 200px; max-width: 100%; }
+.dbkit-root .object-browser-option { display: flex; align-items: center; gap: var(--sp-1); color: var(--text-secondary); font-size: var(--fs-12); }
+.dbkit-root .object-browser-option[hidden] { display: none; }
+.dbkit-root .object-browser-option input { width: auto; }
+.dbkit-root .object-browser-heading button, .dbkit-root .object-browser-status button { height: var(--h-control); border: 1px solid var(--border-strong); border-radius: var(--r-1); background: var(--bg-surface); color: var(--text); padding: 0 var(--sp-2); font: inherit; cursor: pointer; }
+.dbkit-root .object-browser-heading button:hover, .dbkit-root .object-browser-status button:hover { background: var(--bg-hover); }
+.dbkit-root .object-browser-status { flex: 0 0 auto; padding: var(--sp-3); color: var(--text-secondary); font-size: var(--fs-12); }
+.dbkit-root .object-browser-status:empty { display: none; }
+.dbkit-root .object-browser-status button { margin-left: var(--sp-3); }
+.dbkit-root .object-browser button:focus-visible, .dbkit-root .object-browser input:focus-visible, .dbkit-root .object-action-field input:focus-visible { outline: 2px solid var(--accent-500); outline-offset: 2px; }
+.dbkit-root .object-action-field { display: flex; align-items: center; gap: var(--sp-3); margin-top: var(--sp-3); }
+.dbkit-root .object-action-field input { flex: 1; min-width: 0; }
+.dbkit-root .object-action-error { color: var(--danger-600); font-size: var(--fs-12); white-space: pre-wrap; margin: var(--sp-2) 0; }
+.dbkit-root .object-action-error:empty { display: none; }
+.dbkit-root .tab-tool-btn:hover:not(.disabled) {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+.dbkit-root .tab-tool-btn:active:not(.disabled) {
+  background: var(--bg-pressed);
+}
+.dbkit-root .tab-tool-btn.disabled {
+  color: var(--text-disabled);
+  pointer-events: none;
+}
+.dbkit-root .tab-tool-btn .tab-tool-icon svg {
+  width: 14px;
+  height: 14px;
+  flex: 0 0 auto;
+}
+/* 下拉箭头：保持 8×5 的原始比例并垂直居中，不被图标规则放大成粗三角 */
+.dbkit-root .tab-tool-btn .tab-tool-arrow {
+  display: inline-flex;
+  align-items: center;
+  margin-left: 3px;
+  opacity: 0.75;
+}
+.dbkit-root .tab-tool-btn .tab-tool-arrow svg {
+  width: 8px;
+  height: 5px;
+  flex: 0 0 auto;
+}
+.dbkit-root .tab-tool-btn.primary {
+  background: var(--accent-500);
+  color: #fff;
+  font-weight: 500;
+}
+/* 已选中的切换式按钮（如「文本▼」当前格式）：保持高亮，让选中态在按钮上可见。 */
+.dbkit-root .tab-tool-btn.active {
+  background: var(--accent-50);
+  color: var(--text-accent);
+}
+.dbkit-root .tab-tool-btn.primary:hover:not(.disabled) {
+  background: var(--accent-600);
+  color: #fff;
+}
+.dbkit-root .tab-tool-btn.primary.disabled, .dbkit-root .tab-tool-btn.primary:disabled {
+  background: var(--bg-subtle);
+  color: var(--text-disabled);
+  pointer-events: none;
+}
+.dbkit-root .tab-tool-sep {
+  width: 1px;
+  height: 16px;
+  margin: 0 var(--sp-1);
+  background: var(--border);
+  flex: 0 0 auto;
+}
+.dbkit-root .tab-toolbar .spacer {
+  flex: 1;
+}
+
+/* 「文本」等分体下拉按钮：左侧主操作与右侧下拉箭头分开，整枚可呈选中高亮。 */
+.dbkit-root .tab-tool-split {
+  display: inline-flex;
+  align-items: stretch;
+  border-radius: var(--r-2);
+}
+.dbkit-root .tab-tool-split .tab-tool-btn {
+  border-radius: var(--r-2);
+}
+.dbkit-root .tab-tool-split .tab-tool-caret {
+  position: relative;
+  padding: 0 5px;
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
+}
+.dbkit-root .tab-tool-split .tab-tool-caret::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 1px;
+  height: 14px;
+  background: var(--border);
+}
+.dbkit-root .tab-tool-split .tab-tool-caret .tab-tool-arrow {
+  margin-left: 0;
+}
+.dbkit-root .tab-tool-split.active {
+  background: var(--accent-50);
+  box-shadow: inset 0 0 0 1px var(--accent-200);
+}
+.dbkit-root .tab-tool-split.active .tab-tool-btn {
+  background: transparent;
+  color: var(--text-accent);
+}
+.dbkit-root .tab-tool-split.active .tab-tool-caret::before {
+  background: var(--accent-200);
+}
+.dbkit-root .tab-tool-split.active .tab-tool-btn:hover:not(.disabled) {
+  background: var(--accent-100);
+  color: var(--text-accent);
+}
+.dbkit-root .tab-tool-search {
+  margin-left: auto;
+}
+
+/* ==========================================================================
+   内容面板
+   ========================================================================== */
+
+.dbkit-root .content-host {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-surface);
+  overflow: hidden;
+}
+
+.dbkit-root .pane {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-surface);
+  overflow: hidden;
+}
+.dbkit-root .pane-header {
+  height: var(--h-header);
+  min-height: var(--h-header);
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  padding: 0 var(--sp-2);
+  background: var(--bg-surface);
+  border-bottom: 1px solid var(--border-subtle);
+  font-size: var(--fs-12);
+  color: var(--text-secondary);
+}
+.dbkit-root .pane-header-spacer {
+  flex: 1;
+}
+.dbkit-root .pane-body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+
+/* ==========================================================================
+   数据网格（表头 28px 扁平 / 行 26px / 极淡斑马 / 数字右对齐 tabular）
+   ========================================================================== */
+
+.dbkit-root .grid-wrap {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-surface);
+  overflow: hidden;
+}
+
+.dbkit-root .grid-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  position: relative;
+}
+
+.dbkit-root .grid-table {
+  border-collapse: separate;
+  border-spacing: 0;
+  table-layout: fixed;
+  font-size: var(--fs-13);
+  color: var(--text);
+}
+
+.dbkit-root .grid-table thead th {
+  position: sticky;
+  top: 0;
+  z-index: var(--z-sticky);
+  height: var(--h-header);
+  background: var(--bg-surface);
+  border-right: 1px solid var(--border-subtle);
+  border-bottom: 1px solid var(--border);
+  padding: 0 var(--sp-2);
+  font-weight: 600;
+  font-size: var(--fs-12);
+  color: var(--text-tertiary);
+  text-align: left;
+  white-space: nowrap;
+  overflow: hidden;
+  cursor: default;
+  user-select: none;
+}
+.dbkit-root .grid-table thead th:last-child {
+  border-right: 0;
+}
+
+.dbkit-root .grid-table tbody td.grid-cell-pinned {
+  position: sticky;
+  z-index: 1;
+}
+.dbkit-root .grid-table thead th.grid-cell-pinned {
+  z-index: calc(var(--z-sticky) + 2);
+  color: var(--text);
+}
+.dbkit-root .grid-table .grid-cell-pinned-edge {
+  box-shadow: 1px 0 0 var(--border);
+}
+
+.dbkit-root .grid-th-inner {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  height: 100%;
+}
+.dbkit-root .grid-th-name {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.dbkit-root .grid-th-inner.align-right {
+  flex-direction: row;
+  justify-content: flex-end;
+}
+.dbkit-root .grid-sort {
+  width: 0;
+  min-width: 0;
+  height: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: visible;
+  color: var(--accent-500);
+}
+.dbkit-root .grid-sort:not(:empty) {
+  width: 11px;
+  min-width: 11px;
+}
+
+.dbkit-root .grid-resizer {
+  position: absolute;
+  top: 0;
+  width: 6px;
+  height: var(--h-header);
+  cursor: col-resize;
+  z-index: calc(var(--z-sticky) + 1);
+}
+.dbkit-root .grid-resizer:hover {
+  background: var(--accent-300);
+}
+
+.dbkit-root .grid-table tbody td {
+  height: var(--h-row);
+  padding: 0 var(--sp-2);
+  border-right: 1px solid transparent;
+  border-bottom: 1px solid transparent;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  background: var(--bg-surface);
+}
+/* 斑马底：数据行索引为奇数的行（第二条/第四条…）用极淡底色。
+   按数据索引打 class 而不是 nth-child，占位行插入后条纹才不会整体错位。 */
+.dbkit-root .grid-table tbody tr.grid-row-alt td {
+  background: var(--n-25);
+}
+/* 对象列表（无网格线）与数据网格（淡网格线）由 .grid-lined 区分 */
+.dbkit-root .grid-lined.grid-table tbody td {
+  border-right: 1px solid var(--border-subtle);
+  border-bottom: 1px solid var(--border-subtle);
+}
+.dbkit-root .grid-lined.grid-table tbody tr.grid-row-alt td {
+  background: var(--n-25);
+}
+.dbkit-root .grid-table tbody td.align-right {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+/* 虚拟滚动的撑高空行：不带背景、边框和斑马纹，只负责撑出滚动高度。 */
+.dbkit-root .grid-table tbody tr.grid-spacer td {
+  height: auto;
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+.dbkit-root .grid-table tbody tr.grid-spacer:hover td {
+  background: transparent;
+}
+.dbkit-root .grid-table tbody tr:hover td, .dbkit-root .grid-lined.grid-table tbody tr:hover td {
+  background: var(--bg-hover);
+}
+.dbkit-root .grid-table tbody tr.selected td, .dbkit-root .grid-lined.grid-table tbody tr.selected td {
+  background: var(--accent-100);
+  color: var(--text);
+}
+.dbkit-root .grid-table tbody tr.focused td, .dbkit-root .grid-lined.grid-table tbody tr.focused td {
+  background: var(--accent-100);
+}
+
+.dbkit-root .grid-cell-icon {
+  display: inline-flex;
+  vertical-align: middle;
+  margin-right: 7px;
+}
+.dbkit-root .grid-cell-icon svg {
+  display: block;
+}
+
+.dbkit-root .grid-cell-null {
+  color: var(--text-disabled);
+  font-style: italic;
+}
+.dbkit-root .grid-cell-editing {
+  position: relative;
+  padding: 0 !important;
+}
+.dbkit-root .grid-cell-input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  border: 1px solid var(--accent-500);
+  outline: none;
+  padding: 0 var(--sp-1);
+  font-family: var(--font-ui);
+  font-size: var(--fs-13);
+  background: var(--bg-surface);
+}
+
+/* 行号列 */
+.dbkit-root .grid-row-header {
+  width: var(--grid-row-header-width, 40px);
+  min-width: var(--grid-row-header-width, 40px);
+  max-width: var(--grid-row-header-width, 40px);
+  text-align: center !important;
+  color: var(--text-tertiary);
+  background: var(--bg-surface) !important;
+  font-size: var(--fs-11);
+  font-variant-numeric: tabular-nums;
+  position: sticky;
+  left: 0;
+  z-index: 1;
+}
+.dbkit-root .grid-table thead .grid-row-header {
+  z-index: calc(var(--z-sticky) + 1);
+}
+
+.dbkit-root .grid-empty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 100%;
+  color: var(--text-tertiary);
+  font-size: var(--fs-12);
+}
+
+/* 网格页脚（32px：左统计 + 右分页） */
+.dbkit-root .grid-footer {
+  height: 32px;
+  min-height: 32px;
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  padding: 0 var(--sp-2);
+  background: var(--bg-surface);
+  border-top: 1px solid var(--border);
+  font-size: var(--fs-11);
+  color: var(--text-tertiary);
+  flex: 0 0 auto;
+}
+.dbkit-root .grid-footer-btn {
+  height: var(--h-control-sm);
+  min-width: 26px;
+  padding: 0 4px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid transparent;
+  border-radius: var(--r-2);
+  cursor: default;
+  color: var(--text-secondary);
+  background: transparent;
+  flex: 0 0 auto;
+}
+.dbkit-root .grid-footer-btn svg {
+  width: 14px;
+  height: 14px;
+}
+.dbkit-root .grid-footer-btn:hover:not(.disabled):not(:disabled) {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+.dbkit-root .grid-footer-btn:active:not(.disabled):not(:disabled) {
+  background: var(--bg-pressed);
+}
+.dbkit-root .grid-footer-btn:focus-visible {
+  outline: 2px solid var(--accent-500);
+  outline-offset: 1px;
+}
+.dbkit-root .grid-footer-btn.disabled, .dbkit-root .grid-footer-btn:disabled {
+  color: var(--text-disabled);
+}
+.dbkit-root .grid-footer-btn.active {
+  background: var(--accent-50);
+  color: var(--text-accent);
+}
+
+.dbkit-root .grid-footer-btn input {
+  height: 20px;
+  width: 32px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-1);
+  background: var(--bg-surface);
+  text-align: center;
+  padding: 0 2px;
+  font-size: var(--fs-11);
+  font-variant-numeric: tabular-nums;
+  color: var(--text);
+}
+.dbkit-root .grid-pager {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-1);
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+.dbkit-root .grid-pager .grid-footer-btn {
+  width: var(--h-control-sm);
+  min-width: var(--h-control-sm);
+  padding: 0;
+}
+.dbkit-root .grid-pager-position {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-1);
+  margin: 0;
+}
+.dbkit-root .grid-pager input[type="text"] {
+  width: 40px;
+  height: var(--h-control-sm);
+  border: 1px solid var(--border);
+  border-radius: var(--r-2);
+  background: var(--bg-subtle);
+  text-align: center;
+  padding: 0 var(--sp-1);
+  font-size: var(--fs-11);
+  font-variant-numeric: tabular-nums;
+  color: var(--text);
+}
+.dbkit-root .grid-pager input[type="text"]:focus {
+  border-color: var(--accent-500);
+  box-shadow: 0 0 0 2px var(--ring);
+}
+.dbkit-root .grid-page-count {
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+.dbkit-root .grid-footer-spacer {
+  flex: 1;
+}
+
+/* 视图切换 + 记录导航（表数据页页脚扩展） */
+.dbkit-root .grid-footer-divider {
+  width: 1px;
+  height: 16px;
+  margin: 0 var(--sp-1);
+  background: var(--border);
+  flex: 0 0 auto;
+}
+.dbkit-root .view-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 1px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-2);
+  background: var(--bg-subtle);
+  flex: 0 0 auto;
+}
+.dbkit-root .view-switch .view-switch-btn {
+  width: 24px;
+  min-width: 24px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--r-1);
+  background: transparent;
+  color: var(--text-secondary);
+}
+.dbkit-root .view-switch .view-switch-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+.dbkit-root .view-switch .view-switch-btn.active {
+  background: var(--bg-surface);
+  color: var(--text-accent);
+  box-shadow: var(--shadow-1);
+}
+.dbkit-root .grid-footer-btn .rot90 {
+  display: inline-flex;
+}
+.dbkit-root .grid-footer-btn .rot90 svg {
+  transform: rotate(90deg);
+}
+.dbkit-root .grid-record-nav {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+.dbkit-root .grid-record-input {
+  width: 40px;
+  height: var(--h-control-sm);
+  border: 1px solid var(--border);
+  border-radius: var(--r-2);
+  background: var(--bg-subtle);
+  text-align: center;
+  padding: 0 var(--sp-1);
+  font-size: var(--fs-11);
+  font-variant-numeric: tabular-nums;
+  color: var(--text);
+}
+.dbkit-root .grid-record-input:focus {
+  border-color: var(--accent-500);
+  box-shadow: 0 0 0 2px var(--ring);
+}
+
+/* 表数据页 · 表单视图（单列、每行一个字段） */
+.dbkit-root .data-form-view-host {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+  background: var(--bg-surface);
+}
+.dbkit-root .data-form-view-host[hidden] {
+  display: none;
+}
+.dbkit-root .data-form-view {
+  padding: 16px 20px 24px;
+}
+.dbkit-root .data-form-grid {
+  display: flex;
+  flex-direction: column;
+  max-width: 840px;
+}
+.dbkit-root .data-form-field {
+  display: grid;
+  grid-template-columns: 132px minmax(0, 1fr);
+  align-items: center;
+  gap: 20px;
+  min-height: 44px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--border-subtle);
+  border-radius: var(--r-2);
+}
+.dbkit-root .data-form-field:last-child {
+  align-items: flex-start;
+  padding-top: 10px;
+  padding-bottom: 10px;
+  border-bottom: 0;
+}
+.dbkit-root .data-form-field > label {
+  font-size: var(--fs-12);
+  color: var(--text-secondary);
+  text-align: left;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  line-height: 28px;
+}
+.dbkit-root .data-form-field:last-child > label {
+  padding-top: 3px;
+}
+.dbkit-root .data-form-control {
+  min-width: 0;
+}
+.dbkit-root .data-form-input {
+  width: 100%;
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r-2);
+  background: var(--bg-surface);
+  font: inherit;
+  font-size: var(--fs-13);
+  color: var(--text);
+}
+.dbkit-root .data-form-textarea {
+  height: 84px;
+  padding: 7px 10px;
+  line-height: 1.6;
+  resize: none;
+}
+.dbkit-root .data-form-input:focus {
+  outline: 0;
+  border-color: var(--accent-500);
+  box-shadow: 0 0 0 2px var(--ring);
+}
+.dbkit-root .data-form-input.is-null {
+  color: var(--text-disabled);
+  font-style: italic;
+}
+.dbkit-root .data-form-input:read-only {
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+}
+.dbkit-root .data-form-empty {
+  padding: 24px;
+  color: var(--text-tertiary);
+}
+
+/* 待提交状态 */
+.dbkit-root .grid-table tbody tr.row-deleted td {
+  color: var(--text-disabled);
+  text-decoration: line-through;
+}
+.dbkit-root .grid-table td.grid-cell-dirty {
+  background: var(--warn-50) !important;
+}
+.dbkit-root .grid-row-header.row-flag {
+  color: var(--accent-600);
+  font-weight: 600;
+}
+.dbkit-root .grid-table thead .grid-row-header.focused-col, .dbkit-root .grid-table tbody td.grid-row-header.focused-col {
+  background: var(--accent-100) !important;
+  color: var(--text-secondary);
+}
+
+/* 选中列高亮（点击列头整列选中） */
+.dbkit-root .grid-table thead th.col-selected {
+  background: var(--accent-50);
+  color: var(--text);
+}
+.dbkit-root .grid-table tbody tr td.col-selected, .dbkit-root .grid-lined.grid-table tbody tr td.col-selected {
+  background: var(--accent-50);
+}
+.dbkit-root .grid-table tbody tr:hover td.col-selected {
+  background: var(--bg-hover);
+}
+.dbkit-root .grid-table tbody tr.selected td.col-selected {
+  background: var(--accent-100);
+  box-shadow: inset 0 0 0 1px var(--accent-300);
+}
+.dbkit-root .grid-table tbody tr.selected:hover td {
+  background: var(--bg-selected-hover);
+}
+
+/* ==========================================================================
+   SQL 编辑器（mono 13px / 行高 21px）
+   ========================================================================== */
+
+.dbkit-root .query-bar {
+  height: 36px;
+  min-height: 36px;
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  padding: 0 var(--sp-3);
+  background: var(--bg-surface);
+  border-bottom: 1px solid var(--border-subtle);
+}
+.dbkit-root .query-combo {
+  height: var(--h-control);
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  padding: 0 var(--sp-2) 0 var(--sp-2);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r-2);
+  font-size: var(--fs-12);
+  min-width: 180px;
+  color: var(--text);
+}
+.dbkit-root .query-combo svg {
+  width: 14px;
+  height: 14px;
+}
+.dbkit-root .query-combo-arrow {
+  margin-left: auto;
+  line-height: 0;
+  color: var(--text-tertiary);
+}
+.dbkit-root .query-run, .dbkit-root .query-stop, .dbkit-root .query-explain {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--fs-12);
+  padding: var(--sp-1) var(--sp-2);
+  border-radius: var(--r-2);
+  cursor: default;
+}
+.dbkit-root .query-run:hover, .dbkit-root .query-explain:hover {
+  background: var(--bg-hover);
+}
+.dbkit-root .query-stop {
+  color: var(--text-tertiary);
+}
+
+.dbkit-root .sql-editor {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-surface);
+  overflow: hidden;
+}
+.dbkit-root .sql-editor .cm-editor {
+  height: 100%;
+  font-family: var(--font-mono);
+  font-size: 13px;
+}
+.dbkit-root .sql-editor .cm-editor.cm-focused {
+  /* 无边框编辑器：显式覆盖 CodeMirror 默认的聚焦 outline */
+  outline: none;
+}
+.dbkit-root .sql-selection-menu {
+  max-height: calc(100vh - 4px);
+  overflow-y: auto;
+}
+.dbkit-root .sql-selection-menu .menu-entry {
+  width: 100%;
+  background: transparent;
+  border: 0;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+}
+.dbkit-root .sql-selection-menu .menu-entry.disabled, .dbkit-root .sql-selection-menu .menu-entry:disabled {
+  color: var(--text-disabled);
+}
+.dbkit-root .sql-selection-menu .menu-entry:focus-visible {
+  outline: 2px solid var(--accent-500);
+  outline-offset: -2px;
+  background: var(--bg-hover);
+}
+.dbkit-root .sql-editor-status {
+  padding: var(--sp-1) var(--sp-2);
+  color: var(--danger-600);
+  font-size: var(--fs-12);
+}
+.dbkit-root .sql-editor .cm-scroller {
+  font-family: var(--font-mono);
+  line-height: 21px;
+}
+.dbkit-root .sql-editor .cm-gutters {
+  background: transparent;
+  color: var(--text-tertiary);
+  font-size: var(--fs-11);
+}
+.dbkit-root .sql-editor .cm-activeLine {
+  background: var(--accent-50);
+}
+.dbkit-root .sql-editor .cm-activeLineGutter {
+  background: var(--accent-50);
+  color: var(--text-secondary);
+}
+.dbkit-root .sql-editor .cm-selectionBackground, .dbkit-root .sql-editor .cm-content ::selection {
+  background: var(--accent-200) !important;
+}
+.dbkit-root .sql-editor .cm-cursor {
+  border-left-color: var(--accent-500);
+  border-left-width: 2px;
+}
+.dbkit-root .sql-editor .cm-tooltip {
+  border: 1px solid var(--border);
+  border-radius: var(--r-3);
+  box-shadow: var(--shadow-pop);
+  background: var(--bg-surface);
+  font-family: var(--font-ui);
+  font-size: var(--fs-12);
+  overflow: hidden;
+}
+/* 自动补全浮层：与全局下拉菜单同一套观感（26px 行 / 强调实底选中） */
+.dbkit-root .sql-editor .cm-tooltip.cm-tooltip-autocomplete {
+  padding: var(--sp-1);
+}
+.dbkit-root .sql-editor .cm-tooltip.cm-tooltip-autocomplete > ul {
+  font-family: var(--font-ui);
+  max-height: 260px;
+  padding: 0;
+}
+.dbkit-root .sql-editor .cm-tooltip.cm-tooltip-autocomplete > ul > li {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  height: 26px;
+  padding: 0 var(--sp-2);
+  border-radius: var(--r-2);
+  line-height: 26px;
+  color: var(--text);
+  font-size: var(--fs-12);
+}
+.dbkit-root .sql-editor .cm-tooltip.cm-tooltip-autocomplete > ul > li .cm-completionLabel {
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+.dbkit-root .sql-editor .cm-tooltip.cm-tooltip-autocomplete > ul > li .cm-completionDetail {
+  margin-left: auto;
+  padding-left: var(--sp-3);
+  color: var(--text-tertiary);
+  font-size: var(--fs-11);
+  font-style: normal;
+  font-family: var(--font-ui);
+}
+/* 查询页补全：灰字紧跟在名称之后，不靠右、不建列轨道、不加表头或分隔线。
+   关键字/函数没有灰字，宽度只占名称；备注过长时优先压缩灰字并省略。 */
+.dbkit-root .sql-editor .cm-tooltip.cm-tooltip-autocomplete.sql-query-completion > ul > li .cm-completionDetail {
+  margin-left: 0;
+  padding-left: 0;
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.dbkit-root .sql-editor .cm-tooltip.cm-tooltip-autocomplete.sql-query-completion > ul > li .cm-completionLabel {
+  flex: 0 0 auto;
+}
+.dbkit-root .sql-editor .cm-tooltip.cm-tooltip-autocomplete > ul > li[aria-selected="true"] {
+  background: var(--accent-500);
+  color: #ffffff;
+}
+.dbkit-root .sql-editor .cm-tooltip.cm-tooltip-autocomplete > ul > li[aria-selected="true"] .cm-completionLabel {
+  color: #ffffff;
+}
+.dbkit-root .sql-editor .cm-tooltip.cm-tooltip-autocomplete > ul > li[aria-selected="true"] .cm-completionDetail {
+  color: rgba(255, 255, 255, 0.82);
+}
+.dbkit-root .sql-editor .cm-tooltip.cm-tooltip-autocomplete > ul > li .cm-completionIcon {
+  display: none;
+}
+.dbkit-root .sql-editor .cm-tooltip.cm-tooltip-autocomplete > ul::-webkit-scrollbar {
+  width: 10px;
+}
+.dbkit-root .sql-editor .cm-tooltip.cm-tooltip-autocomplete > ul::-webkit-scrollbar-thumb {
+  background: var(--n-300);
+  border: 3px solid transparent;
+  background-clip: padding-box;
+  border-radius: var(--r-full);
+}
+/* 编辑器内查找面板 */
+.dbkit-root .sql-editor .cm-panels {
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-surface);
+  color: var(--text);
+  font-family: var(--font-ui);
+  font-size: var(--fs-12);
+}
+.dbkit-root .sql-editor .cm-panels.cm-panels-top {
+  border-bottom: 1px solid var(--border);
+}
+/* 只统一查找/替换和转到行的控件，不改变编辑器内容或补全列表。 */
+.dbkit-root .sql-editor :is(.cm-search, .cm-goto-line) :is(.cm-textfield, .cm-button) {
+  height: var(--h-control);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r-2);
+  background: var(--bg-surface);
+  color: var(--text);
+  font-family: var(--font-ui);
+  font-size: var(--fs-12);
+  line-height: normal;
+  outline: none;
+}
+.dbkit-root .sql-editor :is(.cm-search, .cm-goto-line) .cm-textfield {
+  min-width: 0;
+  padding: 0 var(--sp-2);
+}
+.dbkit-root .sql-editor :is(.cm-search, .cm-goto-line) .cm-button {
+  padding: 0 var(--sp-3);
+  font-weight: normal;
+  cursor: default;
+}
+.dbkit-root .sql-editor :is(.cm-search, .cm-goto-line) label {
+  font-family: var(--font-ui);
+  font-size: var(--fs-12);
+}
+.dbkit-root .sql-editor :is(.cm-search, .cm-goto-line) .cm-button:hover:not(:disabled) {
+  background: var(--bg-subtle);
+  border-color: var(--n-400);
+}
+.dbkit-root .sql-editor :is(.cm-search, .cm-goto-line) .cm-button:active:not(:disabled) {
+  background: var(--bg-pressed);
+}
+.dbkit-root .sql-editor :is(.cm-search, .cm-goto-line) .cm-textfield:focus, .dbkit-root .sql-editor :is(.cm-search, .cm-goto-line) .cm-button:focus-visible {
+  border-color: var(--accent-500);
+  box-shadow: 0 0 0 3px var(--ring);
+}
+.dbkit-root .sql-editor :is(.cm-search, .cm-goto-line) :is(.cm-textfield, .cm-button):disabled {
+  background: var(--bg-subtle);
+  border-color: var(--border);
+  color: var(--text-disabled);
+}
+.dbkit-root .sql-editor .cm-searchMatch {
+  background: var(--warn-100);
+  outline: 1px solid var(--warn-500);
+}
+.dbkit-root .sql-editor .cm-searchMatch-selected {
+  background: var(--warn-500);
+}
+
+/* 结果页签（28px · 活动页下划线强调色；与编辑器的分隔由 splitter-v 承担） */
+.dbkit-root .result-tabs {
+  height: 28px;
+  min-height: 28px;
+  display: flex;
+  align-items: stretch;
+  gap: var(--sp-1);
+  background: var(--bg-surface);
+  padding: 0 var(--sp-2);
+  overflow-x: auto;
+}
+.dbkit-root .result-tabs::-webkit-scrollbar {
+  height: 0;
+}
+/* A visible warning keeps capped result previews distinct from complete exports. */
+.dbkit-root .result-preview-note {
+  flex: 0 0 auto;
+  padding: 6px var(--sp-3);
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--warn-100);
+  color: var(--text-secondary);
+  font-size: var(--fs-12);
+  line-height: 1.4;
+}
+
+/* 单页缓存导航沿用查询页紧凑控件，不在网格累计已访问行。
+   底部操作条与表数据页 grid-footer 视觉一致：同高、同底色、同边线与内边距。 */
+.dbkit-root .query-result-pager {
+  flex: 0 0 auto;
+  display: none;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2);
+  min-height: 32px;
+  padding: 0 var(--sp-2);
+  border-top: 1px solid var(--border);
+  background: var(--bg-surface);
+  font-size: var(--fs-11);
+  color: var(--text-tertiary);
+}
+.dbkit-root .query-result-pager[aria-label="当前结果缓存分页"] {
+  justify-content: flex-end;
+  gap: var(--sp-1);
+  min-height: 28px;
+}
+.dbkit-root .query-result-pager .grid-footer-btn {
+  width: var(--h-control-sm);
+  min-width: var(--h-control-sm);
+  height: var(--h-control-sm);
+  padding: 0;
+}
+.dbkit-root .query-page-size-label { display: inline-flex; align-items: center; gap: var(--sp-1); white-space: nowrap; }
+.dbkit-root .query-page-size {
+  width: 72px;
+  min-width: 0;
+  height: var(--h-control-sm);
+  padding: 0 var(--sp-1);
+  border: 1px solid var(--border);
+  border-radius: var(--r-2);
+  background: var(--bg-subtle);
+  color: var(--text);
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+}
+.dbkit-root .query-page-size:disabled { color: var(--text-disabled); }
+.dbkit-root .query-page-size:focus-visible { outline: 2px solid var(--accent-500); outline-offset: 1px; }
+.dbkit-root .query-page-size-unit { color: var(--text-tertiary); }
+/* 每页条数与翻页按钮之间的竖分隔线：1px 发丝线，居中对齐控件高度。 */
+.dbkit-root .query-pager-divider {
+  flex: 0 0 auto;
+  align-self: center;
+  width: 1px;
+  height: 14px;
+  background: var(--border);
+}
+.dbkit-root .query-page-number:focus-visible { outline: 2px solid var(--accent-500); outline-offset: 1px; }
+.dbkit-root .query-page-number[aria-invalid="true"] { border-color: var(--danger-500); }
+.dbkit-root .query-page-number:disabled { color: var(--text-disabled); }
+.dbkit-root .query-footer-status {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin-right: auto;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+.dbkit-root .query-page-error { color: var(--danger-600); }
+.dbkit-root .query-result-pager .btn { min-width: 0; }
+.dbkit-root .query-result-pager button:focus-visible, .dbkit-root .result-tab:focus-visible {
+  outline: 2px solid var(--accent-500);
+  outline-offset: -2px;
+}
+.dbkit-root .result-tab {
+  appearance: none;
+  background: transparent;
+  border: 0;
+  font-family: inherit;
+  padding: 0 var(--sp-2);
+  display: flex;
+  align-items: center;
+  font-size: var(--fs-12);
+  color: var(--text-tertiary);
+  border-bottom: 2px solid transparent;
+  border-radius: var(--r-2) var(--r-2) 0 0;
+  cursor: default;
+  white-space: nowrap;
+}
+.dbkit-root .result-tab:hover:not(.active) {
+  color: var(--text-secondary);
+  background: var(--bg-hover);
+}
+.dbkit-root .result-tab.active {
+  color: var(--text-accent);
+  font-weight: 600;
+  border-bottom-color: var(--accent-500);
+}
+
+/* ==========================================================================
+   查询页运行条（选择器 + 强调色运行钮）
+   ========================================================================== */
+
+.dbkit-root .query-runbar {
+  height: 36px;
+  min-height: 36px;
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  padding: 0 var(--sp-3);
+  background: var(--bg-surface);
+  border-bottom: 1px solid var(--border-subtle);
+  font-size: var(--fs-12);
+  flex: 0 0 auto;
+}
+.dbkit-root .query-transaction-status {
+  margin-left: auto;
+  min-width: 0;
+  max-width: 26em;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  overflow: hidden;
+  white-space: nowrap;
+  color: var(--text-secondary);
+  font-size: var(--fs-12);
+  transition: color 120ms ease;
+}
+/* 状态点是形状提示，文字始终是主要信息。 */
+.dbkit-root .query-status-dot {
+  width: 8px;
+  height: 8px;
+  flex: 0 0 auto;
+  border-radius: 50%;
+  background: currentColor;
+  opacity: 0;
+}
+.dbkit-root .query-transaction-status[data-state="queued"] .query-status-dot, .dbkit-root .query-transaction-status[data-state="running"] .query-status-dot {
+  opacity: 1;
+  animation: query-status-pulse 1.6s ease-in-out infinite;
+}
+.dbkit-root .query-transaction-status[data-state="cancel_requested"] .query-status-dot {
+  opacity: 1;
+  border-radius: 2px;
+  animation: query-status-blink 1s steps(2, start) infinite;
+}
+/* 终态是结论而不是活动：圆点换成可读的符号徽标，避免和「进行中」抢注意。 */
+.dbkit-root .query-transaction-status[data-state="succeeded"] .query-status-dot, .dbkit-root .query-transaction-status[data-state="failed"] .query-status-dot, .dbkit-root .query-transaction-status[data-state="unknown"] .query-status-dot, .dbkit-root .query-transaction-status[data-state="cancelled"] .query-status-dot, .dbkit-root .query-transaction-status[data-state="timed_out"] .query-status-dot {
+  opacity: 1;
+  width: 14px;
+  height: 14px;
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: transparent;
+  border: 1px solid currentColor;
+  font-size: 9px;
+  font-weight: 700;
+  line-height: 1;
+}
+.dbkit-root .query-transaction-status[data-state="succeeded"] .query-status-dot::before { content: "✓"; }
+.dbkit-root .query-transaction-status[data-state="failed"] .query-status-dot::before { content: "!"; font-weight: 800; }
+.dbkit-root .query-transaction-status[data-state="unknown"] .query-status-dot::before { content: "!"; font-weight: 800; }
+.dbkit-root .query-transaction-status[data-state="cancelled"] .query-status-dot::before { content: "■"; font-size: 6px; }
+.dbkit-root .query-transaction-status[data-state="timed_out"] .query-status-dot::before { content: "!"; font-weight: 800; }
+/* 毫秒计时：等宽数字，避免每 50ms 刷新时宽度跳动。 */
+.dbkit-root .query-status-timer, .dbkit-root .query-message-timer {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: "tnum" 1;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.dbkit-root .query-status-timer {
+  min-width: 7ch;
+  flex: 0 0 auto;
+  text-align: right;
+  color: var(--text-secondary);
+}
+.dbkit-root .query-transaction-status[data-state="queued"] .query-status-timer, .dbkit-root .query-transaction-status[data-state="running"] .query-status-timer {
+  color: var(--accent-600);
+}
+.dbkit-root .query-status-timer:empty { display: none; }
+.dbkit-root .query-transaction-status[data-state="queued"], .dbkit-root .query-transaction-status[data-state="running"] { color: var(--accent-600); }
+.dbkit-root .query-transaction-status[data-state="cancel_requested"], .dbkit-root .query-transaction-status[data-state="cancelled"], .dbkit-root .query-transaction-status[data-state="timed_out"] { color: var(--warn-600); }
+.dbkit-root .query-transaction-status[data-state="succeeded"] { color: var(--ok-600); }
+.dbkit-root .query-transaction-status[data-state="failed"], .dbkit-root .query-transaction-status[data-state="unknown"] { color: var(--danger-600); }
+@keyframes query-status-pulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.35; transform: scale(0.72); }
+}
+@keyframes query-status-blink {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.2; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .dbkit-root .query-status-dot { animation: none !important; }
+}
+.dbkit-root .query-runbar .run-select {
+  height: var(--h-control);
+  min-width: 0;
+}
+.dbkit-root .query-runbar .run-btn:focus-visible, .dbkit-root .query-runbar .run-select:focus-visible {
+  outline: 2px solid var(--accent-500);
+  outline-offset: 1px;
+}
+.dbkit-root .query-runbar .run-btn {
+  background: transparent;
+  font-family: inherit;
+  height: var(--h-control);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 var(--sp-2);
+  border: 1px solid transparent;
+  border-radius: var(--r-2);
+  font-size: var(--fs-12);
+  color: var(--text-secondary);
+  cursor: default;
+  white-space: nowrap;
+}
+.dbkit-root .query-runbar .run-btn:hover:not(.disabled):not(:disabled) {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+.dbkit-root .query-runbar .run-btn.disabled {
+  color: var(--text-disabled);
+}
+.dbkit-root .query-runbar .run-btn svg {
+  width: 14px;
+  height: 14px;
+  flex: 0 0 auto;
+}
+/* 运行 / 停止 / 解释 统一为无框文字按钮：运行仅用绿色三角做语义区分 */
+.dbkit-root .query-runbar .run-btn.primary {
+  background: transparent;
+  border-color: transparent;
+  color: var(--text);
+  font-weight: 600;
+  padding: 0 var(--sp-2);
+}
+.dbkit-root .query-runbar .run-btn:disabled {
+  color: var(--text-disabled);
+}
+.dbkit-root .query-runbar .run-btn.primary:hover:not(.disabled):not(:disabled) {
+  background: var(--bg-hover);
+  border-color: transparent;
+  color: var(--text);
+}
+
+.dbkit-root .result-messages {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  background: var(--bg-surface);
+  padding: var(--sp-2) var(--sp-3);
+  font-size: var(--fs-12);
+  line-height: 1.6;
+  user-select: text;
+  /* 执行记录按多行格式展示：[时间][连接][库][驱动] / SQL / Time。 */
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.dbkit-root .result-messages .msg-error {
+  color: var(--danger-600);
+}
+.dbkit-root .result-messages .msg-ok {
+  color: var(--ok-600);
+}
+/* 正在执行：第一行是活的行内计时。 */
+.dbkit-root .result-messages .msg-running {
+  color: var(--accent-600);
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+}
+/* 旋转环用伪元素，不额外造节点；减速动画用户在系统设置里关掉时一并静止。 */
+.dbkit-root .result-messages .msg-running::before {
+  content: "";
+  flex: 0 0 auto;
+  width: 10px;
+  height: 10px;
+  align-self: center;
+  border: 1.5px solid currentColor;
+  border-top-color: transparent;
+  border-radius: 50%;
+  animation: query-status-spin 0.9s linear infinite;
+}
+@keyframes query-status-spin {
+  to { transform: rotate(360deg); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .dbkit-root .result-messages .msg-running::before { animation: none; }
+}
+
+/* ==========================================================================
+   右侧信息面板（身份块 / 指标带 / 整宽分段 / 分组键值；空值 —）
+   ========================================================================== */
+
+.dbkit-root .info-panel .info-body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 0 0 var(--sp-5);
+}
+/* 顶栏 30px：ⓘ + 连接 chip（连接不再单独占一行引用） */
+.dbkit-root .info-topbar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 var(--sp-3) 0 10px;
+  border-bottom: 1px solid var(--border-subtle);
+  flex: 0 0 auto;
+}
+.dbkit-root .info-top-icon-sm {
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: var(--r-1);
+  background: transparent;
+  line-height: 0;
+  flex: 0 0 auto;
+  color: var(--text-tertiary);
+  cursor: pointer;
+}
+.dbkit-root .info-top-icon-sm:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+.dbkit-root .info-top-icon-sm:focus-visible {
+  outline: 2px solid var(--accent-500);
+  outline-offset: 1px;
+}
+/* 收起信息栏后停在标签条右端的重新打开入口，与面板内 ⓘ 一起表达开关状态。 */
+.dbkit-root .info-panel-reopen {
+  position: absolute;
+  top: 4px;
+  right: 6px;
+  z-index: 5;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: var(--r-1);
+  background: transparent;
+  color: var(--text-tertiary);
+  cursor: pointer;
+}
+.dbkit-root .info-panel-reopen:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+.dbkit-root .info-panel-reopen[hidden] {
+  display: none;
+}
+.dbkit-root .info-panel-reopen svg {
+  width: 14px;
+  height: 14px;
+}
+.dbkit-root .info-panel-reopen:focus-visible {
+  outline: 2px solid var(--accent-500);
+  outline-offset: 1px;
+}
+.dbkit-root .info-top-icon-sm svg {
+  width: 14px;
+  height: 14px;
+}
+.dbkit-root .info-conn-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  max-width: 190px;
+  height: 20px;
+  padding: 0 7px 0 3px;
+  border-radius: var(--r-full);
+  background: var(--bg-sunken);
+  font-size: var(--fs-11);
+  color: var(--text-secondary);
+}
+.dbkit-root .info-conn-chip-icon {
+  display: grid;
+  place-items: center;
+  flex: 0 0 auto;
+  line-height: 0;
+}
+.dbkit-root .info-conn-chip-icon svg {
+  width: 14px;
+  height: 14px;
+}
+.dbkit-root .info-conn-chip > span:last-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 身份块：40px 图标块 + 15px 标题 + 类型 chip + 副行（库名 · 引擎） */
+.dbkit-root .info-identity {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 12px 12px 10px;
+}
+.dbkit-root .info-glyph {
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  flex: 0 0 auto;
+  border-radius: var(--r-4);
+  background: var(--accent-50);
+  color: var(--accent-500);
+  overflow: hidden;
+}
+.dbkit-root .info-glyph svg {
+  max-width: 26px;
+  max-height: 26px;
+}
+.dbkit-root .info-idtext {
+  flex: 1;
+  min-width: 0;
+  padding-top: 1px;
+}
+.dbkit-root .info-title {
+  font-size: var(--fs-15);
+  font-weight: 600;
+  line-height: 1.25;
+  color: var(--text);
+  word-break: break-all;
+}
+.dbkit-root .info-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 4px;
+  font-size: var(--fs-11);
+  color: var(--text-tertiary);
+}
+.dbkit-root .info-meta > span:not(.info-kind):not(.info-meta-dot) {
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.dbkit-root .info-kind {
+  display: inline-flex;
+  align-items: center;
+  height: 16px;
+  padding: 0 5px;
+  border-radius: 3px;
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--accent-600);
+  background: var(--accent-50);
+}
+.dbkit-root .info-meta-dot {
+  width: 2px;
+  height: 2px;
+  flex: 0 0 auto;
+  border-radius: 50%;
+  background: var(--n-300);
+}
+
+/* 指标带：列 / 索引 / 外键 / 行（精确值见 title）
+   位置在视图分段之下：切换 DDL / 列信息时上方的分段条不会跟着上下跳 */
+.dbkit-root .info-kpis {
+  display: grid;
+  margin: 8px 12px 0;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--r-3);
+  background: var(--bg-subtle);
+  overflow: hidden;
+}
+.dbkit-root .info-kpi {
+  min-width: 0;
+  padding: 7px 2px 6px;
+  text-align: center;
+  border-left: 1px solid var(--border-subtle);
+}
+.dbkit-root .info-kpi:first-child {
+  border-left: 0;
+}
+.dbkit-root .info-kpi b {
+  display: block;
+  overflow: hidden;
+  font-size: var(--fs-13);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--text);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.dbkit-root .info-kpi span {
+  display: block;
+  margin-top: 1px;
+  font-size: var(--fs-11);
+  color: var(--text-tertiary);
+}
+
+/* 整宽三视图分段：图标 + 文字（不再只有图标） */
+.dbkit-root .info-modes {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 2px;
+  margin: 10px 12px 0;
+  padding: 2px;
+  border-radius: var(--r-3);
+  background: var(--bg-sunken);
+}
+.dbkit-root .info-mode-tab {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 24px;
+  min-width: 0;
+  border-radius: var(--r-2);
+  font-size: var(--fs-11);
+  color: var(--text-secondary);
+  cursor: default;
+  white-space: nowrap;
+}
+.dbkit-root .info-mode-tab > span:first-child {
+  line-height: 0;
+}
+.dbkit-root .info-mode-tab svg {
+  width: 12px;
+  height: 12px;
+}
+.dbkit-root .info-mode-tab:hover:not(.active) {
+  background: rgba(255, 255, 255, 0.7);
+  color: var(--text);
+}
+.dbkit-root .info-mode-tab.active {
+  background: var(--bg-surface);
+  color: var(--accent-600);
+  font-weight: 600;
+  box-shadow: var(--shadow-1);
+}
+/* 分组键值 */
+.dbkit-root .info-groups {
+  padding: var(--sp-3) var(--sp-4) var(--sp-5);
+}
+.dbkit-root .info-group-title {
+  margin: var(--sp-4) 0 6px;
+  font-size: var(--fs-11);
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  color: var(--text-tertiary);
+}
+.dbkit-root .info-group-title:first-child {
+  margin-top: 0;
+}
+.dbkit-root .info-row {
+  display: grid;
+  grid-template-columns: 96px 1fr;
+  gap: var(--sp-2);
+  padding: 3px 0;
+  font-size: var(--fs-12);
+  align-items: baseline;
+}
+.dbkit-root .info-row > div:first-child {
+  color: var(--text-tertiary);
+}
+.dbkit-root .info-row > div:last-child {
+  color: var(--n-700);
+  /* 优先在空白处断行（"850.90 MB (892,232,586)" 断在空格而不是数字中间），
+     只有单个超长 token 才允许从任意处断开 */
+  word-break: normal;
+  overflow-wrap: anywhere;
+}
+.dbkit-root .info-row > div:last-child.dimmed {
+  color: var(--text-disabled);
+}
+.dbkit-root .info-note {
+  margin: 6px 0;
+  font-size: var(--fs-12);
+  line-height: 1.5;
+  color: var(--text-tertiary);
+}
+.dbkit-root .info-empty {
+  padding: var(--sp-5) var(--sp-4);
+  font-size: var(--fs-12);
+  color: var(--text-tertiary);
+  text-align: center;
+}
+
+/* DDL 代码块 */
+.dbkit-root .ddl-code {
+  margin: 0 var(--sp-4) var(--sp-4);
+  padding: var(--sp-3);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--r-3);
+  background: var(--bg-subtle);
+  font-family: var(--font-mono);
+  font-size: var(--fs-11);
+  line-height: 1.6;
+  white-space: pre-wrap;
+  word-break: break-all;
+  user-select: text;
+  color: var(--n-700);
+}
+.dbkit-root .ddl-kw {
+  color: var(--accent-600);
+  font-weight: 600;
+}
+.dbkit-root .ddl-type {
+  color: #7a5af8;
+}
+.dbkit-root .ddl-str {
+  color: var(--ok-600);
+}
+.dbkit-root .ddl-comment {
+  color: var(--text-tertiary);
+  font-style: italic;
+}
+.dbkit-root .ddl-ident {
+  color: #b25e09;
+}
+
+/* ==========================================================================
+   代码段面板（查询页右侧）
+   ========================================================================== */
+
+.dbkit-root .snippet-top {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  padding: var(--sp-2) var(--sp-3);
+  border-bottom: 1px solid var(--border-subtle);
+}
+.dbkit-root .snippet-combo {
+  flex: 1;
+  height: var(--h-control-sm);
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  border-radius: var(--r-2);
+  font-size: var(--fs-12);
+  padding: 0 6px;
+}
+.dbkit-root .snippet-sync {
+  border: 0;
+  background: transparent;
+  color: var(--text-tertiary);
+  font-size: var(--fs-12);
+  line-height: 1.2;
+  cursor: pointer;
+  padding: 2px 6px;
+  border-radius: var(--r-1);
+}
+.dbkit-root .snippet-sync:hover {
+  color: var(--text);
+  background: var(--bg-hover);
+}
+/* 自定义代码段的删除角标。 */
+.dbkit-root .snippet-del {
+  margin-left: auto;
+  color: var(--text-tertiary);
+  cursor: pointer;
+  padding: 0 4px;
+  border-radius: var(--r-1);
+  line-height: 1.2;
+}
+.dbkit-root .snippet-del:hover {
+  color: var(--danger-500);
+  background: var(--bg-hover);
+}
+.dbkit-root .snippet-list {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  padding: var(--sp-2);
+}
+.dbkit-root .snippet-item {
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--r-3);
+  background: var(--bg-surface);
+  padding: var(--sp-2) var(--sp-3);
+  text-align: left;
+  width: 100%;
+  white-space: normal;
+  font: inherit;
+  display: flex;
+  gap: var(--sp-2);
+  align-items: flex-start;
+  cursor: default;
+}
+.dbkit-root .snippet-item:hover {
+  background: var(--accent-50);
+  border-color: var(--accent-200);
+}
+.dbkit-root .snippet-item:hover .snippet-title {
+  color: var(--text-accent);
+}
+.dbkit-root .snippet-icon {
+  line-height: 0;
+  margin-top: 2px;
+  color: var(--accent-500);
+}
+.dbkit-root .snippet-main {
+  flex: 1;
+  min-width: 0;
+}
+.dbkit-root .snippet-title {
+  font-size: var(--fs-12);
+  font-weight: 600;
+  color: var(--text);
+}
+.dbkit-root .snippet-tag {
+  margin-left: 6px;
+  font-weight: 500;
+  font-size: 10px;
+  padding: 0 6px;
+  height: 16px;
+  display: inline-flex;
+  align-items: center;
+  border-radius: var(--r-full);
+  background: var(--bg-sunken);
+  color: var(--text-tertiary);
+  vertical-align: 1px;
+}
+.dbkit-root .tag-DML { background: var(--ok-50); color: var(--ok-600); }
+.dbkit-root .tag-注释 { background: var(--ok-50); color: var(--ok-600); }
+.dbkit-root .tag-流程控制 { background: var(--warn-50); color: var(--warn-600); }
+.dbkit-root .tag-结果页签 { background: var(--accent-50); color: var(--accent-600); }
+.dbkit-root .tag-运行参数 { background: var(--accent-50); color: var(--accent-600); }
+
+.dbkit-root .snippet-desc {
+  font-size: var(--fs-11);
+  color: var(--text-tertiary);
+  line-height: 1.35;
+  margin-top: 2px;
+}
+.dbkit-root .snippet-search {
+  width: calc(100% - 2 * var(--sp-3));
+  min-width: 0;
+  flex-shrink: 0;
+  height: var(--h-control);
+  margin: var(--sp-2) var(--sp-3);
+  padding: 0 var(--sp-2);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r-2);
+  color: var(--text);
+  font-family: var(--font-ui);
+  font-size: var(--fs-12);
+  background: var(--bg-surface);
+  outline: none;
+}
+
+/* ==========================================================================
+   状态栏（26px · 11px 字 · 右侧分段视图切换 + 面板开关）
+   ========================================================================== */
+
+.dbkit-root .statusbar {
+  height: var(--h-statusbar);
+  min-height: var(--h-statusbar);
+  display: flex;
+  align-items: stretch;
+  gap: var(--sp-2);
+  background: var(--bg-chrome);
+  border-top: 1px solid var(--border);
+  font-size: var(--fs-11);
+  color: var(--text-tertiary);
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+.dbkit-root .statusbar-cell {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0 var(--sp-2);
+  white-space: nowrap;
+  overflow: hidden;
+}
+.dbkit-root .statusbar-cell.grow {
+  flex: 1;
+  min-width: 0;
+}
+.dbkit-root .statusbar-cell svg {
+  width: 12px;
+  height: 12px;
+  flex: 0 0 auto;
+}
+.dbkit-root .statusbar-toggle {
+  display: flex;
+  align-items: center;
+  gap: 1px;
+  padding: 2px;
+  margin: auto var(--sp-1);
+  border-radius: var(--r-2);
+  background: var(--bg-sunken);
+}
+/* 三个视图切换与两个面板开关之间的分组间隔 */
+.dbkit-root .statusbar-toggle-btn:nth-child(4) {
+  margin-left: 5px;
+}
+.dbkit-root .statusbar-toggle-btn {
+  width: 24px;
+  height: 18px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: default;
+  border-radius: var(--r-1);
+  color: var(--text-tertiary);
+}
+.dbkit-root .statusbar-toggle-btn:hover {
+  background: rgba(255, 255, 255, 0.6);
+  color: var(--text);
+}
+.dbkit-root .statusbar-toggle-btn.active {
+  background: var(--bg-surface);
+  color: var(--accent-600);
+  box-shadow: var(--shadow-1);
+}
+.dbkit-root .statusbar-toggle-btn svg {
+  width: 13px;
+  height: 13px;
+  margin: 0;
+}
+
+/* ==========================================================================
+   对话框（标题 36px 白 / 页脚 48px 灰 / 遮罩 0.4）
+   ========================================================================== */
+
+.dbkit-root .dialog-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(16, 24, 40, 0.4);
+  z-index: 2000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.dbkit-root .dialog {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r-4);
+  box-shadow: var(--shadow-3);
+  min-width: 0;
+  max-width: calc(100vw - 32px);
+  max-height: 92vh;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+/* author display:flex/inline-flex 不得覆盖 hidden，所有弹窗共用。 */
+.dbkit-root .dialog [hidden] { display: none !important; }
+
+.dbkit-root .dialog-title {
+  height: 36px;
+  min-height: 36px;
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  padding: 0 var(--sp-2) 0 var(--sp-4);
+  background: var(--bg-surface);
+  border-bottom: 1px solid var(--border-subtle);
+  cursor: move;
+  user-select: none;
+  flex: 0 0 auto;
+}
+.dbkit-root .dialog-title-icon {
+  width: 18px;
+  height: 18px;
+  margin-right: 4px;
+  display: flex;
+  align-items: center;
+}
+.dbkit-root .dialog-title-text {
+  flex: 1;
+  font-size: var(--fs-13);
+  font-weight: 600;
+  color: var(--text);
+}
+.dbkit-root .dialog-title-close {
+  width: 26px;
+  height: 26px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: default;
+  border-radius: var(--r-2);
+  color: var(--text-tertiary);
+}
+.dbkit-root .dialog-title-close:hover {
+  background: var(--bg-pressed);
+  color: var(--text);
+}
+.dbkit-root .dialog-title-close svg {
+  width: 11px;
+  height: 11px;
+}
+.dbkit-root .dialog-body {
+  position: relative;
+  min-width: 0;
+  padding: var(--sp-4);
+  overflow: auto;
+  flex: 1;
+  min-height: 0;
+}
+.dbkit-root .dialog-footer {
+  height: 48px;
+  min-height: 48px;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--sp-2);
+  padding: 0 var(--sp-4);
+  background: var(--bg-subtle);
+  border-top: 1px solid var(--border-subtle);
+  flex: 0 0 auto;
+}
+.dbkit-root .dialog-footer-left {
+  margin-right: auto;
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+}
+/* 错误提示浮层：悬浮在内容区右下角，不参与布局；自动消失，也可手动关闭。 */
+.dbkit-root .dialog-error.toast {
+  position: absolute;
+  top: auto;
+  right: var(--sp-3);
+  bottom: var(--sp-3);
+  left: auto;
+  z-index: 60;
+  margin: 0;
+  max-width: min(420px, calc(100% - var(--sp-6)));
+  box-shadow: var(--shadow-3);
+  animation: dialog-error-in var(--dur-base) var(--ease-out);
+}
+.dbkit-root .dialog-error-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  min-width: 18px;
+  margin: 0 0 0 var(--sp-1);
+  padding: 0;
+  border: 0;
+  border-radius: var(--r-2);
+  background: transparent;
+  color: var(--text-tertiary);
+  cursor: pointer;
+}
+.dbkit-root .dialog-error-close:hover {
+  background: var(--bg-pressed);
+  color: var(--text);
+}
+.dbkit-root .dialog-error-close svg {
+  width: 9px;
+  height: 9px;
+}
+@keyframes dialog-error-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+/* ==========================================================================
+   表单控件（输入 26px / 主按钮强调实底 / 焦点环）
+   ========================================================================== */
+
+.dbkit-root .field {
+  display: grid;
+  grid-template-columns: var(--label-w, 112px) 1fr;
+  gap: var(--sp-3);
+  align-items: center;
+  margin-bottom: var(--sp-3);
+}
+.dbkit-root .field-label {
+  font-size: var(--fs-12);
+  color: var(--text-secondary);
+  text-align: right;
+}
+.dbkit-root .field-control {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+}
+
+.dbkit-root input[type="text"], .dbkit-root input[type="password"], .dbkit-root input[type="number"], .dbkit-root select, .dbkit-root textarea {
+  height: var(--h-control);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r-2);
+  background: var(--bg-surface);
+  padding: 0 var(--sp-2);
+  font-family: var(--font-ui);
+  font-size: var(--fs-12);
+  color: var(--text);
+  outline: none;
+  user-select: text;
+  min-width: 0;
+}
+.dbkit-root textarea {
+  height: auto;
+  padding: var(--sp-2) 6px;
+  resize: none;
+  font-family: var(--font-mono);
+  font-size: var(--fs-12);
+  line-height: 1.6;
+}
+.dbkit-root input:focus, .dbkit-root select:focus, .dbkit-root textarea:focus {
+  border-color: var(--accent-500);
+  box-shadow: 0 0 0 3px var(--ring);
+}
+.dbkit-root input:disabled, .dbkit-root select:disabled {
+  background: var(--bg-sunken);
+  color: var(--text-disabled);
+  border-color: var(--border);
+}
+.dbkit-root input::placeholder {
+  color: var(--text-disabled);
+}
+.dbkit-root select {
+  min-width: 160px;
+}
+
+.dbkit-root .btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 28px;
+  min-width: 76px;
+  padding: 0 var(--sp-4);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r-2);
+  background: var(--bg-surface);
+  font-family: var(--font-ui);
+  font-size: var(--fs-12);
+  color: var(--text);
+  cursor: default;
+  white-space: nowrap;
+}
+.dbkit-root .btn:hover:not(:disabled) {
+  background: var(--bg-subtle);
+  border-color: var(--n-400);
+}
+.dbkit-root .btn:active:not(:disabled) {
+  background: var(--bg-pressed);
+}
+.dbkit-root .btn:disabled {
+  color: var(--text-disabled);
+  border-color: var(--border);
+  background: var(--bg-subtle);
+  pointer-events: none;
+}
+.dbkit-root .btn.primary {
+  border-color: var(--accent-500);
+  background: var(--accent-500);
+  color: #ffffff;
+  font-weight: 500;
+}
+.dbkit-root .btn.primary:hover:not(:disabled) {
+  background: var(--accent-600);
+  border-color: var(--accent-600);
+}
+.dbkit-root .btn.primary:active:not(:disabled) {
+  background: var(--accent-700);
+}
+/* 禁用的主按钮也要回到灰态（.btn.primary 定义在 .btn:disabled 之后会盖掉灰底） */
+.dbkit-root .btn.primary:disabled {
+  background: var(--bg-subtle);
+  border-color: var(--border);
+  color: var(--text-disabled);
+}
+.dbkit-root .btn.danger {
+  border-color: var(--danger-500);
+  background: var(--danger-500);
+  color: #ffffff;
+}
+.dbkit-root .btn.danger:hover:not(:disabled) {
+  background: var(--danger-600);
+  border-color: var(--danger-600);
+}
+
+.dbkit-root .checkbox, .dbkit-root .radio {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  cursor: default;
+  font-size: var(--fs-12);
+  color: var(--text);
+}
+.dbkit-root .checkbox input, .dbkit-root .radio input {
+  flex: 0 0 14px;
+  width: 14px;
+  height: 14px;
+  margin: 0;
+  accent-color: var(--accent-500);
+}
+.dbkit-root .checkbox.disabled, .dbkit-root .checkbox input:disabled {
+  color: var(--text-disabled);
+}
+
+/* 复选框竖排（选项对话框等）：行距 10px，与字段行对齐 */
+.dbkit-root .dialog .checkbox + .checkbox { margin-left: var(--sp-3); }
+.dbkit-root .dialog .check-stack .checkbox + .checkbox, .dbkit-root .dialog .form-check-group .checkbox + .checkbox, .dbkit-root .dialog .backup-tree-children .checkbox + .checkbox { margin-left: 0; }
+
+.dbkit-root .check-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.dbkit-root .groupbox {
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--r-3);
+  margin: var(--sp-3) 0;
+  padding: var(--sp-4) var(--sp-3) var(--sp-2);
+  position: relative;
+  background: var(--bg-surface);
+}
+.dbkit-root .groupbox-title {
+  position: absolute;
+  top: -8px;
+  left: var(--sp-3);
+  background: var(--bg-surface);
+  padding: 0 5px;
+  font-size: var(--fs-11);
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: var(--text-tertiary);
+}
+
+/* 备份对象树（新建备份向导）：根行常显、叶子缩进一级 */
+.dbkit-root .backup-tree {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  overflow: auto;
+  padding: var(--sp-2);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--r-2);
+  background: var(--bg-surface);
+}
+.dbkit-root .backup-tree-group {
+  display: flex;
+  flex-direction: column;
+}
+.dbkit-root .backup-tree-row {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  height: 28px;
+  padding: 0 var(--sp-2);
+  border-radius: var(--r-2);
+  font-size: var(--fs-12);
+  color: var(--text);
+}
+.dbkit-root .backup-tree-row.is-root {
+  font-weight: 600;
+  cursor: default;
+  background: var(--bg-subtle);
+}
+.dbkit-root .backup-tree-row.is-root:hover {
+  background: var(--bg-hover);
+}
+.dbkit-root .backup-tree-row:focus-visible {
+  outline: 2px solid var(--accent-500);
+  outline-offset: -2px;
+}
+.dbkit-root .backup-tree-twisty {
+  display: inline-flex;
+  color: var(--text-tertiary);
+  transition: transform var(--dur-fast) var(--ease-out);
+}
+.dbkit-root .backup-tree-row.is-collapsed .backup-tree-twisty {
+  transform: rotate(-90deg);
+}
+.dbkit-root .backup-tree-icon {
+  display: inline-flex;
+}
+.dbkit-root .backup-tree-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.dbkit-root .backup-tree-count {
+  margin-left: auto;
+  font-weight: 400;
+  font-size: var(--fs-11);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-tertiary);
+}
+.dbkit-root .backup-tree-toggle {
+  border: 0;
+  background: transparent;
+  padding: 0 4px;
+  font: inherit;
+  font-size: var(--fs-11);
+  color: var(--text-accent);
+  cursor: default;
+}
+.dbkit-root .backup-tree-toggle:hover {
+  text-decoration: underline;
+}
+.dbkit-root .backup-tree-children {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 4px 0 4px 26px;
+}
+.dbkit-root .backup-tree-children[hidden] {
+  display: none;
+}
+.dbkit-root .backup-tree-leaf {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 26px;
+  padding: 0 var(--sp-2);
+  border-radius: var(--r-2);
+}
+.dbkit-root .backup-tree-leaf:hover {
+  background: var(--bg-hover);
+}
+.dbkit-root .backup-tree-empty {
+  padding: 2px 0;
+  font-size: var(--fs-11);
+  color: var(--text-disabled);
+}
+.dbkit-root .backup-tree-empty[hidden] {
+  display: none;
+}
+.dbkit-root .backup-tree-group[hidden] {
+  display: none;
+}
+/* 对象树行尾：说明文本或附加控件（如目标表名输入框）；数据同步 / 数据字典复用 */
+.dbkit-root .backup-tree-leaf.is-rich {
+  gap: 10px;
+}
+.dbkit-root .backup-tree-leaf-main {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  flex: 0 1 auto;
+}
+.dbkit-root .backup-tree-leaf-main .backup-tree-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.dbkit-root .backup-tree-meta {
+  margin-left: auto;
+  min-width: 0;
+  max-width: 45%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--fs-11);
+  color: var(--text-disabled);
+}
+.dbkit-root .backup-tree-extra {
+  margin-left: auto;
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.dbkit-root .backup-tree-extra input {
+  height: 24px;
+}
+/* 数据同步：执行日志（逐表结果，替代只有一行汇总的状态文本） */
+.dbkit-root .sync-runlog {
+  margin-top: var(--sp-2);
+  border: 1px solid var(--border);
+  border-radius: var(--r-2);
+  background: var(--bg-subtle);
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  max-height: 168px;
+  flex: 0 0 auto;
+}
+.dbkit-root .sync-runlog[hidden] {
+  display: none;
+}
+.dbkit-root .sync-runlog-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 10px;
+  font-size: var(--fs-11);
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  color: var(--text-tertiary);
+  border-bottom: 1px solid var(--border-subtle);
+}
+.dbkit-root .sync-runlog-body {
+  overflow: auto;
+  padding: 4px 6px;
+}
+.dbkit-root .sync-runlog-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 24px;
+  padding: 2px 6px;
+  border-radius: var(--r-1);
+  font-size: var(--fs-12);
+  color: var(--text);
+}
+.dbkit-root .sync-runlog-row:hover {
+  background: var(--bg-hover);
+}
+.dbkit-root .sync-runlog-dot {
+  flex: 0 0 auto;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--ok-500);
+}
+.dbkit-root .sync-runlog-row[data-state="skip"] .sync-runlog-dot {
+  background: var(--text-disabled);
+}
+.dbkit-root .sync-runlog-row[data-state="error"] .sync-runlog-dot {
+  background: var(--danger-500);
+}
+.dbkit-root .sync-runlog-name {
+  font-family: var(--font-mono);
+  font-size: var(--fs-11);
+  color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.dbkit-root .sync-runlog-detail {
+  margin-left: auto;
+  flex: 0 0 auto;
+  font-size: var(--fs-11);
+  color: var(--text-tertiary);
+}
+.dbkit-root .sync-runlog-row[data-state="error"] .sync-runlog-detail {
+  color: var(--danger-600);
+}
+/* 数据同步：执行日志独立页（逐表结果独占一页；失败可回上一步改配置后重跑） */
+.dbkit-root .sync-log-page {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  flex: 1;
+  min-height: 0;
+}
+.dbkit-root .sync-log-head {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  flex: 0 0 auto;
+  font-size: var(--fs-12);
+  color: var(--text-secondary);
+}
+.dbkit-root .sync-log-actions {
+  display: flex;
+  gap: var(--sp-2);
+  margin-left: auto;
+}
+.dbkit-root .sync-log-status {
+  flex: 0 0 auto;
+  min-height: 18px;
+  font-size: var(--fs-11);
+  line-height: 1.55;
+  color: var(--text-tertiary);
+  white-space: pre-line;
+}
+.dbkit-root .sync-log-summary {
+  flex: 0 0 auto;
+  font-size: var(--fs-12);
+  color: var(--text-secondary);
+}
+.dbkit-root .sync-log-summary:empty {
+  display: none;
+}
+.dbkit-root .sync-log-progress {
+  flex: 0 0 auto;
+}
+/* 页面内日志列表：占满剩余高度并自行滚动，不再固定 168px 小框 */
+.dbkit-root .sync-runlog-page {
+  flex: 1 1 auto;
+  min-height: 120px;
+  max-height: none;
+  margin-top: 0;
+}
+.dbkit-root .sync-runlog-page .sync-runlog-body {
+  flex: 1;
+  min-height: 0;
+}
+.dbkit-root .sync-runlog-empty {
+  padding: 12px 8px;
+  font-size: var(--fs-11);
+  color: var(--text-tertiary);
+}
+
+/* 选项卡（对话框内 · 底部 2px 强调指示条） */
+.dbkit-root .tabs {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  flex: 1;
+}
+.dbkit-root .tabs-header {
+  display: flex;
+  gap: 2px;
+  background: var(--bg-surface);
+  border-bottom: 1px solid var(--border);
+  padding: 0 var(--sp-4);
+  flex: 0 0 auto;
+}
+.dbkit-root .tabs-tab {
+  height: 32px;
+  line-height: 31px;
+  padding: 0 var(--sp-3);
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  margin-bottom: -1px;
+  font-size: var(--fs-12);
+  color: var(--text-tertiary);
+  cursor: default;
+}
+.dbkit-root .tabs-tab:hover {
+  color: var(--text-secondary);
+}
+.dbkit-root .tabs-tab.active {
+  background: transparent;
+  border-bottom-color: var(--accent-500);
+  color: var(--text-accent);
+  font-weight: 600;
+}
+.dbkit-root .tabs-body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: var(--sp-4);
+  background: var(--bg-surface);
+}
+
+/* ==========================================================================
+   对话框内迷你表格（表设计器等）
+   ========================================================================== */
+
+.dbkit-root .mini-table {
+  border-collapse: separate;
+  border-spacing: 0;
+  font-size: var(--fs-12);
+  color: var(--text);
+}
+.dbkit-root .mini-table th {
+  position: sticky;
+  top: 0;
+  z-index: var(--z-sticky);
+  height: var(--h-header);
+  background: var(--bg-surface);
+  border-right: 1px solid var(--border-subtle);
+  border-bottom: 1px solid var(--border);
+  padding: 0 var(--sp-2);
+  text-align: left;
+  font-weight: 600;
+  font-size: var(--fs-11);
+  color: var(--text-tertiary);
+  white-space: nowrap;
+}
+.dbkit-root .mini-table td {
+  height: var(--h-row);
+  padding: 0 var(--sp-2);
+  border-bottom: 1px solid var(--border-subtle);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  background: var(--bg-surface);
+}
+.dbkit-root .mini-table tbody tr:nth-child(even) td {
+  background: var(--n-25);
+}
+.dbkit-root .mini-table.designer-grid {
+  table-layout: fixed;
+  width: 893.6px;
+}
+.dbkit-root .mini-table.designer-grid td {
+  line-height: 1;
+}
+.dbkit-root .mini-table.designer-grid td input[type="checkbox"] {
+  width: 13px;
+  height: 13px;
+  accent-color: var(--accent-500);
+  vertical-align: middle;
+}
+.dbkit-root .mini-table tbody tr:hover td {
+  background: var(--bg-hover);
+}
+.dbkit-root .mini-table tbody tr.selected td {
+  background: var(--accent-50);
+  color: var(--text);
+}
+
+/* ==========================================================================
+   分页向导（数据同步 / 数据生成 / 驱动管理 / 导入向导共用）
+   --------------------------------------------------------------------------
+   结构：步骤条（徽标 + 轨道 + 步名）→ 面板（标题/说明/计数 + 卡片内容）→ 页脚按钮
+   层级靠发丝线，不靠阴影；只有内容卡片有 1px 描边与极淡底。
+   ========================================================================== */
+
+.dbkit-root .wizard-steps {
+  --wizard-progress: 0;
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  min-width: 0;
+  overflow: hidden;
+  padding: var(--sp-3) var(--sp-4);
+  background: var(--bg-surface);
+  border-bottom: 1px solid var(--border-subtle);
+  flex: 0 0 auto;
+}
+
+.dbkit-root .wizard-step {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  min-width: 0;
+  flex: 0 1 auto;
+  padding: 3px var(--sp-2) 3px 3px;
+  border-radius: var(--r-full);
+  font-size: var(--fs-12);
+  color: var(--text-tertiary);
+  cursor: default;
+  white-space: nowrap;
+  transition: background var(--dur-fast) var(--ease-out),
+    color var(--dur-fast) var(--ease-out);
+}
+
+/* 步骤过多时步名先压缩省略，序号徽标不缩，避免步条把对话框撑出横向滚动 */
+.dbkit-root .wizard-step-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.dbkit-root .wizard-step:focus-visible {
+  outline: 2px solid var(--accent-500);
+  outline-offset: 1px;
+}
+
+/* 序号徽标：默认细描边，当前强调实底，完成态换绿勾 */
+.dbkit-root .wizard-step-num {
+  width: 20px;
+  height: 20px;
+  flex: 0 0 20px;
+  border-radius: 50%;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-surface);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: var(--fs-11);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-tertiary);
+  transition: background var(--dur-fast) var(--ease-out),
+    border-color var(--dur-fast) var(--ease-out),
+    color var(--dur-fast) var(--ease-out);
+}
+.dbkit-root .wizard-step-num svg {
+  width: 12px;
+  height: 12px;
+  display: block;
+}
+
+.dbkit-root .wizard-step.active {
+  color: var(--text);
+  font-weight: 600;
+}
+.dbkit-root .wizard-step.active .wizard-step-num {
+  background: var(--accent-500);
+  border-color: var(--accent-500);
+  color: #ffffff;
+}
+
+/* 已完成：可点击回退，徽标转绿勾 */
+.dbkit-root .wizard-step.done {
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+.dbkit-root .wizard-step.done:hover {
+  background: var(--bg-hover);
+}
+.dbkit-root .wizard-step.done .wizard-step-num {
+  background: var(--ok-50);
+  border-color: var(--ok-100);
+  color: var(--ok-500);
+}
+
+/* 连接轨道：已完成部分着色，未完成保持发丝线 */
+.dbkit-root .wizard-step-line {
+  flex: 1 1 auto;
+  height: 1px;
+  min-width: 12px;
+  margin: 0 var(--sp-1);
+  background: var(--border);
+  position: relative;
+}
+.dbkit-root .wizard-step-line::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: var(--ok-500);
+  opacity: 0;
+  transform-origin: left;
+  transition: opacity var(--dur-base) var(--ease-out);
+}
+.dbkit-root .wizard-step.done + .wizard-step-line::after, .dbkit-root .wizard-step-line.is-done::after {
+  opacity: 0.55;
+}
+
+/* ---------------------------------------------------------------- 面板 */
+
+/* 作者样式里的 display 会盖掉 UA 的 [hidden]{display:none}：显隐切换必须显式声明。 */
+.dbkit-root .wizard-steps[hidden], .dbkit-root .wizard-body[hidden] {
+  display: none;
+}
+
+.dbkit-root .wizard-body {
+  position: relative;
+  min-width: 0;
+  overflow: hidden;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-subtle);
+}
+.dbkit-root .wizard-panel {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.dbkit-root .wizard-panel[hidden] {
+  display: none;
+}
+.dbkit-root .wizard-panel-inner {
+  min-width: 0;
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: var(--sp-4);
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+}
+
+/* 每步标题行：标题 + 一句话说明 + 右上序号 */
+.dbkit-root .wizard-panel-head {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 2px var(--sp-3);
+  align-items: baseline;
+  flex: 0 0 auto;
+}
+.dbkit-root .wizard-panel-title {
+  font-size: var(--fs-13);
+  font-weight: 600;
+  color: var(--text);
+  letter-spacing: 0.01em;
+}
+.dbkit-root .wizard-panel-hint {
+  grid-column: 1;
+  font-size: var(--fs-11);
+  line-height: 1.55;
+  color: var(--text-tertiary);
+}
+.dbkit-root .wizard-panel-count {
+  grid-column: 2;
+  grid-row: 1;
+  font-size: var(--fs-11);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-disabled);
+}
+
+/* 内容卡片：白底 + 发丝边，一屏一主题 */
+.dbkit-root .wizard-panel-card {
+  min-width: 0;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  padding: var(--sp-4);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--r-3);
+}
+/* 卡片内最后一个表单行不留多余底距 */
+.dbkit-root .wizard-panel-card > .field:last-child {
+  margin-bottom: 0;
+}
+
+.dbkit-root .wizard-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  margin-right: auto;
+}
+/* 错误提示浮层：悬浮在面板右上角，不参与布局；长文本停留更久，也可手动关闭。 */
+.dbkit-root .wizard-error {
+  position: absolute;
+  top: var(--sp-3);
+  right: var(--sp-4);
+  z-index: 40;
+  display: flex;
+  align-items: flex-start;
+  gap: var(--sp-2);
+  margin: 0;
+  max-width: min(460px, calc(100% - var(--sp-6)));
+  padding: var(--sp-2) var(--sp-3);
+  border-radius: var(--r-2);
+  background: var(--danger-50);
+  border: 1px solid var(--danger-100);
+  color: var(--danger-600);
+  font-size: var(--fs-12);
+  line-height: 1.5;
+  box-shadow: var(--shadow-2);
+  animation: wizard-error-in var(--dur-base) var(--ease-out);
+}
+.dbkit-root .wizard-error[hidden] {
+  display: none;
+}
+.dbkit-root .wizard-error-text {
+  flex: 1;
+  min-width: 0;
+  max-height: 72px;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+.dbkit-root .wizard-error-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  min-width: 18px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: var(--r-2);
+  background: transparent;
+  color: var(--danger-600);
+  cursor: pointer;
+}
+.dbkit-root .wizard-error-close:hover {
+  background: var(--danger-100);
+}
+.dbkit-root .wizard-error-close svg {
+  width: 9px;
+  height: 9px;
+}
+@keyframes wizard-error-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+/* 面板内的分组小标题与脚注 */
+.dbkit-root .wizard-panel-note {
+  margin-top: var(--sp-3);
+  font-size: var(--fs-11);
+  line-height: 1.6;
+  color: var(--text-tertiary);
+}
+
+/* ==========================================================================
+   提示（Toast · 左边框语义色）
+   ========================================================================== */
+
+.dbkit-root .toast-host {
+  position: fixed;
+  right: var(--sp-4);
+  bottom: calc(var(--h-statusbar) + var(--sp-4));
+  z-index: 4000;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  pointer-events: none;
+}
+.dbkit-root .toast {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--sp-2);
+  min-width: 240px;
+  max-width: 380px;
+  padding: var(--sp-2) var(--sp-3);
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--accent-500);
+  border-radius: var(--r-3);
+  box-shadow: var(--shadow-2);
+  font-size: var(--fs-12);
+  color: var(--text);
+  animation: toast-in var(--dur-base) var(--ease-out);
+}
+.dbkit-root .toast.success {
+  border-left-color: var(--ok-500);
+}
+.dbkit-root .toast.error {
+  border-left-color: var(--danger-500);
+}
+.dbkit-root .toast-icon {
+  width: 16px;
+  height: 16px;
+  min-width: 16px;
+  margin-top: 1px;
+}
+.dbkit-root .toast.success .toast-icon {
+  color: var(--ok-500);
+}
+.dbkit-root .toast.error .toast-icon {
+  color: var(--danger-500);
+}
+.dbkit-root .toast-text {
+  flex: 1;
+  word-break: break-word;
+  user-select: text;
+}
+@keyframes toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+/* ==========================================================================
+   空态（引导式：64px 图标块 + 标题 + 说明 + 动作按钮）
+   ========================================================================== */
+
+.dbkit-root .empty-state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--sp-3);
+  flex: 1;
+  min-height: 0;
+  padding: var(--sp-8);
+  text-align: center;
+}
+.dbkit-root .empty-state-glyph {
+  display: grid;
+  place-items: center;
+  width: 64px;
+  height: 64px;
+  border-radius: 16px;
+  background: var(--bg-sunken);
+  color: var(--text-tertiary);
+}
+.dbkit-root .empty-state-title {
+  font-size: var(--fs-15);
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+.dbkit-root .empty-state-text {
+  max-width: 400px;
+  font-size: var(--fs-12);
+  line-height: 1.6;
+  color: var(--text-tertiary);
+}
+.dbkit-root .empty-state-actions {
+  display: flex;
+  gap: var(--sp-2);
+  margin-top: var(--sp-2);
+}
+
+/* ==========================================================================
+   表设计器（字段 / 索引 / 外键 …）
+   ========================================================================== */
+
+.dbkit-root .designer-tabs {
+  display: flex;
+  gap: 2px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-surface);
+  padding: 0 var(--sp-2);
+  flex: 0 0 auto;
+}
+.dbkit-root .designer-tab {
+  height: 30px;
+  line-height: 29px;
+  padding: 0 var(--sp-3);
+  border: 0;
+  border-bottom: 2px solid transparent;
+  font-size: var(--fs-12);
+  color: var(--text-tertiary);
+  cursor: default;
+  white-space: nowrap;
+}
+.dbkit-root .designer-tab:hover {
+  color: var(--text-secondary);
+}
+.dbkit-root .designer-tab.active {
+  background: transparent;
+  border-bottom-color: var(--accent-500);
+  color: var(--text-accent);
+  font-weight: 600;
+  margin-bottom: -1px;
+}
+.dbkit-root .designer-body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  background: var(--bg-surface);
+}
+.dbkit-root .designer-footer {
+  flex: 0 0 auto;
+  padding: var(--sp-3) var(--sp-4);
+  border-top: 1px solid var(--border);
+  background: var(--bg-subtle);
+}
+.dbkit-root .designer-footer-label {
+  margin-bottom: 6px;
+  font-size: var(--fs-11);
+  color: var(--text-tertiary);
+}
+.dbkit-root .designer-checkboxes {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+}
+
+/* ==========================================================================
+   查询设计器
+   ========================================================================== */
+
+.dbkit-root .query-designer {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-surface);
+}
+.dbkit-root .query-designer .cm-editor {
+  height: 100%;
+}
+.dbkit-root .query-designer .cm-scroller {
+  font-family: var(--font-mono);
+  font-size: 13px;
+  line-height: 21px;
+}
+.dbkit-root .query-designer .cm-gutters {
+  background: var(--bg-subtle);
+  border-right: 1px solid var(--border-subtle);
+  color: var(--text-tertiary);
+  font-size: var(--fs-11);
+}
+.dbkit-root .query-designer .cm-activeLine {
+  background: var(--accent-50);
+}
+.dbkit-root .query-designer .cm-selectionBackground {
+  background: var(--accent-200) !important;
+}
+
+/* ==========================================================================
+   表数据页：内联筛选栏
+   ========================================================================== */
+
+.dbkit-root .filter-bar {
+  flex: 0 0 auto;
+  background: var(--bg-surface);
+  border-bottom: 1px solid var(--border-subtle);
+}
+.dbkit-root .filter-tools {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  height: var(--h-control-sm);
+  padding: 0 var(--sp-2);
+  background: var(--bg-subtle);
+  border-bottom: 1px solid var(--border-subtle);
+}
+.dbkit-root .filter-placeholder {
+  color: var(--text-tertiary);
+  font-size: var(--fs-11);
+}
+.dbkit-root .fb-btn {
+  height: 20px;
+  min-width: 20px;
+  padding: 0 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--border);
+  border-radius: var(--r-1);
+  background: var(--bg-surface);
+  cursor: default;
+  font-size: var(--fs-11);
+  color: var(--text-secondary);
+}
+.dbkit-root .fb-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+.dbkit-root .fb-btn.active {
+  background: var(--accent-50);
+  border-color: var(--accent-200);
+  color: var(--text-accent);
+}
+.dbkit-root .fb-btn svg {
+  width: 11px;
+  height: 11px;
+}
+.dbkit-root .fb-case {
+  font-family: Georgia, "Times New Roman", serif;
+  letter-spacing: 0.5px;
+}
+.dbkit-root .fb-case-sep {
+  color: var(--danger-500);
+  margin: 0 1px;
+}
+.dbkit-root .filter-rows {
+  padding: var(--sp-1) var(--sp-2);
+  min-height: 30px;
+}
+.dbkit-root .filter-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  height: var(--h-control-sm);
+}
+.dbkit-root .filter-row select, .dbkit-root .filter-row input, .dbkit-root .filter-line select, .dbkit-root .filter-line input {
+  height: var(--h-control-sm);
+  font-size: var(--fs-11);
+  border: 1px solid var(--border);
+  border-radius: var(--r-1);
+  min-width: 0;
+}
+.dbkit-root .filter-line {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  min-height: var(--h-control-sm);
+  flex-wrap: wrap;
+}
+.dbkit-root .sort-line {
+  flex-wrap: nowrap;
+}
+.dbkit-root .cond-group {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  min-width: 0;
+  /* 不拉伸占满整行：行内「＋ 追加条件」按钮紧跟在最后一个条件之后，避免被推到行尾找不到。 */
+  flex-wrap: wrap;
+}
+.dbkit-root .cond-chip {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+}
+.dbkit-root .fb-bracket {
+  font-weight: 600;
+  color: var(--text-tertiary);
+}
+.dbkit-root .fb-priority {
+  color: var(--text-tertiary);
+  min-width: 16px;
+  text-align: right;
+}
+/* 无边框内联文本：列名 / 操作符 / 值，点击就地修改。 */
+.dbkit-root .fb-txt {
+  cursor: pointer;
+  padding: 1px 3px;
+  border-radius: var(--r-1);
+  white-space: nowrap;
+  max-width: 150px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.dbkit-root .fb-txt:hover {
+  background: var(--accent-50);
+}
+.dbkit-root .fb-txt:focus-visible {
+  outline: 1px solid var(--border-strong);
+}
+.dbkit-root .fb-val {
+  display: inline-block;
+  min-width: 26px;
+}
+.dbkit-root .fb-val.empty {
+  border-bottom: 1px dotted var(--border-strong);
+  color: var(--text-tertiary);
+}
+.dbkit-root .fb-op-txt {
+  color: var(--text-secondary);
+  font-weight: 600;
+}
+.dbkit-root .fb-join-text {
+  font-weight: 600;
+  color: var(--text-tertiary);
+  cursor: pointer;
+  padding: 1px 3px;
+  border-radius: var(--r-1);
+  white-space: nowrap;
+}
+.dbkit-root .fb-join-text:hover {
+  background: var(--accent-50);
+  color: var(--text);
+}
+/* 值编辑态：仅下划线的无边框输入，提交后还原为文本。 */
+.dbkit-root .fb-edit {
+  width: 110px;
+  height: var(--h-control-sm);
+  font-size: var(--fs-11);
+  border: none;
+  border-bottom: 1px solid var(--accent-500);
+  background: var(--bg-surface);
+  min-width: 0;
+  outline: none;
+}
+.dbkit-root .fb-picker .menu-entry.current {
+  background: var(--accent-50);
+  font-weight: 600;
+  color: var(--text-accent);
+}
+.dbkit-root .fb-cond-del {
+  min-width: 18px;
+  padding: 0 2px;
+  border-color: transparent;
+  background: transparent;
+}
+.dbkit-root .fb-cond-del:hover {
+  background: var(--danger-50);
+  border-color: var(--danger-100);
+}
+.dbkit-root .fb-del {
+  border-color: transparent;
+  background: transparent;
+}
+.dbkit-root .fb-del:hover {
+  background: var(--danger-50);
+  border-color: var(--danger-100);
+}
+.dbkit-root .filter-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  height: var(--h-control);
+  padding: 0 var(--sp-2);
+  border-top: 1px solid var(--border-subtle);
+}
+.dbkit-root .fb-act {
+  font-size: var(--fs-11);
+  padding: 0 var(--sp-2);
+  height: 20px;
+}
+
+/* ==========================================================================
+   表数据页：内联筛选 / 排序面板（v3 重设计 · 卡片 + 面板头 + 行首拖拽）
+   ========================================================================== */
+.dbkit-root .filter-bar {
+  padding: 6px 10px 8px;
+  background: var(--bg-subtle);
+  border-bottom: 1px solid var(--border);
+}
+.dbkit-root .filter-bar .fb-pane {
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  border-radius: var(--r-3);
+  overflow: hidden;
+  box-shadow: var(--shadow-1);
+}
+.dbkit-root .fb-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 38px;
+  padding: 0 10px 0 12px;
+  background: var(--bg-subtle);
+  border-bottom: 1px solid var(--border-subtle);
+}
+.dbkit-root .fb-head-left { display: flex; align-items: center; gap: 9px; min-width: 0; }
+.dbkit-root .fb-head-icon {
+  width: 24px; height: 24px; border-radius: var(--r-2);
+  display: grid; place-items: center; flex: 0 0 auto;
+  background: var(--accent-100); color: var(--accent-700);
+}
+.dbkit-root .fb-head-icon svg { width: 14px; height: 14px; }
+.dbkit-root .fb-head-title { font-size: var(--fs-12); font-weight: 600; color: var(--text); }
+.dbkit-root .fb-count {
+  min-width: 17px; height: 17px; padding: 0 5px;
+  display: inline-flex; align-items: center; justify-content: center;
+  font-size: var(--fs-11); font-weight: 600;
+  color: var(--text-secondary); background: var(--n-150); border-radius: var(--r-full);
+  font-variant-numeric: tabular-nums;
+}
+.dbkit-root .fb-head-hint {
+  font-size: var(--fs-11); color: var(--text-tertiary);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.dbkit-root .fb-head-right { display: flex; align-items: center; gap: 8px; flex: 0 0 auto; }
+.dbkit-root .fb-head .fb-act {
+  height: 26px; padding: 0 12px; border-radius: var(--r-2);
+  font-size: var(--fs-12);
+}
+.dbkit-root .fb-head .fb-ghost {
+  background: var(--bg-surface); border: 1px solid var(--border); color: var(--text-secondary);
+}
+.dbkit-root .fb-head .fb-ghost:hover { background: var(--bg-hover); color: var(--text); }
+.dbkit-root .fb-head .fb-primary {
+  background: var(--accent-500); border: 1px solid var(--accent-500); color: var(--text-inverse); font-weight: 500;
+}
+.dbkit-root .fb-head .fb-primary:hover { background: var(--accent-600); border-color: var(--accent-600); }
+
+.dbkit-root .filter-tools.fb-subhint {
+  display: block; height: auto; min-height: 0;
+  padding: 6px 12px; background: var(--bg-surface);
+  border-bottom: 1px solid var(--border-subtle);
+}
+.dbkit-root .filter-tools.fb-subhint .filter-placeholder { font-size: var(--fs-11); color: var(--text-tertiary); line-height: 1.5; }
+
+.dbkit-root .filter-rows { padding: 8px 12px; min-height: 40px; }
+.dbkit-root .filter-actions {
+  display: flex; align-items: center; gap: 8px;
+  min-height: 36px; padding: 6px 12px;
+  border-top: 1px solid var(--border-subtle); background: var(--bg-surface);
+}
+.dbkit-root .filter-actions .fb-act { height: 26px; padding: 0 10px; font-size: var(--fs-12); }
+
+.dbkit-root .sort-rows .sort-line {
+  display: flex; align-items: center; gap: 8px; flex-wrap: nowrap;
+  height: 32px; padding: 0 8px; border-radius: var(--r-3);
+}
+.dbkit-root .sort-rows .sort-line + .sort-line { margin-top: 4px; }
+.dbkit-root .sort-rows .sort-line:hover { background: var(--bg-hover); }
+.dbkit-root .sort-rows .sort-line.dragging { opacity: 0.45; }
+.dbkit-root .sort-rows .sort-line.drag-over { box-shadow: inset 0 2px 0 var(--accent-500); }
+
+.dbkit-root .fb-grip {
+  width: 24px; height: 24px; display: grid; place-items: center;
+  color: var(--text-disabled); border-radius: var(--r-2); cursor: grab; flex: 0 0 auto;
+}
+.dbkit-root .fb-grip:hover { background: var(--n-150); color: var(--text-secondary); }
+.dbkit-root .fb-grip:active { cursor: grabbing; }
+.dbkit-root .fb-grip svg { width: 14px; height: 14px; }
+
+.dbkit-root .sort-line .fb-priority {
+  width: 19px; height: 19px; min-width: 19px;
+  display: grid; place-items: center; border-radius: var(--r-full);
+  background: var(--accent-100); color: var(--accent-700);
+  font-size: var(--fs-11); font-weight: 700; text-align: center; font-variant-numeric: tabular-nums;
+}
+.dbkit-root .sort-line select.fb-txt {
+  height: 26px; padding: 0 8px; min-width: 190px; max-width: 260px;
+  border: 1px solid var(--border); border-radius: var(--r-2);
+  background: var(--bg-surface); color: var(--text);
+}
+.dbkit-root .sort-line .fb-dir {
+  height: 26px; display: inline-flex; align-items: center; gap: 4px; padding: 0 10px;
+  border: 1px solid var(--border); border-radius: var(--r-2);
+  background: var(--bg-surface); color: var(--text-secondary);
+  font-size: var(--fs-11); font-weight: 600;
+}
+.dbkit-root .sort-line .fb-dir::before { content: "↑"; font-weight: 700; }
+.dbkit-root .sort-line .fb-dir[data-dir="desc"]::before { content: "↓"; }
+.dbkit-root .sort-line .fb-dir:hover { background: var(--accent-50); border-color: var(--accent-200); color: var(--text-accent); }
+.dbkit-root .sort-line .fb-act {
+  height: 22px; min-width: 22px; padding: 0 4px;
+  border-color: transparent; background: transparent; color: var(--text-tertiary);
+}
+.dbkit-root .sort-line .fb-act:hover { background: var(--n-150); color: var(--text); }
+.dbkit-root .sort-line .fb-act:disabled { opacity: 0.32; }
+.dbkit-root .sort-line .fb-grow { flex: 1 1 auto; }
+.dbkit-root .sort-line .fb-del:hover { background: var(--danger-50); color: var(--danger-500); }
+
+.dbkit-root .fb-empty { display: flex; align-items: center; gap: 12px; padding: 8px 4px; }
+.dbkit-root .fb-empty-icon {
+  width: 32px; height: 32px; border-radius: var(--r-4); display: grid; place-items: center;
+  background: var(--bg-sunken); color: var(--text-tertiary); flex: 0 0 auto;
+}
+.dbkit-root .fb-empty-icon svg { width: 18px; height: 18px; }
+.dbkit-root .fb-empty-title { font-size: var(--fs-12); font-weight: 600; color: var(--text); }
+.dbkit-root .fb-empty-sub { font-size: var(--fs-11); color: var(--text-tertiary); margin-top: 2px; }
+
+/* 筛选：条件组（左侧组标签/轨道 + 条件行 + 组内加条件），组间虚线分隔 */
+.dbkit-root .filter-line.fb-group {
+  position: relative;
+  display: flex;
+  align-items: stretch;
+  gap: 8px;
+  flex-wrap: nowrap;
+  padding: 4px 0;
+}
+.dbkit-root .filter-line.fb-group + .filter-line.fb-group {
+  margin-top: 8px;
+  padding-top: 10px;
+  border-top: 1px dashed var(--border-subtle);
+}
+.dbkit-root .fb-group-main { flex: 1 1 auto; min-width: 0; display: flex; align-items: stretch; gap: 10px; }
+.dbkit-root .fb-group-side { flex: 0 0 auto; width: 46px; display: flex; flex-direction: column; align-items: center; gap: 6px; }
+.dbkit-root .fb-group-tag {
+  font-size: 10px; font-weight: 700; letter-spacing: .04em; line-height: 1;
+  color: var(--text-secondary); background: var(--n-100);
+  border-radius: var(--r-full); padding: 3px 8px; white-space: nowrap;
+}
+.dbkit-root .fb-group-side .fb-join-text {
+  font-size: 10px; font-weight: 700; letter-spacing: .04em; line-height: 1;
+  color: var(--accent-700); background: var(--accent-50);
+  border-radius: var(--r-full); padding: 3px 8px; white-space: nowrap;
+}
+.dbkit-root .fb-group-side .fb-join-text:hover { background: var(--accent-100); }
+.dbkit-root .fb-group-rail { flex: 1 1 auto; width: 2px; min-height: 12px; border-radius: 2px; background: var(--border-subtle); }
+.dbkit-root .cond-group { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; align-items: stretch; gap: 6px; }
+.dbkit-root .fb-cond-row { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.dbkit-root .fb-cond-tag, .dbkit-root .fb-cond-conn {
+  flex: 0 0 auto; width: 22px; height: 22px; display: grid; place-items: center;
+  border-radius: var(--r-1); font-size: var(--fs-11); font-weight: 700; line-height: 1;
+}
+.dbkit-root .fb-cond-tag { color: var(--text-tertiary); background: var(--n-100); }
+.dbkit-root .fb-cond-conn { color: var(--text-secondary); background: var(--bg-surface); border: 1px solid var(--border); cursor: pointer; }
+.dbkit-root .fb-cond-conn:hover { background: var(--accent-50); border-color: var(--accent-200); color: var(--accent-700); }
+.dbkit-root .fb-join-hidden { display: none; }
+.dbkit-root .fb-cond-row .cond-chip { flex: 1 1 auto; min-width: 0; display: flex; align-items: center; gap: 8px; }
+.dbkit-root .fb-cond-row .cond-chip select.fb-txt {
+  height: 26px; padding: 0 8px; border: 1px solid var(--border); border-radius: var(--r-2);
+  background: var(--bg-surface); color: var(--text);
+}
+.dbkit-root .fb-cond-row .cond-chip select.fb-txt:not(.fb-op-txt) { flex: 1 1 240px; min-width: 160px; }
+.dbkit-root .fb-cond-row .cond-chip select.fb-txt.fb-op-txt { flex: 0 0 150px; min-width: 120px; }
+.dbkit-root .fb-cond-row .cond-chip .fb-val {
+  flex: 1 1 220px; height: 26px; min-width: 160px; display: inline-flex; align-items: center;
+  padding: 0 9px; border: 1px solid var(--border); border-radius: var(--r-2);
+  background: var(--bg-surface); color: var(--text); justify-content: flex-start;
+}
+.dbkit-root .fb-cond-row .cond-chip .fb-cond-del { flex: 0 0 auto; }
+.dbkit-root .fb-bracket { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+.dbkit-root .fb-add-cond {
+  align-self: flex-start; height: 26px; margin-top: 4px; padding: 0 10px;
+  display: inline-flex; align-items: center; gap: 5px;
+  font-size: var(--fs-11); color: var(--text-secondary);
+  background: transparent; border: 1px dashed var(--border-strong); border-radius: var(--r-2);
+}
+.dbkit-root .fb-add-cond:hover { background: var(--bg-hover); color: var(--text); border-color: var(--accent-300); }
+.dbkit-root .fb-add-group {
+  align-self: flex-start; height: 28px; margin-top: 10px; padding: 0 11px;
+  display: inline-flex; align-items: center; gap: 5px;
+  font-size: var(--fs-12); color: var(--accent-600);
+  background: transparent; border: 1px dashed var(--accent-300); border-radius: var(--r-3);
+}
+.dbkit-root .fb-add-group:hover { background: var(--accent-50); }
+.dbkit-root .fb-legacy-hidden { display: none !important; }
+.dbkit-root .fb-group-del {
+  position: absolute; top: 0; right: 0; height: 22px; min-width: 22px; padding: 0 4px;
+  display: grid; place-items: center; border: 1px solid transparent; background: transparent;
+  color: var(--text-tertiary); border-radius: var(--r-2); opacity: 0;
+}
+.dbkit-root .filter-line.fb-group:hover .fb-group-del { opacity: 1; }
+.dbkit-root .fb-group-del:hover { background: var(--danger-50); color: var(--danger-500); }
+
+/* 覆盖 data-grid-controls 的 color:inherit / font:inherit，保证面板头部按钮配色与设计一致 */
+.dbkit-root .data-grid-controls .fb-head .fb-act { font-size: var(--fs-12); }
+.dbkit-root .data-grid-controls .fb-head .fb-primary { color: var(--text-inverse); background: var(--accent-500); border-color: var(--accent-500); }
+.dbkit-root .data-grid-controls .fb-head .fb-primary:hover { background: var(--accent-600); border-color: var(--accent-600); }
+.dbkit-root .data-grid-controls .fb-head .fb-ghost { color: var(--text-secondary); }
+.dbkit-root .data-grid-controls .fb-head .fb-ghost:hover { color: var(--text); }
+.dbkit-root .data-grid-controls .fb-add-group { color: var(--accent-600); }
+.dbkit-root .data-grid-controls .fb-add-cond { color: var(--text-secondary); }
+.dbkit-root .data-grid-controls .fb-cond-conn { color: var(--text-secondary); }
+.dbkit-root .data-grid-controls .fb-group-del { color: var(--text-tertiary); }
+.dbkit-root .data-grid-controls .fb-group-side .fb-join-text { color: var(--accent-700); background: var(--accent-50); }
+.dbkit-root .data-grid-controls .fb-group-side .fb-join-text:hover { background: var(--accent-100); }
+
+/* 统一面板内字号：抵消 data-grid-controls 的 font:inherit（否则控件继承 16px，比表格 13px 还大） */
+.dbkit-root .data-grid-controls .filter-bar select, .dbkit-root .data-grid-controls .filter-bar .fb-txt, .dbkit-root .data-grid-controls .filter-bar .fb-val, .dbkit-root .data-grid-controls .filter-bar .fb-edit, .dbkit-root .data-grid-controls .filter-bar .fb-cond-conn, .dbkit-root .data-grid-controls .filter-bar .fb-add-group { font-size: var(--fs-12); }
+.dbkit-root .data-grid-controls .filter-bar .fb-add-cond, .dbkit-root .data-grid-controls .filter-bar .fb-cond-tag, .dbkit-root .data-grid-controls .filter-bar .fb-group-tag, .dbkit-root .data-grid-controls .filter-bar .fb-priority, .dbkit-root .data-grid-controls .filter-bar .fb-join-text { font-size: var(--fs-11); }
+.dbkit-root .data-grid-controls .filter-bar .fb-group-side .fb-join-text { font-size: 10px; }
+.dbkit-root .data-grid-controls .filter-bar .fb-head-title { font-size: var(--fs-12); }
+.dbkit-root .data-grid-controls .filter-bar .fb-head-hint, .dbkit-root .data-grid-controls .filter-bar .fb-count { font-size: var(--fs-11); }
+.dbkit-root .data-grid-controls .filter-actions .fb-act { font-size: var(--fs-12); }
+.dbkit-root .data-grid-controls .filter-bar .fb-cond-del, .dbkit-root .data-grid-controls .filter-bar .fb-group-del { font-size: 12px; }
+
+
+/* ==========================================================================
+   单元格内容面板（「文本▼」按格式展示焦点单元格）
+   ========================================================================== */
+
+.dbkit-root .cell-preview {
+  flex: 0 0 auto;
+  height: 42px;
+  display: flex;
+  flex-direction: column;
+  padding: 0;
+  border-top: 1px solid var(--border);
+  background: var(--bg-surface);
+  overflow: hidden;
+  font-size: var(--fs-12);
+  font-family: var(--font-mono);
+  user-select: text;
+  white-space: pre-wrap;
+  word-break: break-all;
+  color: var(--text);
+}
+/* 预览标题栏：格式名 + 关闭按钮（关闭即回到默认文本显示）。 */
+.dbkit-root .cell-preview-head {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  padding: 2px var(--sp-3) 0;
+  font-family: var(--font-ui);
+  font-size: var(--fs-11);
+  color: var(--text-tertiary);
+  white-space: normal;
+}
+.dbkit-root .cell-preview-close {
+  border: 0;
+  background: transparent;
+  color: var(--text-tertiary);
+  font-size: 14px;
+  line-height: 1;
+  padding: 0 4px;
+  border-radius: var(--r-1);
+  cursor: default;
+}
+.dbkit-root .cell-preview-close:hover {
+  color: var(--text);
+  background: var(--bg-hover);
+}
+.dbkit-root .cell-preview-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  padding: 0 var(--sp-3) var(--sp-1);
+}
+.dbkit-root .cell-preview:has(.cell-preview-frame) {
+  height: 170px;
+}
+/* 「文本▼」显式选择的格式（含文本）固定预览：更高的面板，文本可选中、可滚动完整阅读 */
+.dbkit-root .cell-preview.pinned {
+  height: 220px;
+}
+.dbkit-root .cell-preview-img {
+  max-height: 100%;
+  display: block;
+}
+.dbkit-root .cell-preview-frame {
+  width: 100%;
+  height: 150px;
+  border: 1px solid var(--border);
+  background: var(--bg-surface);
+}
+.dbkit-root .cell-preview a {
+  color: var(--text-accent);
+}
+
+/* ==========================================================================
+   新建连接 · 数据源类型选择器
+   ========================================================================== */
+
+.dbkit-root .conn-picker svg {
+  display: block;
+}
+
+.dbkit-root .conn-picker-toolbar {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  padding: var(--sp-2) var(--sp-4);
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+}
+
+.dbkit-root .conn-picker-views {
+  display: flex;
+  gap: 1px;
+  padding: 2px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-2);
+  background: var(--bg-sunken);
+  overflow: hidden;
+}
+
+.dbkit-root .conn-picker-viewbtn {
+  width: 30px;
+  height: 20px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: none;
+  border-radius: var(--r-1);
+  background: transparent;
+  cursor: pointer;
+  padding: 0;
+  color: var(--text-tertiary);
+}
+
+.dbkit-root .conn-picker-viewbtn:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.dbkit-root .conn-picker-viewbtn.active {
+  background: var(--bg-surface);
+  color: var(--accent-600);
+  box-shadow: var(--shadow-1);
+}
+
+.dbkit-root .conn-picker-search {
+  flex: 0 1 300px;
+  height: var(--h-control);
+  padding: 0 var(--sp-2);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r-2);
+  font-size: var(--fs-12);
+  outline: none;
+  background: var(--bg-surface);
+}
+
+.dbkit-root .conn-picker-search:focus {
+  border-color: var(--accent-500);
+  box-shadow: 0 0 0 3px var(--ring);
+}
+
+.dbkit-root .conn-picker-main {
+  flex: 1;
+  display: flex;
+  min-height: 0;
+}
+
+.dbkit-root .conn-picker-cats {
+  flex: 0 0 172px;
+  overflow-y: auto;
+  border-right: 1px solid var(--border-subtle);
+  padding: var(--sp-2) var(--sp-1);
+  background: var(--bg-subtle);
+}
+
+.dbkit-root .conn-picker-cat {
+  width: calc(100% - 2 * var(--sp-1));
+  padding: 0 var(--sp-3);
+  margin: 1px var(--sp-1);
+  height: 26px;
+  display: flex;
+  align-items: center;
+  font-size: var(--fs-12);
+  color: var(--text-secondary);
+  cursor: pointer;
+  user-select: none;
+  border-radius: var(--r-2);
+  border: 0;
+  border-left: 2px solid transparent;
+  background: transparent;
+  font-family: var(--font-ui);
+  text-align: left;
+}
+
+.dbkit-root .conn-picker-cat:hover {
+  background: var(--bg-hover);
+}
+
+.dbkit-root .conn-picker-cat.active {
+  background: var(--accent-50);
+  border-left-color: var(--accent-500);
+  color: var(--text-accent);
+  font-weight: 600;
+}
+
+.dbkit-root .conn-picker-cat.dimmed {
+  opacity: 0.45;
+}
+
+.dbkit-root .conn-picker-content {
+  flex: 1;
+  overflow-y: auto;
+  padding: var(--sp-4);
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: var(--sp-2);
+  align-content: start;
+}
+
+.dbkit-root .conn-picker-content.list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.dbkit-root .conn-kind-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 7px;
+  padding: var(--sp-3) 6px var(--sp-2);
+  border: 1px solid var(--border);
+  border-radius: var(--r-3);
+  background: var(--bg-surface);
+  cursor: pointer;
+  user-select: none;
+  min-height: 86px;
+  justify-content: flex-start;
+}
+
+.dbkit-root .conn-kind-card:hover {
+  border-color: var(--accent-300);
+  background: var(--bg-subtle);
+}
+
+.dbkit-root .conn-kind-card.selected {
+  border-color: var(--accent-500);
+  background: var(--accent-50);
+  box-shadow: inset 0 0 0 1px var(--accent-500);
+}
+
+/* 规划中的数据源类型：置灰且不可选中 */
+.dbkit-root .conn-kind-card.disabled, .dbkit-root .conn-kind-row.disabled {
+  opacity: 0.5;
+  filter: grayscale(1);
+  cursor: not-allowed;
+}
+.dbkit-root .conn-kind-card.disabled:hover {
+  border-color: var(--border);
+  background: var(--bg-surface);
+}
+.dbkit-root .conn-kind-row.disabled:hover {
+  background: transparent;
+}
+
+/* 驱动缺口（需下载/需手动获取）：卡片可点选但整体置灰，下载就绪后自动恢复彩色 */
+.dbkit-root .conn-kind-card.needs-driver .conn-kind-icon, .dbkit-root .conn-kind-row.needs-driver .conn-kind-icon {
+  opacity: 0.4;
+  filter: grayscale(1);
+}
+.dbkit-root .conn-kind-card.needs-driver .conn-kind-name, .dbkit-root .conn-kind-row.needs-driver .conn-kind-name, .dbkit-root .conn-kind-row.needs-driver .conn-kind-note {
+  color: var(--text-tertiary);
+}
+.dbkit-root .conn-picker-driver-warn {
+  color: var(--warn-600);
+  font-weight: 600;
+}
+
+.dbkit-root .conn-kind-icon {
+  line-height: 0;
+}
+
+.dbkit-root .conn-kind-icon svg {
+  width: 32px;
+  height: 32px;
+}
+
+.dbkit-root .conn-kind-name {
+  font-size: var(--fs-12);
+  color: var(--text-secondary);
+  text-align: center;
+  line-height: 1.25;
+  word-break: break-word;
+}
+
+.dbkit-root .conn-kind-tag {
+  position: absolute;
+  top: 4px;
+  right: 6px;
+  font-size: 10px;
+  color: var(--warn-600);
+  background: var(--warn-50);
+  border: 1px solid var(--warn-100);
+  border-radius: var(--r-1);
+  padding: 0 4px;
+  line-height: 1.5;
+}
+
+.dbkit-root .conn-kind-row {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  padding: 5px var(--sp-2);
+  border: 1px solid transparent;
+  border-radius: var(--r-2);
+  cursor: pointer;
+  user-select: none;
+  color: var(--text-secondary);
+}
+
+.dbkit-root .conn-kind-row:hover {
+  background: var(--bg-hover);
+}
+
+.dbkit-root .conn-kind-row.selected {
+  border-color: var(--accent-300);
+  background: var(--accent-50);
+}
+
+.dbkit-root .conn-kind-row .conn-kind-icon svg {
+  width: 20px;
+  height: 20px;
+}
+
+.dbkit-root .conn-kind-row .conn-kind-name {
+  flex: 0 0 190px;
+  text-align: left;
+  font-size: var(--fs-12);
+}
+
+.dbkit-root .conn-kind-row .conn-kind-cat {
+  flex: 0 0 110px;
+  font-size: var(--fs-11);
+  color: var(--text-tertiary);
+}
+
+.dbkit-root .conn-kind-row .conn-kind-note {
+  flex: 1;
+  font-size: var(--fs-11);
+  color: var(--text-tertiary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.dbkit-root .conn-picker-empty {
+  grid-column: 1 / -1;
+  text-align: center;
+  color: var(--text-tertiary);
+  font-size: var(--fs-12);
+  padding: var(--sp-6) 0;
+}
+
+.dbkit-root .conn-picker-status {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  min-height: 38px;
+  padding: 6px var(--sp-4);
+  border-top: 1px solid var(--border-subtle);
+  background: var(--bg-subtle);
+  font-size: var(--fs-12);
+  color: var(--text-secondary);
+}
+
+.dbkit-root .conn-picker-status-icon svg {
+  width: 18px;
+  height: 18px;
+}
+
+.dbkit-root .conn-picker-status-note {
+  color: var(--text-tertiary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* 连接属性对话框：类型徽章与驱动提示 */
+.dbkit-root .conn-kind-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--fs-12);
+  color: var(--text-secondary);
+}
+
+.dbkit-root .conn-kind-badge svg {
+  width: 18px;
+  height: 18px;
+}
+
+.dbkit-root .conn-kind-note-hint {
+  margin: -6px 0 6px 112px;
+  font-size: var(--fs-11);
+  color: var(--text-tertiary);
+  line-height: 1.45;
+  max-width: 340px;
+}
+
+/* ==========================================================================
+   还原备份 · 执行过程对话框
+   ========================================================================== */
+
+.dbkit-root .restore-confirm {
+  font-size: var(--fs-13);
+  line-height: 1.6;
+  color: var(--text);
+}
+.dbkit-root .restore-confirm-hint {
+  margin-top: var(--sp-2);
+  font-size: var(--fs-12);
+  line-height: 1.55;
+  color: var(--text-tertiary);
+}
+
+.dbkit-root .restore-report {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+}
+.dbkit-root .restore-report-head {
+  padding: var(--sp-3) var(--sp-4) var(--sp-2);
+  border-bottom: 1px solid var(--border-subtle);
+}
+.dbkit-root .restore-report-title {
+  font-family: var(--font-mono);
+  font-size: var(--fs-12);
+  font-weight: 600;
+  color: var(--text);
+  word-break: break-all;
+}
+.dbkit-root .restore-report-sub {
+  margin-top: 2px;
+  font-size: var(--fs-11);
+  color: var(--text-tertiary);
+}
+
+.dbkit-root .restore-report-status {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  padding: var(--sp-2) var(--sp-4) 0;
+  font-size: var(--fs-12);
+  color: var(--text-secondary);
+}
+.dbkit-root .restore-report-status.ok {
+  color: var(--ok-600);
+}
+.dbkit-root .restore-report-status.error {
+  color: var(--danger-600);
+}
+
+/* 加载指示：1px 环旋转 */
+.dbkit-root .restore-spinner {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  border: 1.5px solid var(--border);
+  border-top-color: var(--accent-500);
+  animation: restore-spin 700ms linear infinite;
+  flex: 0 0 auto;
+}
+@keyframes restore-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.dbkit-root .restore-progress {
+  height: 3px;
+  margin: var(--sp-2) var(--sp-4);
+  border-radius: var(--r-full);
+  background: var(--bg-sunken);
+  overflow: hidden;
+}
+.dbkit-root .restore-progress-fill {
+  height: 100%;
+  width: 0;
+  border-radius: var(--r-full);
+  background: var(--accent-500);
+  transition: width 180ms var(--ease-out);
+}
+
+.dbkit-root .restore-summary {
+  padding: 0 var(--sp-4) var(--sp-2);
+  font-size: var(--fs-11);
+  color: var(--text-tertiary);
+  font-variant-numeric: tabular-nums;
+}
+.dbkit-root .restore-summary.ok {
+  color: var(--ok-600);
+}
+.dbkit-root .restore-summary.error {
+  color: var(--danger-600);
+}
+
+/* 语句列表：等宽 SQL + 状态图标 */
+.dbkit-root .restore-steps {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 0 var(--sp-3) var(--sp-3);
+  border-top: 1px solid var(--border-subtle);
+  margin-top: var(--sp-1);
+}
+.dbkit-root .restore-step {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--sp-2);
+  padding: var(--sp-2) var(--sp-2);
+  border-bottom: 1px solid var(--border-subtle);
+}
+.dbkit-root .restore-step:last-child {
+  border-bottom: 0;
+}
+.dbkit-root .restore-step:hover {
+  background: var(--bg-subtle);
+}
+.dbkit-root .restore-step-num {
+  flex: 0 0 26px;
+  text-align: right;
+  font-size: var(--fs-11);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-tertiary);
+  padding-top: 1px;
+}
+.dbkit-root .restore-step-icon {
+  flex: 0 0 14px;
+  padding-top: 2px;
+  color: var(--ok-500);
+}
+.dbkit-root .restore-step.failed .restore-step-icon {
+  color: var(--danger-500);
+}
+.dbkit-root .restore-step.skipped .restore-step-icon {
+  color: var(--warn-500);
+}
+.dbkit-root .restore-step-icon svg {
+  width: 13px;
+  height: 13px;
+}
+.dbkit-root .restore-step-main {
+  flex: 1;
+  min-width: 0;
+}
+.dbkit-root .restore-step-sql {
+  margin: 0;
+  font-family: var(--font-mono);
+  font-size: var(--fs-11);
+  line-height: 1.55;
+  color: var(--text);
+  white-space: pre-wrap;
+  word-break: break-all;
+  user-select: text;
+  max-height: 82px;
+  overflow: hidden;
+}
+.dbkit-root .restore-step-meta {
+  margin-top: 2px;
+  font-size: var(--fs-11);
+  color: var(--text-tertiary);
+}
+.dbkit-root .restore-step-error {
+  margin-top: 2px;
+  font-size: var(--fs-11);
+  line-height: 1.5;
+  color: var(--danger-600);
+  user-select: text;
+}
+
+/* 驱动管理向导：第一步的「驱动列表 + 说明」两栏 */
+.dbkit-root .driver-pick {
+  display: grid;
+  grid-template-columns: minmax(180px, 240px) minmax(0, 1fr);
+  gap: var(--sp-4);
+  min-height: 0;
+  height: 100%;
+}
+.dbkit-root .driver-pick-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  min-height: 0;
+  overflow: hidden;
+}
+.dbkit-root .driver-pick-list > .btn {
+  flex: 0 0 auto;
+}
+.dbkit-root .driver-pick-list > div:last-child {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--r-3);
+  padding: var(--sp-1);
+  background: var(--bg-subtle);
+}
+.dbkit-root .driver-pick-info {
+  min-width: 0;
+  padding-top: var(--sp-1);
+}
+.dbkit-root .driver-verify-actions {
+  display: flex;
+  gap: var(--sp-2);
+  margin-top: var(--sp-3);
+}
+
+/* 数据同步：源 / 目标分组的标题徽标 */
+.dbkit-root .sync-side {
+  padding-top: var(--sp-4);
+  margin: 0 0 var(--sp-3);
+}
+.dbkit-root .sync-side:last-of-type {
+  margin-bottom: 0;
+}
+.dbkit-root .sync-side-legend {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 6px 0 0;
+  background: var(--bg-surface);
+}
+.dbkit-root .sync-side-badge {
+  display: inline-flex;
+  align-items: center;
+  height: 17px;
+  padding: 0 6px;
+  border-radius: var(--r-1);
+  background: var(--accent-50);
+  color: var(--accent-600);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+}
+.dbkit-root .sync-side-badge.target {
+  background: var(--ok-50);
+  color: var(--ok-600);
+}
+.dbkit-root .sync-side-title {
+  font-size: var(--fs-11);
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: var(--text-tertiary);
+}
+
+/* hidden 属性优先于 .btn 的 display（取消任务等按需出现的按钮依赖它） */
+.dbkit-root .btn[hidden] {
+  display: none !important;
+}
+
+/* Native selection/download controls are siblings; the container is not a button. */
+.dbkit-root .conn-kind-card:has(> .conn-kind-select) { padding: 0; gap: 0; }
+.dbkit-root .conn-kind-select {
+  display: flex; align-items: center; gap: var(--sp-2); min-width: 0;
+  width: 100%; border: 0; background: transparent; color: inherit; font: inherit; cursor: pointer;
+}
+.dbkit-root .conn-kind-card > .conn-kind-select {
+  flex: 1; flex-direction: column; gap: 7px; align-self: stretch;
+  padding: 27px 6px var(--sp-2); min-height: 86px; border-radius: inherit;
+}
+.dbkit-root .conn-kind-row { position: relative; }
+.dbkit-root .conn-kind-row > .conn-kind-select { flex: 1; padding: 0; text-align: left; }
+.dbkit-root .conn-kind-row .conn-kind-name { flex-basis: 150px; }
+.dbkit-root .conn-kind-row .conn-kind-cat { flex-basis: 90px; }
+.dbkit-root .conn-kind-row > .conn-kind-download { position: static; flex: 0 0 auto; margin-left: var(--sp-2); }
+.dbkit-root .conn-kind-download { display: inline-flex; align-items: center; justify-content: center; min-width: 24px; min-height: 24px; padding: 0 4px; cursor: pointer; color: var(--text-accent); background: var(--accent-50); border-color: var(--accent-300); }
+.dbkit-root .conn-kind-download svg { display: block; width: 14px; height: 14px; }
+.dbkit-root .conn-kind-download[data-mode="manual"] { color: var(--warn-600); background: var(--warn-50); border-color: var(--warn-100); }
+.dbkit-root .conn-kind-download[aria-disabled="true"] { cursor: progress; }
+.dbkit-root .conn-kind-download[data-mode="busy"] svg, .dbkit-root .driver-library-row .btn[data-mode="busy"] svg { animation: restore-spin 700ms linear infinite; }
+.dbkit-root .driver-library-row .btn { display: inline-flex; align-items: center; gap: 5px; }
+.dbkit-root .driver-library-row .btn svg { flex: 0 0 auto; }
+.dbkit-root .conn-kind-select:disabled { cursor: not-allowed; }
+.dbkit-root .conn-kind-select:focus-visible, .dbkit-root .conn-kind-download:focus-visible, .dbkit-root .driver-library-row .btn:focus-visible {
+  outline: 2px solid var(--accent-500); outline-offset: 2px;
+}
+.dbkit-root .conn-driver-feedback { flex: 0 0 auto; max-height: 76px; overflow: auto; padding: 6px var(--sp-4); border-top: 1px solid var(--border); font-size: var(--fs-11); line-height: 1.5; white-space: pre-wrap; color: var(--text-secondary); }
+.dbkit-root .driver-pick-info { min-height: 0; overflow: auto; }
+.dbkit-root .driver-library-list { display: flex; flex-direction: column; gap: var(--sp-2); }
+.dbkit-root .driver-library-row { display: flex; align-items: start; justify-content: space-between; gap: var(--sp-3); border-top: 1px solid var(--border); padding-top: var(--sp-2); }
+.dbkit-root .driver-library-row > div { min-width: 0; }
+.dbkit-root .driver-library-row .btn, .dbkit-root .driver-library-ready { flex: 0 0 auto; }
+.dbkit-root .driver-library-message, .dbkit-root .driver-library-feedback { font-size: var(--fs-11); color: var(--text-secondary); line-height: 1.5; overflow-wrap: anywhere; white-space: pre-wrap; }
+.dbkit-root .driver-library-ready { color: var(--text-accent); font-size: var(--fs-11); }
+.dbkit-root .driver-library-feedback { margin-top: var(--sp-3); }
+
+/* 列映射表头上方的工具行：左侧列数摘要，右侧刷新映射。 */
+.dbkit-root .sync-map-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-3);
+  margin-bottom: var(--sp-2);
+  flex: 0 0 auto;
+  flex-wrap: wrap;
+}
+.dbkit-root .sync-map-title {
+  font-size: var(--fs-12);
+  color: var(--text-secondary);
+}
+/* 「映射确认与执行」页：映射区独占滚动，工具条按组排布，不再与说明挤在一起。 */
+.dbkit-root .sync-map {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  min-height: 0;
+  flex: 1 1 auto;
+}
+/* 下半区（比较 + 结构 + 增量）变高时，映射表仍保底显示约三行，超出部分交给整页滚动。 */
+.dbkit-root .sync-map-panel > .sync-map { min-height: 148px; }
+/* 映射表在自身滚动容器里；表格不能收缩，直接放在 flex 容器里会溢出并盖住后面的工具条。 */
+.dbkit-root .sync-map-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+}
+.dbkit-root .sync-map > table, .dbkit-root .sync-map .mini-table { min-width: 0; }
+/* 数据差异比较独立一行：比较按钮、内存预算与状态自成一组，不随结构按钮换行漂移。 */
+.dbkit-root .sync-map-diff-row {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  margin-top: var(--sp-3);
+  flex: 0 0 auto;
+  flex-wrap: wrap;
+}
+.dbkit-root .sync-diff-controls {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  min-width: 0;
+  max-width: 100%;
+  flex: 1 1 320px;
+  flex-wrap: wrap;
+}
+.dbkit-root .sync-diff-controls > select, .dbkit-root .sync-diff-controls > input[type="number"] { min-width: 0; max-width: 100%; }
+.dbkit-root .sync-diff-controls > .wizard-panel-note {
+  flex: 1 0 100%;
+  min-width: 0;
+  max-width: 100%;
+  max-height: 104px;
+  margin: 0;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+/* 结构同步一行：预览/应用/停止与「允许删除多余列/索引」同组，该选项属于结构应用请求。 */
+.dbkit-root .sync-structure-row {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  margin-top: var(--sp-3);
+  padding-top: var(--sp-3);
+  border-top: 1px solid var(--border);
+  flex: 0 0 auto;
+  flex-wrap: wrap;
+}
+.dbkit-root .sync-structure-row > .checkbox { margin-left: var(--sp-2); }
+/* 增量配置：标题与删除选项同行，输入框在下一行占满可用宽度。 */
+.dbkit-root .sync-incremental-row {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2) var(--sp-3);
+  margin-top: var(--sp-3);
+  padding-top: var(--sp-3);
+  border-top: 1px solid var(--border);
+  flex: 0 0 auto;
+  flex-wrap: wrap;
+}
+.dbkit-root .sync-incremental-key {
+  flex: 0 0 auto;
+  font-size: var(--fs-12);
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+.dbkit-root .sync-incremental-row > input[type="text"] {
+  flex: 1 0 100%;
+  width: 100%;
+  min-width: 0;
+}
+.dbkit-root .sync-incremental-row > .checkbox { flex: 0 1 auto; min-width: 0; }
+/* 这两行是按钮旁的同行选项：覆盖 form-stacked 的堆叠勾选样式，让框与按钮/输入框同轴。 */
+.dbkit-root .form-stacked .sync-structure-row > .checkbox, .dbkit-root .form-stacked .sync-incremental-row > .checkbox {
+  align-items: center;
+  min-height: 0;
+  line-height: 1.5;
+}
+.dbkit-root .form-stacked .sync-structure-row > .checkbox > input, .dbkit-root .form-stacked .sync-incremental-row > .checkbox > input {
+  flex: 0 0 auto;
+  margin: 0;
+}
+/* 后端完整结构计划：确认项是原生表单控件，SQL/依赖说明只读展开。 */
+.dbkit-root .sync-structure-review {
+  min-width: 0;
+  flex: 0 0 auto;
+  margin: 0;
+  padding: var(--sp-3);
+  border: 1px solid var(--border);
+  border-radius: var(--r-2);
+  max-height: 280px;
+  overflow: auto;
+}
+.dbkit-root .sync-structure-review[hidden] { display: none; }
+.dbkit-root .sync-structure-review legend { padding: 0 var(--sp-1); font-size: var(--fs-12); color: var(--text-secondary); }
+.dbkit-root .sync-structure-review-progress { margin: 0 0 var(--sp-2); font-size: var(--fs-11); color: var(--text-secondary); }
+.dbkit-root .sync-structure-review-list { margin: 0; padding: 0 0 0 20px; }
+.dbkit-root .sync-structure-review-list > li { padding: var(--sp-2) 0; border-bottom: 1px solid var(--border-subtle); }
+.dbkit-root .sync-structure-review-head { display: flex; align-items: center; flex-wrap: wrap; gap: var(--sp-2); font-size: var(--fs-12); }
+.dbkit-root .sync-structure-review-consent { display: inline-flex; align-items: center; gap: var(--sp-2); cursor: pointer; min-width: 0; overflow-wrap: anywhere; }
+.dbkit-root .sync-structure-review-consent > input { margin: 0; flex: 0 0 auto; }
+.dbkit-root .sync-structure-review-consent:has(input:disabled) { cursor: default; }
+.dbkit-root .sync-structure-review-badge { font-size: var(--fs-11); color: var(--ok-600); }
+.dbkit-root .sync-structure-review-badge[data-risk="scan_required"] { color: var(--warn-600); }
+.dbkit-root .sync-structure-review-badge[data-risk="destructive"], .dbkit-root .sync-structure-review-badge[data-risk="unsupported"], .dbkit-root .sync-structure-review-blocked { color: var(--danger-600); }
+.dbkit-root .sync-structure-review-values { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 2px var(--sp-2); margin: var(--sp-1) 0 0; font-size: var(--fs-11); }
+.dbkit-root .sync-structure-review-values dt { color: var(--text-tertiary); }
+.dbkit-root .sync-structure-review-values dd { margin: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
+.dbkit-root .sync-structure-review-warnings { color: var(--text-secondary); }
+.dbkit-root .sync-structure-review-blocked, .dbkit-root .sync-structure-review-warnings { margin: var(--sp-2) 0; padding-left: 20px; font-size: var(--fs-11); }
+.dbkit-root .sync-structure-review details { margin-top: var(--sp-2); font-size: var(--fs-11); }
+.dbkit-root .sync-structure-review summary { cursor: pointer; color: var(--text-secondary); }
+.dbkit-root .sync-structure-review pre { white-space: pre-wrap; overflow-wrap: anywhere; font-family: var(--font-mono); margin-bottom: 0; }
+.dbkit-root .sync-structure-review input:focus-visible, .dbkit-root .sync-structure-review summary:focus-visible { outline: 2px solid var(--accent-500); outline-offset: 2px; }
+/* 破坏性勾选项：与普通选项区分，避免和只读开关混看。 */
+.dbkit-root .sync-danger-option { color: var(--danger-600); }
+.dbkit-root .sync-diff-memory-option {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+  font-size: var(--fs-12);
+  color: var(--text-secondary);
+  white-space: nowrap;
+  cursor: pointer;
+}
+.dbkit-root .sync-diff-memory-option[hidden] { display: none; }
+.dbkit-root .sync-diff-memory-option input { margin: 0; }
+.dbkit-root .sync-diff-memory-option:has(input:disabled) { cursor: default; color: var(--text-tertiary); }
+@media (max-width: 640px) {
+  /* 工具组换行后改为整页滚动，不能压缩结果文字使其盖住复选框。 */
+  .dbkit-root .sync-map-panel { flex: 0 0 auto; }
+  .dbkit-root .sync-map-panel .sync-map-scroll { flex: 0 1 auto; max-height: 160px; }
+}
+
+/* 导入 / 导出向导：执行日志独立页与提示行 */
+.dbkit-root .transfer-hint {
+  margin: var(--sp-3) 0 0;
+  font-size: var(--fs-11);
+  color: var(--text-tertiary);
+}
+.dbkit-root .transfer-log {
+  min-height: 132px;
+  max-height: 240px;
+  overflow: auto;
+  padding: var(--sp-3);
+  border: 1px solid var(--border);
+  border-radius: var(--r-2);
+  background: var(--bg-subtle);
+}
+.dbkit-root .transfer-log-status {
+  margin: 0;
+  white-space: pre-wrap;
+  font-size: var(--fs-12);
+  line-height: 1.7;
+  color: var(--text-secondary);
+}
+
+/* 执行进度（导入 / 导出向导执行页）：一次数据库往返没有逐行日志，用进度条代替空日志框 */
+.dbkit-root .transfer-progress {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  padding: var(--sp-3) var(--sp-4);
+  border: 1px solid var(--border);
+  border-radius: var(--r-2);
+  background: var(--bg-surface);
+}
+.dbkit-root .transfer-progress-head {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  font-size: var(--fs-12);
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+.dbkit-root .transfer-progress-head .dot {
+  width: 6px;
+  height: 6px;
+  flex: 0 0 6px;
+  border-radius: 50%;
+  background: var(--n-400);
+}
+.dbkit-root .transfer-progress[data-state="running"] .transfer-progress-head .dot { background: var(--accent-500); }
+.dbkit-root .transfer-progress[data-state="done"] .transfer-progress-head .dot { background: var(--ok-500); }
+.dbkit-root .transfer-progress[data-state="failed"] .transfer-progress-head .dot { background: var(--danger-500); }
+.dbkit-root .transfer-progress-count {
+  margin-left: auto;
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-tertiary);
+}
+.dbkit-root .transfer-progress-bar {
+  height: 8px;
+  border-radius: var(--r-full);
+  background: var(--n-150);
+  overflow: hidden;
+}
+.dbkit-root .transfer-progress-fill {
+  height: 100%;
+  width: 0;
+  border-radius: var(--r-full);
+  background: var(--accent-500);
+  transition: width var(--dur-base) var(--ease-out), background var(--dur-base) linear;
+}
+/* 运行中：总量已知时宽度=真实百分比；总量未知时才用滑动条表示，不虚构 35%。 */
+.dbkit-root .transfer-progress[data-state="running"] .transfer-progress-fill {
+  background: var(--accent-400);
+}
+.dbkit-root .transfer-progress[data-state="running"][data-indeterminate="true"] .transfer-progress-fill {
+  width: 30%;
+  animation: transfer-progress-slide 1.4s ease-in-out infinite;
+}
+@keyframes transfer-progress-slide {
+  0% { transform: translateX(-100%); }
+  100% { transform: translateX(333%); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .dbkit-root .transfer-progress[data-state="running"][data-indeterminate="true"] .transfer-progress-fill {
+    animation: none;
+    transform: none;
+    width: 30%;
+  }
+}
+.dbkit-root .transfer-progress[data-state="done"] .transfer-progress-fill {
+  width: 100%;
+  background: var(--ok-500);
+}
+/* 失败不画满进度条，避免看起来像 100% 完成；红色状态点与文案表达失败。 */
+.dbkit-root .transfer-progress[data-state="failed"] .transfer-progress-fill {
+  width: 0;
+  background: var(--danger-500);
+}
+.dbkit-root .transfer-progress-note {
+  min-height: 16px;
+  font-size: var(--fs-11);
+  line-height: 1.6;
+  color: var(--text-tertiary);
+}
+
+/* 设置对话框（左侧选项卡 + 右侧配置） */
+.dbkit-root .settings-dialog .dialog-body { display: flex; flex-direction: column; padding: 0; }
+.dbkit-root .settings-dialog .tabs { flex-direction: row; }
+.dbkit-root .settings-dialog .tabs-header {
+  flex-direction: column;
+  gap: 0;
+  width: 112px;
+  flex: 0 0 auto;
+  padding: var(--sp-2) 0;
+  border-bottom: 0;
+  border-right: 1px solid var(--border);
+  background: var(--bg-subtle);
+}
+.dbkit-root .settings-dialog .tabs-tab {
+  height: 28px;
+  line-height: 28px;
+  padding: 0 var(--sp-3);
+  margin-bottom: 0;
+  border-bottom: 0;
+  border-left: 2px solid transparent;
+  text-align: left;
+  white-space: nowrap;
+}
+.dbkit-root .settings-dialog .tabs-tab.active {
+  border-bottom: 0;
+  border-left-color: var(--accent-500);
+  background: var(--bg-hover);
+}
+.dbkit-root .settings-dialog .tabs-body { min-height: 360px; }
+.dbkit-root .settings-dialog :is(button, input, select, textarea):focus-visible { outline: 2px solid var(--accent-500); outline-offset: 2px; }
+
+/* WebDAV 数据源同步（选项对话框内 tab：连接配置 + 同步频率 + 请求头） */
+.dbkit-root .datasource-sync-form .field-control { min-width: 0; }
+.dbkit-root .datasource-sync-form .field-control > input, .dbkit-root .datasource-sync-form .field-control > textarea, .dbkit-root .datasource-sync-form .field-control > select { width: 100%; }
+.dbkit-root .datasource-sync-form textarea { height: auto; min-height: 64px; padding: var(--sp-2); line-height: 1.5; resize: vertical; font-family: var(--font-mono); }
+.dbkit-root .datasource-sync-form .field:has(> .field-control > textarea) { align-items: start; }
+.dbkit-root .datasource-sync-form .field:has(> .field-control > textarea) .field-label { line-height: var(--h-control); }
+.dbkit-root .datasource-stale-warning { margin: 0; padding: var(--sp-3); background: var(--warn-50); border-bottom: 1px solid var(--border); color: var(--text); white-space: normal; }
+.dbkit-root .datasource-stale-content { min-height: 0; overflow: auto; }
+.dbkit-root .datasource-sync-status { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 440px; }
+
+
+/* --------------------------------------------------------------------------
+   驱动管理（单页：数据源清单 + 驱动详情）
+   设计依据见 docs/design/shots/37-驱动管理-主界面.png
+   -------------------------------------------------------------------------- */
+.dbkit-root .drv-shell { display: flex; flex-direction: column; height: 100%; min-height: 0; }
+
+.dbkit-root .drv-toolbar {
+  display: flex; align-items: center; gap: var(--sp-3);
+  flex: 0 0 auto; padding: var(--sp-2) var(--sp-4);
+  border-bottom: 1px solid var(--border); background: var(--bg-chrome);
+}
+.dbkit-root .drv-search-wrap { position: relative; display: flex; align-items: center; flex: 0 0 210px; }
+.dbkit-root .drv-search-wrap svg { position: absolute; left: 7px; color: var(--text-tertiary); pointer-events: none; }
+.dbkit-root .drv-search {
+  width: 100%; height: 26px; padding: 0 var(--sp-2) 0 25px;
+  border: 1px solid var(--border); border-radius: var(--r-3);
+  background: var(--bg-surface); color: var(--text); font: inherit; font-size: var(--fs-12);
+}
+.dbkit-root .drv-search:focus-visible { outline: 2px solid var(--accent-500); outline-offset: 1px; border-color: var(--accent-400); }
+
+.dbkit-root .drv-filters { display: inline-flex; align-items: center; gap: 2px; padding: 2px; border-radius: var(--r-3); background: var(--bg-sunken); }
+.dbkit-root .drv-filter {
+  display: inline-flex; align-items: center; gap: 5px;
+  height: 22px; padding: 0 var(--sp-2); border: 0; border-radius: var(--r-2);
+  background: transparent; color: var(--text-secondary); font: inherit; font-size: var(--fs-11); cursor: pointer;
+}
+.dbkit-root .drv-filter:hover { background: var(--bg-hover); color: var(--text); }
+.dbkit-root .drv-filter[aria-pressed="true"] { background: var(--bg-surface); color: var(--text); font-weight: 600; box-shadow: 0 1px 2px rgb(0 0 0 / 8%); }
+.dbkit-root .drv-filter-count { color: var(--text-tertiary); font-variant-numeric: tabular-nums; }
+.dbkit-root .drv-filter[aria-pressed="true"] .drv-filter-count { color: var(--text-accent); }
+
+.dbkit-root .drv-toolbar-spacer { flex: 1; }
+.dbkit-root .drv-arch { font-size: var(--fs-11); color: var(--text-tertiary); white-space: nowrap; }
+.dbkit-root .drv-refresh { display: inline-flex; align-items: center; gap: 5px; }
+.dbkit-root .drv-refresh svg { flex: 0 0 auto; }
+
+.dbkit-root .drv-body { flex: 1; min-height: 0; display: grid; grid-template-columns: 288px minmax(0, 1fr); }
+.dbkit-root .drv-list { overflow: auto; padding: var(--sp-1) var(--sp-2) var(--sp-3); border-right: 1px solid var(--border); }
+.dbkit-root .drv-group-title {
+  padding: var(--sp-3) var(--sp-2) var(--sp-1);
+  font-size: var(--fs-11); font-weight: 600; letter-spacing: 0.04em; color: var(--text-tertiary);
+}
+.dbkit-root .drv-item {
+  display: flex; align-items: center; gap: var(--sp-2); width: 100%;
+  height: 30px; padding: 0 var(--sp-2);
+  border: 0; border-radius: var(--r-3); background: transparent;
+  color: var(--text); font: inherit; font-size: var(--fs-12); cursor: pointer; text-align: left;
+}
+.dbkit-root .drv-item:hover { background: var(--bg-hover); }
+.dbkit-root .drv-item[aria-current="true"] { background: var(--bg-selected); }
+.dbkit-root .drv-item[aria-current="true"] .drv-item-name { font-weight: 600; }
+.dbkit-root .drv-item:focus-visible { outline: 2px solid var(--accent-500); outline-offset: -2px; }
+.dbkit-root .drv-item-logo { flex: 0 0 16px; display: grid; place-items: center; }
+.dbkit-root .drv-item-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.dbkit-root .drv-chip {
+  flex: 0 0 auto; display: inline-flex; align-items: center;
+  height: 17px; padding: 0 6px; border-radius: var(--r-1);
+  font-size: 10px; font-weight: 600; letter-spacing: 0.02em; white-space: nowrap;
+}
+.dbkit-root .drv-chip-ok { background: var(--ok-50); color: var(--ok-600); }
+.dbkit-root .drv-chip-warn { background: var(--warn-50); color: var(--warn-600); }
+.dbkit-root .drv-chip-danger { background: var(--danger-50); color: var(--danger-600); }
+.dbkit-root .drv-chip-accent { background: var(--accent-50); color: var(--accent-600); }
+.dbkit-root .drv-chip-muted { background: var(--bg-sunken); color: var(--text-tertiary); }
+
+.dbkit-root .drv-detail { overflow: auto; padding: var(--sp-4) var(--sp-5); }
+.dbkit-root .drv-detail-head { display: flex; align-items: center; gap: var(--sp-3); margin-bottom: var(--sp-4); }
+.dbkit-root .drv-detail-logo { flex: 0 0 auto; display: grid; place-items: center; width: 30px; height: 30px; }
+/* 品牌 logo 的原生 svg 固定 16px，这里按容器放大，避免详情头部空出一圈灰底 */
+.dbkit-root .drv-detail-logo svg { width: 24px; height: 24px; }
+.dbkit-root .drv-item-logo svg { width: 16px; height: 16px; }
+.dbkit-root .drv-detail-titles { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.dbkit-root .drv-detail-titleline { display: flex; align-items: center; gap: var(--sp-2); }
+.dbkit-root .drv-detail-title { margin: 0; font-size: var(--fs-15); font-weight: 600; color: var(--text); }
+.dbkit-root .drv-muted { font-size: var(--fs-11); line-height: 1.6; color: var(--text-tertiary); overflow-wrap: anywhere; }
+
+.dbkit-root .drv-section { margin-bottom: var(--sp-5); }
+.dbkit-root .drv-section-title { margin-bottom: 6px; font-size: var(--fs-11); font-weight: 600; letter-spacing: 0.04em; color: var(--text-tertiary); }
+.dbkit-root .drv-table { border: 1px solid var(--border-subtle); border-radius: var(--r-3); overflow: hidden; background: var(--bg-surface); }
+.dbkit-root .drv-vhead, .dbkit-root .drv-vrow {
+  display: grid; align-items: center; gap: var(--sp-3);
+  grid-template-columns: minmax(120px, 1fr) 104px 76px 104px 84px;
+}
+.dbkit-root .drv-vhead { padding: 6px var(--sp-3); background: var(--bg-subtle); font-size: 10px; font-weight: 600; letter-spacing: 0.04em; color: var(--text-tertiary); }
+.dbkit-root .drv-vwrap + .drv-vwrap .drv-vrow { border-top: 1px solid var(--border-subtle); }
+.dbkit-root .drv-vrow { padding: 7px var(--sp-3); }
+.dbkit-root .drv-vwrap:hover .drv-vrow { background: var(--bg-subtle); }
+.dbkit-root .drv-vname { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.dbkit-root .drv-vlabel { font-size: var(--fs-12); color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.dbkit-root .drv-vrec {
+  flex: 0 0 auto; padding: 0 5px; border-radius: var(--r-1);
+  background: var(--accent-50); color: var(--accent-600); font-size: 10px; font-weight: 600;
+}
+.dbkit-root .drv-vsrc, .dbkit-root .drv-varch { font-size: var(--fs-11); color: var(--text-tertiary); overflow-wrap: anywhere; }
+/* 来源列可能带「（第三方）」后缀，宁可省略也不要换行挤成两行高 */
+.dbkit-root .drv-vsrc { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.dbkit-root .drv-vref { font-size: var(--fs-11); color: var(--text-tertiary); }
+.dbkit-root .drv-vref.used { color: var(--warn-600); font-weight: 600; }
+.dbkit-root .drv-vaction { display: flex; justify-content: flex-end; gap: var(--sp-1); }
+.dbkit-root .drv-vaction .btn { display: inline-flex; align-items: center; gap: 5px; }
+.dbkit-root .drv-busy { display: inline-flex; align-items: center; gap: 5px; font-size: var(--fs-11); color: var(--text-secondary); }
+.dbkit-root .drv-busy svg { animation: restore-spin 700ms linear infinite; }
+
+.dbkit-root .drv-progress { position: relative; height: 2px; overflow: hidden; background: var(--accent-100); }
+.dbkit-root .drv-progress::after {
+  content: ""; position: absolute; inset: 0; width: 38%;
+  background: var(--accent-500); animation: drv-slide 1.1s ease-in-out infinite;
+}
+@keyframes drv-slide { 0% { transform: translateX(-110%); } 100% { transform: translateX(300%); } }
+@media (prefers-reduced-motion: reduce) { .dbkit-root .drv-progress::after { animation-duration: 2.4s; } }
+
+.dbkit-root .drv-row-error {
+  display: flex; align-items: flex-start; gap: var(--sp-2);
+  padding: 5px var(--sp-3) 7px; background: var(--danger-50);
+  font-size: var(--fs-11); line-height: 1.5; color: var(--danger-600);
+}
+.dbkit-root .drv-row-error-text { flex: 1; min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.dbkit-root .drv-row-hint { padding: 4px var(--sp-3) 7px; font-size: var(--fs-11); line-height: 1.5; color: var(--text-tertiary); }
+
+.dbkit-root .drv-empty { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; padding: var(--sp-5); }
+.dbkit-root .drv-empty-title { font-size: var(--fs-13); font-weight: 600; color: var(--text-secondary); }
+.dbkit-root .drv-empty-detail { align-items: center; justify-content: center; height: 100%; text-align: center; }
+
+.dbkit-root .drv-back { align-self: flex-start; margin-bottom: var(--sp-2); }
+.dbkit-root .drv-reason {
+  display: flex; flex-direction: column; gap: 3px;
+  margin-bottom: var(--sp-4); padding: 9px var(--sp-3);
+  border: 1px solid var(--warn-100); border-radius: var(--r-3); background: var(--warn-50);
+}
+.dbkit-root .drv-reason-title { font-size: var(--fs-11); font-weight: 600; color: var(--warn-600); }
+.dbkit-root .drv-reason-text { font-size: var(--fs-12); line-height: 1.6; color: var(--text-secondary); overflow-wrap: anywhere; }
+
+.dbkit-root .drv-steps { display: flex; flex-direction: column; gap: var(--sp-3); margin: 0 0 var(--sp-4); padding: 0; list-style: none; counter-reset: drv-step; }
+.dbkit-root .drv-step { position: relative; padding-left: 26px; counter-increment: drv-step; }
+.dbkit-root .drv-step::before {
+  content: counter(drv-step); position: absolute; left: 0; top: 1px;
+  display: grid; place-items: center; width: 17px; height: 17px;
+  border-radius: 50%; background: var(--bg-sunken); color: var(--text-secondary);
+  font-size: 10px; font-weight: 600;
+}
+.dbkit-root .drv-step-title { font-size: var(--fs-12); font-weight: 600; color: var(--text); }
+.dbkit-root .drv-step-desc { margin-top: 1px; font-size: var(--fs-11); line-height: 1.6; color: var(--text-secondary); }
+
+.dbkit-root .drv-detected { padding-top: var(--sp-3); border-top: 1px solid var(--border-subtle); }
+.dbkit-root .drv-kv { display: grid; grid-template-columns: 96px minmax(0, 1fr); gap: 3px var(--sp-3); margin: 0; font-size: var(--fs-11); }
+.dbkit-root .drv-kv dt { color: var(--text-tertiary); }
+.dbkit-root .drv-kv dd { margin: 0; color: var(--text); overflow-wrap: anywhere; }
+.dbkit-root .drv-detected-hint { margin-top: 5px; }
+.dbkit-root .drv-manual-actions { display: flex; gap: var(--sp-2); margin-top: var(--sp-4); }
+.dbkit-root .drv-manual-actions .btn { display: inline-flex; align-items: center; gap: 6px; }
+
+.dbkit-root .drv-flush { flex: 0 0 auto; padding: 0 var(--sp-4); font-size: var(--fs-11); line-height: 1.6; color: var(--text-secondary); }
+.dbkit-root .drv-flush:empty { display: none; }
+.dbkit-root .drv-flush:not(:empty) { padding-block: var(--sp-1); }
+
+/* 自定义驱动：左列表 + 右单页表单 */
+.dbkit-root .drv-custom { display: grid; grid-template-columns: 232px minmax(0, 1fr); height: 100%; min-height: 0; }
+.dbkit-root .drv-custom-list { display: flex; flex-direction: column; gap: var(--sp-2); min-height: 0; padding: var(--sp-2); border-right: 1px solid var(--border); }
+.dbkit-root .drv-custom-add { display: inline-flex; align-items: center; gap: 5px; justify-content: center; }
+.dbkit-root .drv-custom-list-items { flex: 1; min-height: 0; overflow: auto; display: flex; flex-direction: column; gap: 2px; }
+.dbkit-root .drv-custom-item {
+  display: flex; flex-direction: column; gap: 1px; width: 100%;
+  padding: 6px var(--sp-2); border: 0; border-radius: var(--r-3);
+  background: transparent; font: inherit; text-align: left; cursor: pointer;
+}
+.dbkit-root .drv-custom-item:hover { background: var(--bg-hover); }
+.dbkit-root .drv-custom-item[aria-current="true"] { background: var(--bg-selected); }
+.dbkit-root .drv-custom-item:focus-visible { outline: 2px solid var(--accent-500); outline-offset: -2px; }
+.dbkit-root .drv-custom-name { font-size: var(--fs-12); color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dbkit-root .drv-custom-meta { font-size: 10px; color: var(--text-tertiary); }
+.dbkit-root .drv-custom-empty { padding: var(--sp-3) var(--sp-2); }
+.dbkit-root .drv-custom-form { min-width: 0; overflow: auto; padding: var(--sp-4) var(--sp-5); }
+/* .field 自带 display:flex，会盖掉 [hidden] 的 display:none，必须显式压回去 */
+.dbkit-root .drv-custom-form .field[hidden] { display: none !important; }
+.dbkit-root .drv-target { display: flex; gap: var(--sp-2); min-width: 0; }
+.dbkit-root .drv-target input { flex: 1; min-width: 0; }
+.dbkit-root .drv-textarea { width: 100%; min-height: 62px; resize: vertical; font-family: var(--font-mono); font-size: var(--fs-12); }
+.dbkit-root .drv-form-hint { margin: var(--sp-2) 0 0; font-size: var(--fs-11); line-height: 1.6; color: var(--text-tertiary); }
+.dbkit-root .drv-form-status { min-height: 16px; margin-top: var(--sp-1); font-size: var(--fs-11); line-height: 1.5; color: var(--text-secondary); }
+.dbkit-root .drv-verify { display: flex; flex-direction: column; gap: var(--sp-2); margin-top: var(--sp-3); padding-top: var(--sp-3); border-top: 1px dashed var(--border); }
+/* 验证参数默认收起，只在点「验证连接…」时展开，单页表单才装得下 */
+.dbkit-root .drv-verify[hidden] { display: none !important; }
+.dbkit-root .drv-verify-title { font-size: var(--fs-11); font-weight: 600; letter-spacing: 0.04em; color: var(--text-tertiary); }
+.dbkit-root .drv-verify-result { font-size: var(--fs-11); line-height: 1.5; color: var(--text-secondary); overflow-wrap: anywhere; }
+.dbkit-root .drv-verify-result[data-tone="ok"] { color: var(--ok-600); }
+.dbkit-root .drv-verify-result[data-tone="danger"] { color: var(--danger-600); }
+.dbkit-root .drv-footer-left { margin-right: auto; }
+.dbkit-root .drv-remove { display: inline-flex; align-items: center; gap: 5px; }
+
+/* 上置左标签表单：任务与长任务向导显式启用，不改变普通连接/设置表单。 */
+.dbkit-root .form-stacked .field {
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--sp-1);
+  align-items: stretch;
+  min-width: 0;
+  margin-bottom: var(--sp-3);
+}
+.dbkit-root .form-stacked .field[hidden] { display: none; }
+.dbkit-root .form-stacked .field-label {
+  justify-content: flex-start;
+  text-align: left;
+  height: auto;
+  min-height: 0;
+  line-height: 16px;
+}
+.dbkit-root .form-stacked .field-label:empty { display: none; }
+.dbkit-root .form-stacked .field-control { align-items: stretch; min-width: 0; width: 100%; }
+.dbkit-root .form-stacked .field-control > input:not([type="checkbox"]):not([type="radio"]), .dbkit-root .form-stacked .field-control > select, .dbkit-root .form-stacked .field-control > textarea, .dbkit-root .form-stacked .field-control > .form-control-line {
+  width: 100%;
+  min-width: 0;
+}
+.dbkit-root .form-stacked select { min-width: 0; text-align: left; }
+.dbkit-root .form-stacked textarea { padding: var(--sp-2); }
+.dbkit-root .form-stacked .form-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--sp-3);
+}
+.dbkit-root .form-stacked .form-grid--three { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.dbkit-root .form-stacked .form-grid > .field { margin-bottom: 0; }
+.dbkit-root .form-stacked .form-span-all { grid-column: 1 / -1; }
+.dbkit-root .form-stacked .form-control-line {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+}
+.dbkit-root .form-stacked .form-control-line > input { flex: 1; min-width: 0; width: 0; }
+.dbkit-root .form-stacked .form-control-line > .btn { flex: 0 0 auto; height: var(--h-control); }
+.dbkit-root .form-stacked .checkbox { align-items: flex-start; gap: 10px; min-height: var(--h-control); line-height: var(--h-control); max-width: 100%; white-space: normal; }
+.dbkit-root .form-stacked .checkbox > input { flex: 0 0 14px; margin: 6px 0 0; }
+.dbkit-root .form-stacked .checkbox > span { min-width: 0; overflow-wrap: anywhere; }
+.dbkit-root .form-stacked .form-check-group {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin: 0 0 var(--sp-3);
+}
+.dbkit-root .form-stacked .form-grid + .form-check-group { margin-top: var(--sp-3); }
+.dbkit-root .form-stacked .form-check-aligned { padding-top: 20px; }
+.dbkit-root .form-stacked .form-source-pair {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--sp-3);
+  min-width: 0;
+}
+.dbkit-root .form-stacked .form-source-pair > .sync-side {
+  min-width: 0;
+  margin: 0;
+  padding: var(--sp-3);
+}
+.dbkit-root .form-stacked .form-note {
+  margin-top: var(--sp-2);
+  color: var(--text-tertiary);
+  font-size: var(--fs-11);
+  line-height: 1.6;
+}
+/* 导入预览铺满内容区，多列表格只在自身内部滚动。 */
+.dbkit-root .form-stacked .import-source-step > div:first-child { flex: 0 0 auto; }
+.dbkit-root .form-stacked .form-preview {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  width: 100%;
+  min-width: 0;
+  min-height: 180px;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: var(--r-2);
+  background: var(--bg-surface);
+}
+.dbkit-root .import-preview-bar {
+  display: flex;
+  align-items: center;
+  flex: 0 0 auto;
+  gap: var(--sp-3);
+  min-height: 36px;
+  padding: var(--sp-1) var(--sp-3);
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-subtle);
+}
+.dbkit-root .import-preview-title { font-size: var(--fs-12); font-weight: 600; color: var(--text); }
+.dbkit-root .import-preview-meta { min-width: 0; font-size: var(--fs-11); color: var(--text-secondary); font-variant-numeric: tabular-nums; }
+.dbkit-root .import-preview-refresh {
+  margin-left: auto;
+  flex: 0 0 auto;
+  padding: var(--sp-1) var(--sp-2);
+  border: 0;
+  border-radius: var(--r-1);
+  background: transparent;
+  font: inherit;
+  font-size: var(--fs-11);
+  color: var(--text-secondary);
+}
+.dbkit-root .import-preview-refresh:hover:not(:disabled) { background: var(--bg-hover); color: var(--text); }
+.dbkit-root .import-preview-refresh:disabled { color: var(--text-disabled); }
+.dbkit-root .import-preview-refresh:focus-visible { outline: 2px solid var(--accent-500); outline-offset: 1px; }
+.dbkit-root .import-preview-body { flex: 1; min-height: 0; min-width: 0; overflow: auto; }
+.dbkit-root .import-preview-table { width: 100%; table-layout: fixed; font-variant-numeric: tabular-nums; }
+.dbkit-root .import-preview-index { width: 44px; }
+.dbkit-root .import-preview-table th, .dbkit-root .import-preview-table td { padding: 0 var(--sp-3); overflow: hidden; text-overflow: ellipsis; }
+.dbkit-root .import-preview-table thead th { height: 30px; color: var(--text-secondary); background: var(--bg-subtle); }
+.dbkit-root .import-preview-table tbody th {
+  position: static;
+  height: var(--h-row);
+  text-align: right;
+  font-weight: 400;
+  color: var(--text-secondary);
+  background: var(--bg-subtle);
+  border-bottom-color: var(--border-subtle);
+}
+.dbkit-root .import-preview-table td { height: var(--h-row); border-right: 1px solid var(--border-subtle); }
+.dbkit-root .import-preview-table td:last-child, .dbkit-root .import-preview-table thead th:last-child { border-right: 0; }
+.dbkit-root .import-preview-table .is-empty { color: var(--text-secondary); font-size: var(--fs-11); font-style: italic; }
+.dbkit-root .import-preview-message { padding: var(--sp-6) var(--sp-3); font-size: var(--fs-12); line-height: 1.6; color: var(--text-secondary); overflow-wrap: anywhere; }
+.dbkit-root .import-preview-message.is-error { color: var(--danger-600); }
+.dbkit-root .form-stacked .wizard-body { background: var(--bg-surface); }
+.dbkit-root .form-stacked .wizard-panel-card {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  border-radius: 0;
+}
+.dbkit-root .form-stacked .wizard-panel-card > .checkbox { margin-bottom: var(--sp-3); }
+.dbkit-root .form-stacked .wizard-panel-card > .checkbox:last-child { margin-bottom: 0; }
+@media (max-height: 620px) {
+  .dbkit-root .form-stacked .wizard-panel-inner { padding: var(--sp-3); }
+  .dbkit-root .schedule-job-dialog textarea { height: 140px; }
+}

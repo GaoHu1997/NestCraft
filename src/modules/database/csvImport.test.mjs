@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { CSV_IMPORT_MAX_BYTES, CSV_PREVIEW_ROW_LIMIT, previewCsv } from "./csvImport.ts";
+import { CSV_IMPORT_MAX_BYTES, CSV_PREVIEW_ROW_LIMIT, parseCsv, previewCsv } from "./csvImport.ts";
 
 test("previews CSV headers and rows with quoted commas and escaped quotes", () => {
   const result = previewCsv('id,name\r\n1,"a,b"\r\n2,"say ""hi"""');
@@ -55,4 +55,21 @@ test("rejects oversized text, too many rows and too many columns", () => {
   assert.deepEqual(previewCsv(manyRows), { ok: false, error: "CSV 超过 5,000 行上限" });
   const manyColumns = Array.from({ length: 257 }, (_, index) => `c${index}`).join(",");
   assert.deepEqual(previewCsv(manyColumns), { ok: false, error: "CSV 超过 256 列上限" });
+});
+
+test("parseCsv returns every data row instead of the preview row cap", () => {
+  const lines = ["id,value", ...Array.from({ length: 150 }, (_, index) => `${index + 1},v${index + 1}`)];
+  const result = parseCsv(lines.join("\n"));
+  assert.equal(result.ok, true);
+  assert.deepEqual(result.data.headers, ["id", "value"]);
+  assert.equal(result.data.rows.length, 150);
+  assert.equal(result.data.rows.at(-1)[1], "v150");
+});
+
+test("parseCsv keeps recoverable error shape and header flag", () => {
+  assert.deepEqual(parseCsv("   \n"), { ok: false, error: "没有可预览的 CSV 内容" });
+  const noHeader = parseCsv("1,Ada\n2,Lin", false);
+  assert.equal(noHeader.ok, true);
+  assert.deepEqual(noHeader.data.headers, ["列 1", "列 2"]);
+  assert.equal(noHeader.data.rows.length, 2);
 });

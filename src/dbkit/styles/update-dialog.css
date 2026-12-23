@@ -1,0 +1,153 @@
+/* STORY-UPD-001 / docs/design/DESIGN.md §6.22。
+   640 × 257 紧凑更新提示，独立局部样式；只消费既有基础令牌。 */
+.dbkit-root .update-dialog {
+  border-radius: var(--r-5);
+  background: var(--bg-surface);
+}
+.dbkit-root .update-dialog .dialog-title {
+  height: 44px;
+  min-height: 44px;
+  padding: 0 var(--sp-2) 0 var(--sp-6);
+  gap: var(--sp-2);
+  border-bottom: none;
+}
+.dbkit-root .update-dialog .dialog-title-text { visibility: hidden; }
+.dbkit-root .update-dialog .dialog-title-close, .dbkit-root .update-dialog .ud-minimize {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  width: 44px;
+  height: 32px;
+  padding: 0;
+  border: none;
+  border-radius: var(--r-2);
+  background: transparent;
+  color: var(--text);
+  cursor: pointer;
+}
+.dbkit-root .update-dialog .dialog-title-close svg { width: 14px; height: 14px; }
+.dbkit-root .update-dialog .dialog-title-close:hover, .dbkit-root .update-dialog .ud-minimize:hover { background: var(--bg-pressed); }
+.dbkit-root .update-dialog.is-minimized .dialog-body, .dbkit-root .update-dialog.is-minimized .dialog-footer { display: none; }
+.dbkit-root .update-dialog.is-minimized .dialog-title-text { visibility: visible; }
+
+.dbkit-root .update-dialog .dialog-body {
+  display: flex;
+  flex: 0 1 auto;
+  flex-direction: column;
+  gap: 28px;
+  min-height: 139px;
+  padding: var(--sp-2) var(--sp-6) var(--sp-6);
+}
+.dbkit-root .update-dialog .ud-hero {
+  display: flex;
+  align-items: center;
+  flex: 0 0 auto;
+  gap: var(--sp-5);
+  min-width: 0;
+  min-height: 56px;
+}
+.dbkit-root .update-dialog .ud-icon { display: flex; flex: 0 0 48px; align-items: center; justify-content: center; }
+.dbkit-root .update-dialog .ud-icon svg { width: 48px; height: 48px; }
+.dbkit-root .update-dialog .ud-hero-text { display: flex; flex: 1; flex-direction: column; min-width: 0; gap: var(--sp-2); }
+.dbkit-root .update-dialog .ud-title, .dbkit-root .update-dialog .ud-version-button {
+  margin: 0;
+  font-family: var(--font-ui);
+  font-size: var(--fs-18);
+  font-weight: 400;
+  line-height: var(--lh-tight);
+  color: var(--text);
+  text-align: left;
+  text-wrap: balance;
+  overflow-wrap: anywhere;
+}
+.dbkit-root .update-dialog .ud-version-button { padding: 0; border: none; background: transparent; cursor: pointer; }
+.dbkit-root .update-dialog .ud-version-button:hover { text-decoration: underline; text-underline-offset: 3px; }
+.dbkit-root .update-dialog .ud-sub {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-1);
+  font-size: var(--fs-13);
+  line-height: var(--lh-normal);
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+  text-wrap: pretty;
+}
+.dbkit-root .update-dialog .ud-calendar { display: inline-flex; flex: 0 0 auto; color: var(--text-tertiary); }
+.dbkit-root .update-dialog .ud-preference {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  font-size: var(--fs-18);
+  line-height: 22px;
+  color: var(--text);
+  cursor: pointer;
+  text-wrap: pretty;
+}
+.dbkit-root .update-dialog .ud-preference input {
+  appearance: none;
+  width: 20px;
+  height: 20px;
+  flex: 0 0 20px;
+  margin: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--r-3);
+  background: var(--bg-surface);
+  cursor: pointer;
+}
+.dbkit-root .update-dialog .ud-preference input:checked { border-color: var(--n-900); background: var(--n-900); }
+.dbkit-root .update-dialog .ud-preference input:checked::after {
+  content: "";
+  display: block;
+  width: 5px;
+  height: 10px;
+  margin: 2px 0 0 6px;
+  border: solid var(--n-0);
+  border-width: 0 2px 2px 0;
+  transform: rotate(45deg);
+}
+.dbkit-root .update-dialog .dialog-footer {
+  height: 72px;
+  min-height: 72px;
+  padding: 0 var(--sp-6) 28px;
+  border-top: none;
+  background: var(--bg-surface);
+  gap: var(--sp-3);
+}
+.dbkit-root .update-dialog .dialog-footer .btn {
+  height: 44px;
+  min-width: 76px;
+  padding: 0 var(--sp-5);
+  border: none;
+  border-radius: var(--r-5);
+  background: var(--n-200);
+  color: var(--text);
+  font-size: var(--fs-18);
+  font-weight: 400;
+  white-space: nowrap;
+}
+.dbkit-root .update-dialog .dialog-footer .ud-action-left { margin-right: auto; }
+.dbkit-root .update-dialog .dialog-footer .btn:hover:not(:disabled) { background: var(--n-300); }
+.dbkit-root .update-dialog .dialog-footer .btn.primary { background: var(--n-900); color: var(--n-0); }
+.dbkit-root .update-dialog .dialog-footer .btn.primary:hover:not(:disabled) { background: var(--n-800); }
+.dbkit-root .update-dialog .dialog-footer .btn:disabled { opacity: 0.5; cursor: default; }
+.dbkit-root .update-dialog button:focus-visible, .dbkit-root .update-dialog input:focus-visible, .dbkit-root .update-dialog .dialog-title-close:focus-visible { outline: 2px solid var(--accent-500); outline-offset: 2px; }
+
+.dbkit-root .update-dialog .ud-notes { display: flex; flex-direction: column; gap: var(--sp-2); }
+.dbkit-root .update-dialog .ud-notes-title { font-size: var(--fs-13); font-weight: 600; color: var(--text-secondary); }
+.dbkit-root .update-dialog .ud-notes-list { max-height: 132px; margin: 0; padding-left: var(--sp-5); overflow: auto; }
+.dbkit-root .update-dialog .ud-notes-list li { font-size: var(--fs-13); line-height: var(--lh-normal); color: var(--text); overflow-wrap: anywhere; }
+.dbkit-root .update-dialog .ud-progress { display: flex; flex-direction: column; gap: var(--sp-2); }
+.dbkit-root .update-dialog .ud-track { height: 6px; border-radius: var(--r-full); background: var(--n-150); overflow: hidden; }
+.dbkit-root .update-dialog .ud-fill { width: 0; height: 100%; border-radius: var(--r-full); background: var(--n-900); }
+.dbkit-root .update-dialog .ud-meta { font-size: var(--fs-12); color: var(--text-secondary); font-variant-numeric: tabular-nums; }
+.dbkit-root .update-dialog .ud-error { font-size: var(--fs-12); line-height: var(--lh-normal); color: var(--danger-600); white-space: pre-wrap; overflow-wrap: anywhere; }
+.dbkit-root .update-dialog .ud-error:empty { display: none; }
+
+@media (max-width: 480px) {
+  .dbkit-root .update-dialog .dialog-body { padding-right: var(--sp-4); padding-left: var(--sp-4); }
+  .dbkit-root .update-dialog .dialog-footer { height: auto; min-height: 72px; flex-wrap: wrap; padding-right: var(--sp-4); padding-left: var(--sp-4); }
+  .dbkit-root .update-dialog .dialog-footer .btn { min-width: 0; padding-right: var(--sp-3); padding-left: var(--sp-3); font-size: var(--fs-15); }
+  .dbkit-root .update-dialog .ud-preference { font-size: var(--fs-15); }
+}

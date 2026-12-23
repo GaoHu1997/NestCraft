@@ -15,6 +15,7 @@ pub mod cr151_model_relay;
 #[doc(hidden)]
 pub mod cr151_native_validation;
 pub mod db;
+pub mod dbkit;
 pub mod http_pool;
 /* CR-163：临时 IPC 验证模块里硬编码了开发机路径（`D:\devlop\NestCraft_portable\data`），
    且原本无条件编进 Release 二进制。改为只在 debug 构建可用，避免发布产物带后门与冗余代码。 */
@@ -34,8 +35,25 @@ use tauri::Manager;
 pub fn run() {
     // Cover the native window immediately; HTML calls startup_present_main after its first paint.
     let _native_startup = startup_splash::start();
+    // CR-184：数据库管理工作台（移植自参考项目 NavKit，模块见 dbkit/）运行期状态。
+    let dbkit_store = dbkit::storage::Store::load();
+    let dbkit_datasource_sync = dbkit::datasource_sync::Service::new(&dbkit_store);
+    let dbkit_registry: std::sync::Arc<dbkit::db::DbRegistry> = std::sync::Arc::new(parking_lot::RwLock::new(std::collections::HashMap::new()));
+    let dbkit_state = dbkit::commands::AppState {
+        store: dbkit_store,
+        registry: dbkit_registry,
+        manual_transactions: Default::default(),
+        activity: Default::default(),
+        executions: Default::default(),
+        mutations: Default::default(),
+        query_results: Default::default(),
+        connection_runtime: Default::default(),
+    };
     tauri::Builder::default()
-        .manage(commands::window::WindowCloseState::default())
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_fs::init())
+        .manage(dbkit_state)
+        .manage(dbkit_datasource_sync)        .manage(commands::window::WindowCloseState::default())
         .manage(commands::database::DatabaseState::default())
         .on_window_event(|window, event| {
             if matches!(event, tauri::WindowEvent::Destroyed) {
@@ -58,7 +76,17 @@ pub fn run() {
         })
         .setup(|app| {
             let startup_started = std::time::Instant::now();
-            // V10-ISO-01：在任何旧根／系统应用目录解析和迁移前固定既有 smoke 模式。
+            // CR-184：数据库工作台持久调度服务（移植自参考项目）。
+            {
+                let scheduler = dbkit::scheduler_desktop::SchedulerHost::new(app.handle().clone(), app.state::<dbkit::commands::AppState>().store.data_root().to_owned());
+                app.manage(scheduler);
+                let scheduler_app = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    if scheduler_app.state::<dbkit::scheduler_desktop::SchedulerHost>().start().is_err() {
+                        eprintln!("[dbkit] 持久调度服务未启动；已保留任务和运行记录");
+                    }
+                });
+            }            // V10-ISO-01：在任何旧根／系统应用目录解析和迁移前固定既有 smoke 模式。
             let startup_mode = storage_layout::StartupMode::from_env();
             commands::servers::deployment::release::initialize_host(startup_mode);
             let smoke = startup_mode.is_smoke();
@@ -250,6 +278,9 @@ pub fn run() {
             commands::database::database_table_primary_keys,
             commands::database::database_update_row,
             commands::database::database_delete_row,
+            commands::database::database_apply_row_edits,
+            commands::database::database_insert_rows,
+            commands::database::database_table_page,
             commands::database::database_query,
             commands::database::database_transaction_begin,
             commands::database::database_transaction_commit,
@@ -876,6 +907,192 @@ pub fn run() {
             commands::chat_checkpoints::chat_workspace_changes,
             commands::chat_checkpoints::chat_workspace_file_diff,
             commands::chat_checkpoints::chat_worktree_apply_to_source,
+            // CR-184：数据库工作台（dbkit）命令
+            dbkit::scheduler_desktop::scheduler_list_jobs,
+            dbkit::scheduler_desktop::scheduler_list_templates,
+            dbkit::scheduler_desktop::scheduler_load_template,
+            dbkit::scheduler_desktop::scheduler_save_template,
+            dbkit::scheduler_desktop::scheduler_save_job,
+            dbkit::scheduler_desktop::scheduler_pause_job,
+            dbkit::scheduler_desktop::scheduler_delete_job,
+            dbkit::scheduler_desktop::scheduler_history,
+            dbkit::scheduler_desktop::scheduler_cancel_run,
+            dbkit::scheduler_desktop::scheduler_preview_times,
+            dbkit::scheduler_desktop::scheduler_prepare_approval,
+            dbkit::scheduler_desktop::scheduler_approve_job,
+            dbkit::scheduler_desktop::scheduler_run_now,
+            dbkit::scheduler_desktop::scheduler_prepare_legacy_migration,
+            dbkit::scheduler_desktop::scheduler_confirm_legacy_migration,
+            dbkit::runtime_commands::runtime_profile_view,
+            dbkit::runtime_commands::test_runtime_connection,
+            dbkit::commands::check_connection_health,
+            dbkit::commands::get_connection_health,
+            dbkit::datasource_sync::datasource_sync_get_config,
+            dbkit::datasource_sync::datasource_sync_set_config,
+            dbkit::datasource_sync::datasource_sync_test,
+            dbkit::datasource_sync::datasource_sync_preview,
+            dbkit::datasource_sync::datasource_sync_commit,
+            dbkit::datasource_sync::datasource_sync_cancel,
+            dbkit::object_commands::read_object_mutation_baseline,
+            dbkit::object_commands::preview_object_mutation,
+            dbkit::object_commands::execute_object_mutation,
+            dbkit::commands::get_settings,
+            dbkit::commands::set_settings,
+            dbkit::commands::list_connections,
+            dbkit::commands::list_groups,
+            dbkit::commands::add_group,
+            dbkit::commands::move_connection,
+            dbkit::commands::ensure_connection,
+            dbkit::commands::open_database,
+            dbkit::commands::read_sql_file,
+            dbkit::commands::run_sync,
+            dbkit::commands::sync_type_mapping,
+            dbkit::commands::run_import_task,
+            dbkit::commands::run_export_task,
+            dbkit::commands::transfer_task_progress,
+            dbkit::commands::cancel_transfer_task,
+            dbkit::commands::save_connection,
+            dbkit::commands::delete_connection,
+            dbkit::commands::rename_group,
+            dbkit::commands::test_connection,
+            dbkit::commands::validate_connection_options,
+            dbkit::commands::open_connection,
+            dbkit::commands::close_connection,
+            dbkit::commands::close_all_connections,
+            dbkit::commands::list_databases,
+            dbkit::commands::table_option_choices,
+            dbkit::commands::list_objects,
+            dbkit::commands::list_tables,
+            dbkit::commands::list_routines,
+            dbkit::object_commands::list_object_catalog,
+            dbkit::object_commands::get_object_definition,
+            dbkit::object_commands::read_routine_creation_baseline,
+            dbkit::object_commands::preview_routine_creation,
+            dbkit::object_commands::execute_routine_creation,
+            dbkit::object_commands::read_exact_routine_design,
+            dbkit::object_commands::get_routine_call_metadata,
+            dbkit::object_commands::preview_routine_call,
+            dbkit::object_commands::execute_routine_call,
+            dbkit::object_commands::preview_routine_replacement,
+            dbkit::object_commands::execute_routine_replacement,
+            dbkit::commands::get_table_schema,
+            dbkit::commands::get_archery_table_metadata,
+            dbkit::commands::get_diagram_metadata,
+            dbkit::commands::apply_table_design,
+            dbkit::table_workflows::read_table_design_snapshot,
+            dbkit::table_workflows::preview_table_design,
+            dbkit::table_workflows::execute_table_design,
+            dbkit::table_workflows::preview_table_operation,
+            dbkit::table_workflows::execute_table_operation,
+            dbkit::commands::read_routine_design,
+            dbkit::commands::apply_routine_replacement,
+            dbkit::commands::preview_row_mutation,
+            dbkit::commands::execute_row_mutation,
+            dbkit::query_commands::query_result_snapshot,
+            dbkit::query_commands::preview_query_row_mutation,
+            dbkit::query_commands::release_query_result,
+            dbkit::commands::list_table_constraints,
+            dbkit::commands::drop_table_trigger,
+            dbkit::commands::preview_structure_sync,
+            dbkit::commands::apply_structure_sync,
+            dbkit::structure_commands::preview_controlled_structure_sync,
+            dbkit::structure_commands::execute_structure_sync,
+            dbkit::commands::page_table,
+            dbkit::commands::execute_sql,
+            dbkit::commands::issue_execution_grant,
+            dbkit::commands::execute_sql_v2,
+            dbkit::commands::plan_query_pagination,
+            dbkit::commands::count_query_page,
+            dbkit::commands::plan_query_keyset,
+            dbkit::commands::plan_query_keyset_page,
+            dbkit::commands::export_query_requery,
+            dbkit::commands::execute_sql_streaming,
+            dbkit::commands::execution_stream_snapshot,
+            dbkit::commands::cancel_execution,
+            dbkit::commands::execution_status,
+            dbkit::commands::execution_capabilities,
+            dbkit::commands::manual_transaction_start,
+            dbkit::commands::manual_transaction_status,
+            dbkit::commands::manual_transaction_finish,
+            dbkit::commands::manual_transaction_mutate,
+            dbkit::commands::update_row,
+            dbkit::commands::insert_row,
+            dbkit::commands::delete_row,
+            dbkit::commands::execute_ddl,
+            dbkit::commands::list_favorites,
+            dbkit::commands::add_favorite,
+            dbkit::commands::remove_favorite,
+            dbkit::commands::list_recent,
+            dbkit::commands::push_recent,
+            dbkit::commands::clear_recent,
+            dbkit::commands::run_import,
+            dbkit::commands::run_export,
+            dbkit::batch_export::run_batch_export,
+            dbkit::commands::export_query_result,
+            dbkit::commands::fetch_query_rows,
+            dbkit::commands::export_query_spooled,
+            dbkit::commands::drop_query_spool,
+            dbkit::commands::preview_csv,
+            dbkit::commands::run_transfer,
+            dbkit::commands::run_dump,
+            dbkit::commands::list_backups,
+            dbkit::commands::create_backup,
+            dbkit::commands::restore_backup,
+            dbkit::commands::restore_backup_detailed,
+            dbkit::commands::delete_backup,
+            dbkit::commands::open_backup_folder,
+            dbkit::commands::rename_backup,
+            dbkit::commands::run_sql_file,
+            dbkit::commands::dump_database_to_file,
+            dbkit::commands::list_db_users,
+            dbkit::commands::create_db_user,
+            dbkit::commands::drop_db_user,
+            dbkit::commands::alter_db_user_password,
+            dbkit::db_users::read_db_user,
+            dbkit::db_users::preview_db_user_changes,
+            dbkit::db_users::apply_db_user_changes,
+            dbkit::commands::get_view_definition,
+            dbkit::commands::get_routine_definition,
+            dbkit::commands::table_status,
+            dbkit::commands::get_table_ddl,
+            dbkit::commands::list_jobs,
+            dbkit::commands::save_job,
+            dbkit::commands::delete_job,
+            dbkit::commands::list_job_history,
+            dbkit::commands::run_job_now,
+            dbkit::commands::record_job_history,
+            dbkit::commands::server_info,
+            dbkit::commands::completion_data,
+            dbkit::commands::read_log,
+            dbkit::commands::list_sql_log,
+            dbkit::commands::clear_sql_log,
+            dbkit::monitor::list_db_processes,
+            dbkit::monitor::kill_db_process,
+            dbkit::commands::run_sync_database,
+            dbkit::commands::sync_diff,
+            dbkit::commands::preview_diff_memory,
+            dbkit::commands::db_kinds,
+            dbkit::driver_manager::list_custom_drivers,
+            dbkit::driver_manager::downloads::list_driver_statuses,
+            dbkit::driver_manager::downloads::download_database_driver,
+            dbkit::driver_manager::downloads::delete_managed_driver,
+            dbkit::java_runtime::java_runtime_status,
+            dbkit::java_runtime::install_java_runtime,
+            dbkit::batch_execution::register_batch_execution,
+            dbkit::batch_execution::run_batch_execution,
+            dbkit::batch_execution::batch_execution_status,
+            dbkit::batch_execution::preview_generated_recipe,
+            dbkit::data_generator::insert_generated_rows,
+            dbkit::driver_manager::save_custom_driver,
+            dbkit::driver_manager::delete_custom_driver,
+            dbkit::driver_manager::list_odbc_inventory,
+            dbkit::driver_manager::test_custom_driver,
+            dbkit::driver_manager::test_connection_with_saved_password,
+            dbkit::commands::db_categories,
+            dbkit::commands::about_info,
+            dbkit::commands::dictionary_metadata,
+            dbkit::commands::dictionary_export,
+            dbkit::commands::open_path_in_explorer,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

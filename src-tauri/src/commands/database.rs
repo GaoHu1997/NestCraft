@@ -1,7 +1,7 @@
 //! 数据库管理：数据源元数据与运行期 ODBC 连接。
 //! 密码只以 AES-GCM 密文与数据源元数据一起存入本地工作台 SQLite。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::Write;
 use std::path::PathBuf;
@@ -1018,6 +1018,461 @@ pub async fn database_delete_row(
     .map_err(|e| e.to_string())?
 }
 
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DatabaseRowEdit {
+    pub key_columns: Vec<String>,
+    pub key_values: Vec<String>,
+    pub set_column: String,
+    pub set_value: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DatabaseTablePage {
+    pub columns: Vec<String>,
+    pub rows: Vec<Vec<Option<String>>>,
+    pub has_more: bool,
+}
+
+const MAX_IMPORT_ROWS: usize = 5_000;
+const MAX_IMPORT_CELLS: usize = 200_000;
+const MAX_IMPORT_BYTES: usize = 16 * 1024 * 1024;
+const MAX_TABLE_PAGE_LIMIT: u32 = 1_000;
+const MAX_TABLE_PAGE_OFFSET: u32 = 100_000_000;
+
+fn identifier_problem(value: &str) -> bool {
+    value.trim().is_empty() || value.len() > 256 || value.chars().any(char::is_control)
+}
+
+fn validate_table_target(schema: &str, table: &str) -> Result<(), String> {
+    if table.trim().is_empty() || table.len() > 256 || table.chars().any(char::is_control) {
+        return Err("表名不能为空或格式无效".into());
+    }
+    if schema.len() > 256 || schema.chars().any(char::is_control) {
+        return Err("模式名格式无效".into());
+    }
+    Ok(())
+}
+
+fn connected_source(
+    state: &DatabaseState,
+    id: &str,
+) -> Result<(DatabaseSource, SharedConnection), String> {
+    state
+        .connections
+        .lock()
+        .map_err(|_| "数据库连接状态不可用")?
+        .get(id)
+        .map(|item| (item.source.clone(), item.connection.clone()))
+        .ok_or_else(|| "数据源尚未连接".into())
+}
+
+fn connected_source_with_transaction(
+    state: &DatabaseState,
+    id: &str,
+) -> Result<(DatabaseSource, SharedConnection, Arc<Mutex<bool>>), String> {
+    state
+        .connections
+        .lock()
+        .map_err(|_| "数据库连接状态不可用")?
+        .get(id)
+        .map(|item| {
+            (
+                item.source.clone(),
+                item.connection.clone(),
+                item.transaction_active.clone(),
+            )
+        })
+        .ok_or_else(|| "数据源尚未连接".into())
+}
+
+/// 自带事务的写入：未开启手动事务时用 autocommit=false/commit 包裹，失败回滚；
+/// 用户手动事务进行中时并入该事务，由用户决定提交或回滚。
+fn run_in_connection_transaction<T>(
+    conn: &Connection<'_>,
+    active: &Mutex<bool>,
+    work: impl FnOnce() -> Result<T, String>,
+) -> Result<T, String> {
+    let mut active = active.lock().map_err(|_| "事务状态不可用")?;
+    if *active {
+        return work();
+    }
+    conn.set_autocommit(false)
+        .map_err(|e| format!("开始事务失败：{}", redact_error(&e.to_string(), "")))?;
+    match work() {
+        Ok(value) => {
+            if let Err(e) = conn.commit() {
+                let _ = conn.rollback();
+                let _ = conn.set_autocommit(true);
+                return Err(format!(
+                    "提交事务失败，更改已回滚：{}",
+                    redact_error(&e.to_string(), "")
+                ));
+            }
+            if let Err(e) = conn.set_autocommit(true) {
+                return Err(format!(
+                    "事务已提交，但恢复自动提交失败，请重新连接：{}",
+                    redact_error(&e.to_string(), "")
+                ));
+            }
+            Ok(value)
+        }
+        Err(error) => {
+            let rolled_back = conn.rollback().is_ok();
+            let _ = conn.set_autocommit(true);
+            if rolled_back {
+                Err(format!("{error}；本次更改已全部回滚"))
+            } else {
+                Err(format!("{error}；回滚失败，请重新连接后检查数据"))
+            }
+        }
+    }
+}
+
+fn validate_row_edits(edits: &[DatabaseRowEdit]) -> Result<(), String> {
+    if edits.len() > MAX_IMPORT_ROWS {
+        return Err(format!("单次最多保存 {MAX_IMPORT_ROWS} 项更改"));
+    }
+    for (index, edit) in edits.iter().enumerate() {
+        if edit.key_columns.is_empty()
+            || edit.key_columns.len() != edit.key_values.len()
+            || edit.key_columns.len() > 64
+        {
+            return Err(format!("第 {} 项更新无效：需要主键列/值与要设置的列", index + 1));
+        }
+        if identifier_problem(&edit.set_column)
+            || edit.key_columns.iter().any(|column| identifier_problem(column))
+        {
+            return Err(format!("第 {} 项更新的列名无效", index + 1));
+        }
+        if edit
+            .set_value
+            .as_ref()
+            .is_some_and(|value| value.len() > MAX_QUERY_BYTES)
+            || edit.key_values.iter().any(|value| value.len() > MAX_QUERY_BYTES)
+        {
+            return Err(format!("第 {} 项更新的值超出 1 MB 限制", index + 1));
+        }
+    }
+    Ok(())
+}
+
+fn execute_row_edit(
+    conn: &Connection<'_>,
+    kind: &str,
+    schema: &str,
+    table: &str,
+    edit: &DatabaseRowEdit,
+    index: usize,
+) -> Result<(), String> {
+    let sql = build_update_sql(
+        kind,
+        schema,
+        table,
+        &edit.key_columns,
+        &edit.set_column,
+        edit.set_value.is_none(),
+    );
+    let mut prepared = conn.prepare(&sql).map_err(|e| {
+        format!(
+            "第 {} 项准备更新失败：{}",
+            index + 1,
+            redact_error(&e.to_string(), "")
+        )
+    })?;
+    let mut values: Vec<&str> = Vec::with_capacity(1 + edit.key_values.len());
+    if let Some(ref value) = edit.set_value {
+        values.push(value.as_str());
+    }
+    values.extend(edit.key_values.iter().map(String::as_str));
+    let params: Vec<_> = values.iter().map(|value| value.into_parameter()).collect();
+    prepared.execute(params.as_slice()).map_err(|e| {
+        format!(
+            "第 {} 项更新失败：{}",
+            index + 1,
+            redact_error(&e.to_string(), "")
+        )
+    })?;
+    let affected = prepared.row_count().map_err(|e| {
+        format!(
+            "第 {} 项读取更新结果失败：{}",
+            index + 1,
+            redact_error(&e.to_string(), "")
+        )
+    })?;
+    if affected == Some(0) {
+        return Err(format!(
+            "第 {} 项未匹配主键（该行可能已被修改或删除）",
+            index + 1
+        ));
+    }
+    Ok(())
+}
+
+fn build_insert_sql(
+    kind: &str,
+    schema: &str,
+    table: &str,
+    columns: &[String],
+    values: &[Option<&str>],
+) -> String {
+    let names = columns
+        .iter()
+        .map(|column| quote_identifier(kind, column))
+        .collect::<Vec<_>>()
+        .join(", ");
+    // NULL 以字面量编码，非 NULL 值全部走参数占位符，不把用户数据拼接进 SQL。
+    let placeholders = values
+        .iter()
+        .map(|value| if value.is_some() { "?" } else { "NULL" })
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        "INSERT INTO {} ({names}) VALUES ({placeholders})",
+        qualified_table(kind, schema, table)
+    )
+}
+
+fn validate_insert_rows(columns: &[String], rows: &[Vec<Option<String>>]) -> Result<(), String> {
+    if columns.is_empty() || columns.len() > MAX_RESULT_COLUMNS {
+        return Err("插入列无效：需要至少一个列且不超过 2,048 列".into());
+    }
+    let mut seen = HashSet::new();
+    for column in columns {
+        if identifier_problem(column) {
+            return Err(format!("列名「{column}」无效"));
+        }
+        if !seen.insert(column.as_str()) {
+            return Err(format!("插入列「{column}」重复"));
+        }
+    }
+    if rows.is_empty() {
+        return Err("没有要写入的数据行".into());
+    }
+    if rows.len() > MAX_IMPORT_ROWS {
+        return Err(format!("单次最多写入 {MAX_IMPORT_ROWS} 行"));
+    }
+    let mut cells = 0usize;
+    let mut bytes = 0usize;
+    for (index, row) in rows.iter().enumerate() {
+        if row.len() != columns.len() {
+            return Err(format!("第 {} 行的值数量与列数量不一致", index + 1));
+        }
+        for value in row {
+            cells += 1;
+            if cells > MAX_IMPORT_CELLS {
+                return Err(format!("单次最多写入 {MAX_IMPORT_CELLS} 个单元格"));
+            }
+            if let Some(text) = value {
+                if text.len() > MAX_QUERY_BYTES {
+                    return Err(format!("第 {} 行存在超过 1 MB 的字段值", index + 1));
+                }
+                bytes += text.len();
+                if bytes > MAX_IMPORT_BYTES {
+                    return Err("单次写入的数据量超过 16 MiB 上限".into());
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn execute_insert_rows(
+    conn: &Connection<'_>,
+    kind: &str,
+    schema: &str,
+    table: &str,
+    columns: &[String],
+    rows: &[Vec<Option<String>>],
+) -> Result<u32, String> {
+    for (index, row) in rows.iter().enumerate() {
+        let cells: Vec<Option<&str>> = row.iter().map(|value| value.as_deref()).collect();
+        let sql = build_insert_sql(kind, schema, table, columns, &cells);
+        let mut prepared = conn.prepare(&sql).map_err(|e| {
+            format!(
+                "第 {} 行准备插入失败：{}",
+                index + 1,
+                redact_error(&e.to_string(), "")
+            )
+        })?;
+        let values: Vec<&str> = cells.iter().filter_map(|value| *value).collect();
+        let params: Vec<_> = values.iter().map(|value| value.into_parameter()).collect();
+        prepared.execute(params.as_slice()).map_err(|e| {
+            format!(
+                "第 {} 行写入失败：{}",
+                index + 1,
+                redact_error(&e.to_string(), "")
+            )
+        })?;
+    }
+    Ok(rows.len() as u32)
+}
+
+#[tauri::command]
+pub async fn database_apply_row_edits(
+    id: String,
+    schema: String,
+    table: String,
+    edits: Vec<DatabaseRowEdit>,
+    state: State<'_, DatabaseState>,
+) -> Result<u32, String> {
+    validate_table_target(&schema, &table)?;
+    validate_row_edits(&edits)?;
+    if edits.is_empty() {
+        return Ok(0);
+    }
+    let (source, connection, active) = connected_source_with_transaction(&state, &id)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let conn = connection.lock().map_err(|_| "数据库连接不可用")?;
+        run_in_connection_transaction(&conn, &active, || {
+            for (index, edit) in edits.iter().enumerate() {
+                execute_row_edit(&conn, &source.kind, &schema, &table, edit, index)?;
+            }
+            Ok(edits.len() as u32)
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn database_insert_rows(
+    id: String,
+    schema: String,
+    table: String,
+    columns: Vec<String>,
+    rows: Vec<Vec<Option<String>>>,
+    state: State<'_, DatabaseState>,
+) -> Result<u32, String> {
+    validate_table_target(&schema, &table)?;
+    validate_insert_rows(&columns, &rows)?;
+    let (source, connection, active) = connected_source_with_transaction(&state, &id)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let conn = connection.lock().map_err(|_| "数据库连接不可用")?;
+        run_in_connection_transaction(&conn, &active, || {
+            execute_insert_rows(&conn, &source.kind, &schema, &table, &columns, &rows)
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+fn build_table_page_sql(
+    kind: &str,
+    schema: &str,
+    table: &str,
+    limit: u32,
+    offset: u32,
+) -> Result<String, String> {
+    let target = qualified_table(kind, schema, table);
+    // 多取一行只用于判断是否还有下一页，返回前会被截掉。
+    let fetch = limit.saturating_add(1);
+    Ok(match kind {
+        "sqlserver" => format!(
+            "SELECT * FROM {target} ORDER BY (SELECT NULL) OFFSET {offset} ROWS FETCH NEXT {fetch} ROWS ONLY"
+        ),
+        "oracle" => format!(
+            "SELECT * FROM {target} OFFSET {offset} ROWS FETCH NEXT {fetch} ROWS ONLY"
+        ),
+        "mysql" | "tidb" | "postgresql" | "kingbase" | "dameng" => {
+            format!("SELECT * FROM {target} LIMIT {fetch} OFFSET {offset}")
+        }
+        _ => return Err("不支持的数据源类型".into()),
+    })
+}
+
+fn table_page_rows(
+    conn: &Connection<'_>,
+    sql: &str,
+    limit: u32,
+) -> Result<DatabaseTablePage, String> {
+    let mut cursor = conn
+        .execute(sql, (), Some(30))
+        .map_err(|e| format!("读取表数据失败：{}", redact_error(&e.to_string(), "")))?
+        .ok_or("读取表数据失败：语句没有返回结果集")?;
+    let columns = cursor
+        .column_names()
+        .map_err(|e| format!("读取表字段失败：{}", redact_error(&e.to_string(), "")))?
+        .take(MAX_RESULT_COLUMNS + 1)
+        .map(|item| item.map(|s| s.to_string()).map_err(|e| e.to_string()))
+        .collect::<Result<Vec<_>, _>>()?;
+    if columns.len() > MAX_RESULT_COLUMNS {
+        return Err("表列数超出 2,048 列限制".into());
+    }
+    let mut result_bytes = 64usize;
+    for name in &columns {
+        add_result_bytes(&mut result_bytes, json_string_bytes(name) + 8)?;
+    }
+    let mut buffer = Vec::<u8>::with_capacity(256);
+    let mut rows = Vec::new();
+    let mut has_more = false;
+    while let Some(mut row) = cursor
+        .next_row()
+        .map_err(|e| format!("读取表数据失败：{}", redact_error(&e.to_string(), "")))?
+    {
+        if rows.len() >= limit as usize {
+            has_more = true;
+            break;
+        }
+        let mut values = Vec::with_capacity(columns.len());
+        add_result_bytes(&mut result_bytes, 2 + if rows.is_empty() { 0 } else { 1 })?;
+        for column in 1..=columns.len() as u16 {
+            let present = row
+                .get_text(column, &mut buffer)
+                .map_err(|e| format!("读取字段失败：{}", redact_error(&e.to_string(), "")))?;
+            if present {
+                let text = String::from_utf8_lossy(&buffer)
+                    .trim_end_matches('\0')
+                    .to_string();
+                add_result_bytes(
+                    &mut result_bytes,
+                    json_string_bytes(&text) + if column > 1 { 1 } else { 0 },
+                )?;
+                values.push(Some(text));
+            } else {
+                add_result_bytes(&mut result_bytes, 4 + if column > 1 { 1 } else { 0 })?;
+                values.push(None);
+            }
+            buffer.clear();
+        }
+        rows.push(values);
+    }
+    Ok(DatabaseTablePage {
+        columns,
+        rows,
+        has_more,
+    })
+}
+
+#[tauri::command]
+pub async fn database_table_page(
+    id: String,
+    schema: String,
+    table: String,
+    limit: Option<u32>,
+    offset: Option<u32>,
+    state: State<'_, DatabaseState>,
+) -> Result<DatabaseTablePage, String> {
+    validate_table_target(&schema, &table)?;
+    let limit = limit.unwrap_or(100);
+    let offset = offset.unwrap_or(0);
+    if limit == 0 || limit > MAX_TABLE_PAGE_LIMIT {
+        return Err(format!("每页行数必须是 1–{MAX_TABLE_PAGE_LIMIT} 的整数"));
+    }
+    if offset > MAX_TABLE_PAGE_OFFSET {
+        return Err("分页偏移超出上限".into());
+    }
+    let (source, connection) = connected_source(&state, &id)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let conn = connection.lock().map_err(|_| "数据库连接不可用")?;
+        let sql = build_table_page_sql(&source.kind, &schema, &table, limit, offset)?;
+        table_page_rows(&conn, &sql, limit)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 #[tauri::command]
 pub async fn database_query(
     id: String,
@@ -1472,5 +1927,101 @@ mod tests {
             build_delete_sql("oracle", "hr", "emp", &["a\"b".into()]),
             "DELETE FROM \"hr\".\"emp\" WHERE \"a\"\"b\" = ?"
         );
+    }
+
+    #[test]
+    fn insert_sql_quotes_identifiers_and_uses_null_literal_for_missing_values() {
+        let columns = vec!["id".to_string(), "name".to_string(), "note".to_string()];
+        assert_eq!(
+            build_insert_sql(
+                "mysql",
+                "app",
+                "projects",
+                &columns,
+                &[Some("1"), Some("a"), None]
+            ),
+            "INSERT INTO `app`.`projects` (`id`, `name`, `note`) VALUES (?, ?, NULL)"
+        );
+        assert_eq!(
+            build_insert_sql("sqlserver", "", "t]x", &["a]b".into()], &[Some("v")]),
+            "INSERT INTO [t]]x] ([a]]b]) VALUES (?)"
+        );
+        assert_eq!(
+            build_insert_sql("postgresql", "public", "t", &["a".into()], &[None]),
+            "INSERT INTO \"public\".\"t\" (\"a\") VALUES (NULL)"
+        );
+    }
+
+    #[test]
+    fn insert_validation_rejects_mismatched_rows_and_duplicate_columns() {
+        let columns = vec!["id".to_string(), "name".to_string()];
+        assert!(validate_insert_rows(&columns, &[vec![Some("1".into())]]).is_err());
+        assert!(validate_insert_rows(
+            &columns,
+            &[vec![Some("1".into()), Some("x".into())]]
+        )
+        .is_ok());
+        assert!(
+            validate_insert_rows(&["id".into(), "id".into()], &[vec![None, None]]).is_err()
+        );
+        assert!(validate_insert_rows(&[], &[vec![]]).is_err());
+        assert!(validate_insert_rows(&columns, &[]).is_err());
+        assert!(validate_insert_rows(&["bad\nname".into()], &[vec![None]]).is_err());
+    }
+
+    #[test]
+    fn row_edit_validation_requires_matching_keys_and_identifiers() {
+        let valid = DatabaseRowEdit {
+            key_columns: vec!["id".into()],
+            key_values: vec!["1".into()],
+            set_column: "name".into(),
+            set_value: Some("x".into()),
+        };
+        assert!(validate_row_edits(&[valid.clone()]).is_ok());
+        let mut null_edit = valid.clone();
+        null_edit.set_value = None;
+        assert!(validate_row_edits(&[null_edit]).is_ok());
+        let mut mismatched = valid.clone();
+        mismatched.key_values.clear();
+        assert!(validate_row_edits(&[mismatched]).is_err());
+        let mut bad_column = valid.clone();
+        bad_column.set_column = "na\nme".into();
+        assert!(validate_row_edits(&[bad_column]).is_err());
+        let mut bad_key = valid.clone();
+        bad_key.key_columns = vec![" ".into()];
+        assert!(validate_row_edits(&[bad_key]).is_err());
+    }
+
+    #[test]
+    fn table_page_sql_uses_dialect_pagination_and_fetches_one_extra_row() {
+        assert_eq!(
+            build_table_page_sql("mysql", "app", "projects", 100, 200).unwrap(),
+            "SELECT * FROM `app`.`projects` LIMIT 101 OFFSET 200"
+        );
+        assert_eq!(
+            build_table_page_sql("tidb", "", "t", 50, 0).unwrap(),
+            "SELECT * FROM `t` LIMIT 51 OFFSET 0"
+        );
+        assert_eq!(
+            build_table_page_sql("postgresql", "public", "t", 100, 0).unwrap(),
+            "SELECT * FROM \"public\".\"t\" LIMIT 101 OFFSET 0"
+        );
+        assert_eq!(
+            build_table_page_sql("kingbase", "public", "t", 100, 0).unwrap(),
+            "SELECT * FROM \"public\".\"t\" LIMIT 101 OFFSET 0"
+        );
+        assert_eq!(
+            build_table_page_sql("dameng", "SYSDBA", "t", 100, 0).unwrap(),
+            "SELECT * FROM \"SYSDBA\".\"t\" LIMIT 101 OFFSET 0"
+        );
+        assert_eq!(
+            build_table_page_sql("oracle", "HR", "emp", 100, 0).unwrap(),
+            "SELECT * FROM \"HR\".\"emp\" OFFSET 0 ROWS FETCH NEXT 101 ROWS ONLY"
+        );
+        assert_eq!(
+            build_table_page_sql("sqlserver", "dbo", "emp", 100, 300).unwrap(),
+            "SELECT * FROM [dbo].[emp] ORDER BY (SELECT NULL) OFFSET 300 ROWS FETCH NEXT 101 ROWS ONLY"
+        );
+        assert!(build_table_page_sql("sqlite", "", "t", 100, 0).is_err());
     }
 }
