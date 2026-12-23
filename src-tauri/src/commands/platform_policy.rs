@@ -265,6 +265,16 @@ pub(super) fn approval_epoch(session: &str) -> u64 {
         .map(|all| all.get(session).copied().unwrap_or(0))
         .unwrap_or(u64::MAX)
 }
+/// The synchronous transport claim is ordered against invalidation; no I/O under this lock.
+pub(super) fn with_approval_epoch<T>(
+    session: &str, expected: u64, claim: impl FnOnce() -> Result<T, String>,
+) -> Result<T, String> {
+    let epochs = EPOCHS.get_or_init(Default::default).lock().map_err(|_| "审批状态不可用")?;
+    if epochs.get(session).copied().unwrap_or(0) != expected {
+        return Err("MCP 审批已失效；未认领发送".into());
+    }
+    claim()
+}
 pub(crate) fn invalidate(session: &str) {
     if let Ok(mut all) = EPOCHS.get_or_init(Default::default).lock() {
         let value = all.entry(session.into()).or_default();

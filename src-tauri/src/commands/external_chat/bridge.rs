@@ -60,7 +60,7 @@ impl Drop for ApprovalGuard {
     }
 }
 
-async fn approve(
+pub(crate) async fn approve(
     params: Value,
     session: String,
     turn: String,
@@ -338,6 +338,7 @@ pub(super) async fn send(
         Some(&permission),
         &channel,
         abort.clone(),
+        cli == "dsh",
     )?;
     let workspace =
         crate::commands::chat_worktree::prepare(&app, &session, worktree_expected).await?;

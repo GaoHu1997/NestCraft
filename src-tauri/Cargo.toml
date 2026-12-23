@@ -17,6 +17,8 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 preview-verification = []
 # Explicitly opted-in native release-acceptance startup; ordinary builds remain unchanged.
 native-acceptance = []
+# Explicitly opted-in external driver provider-contract test harness; absent from ordinary/release builds.
+provider-contract = []
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
@@ -93,6 +95,8 @@ windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Syste
 lopdf = "=0.42.0"
 # Existing transitive log package; only explicit measurement diagnostics use this API.
 log = "0.4"
+# FEAT-011/STORY-176: exercise production credential helpers with a MockRuntime AppHandle.
+tauri = { version = "2", features = ["test"] }
 
 [profile.dev]
 incremental = true

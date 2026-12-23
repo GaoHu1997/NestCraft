@@ -1,5 +1,7 @@
 # LLD-CR139：执行器目录与会话适配方案
 
+> **2026-12-23 01:50 当前证据**：最新 gated OAuth refresh/CAS、schema 保守拒绝及宿主 core 已完成稳定源码定向回归；真实 rc1 → 正式 workbench broker binary → 宿主 core/gated transport → loopback MCP 的 allow/deny/stop 计数为 1/0/0，300 秒过期零上游通过。其 AppHandle/config resolver 是测试替代，不能证明生产配置投影、凭据隔离、桌面 UI 或完整 close 后代/原生绑定恢复。下文此前“待回归／真实 broker 未执行”保留检查点含义，当前结果以[最终复验](../Test/REPORT-CR139-v3-npm与平台配置验证.md#最终稳定源码复验2026-12-23-01300150当前结论)为准；普通 DSH 门禁不开放。
+
 ## 当前实现方案（v5，2026-12-09）
 
 当前详细方案与身份／责任见 [WP-CR139-v3](WP-CR139-v3-Kimi与Antigravity-CLI.md)。新安装只执行官方 npm 生命周期，独立 prefix／代次和实际 bin／lock／版本核验，失败不切旧实例，lease 保护运行中的代次；旧 native 安装记录兼容回读。Node不足提示更新，既有合格运行时可复用，不新增直接下载渠道。
@@ -7,6 +9,24 @@
 平台模型由 prepare_provider_with_tools 输出受管配置及精确回执预期；平台工具由 prepare_platform_tools 输出真实 ACP mcpServers、非空工具白名单、指纹及整轮审批桥。driver 在 new／load／resume 注入该服务器，prompt 前 activate，退出 finish。Kimi 三 API、model／thinking／default 以当前真实 npm 发行核验；MiMo／DSH 各按真实能力限制。项目 MCP、plugin、Skills 不能覆盖平台来源，未通过版本保留不可用原因。
 
 数据库复用现有 cli_sdk、executor-sdk setting、cli.preferences.* 及会话绑定，无 SQL schema 迁移；旧记录新增可选字段默认兼容。ZCode／Antigravity退役 guard 在创建／切换／分叉／发送前明确拒绝，读历史不改。视觉只依据 UI-CR139-v3／UI-CR049-v1；验证必须注明真实 npm、合成模型／工具、假进程和组件 IPC 的各自边界。
+
+## 2026-12-22 增量：MiMo 候选刷新与 DSH MCP 执行前门禁
+
+### MiMo 候选刷新（已实现，定向验证）
+
+成功的 `sdk_detect_one` 与 SDK 操作完成后，通过 `src/api/index.ts` 的统一 invoke 成功路径发送 `app:settings-changed`，已挂载的 `ChatPanel` 因而重新读取 `sdk_cli_candidates`。只读 SDK 查询不触发该通知；IPC 失败也不会通知。候选加载请求沿用 generation 防旧响应覆盖；SDK 或模型候选读取失败时保留各自上次成功快照，不用空数组误清除。该修复解决已确认的刷新缺口，但不能单独证明它是用户现场 MiMo 报错的唯一原因。
+
+### DSH MCP broker（实现中；未通过完整验收）
+
+现有 DSH 配置把平台 MCP 的真实 stdio command/env 或 HTTP URL/token 直接传给 CLI；`allowed_patterns` 不是实际 MCP `tools/call` 的执行拦截器。因此不能通过 UI 通知、ACP 工具事件后的拒绝、删除版本白名单或关闭/隐藏 MCP 来代替安全修复。DSH 普通会话候选继续保持关闭，直到执行前 broker 及真实发行验证通过。
+
+目标路径（实现中，待端到端核验）：复用现有受管 workbench MCP stdio 进程作为 broker，而不是额外创建未受管 upstream 子进程。DSH 仅接收这个当前会话专属 workbench MCP 端点；DSH 的 `mcp_servers` 不再含用户 MCP 的原始 stdio command/env 或 HTTP URL/header。workbench 进程从平台受检工具目录生成 `mcp__nc-<server>__<tool>` 名称/schema，不把凭据复制给 DSH。`tools/list` 只返回会话启动时冻结、经平台策略过滤的工具清单。每个 `tools/call` 经已存在的受令牌保护 `CliApprovalBridge` 回宿主，父进程重新核对 session/turn/attempt/generation、服务器启用状态、配置指纹、工具名/schema 和当前权限；再使用普通会话的可审阅工具审批，只有精确匹配的单次 allow 才调用 `capabilities::mcp_call_tool_checked`。拒绝、未知工具、参数无法完整审阅、等待超时、取消、断线、审批宿主失效一律在 upstream 调用之前返回拒绝。审计至少区分请求/决策/上游结果阶段，按既有脱敏约束不保存 secret。
+
+2026-12-23 实现与验证状态：宿主 Authority 与子进程消费同一份启动冻结目录；新增同名服务器、命令/URL/env/schema/认证状态或修订变化拒绝。单请求取消/EOF/心跳租约 watch 贯穿审批与 upstream；复用 `platform_operation`，异常标 unknown 并拦截重放。`McpDispatchGate` 覆盖 stdio 启动/初始化/最终 claim、HTTP 凭据前/初始化/最终 claim 以及 OAuth refresh token POST 前；凭据预发送 gate 拒绝不把共享授权标 expired，refresh 状态提交按 authStatus+credentialRef CAS。宿主/transport/审批/journal 早期定向快照曾实际通过；后来又增加 gated refresh/CAS 与真实发行 broker 集成测试，最终源码回归尚未重跑。锁定 DSH `0.2.0-rc.1` 无 MCP 两轮合同已隔离实跑 1/1，但不验证 MCP。真实 DSH broker allow/deny/stop 仍待执行；普通会话继续关闭。首期仅 stdio / HTTP；SSE、不可解释 schema fail-closed。UI 资源/布局/滚动未改；原审批 UI 与 UI-SCROLL-001 正式桌面证据仍未验证。
+
+首期不透明转发 MCP resources、resource templates 或 prompts；未实现的 MCP 方法明确拒绝/不声明。会话 close、取消、权限撤销和 DSH 崩溃必须取消 pending 审批，排空正在处理的 broker 请求后才结算状态；不确定是否已执行时维持原绑定阻断，不自动重发。原始 upstream 配置与凭据由宿主独占，broker 仅暴露本机、会话限定且不可跨会话复用的通道/能力。宿主与 transport 负向合同已在 2026-12-23 定向执行（见上文），但真实锁定 DSH 发行协议行为仍未执行。2026-12-22 真实 DSH 0.2.0-rc.1 隔离测试编译通过，测试 exe 在测试函数开始前因 Windows `0xC0000139 STATUS_ENTRYPOINT_NOT_FOUND` 退出；2026-12-23 已用 `NESTCRAFT_TEST_MANIFEST=1` 解除 Rust 测试宿主阻断，但未重跑真实 DSH，因此不把编译成功或宿主合成测试计入发行验收。
+
+公开参考实现中的可复用共性为：代理位于 MCP client 与 upstream 之间、调用前审批、超时关闭、审计和独立验证；其透明 resources/prompts、同用户进程可访问性及上游配置模式不作为本项目默认。来源及许可仅在本地参考索引记录。
 
 <details><summary>历史方案及验证记录（与现行冲突的清单、PE、登录条款已失效）</summary>
 

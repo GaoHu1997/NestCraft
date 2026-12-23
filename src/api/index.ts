@@ -29,7 +29,7 @@ export async function invoke<T = unknown>(cmd: string, args?: Record<string, unk
     throw new Error("未在 Tauri 环境中运行（未找到 __TAURI_INTERNALS__）。请使用 npm run tauri dev 启动。");
   }
   const raw = await _invoke(cmd, args);
-  if (/^(set_setting|set_theme|provider_(save|delete|set_disabled)|model_routing_(save|save_auto|delete)|sdk_(set_enabled|run_job)|skill_(save|delete|set_enabled|import_folder)|mcp_(save|delete|set_enabled|import_source)|tool_set_enabled)$/.test(cmd)) {
+  if (/^(set_setting|set_theme|provider_(save|delete|set_disabled)|model_routing_(save|save_auto|delete)|sdk_(set_enabled|run_job|detect_one)|skill_(save|delete|set_enabled|import_folder)|mcp_(save|delete|set_enabled|import_source)|tool_set_enabled)$/.test(cmd)) {
     window.dispatchEvent(new CustomEvent("app:settings-changed", { detail: { command: cmd } }));
   }
   if (/^(create_project|update_project|delete_project)$/.test(cmd)) {

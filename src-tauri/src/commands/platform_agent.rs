@@ -28,6 +28,18 @@ pub(crate) fn invalidate_approvals(session: &str) {
 pub(crate) fn browser_approval_epoch(session: &str) -> u64 {
     policy::approval_epoch(session)
 }
+pub(crate) fn require_approval_epoch(session: &str, expected: u64) -> Result<(), String> {
+    if policy::approval_epoch(session) == expected {
+        Ok(())
+    } else {
+        Err("本轮审批已失效；MCP 上游未调用".into())
+    }
+}
+pub(crate) fn with_external_mcp_approval_epoch<T>(
+    session: &str, expected: u64, claim: impl FnOnce() -> Result<T, String>,
+) -> Result<T, String> {
+    policy::with_approval_epoch(session, expected, claim)
+}
 pub(crate) async fn request_cli_builtin_approval(
     session: &str,
     turn: &str,
@@ -50,6 +62,32 @@ pub(crate) async fn request_cli_builtin_approval(
         Some(child),
     )
     .await
+}
+
+/// FEAT-011 DSH 的平台 MCP broker：沿用普通会话原轮审批 UI，调用只能在同一轮获批后继续。
+pub(crate) async fn request_external_mcp_approval(
+    session: &str,
+    turn: &str,
+    tool_id: &str,
+    tool: &str,
+    args: &Value,
+    channel: &tauri::ipc::Channel<Value>,
+    abort: &tokio::sync::watch::Receiver<bool>,
+) -> Result<u64, String> {
+    policy::request_approval(session, turn, tool_id, tool, args, channel, abort).await
+}
+pub(crate) fn external_mcp_operation_hash(tool: &str, args: &Value) -> String {
+    policy::operation_hash(tool, args)
+}
+pub(crate) fn begin_external_mcp_operation(
+    conn: &rusqlite::Connection, session: &str, turn: &str, tool: &str, hash: &str,
+) -> Result<(), String> {
+    policy::begin(conn, session, turn, tool, hash)
+}
+pub(crate) fn finish_external_mcp_operation(
+    conn: &rusqlite::Connection, session: &str, turn: &str, hash: &str, state: &str,
+) -> Result<(), String> {
+    policy::finish(conn, session, turn, hash, state)
 }
 pub(crate) use policy::track_background;
 pub(crate) use policy::{is_write_tool, ParentPermissionSnapshot, Permission};

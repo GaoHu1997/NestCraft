@@ -14,6 +14,8 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 pub(crate) mod external_config;
+#[path = "dispatch/mcp_broker.rs"]
+pub(crate) mod mcp_broker;
 
 #[cfg(test)]
 #[path = "dispatch_grok_model_tests.rs"]

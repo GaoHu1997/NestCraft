@@ -731,7 +731,7 @@ impl ProcessTree {
 
 #[cfg(test)]
 #[path = "driver_real_tests.rs"]
-mod real_tests;
+pub(crate) mod real_tests;
 #[cfg(test)]
 #[path = "driver_tests.rs"]
 mod tests;

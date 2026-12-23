@@ -64,6 +64,8 @@ struct Authority {
     scope_token: Option<String>,
     channel: Channel<Value>,
     upstream: watch::Receiver<bool>,
+    mcp_app: Option<tauri::AppHandle>,
+    mcp_tools: Vec<super::dispatch::mcp_broker::BrokerTool>,
 }
 
 #[derive(Clone)]
@@ -163,6 +165,19 @@ impl CliApprovalBridge {
         abort: watch::Receiver<bool>,
         scope_token: Option<&str>,
     ) -> Result<Self, String> {
+        Self::start_with_parent_and_mcp_app(context, turn, parent, child, channel, abort, scope_token, None)
+    }
+
+    pub(crate) fn start_with_parent_and_mcp_app(
+        context: ToolContext,
+        turn: &str,
+        parent: &ParentPermissionSnapshot,
+        child: Option<(&str, u64, &str, &str)>,
+        channel: Channel<Value>,
+        abort: watch::Receiver<bool>,
+        scope_token: Option<&str>,
+        mcp: Option<(tauri::AppHandle, Vec<super::dispatch::mcp_broker::BrokerTool>)>,
+    ) -> Result<Self, String> {
         let session = context
             .session_id
             .as_deref()
@@ -175,6 +190,10 @@ impl CliApprovalBridge {
         {
             return Err("CLI审批桥缺少有效原轮或已停止".into());
         }
+        let (mcp_app, mcp_tools) = match mcp {
+            Some((app, tools)) => (Some(app), tools),
+            None => (None, Vec::new()),
+        };
         let authority = Authority {
             context,
             turn: turn.into(),
@@ -188,6 +207,8 @@ impl CliApprovalBridge {
             scope_token: scope_token.map(str::to_owned),
             channel,
             upstream: abort.clone(),
+            mcp_app,
+            mcp_tools,
         };
         let upstream_reason = if authority.child.is_some() {
             CancelReason::ChildStopped
@@ -199,6 +220,8 @@ impl CliApprovalBridge {
             Box::pin(async move {
                 if let Some((name, arguments)) = builtin_args(&args)? {
                     run_builtin_approval(authority, name, arguments, abort).await
+                } else if let Some((name, arguments)) = external_mcp_args(&args)? {
+                    run_external_mcp_approval(authority, name, arguments, abort).await
                 } else {
                     run_approval(authority, args, abort, reason).await
                 }
@@ -321,6 +344,29 @@ impl CliApprovalBridge {
     }
 }
 
+fn external_mcp_args(args: &Value) -> Result<Option<(&str, &Value)>, String> {
+    let Some(object) = args.as_object().filter(|object| object.contains_key("externalMcp")) else {
+        return Ok(None);
+    };
+    if object.len() != 1 {
+        return Err("MCP broker 审批请求包含额外字段".into());
+    }
+    let request = &args["externalMcp"];
+    let name = request["name"]
+        .as_str()
+        .filter(|name| name.starts_with("mcp__nc-") && name.len() <= 300)
+        .ok_or("MCP broker 工具身份无效")?;
+    let input = request
+        .get("arguments")
+        .filter(|value| value.is_object())
+        .ok_or("MCP broker 参数必须为对象")?;
+    if request.as_object().is_none_or(|fields| fields.len() != 2) {
+        return Err("MCP broker 审批请求格式无效".into());
+    }
+    super::dispatch::mcp_broker::reviewable_arguments(input)?;
+    Ok(Some((name, input)))
+}
+
 impl Drop for CliApprovalBridge {
     fn drop(&mut self) {
         revoke(&self.state, CancelReason::RunEnded);
@@ -369,6 +415,11 @@ fn read_args(args: &Value) -> Result<(&str, &str), String> {
 }
 
 fn builtin_args(args: &Value) -> Result<Option<(&str, &Value)>, String> {
+    // External MCP envelopes have their own strict parser. Do not reinterpret
+    // them as legacy SSH arguments at either the client or host entry point.
+    if external_mcp_args(args)?.is_some() {
+        return Ok(None);
+    }
     let Some(arguments) = args
         .as_object()
         .filter(|object| object.contains_key("tool"))
@@ -507,6 +558,141 @@ async fn run_builtin_approval(
     })
     .await
     .map_err(|_| "原工具执行中断，请核实结果".to_string())?
+}
+
+async fn run_external_mcp_approval(
+    authority: Authority,
+    name: &str,
+    args: &Value,
+    abort: watch::Receiver<bool>,
+) -> Reply {
+    let app = authority
+        .mcp_app
+        .clone()
+        .ok_or("DSH MCP broker 的宿主执行器不可用；上游未调用")?;
+    let session = authority.context.session_id.clone();
+    run_external_mcp_approval_with(authority, name, args, abort, move |tool, args, abort, gate| async move {
+        let upstream_name = tool.name.strip_prefix(&format!("mcp__{}__", tool.server_name))
+            .ok_or("DSH MCP 工具身份校验失败；上游未调用")?;
+        super::capabilities::mcp_call_tool_checked_gated(
+            &app, &tool.server_id, upstream_name, args, &abort, session.as_deref(),
+            tokio::time::Instant::now() + Duration::from_secs(120),
+            &|conn| super::dispatch::mcp_broker::unchanged(conn, &tool), gate,
+        ).await
+    }).await
+}
+
+async fn run_external_mcp_approval_with<F, Fut>(
+    authority: Authority,
+    name: &str,
+    args: &Value,
+    abort: watch::Receiver<bool>,
+    execute: F,
+) -> Reply
+where
+    F: FnOnce(super::dispatch::mcp_broker::BrokerTool, Value, watch::Receiver<bool>, super::capabilities::McpDispatchGate) -> Fut,
+    Fut: Future<Output = Result<super::capabilities::McpCallOutcome, String>>,
+{
+    let session = authority
+        .context
+        .session_id
+        .as_deref()
+        .ok_or("DSH MCP broker 缺少宿主会话；上游未调用")?;
+    if *abort.borrow() || *authority.upstream.borrow() {
+        return Err("DSH MCP broker 当前轮已停止；上游未调用".into());
+    }
+    let frozen = super::dispatch::mcp_broker::resolve(&authority.mcp_tools, name)
+        .cloned()
+        .ok_or("DSH MCP 工具不在宿主启动冻结目录；上游未调用")?;
+    {
+        let guard = crate::db::conn()?;
+        let conn = guard.as_ref().ok_or("会话数据库不可用；上游未调用")?;
+        require_authority(conn, &authority, &abort)?;
+        super::dispatch::mcp_broker::unchanged(conn, &frozen)?;
+        super::dispatch::mcp_broker::validate_arguments(&frozen, args)?;
+    }
+    let tool_id = crate::models::new_id("dsh-mcp");
+    let epoch = super::platform_agent::request_external_mcp_approval(
+        session,
+        &authority.turn,
+        &tool_id,
+        name,
+        args,
+        &authority.channel,
+        &abort,
+    )
+    .await?;
+    // Keep the request lease (cancel / EOF / stale heartbeat), not only the parent turn.
+    if signal_ended(&abort) || signal_ended(&authority.upstream) {
+        return Err("DSH MCP broker 当前轮已停止；上游未调用".into());
+    }
+    let operation = super::platform_agent::external_mcp_operation_hash(name, args);
+    {
+        let guard = crate::db::conn()?;
+        let conn = guard.as_ref().ok_or("会话数据库不可用；上游未调用")?;
+        require_authority(conn, &authority, &abort)?;
+        crate::commands::platform_agent::require_approval_epoch(session, epoch)?;
+        crate::commands::dispatch::mcp_broker::unchanged(conn, &frozen)?;
+        super::platform_agent::begin_external_mcp_operation(
+            conn, session, &authority.turn, name, &operation,
+        )?;
+    }
+    let gate_authority = authority.clone();
+    let gate_tool = frozen.clone();
+    let gate_abort = abort.clone();
+    let gate: super::capabilities::McpDispatchGate = Arc::new(move |claim| {
+        let guard = crate::db::conn()?;
+        let conn = guard.as_ref().ok_or("MCP 执行前数据库不可用")?;
+        require_authority(conn, &gate_authority, &gate_abort)?;
+        super::dispatch::mcp_broker::unchanged(conn, &gate_tool)?;
+        let session = gate_authority.context.session_id.as_deref().ok_or("MCP 会话身份不可用")?;
+        let parent = super::chat::image_scope_cancel(session, &gate_authority.turn).ok_or("MCP 原轮已结束")?;
+        let mut signals = vec![&parent];
+        for signal in [&gate_abort, &gate_authority.upstream] {
+            if !signals.iter().any(|held| held.same_channel(signal)) { signals.push(signal); }
+        }
+        let held = signals.iter().map(|signal| signal.borrow()).collect::<Vec<_>>();
+        if held.iter().any(|value| **value) || signals.iter().any(|signal| signal.has_changed().is_err()) {
+            return Err("MCP 请求或原轮已停止；未认领发送".into());
+        }
+        // No network wait under these guards: only the transport's atomic send claim.
+        super::platform_agent::with_external_mcp_approval_epoch(session, epoch, claim)
+    });
+    let _background = super::platform_agent::track_background(session)?;
+    let result = execute(frozen, args.clone(), abort.clone(), gate).await.and_then(|outcome| {
+        let value: Value = serde_json::from_str(&outcome.content)
+            .map_err(|_| "MCP 上游回执无法解析；不得重放".to_string())?;
+        validate_external_mcp_outcome(&value, outcome.is_error).map(|_| (value, outcome.is_error))
+    });
+    // Any transport error after admission is conservatively unknown. The journal blocks
+    // a fresh callId or a later turn from silently replaying a possibly executed operation.
+    {
+        let guard = crate::db::conn()?;
+        let conn = guard.as_ref().ok_or("MCP 回执无法保存；不得重放")?;
+        super::platform_agent::finish_external_mcp_operation(
+            conn, session, &authority.turn, &operation,
+            match &result { Ok((_, true)) => "failed", Ok((_, false)) => "succeeded", Err(_) => "unknown" },
+        )?;
+    }
+    result.map(|(value, _)| value)
+}
+
+fn validate_external_mcp_outcome(value: &Value, is_error: bool) -> Result<(), String> {
+    if !value.is_object() {
+        return Err("MCP 上游回执不是对象；不得重放".into());
+    }
+    if value.get("protocolError").is_some_and(Value::is_object) {
+        return Ok(());
+    }
+    if value.get("content").is_some_and(Value::is_array)
+        || value.get("structuredContent").is_some_and(Value::is_object)
+    {
+        return Ok(());
+    }
+    if is_error {
+        return Err("MCP 错误回执缺少协议错误或内容块；不得重放".into());
+    }
+    Err("MCP 上游回执缺少内容块和结构化结果；不得重放".into())
 }
 
 fn claim_builtin(
@@ -987,6 +1173,19 @@ pub(crate) fn call_builtin_from_stdio(
     )
 }
 
+pub(crate) fn call_external_mcp_from_stdio(
+    name: &str,
+    args: &Value,
+    cancelled: &AtomicBool,
+    disconnected: &AtomicBool,
+) -> Reply {
+    call_from_stdio_with_disconnect(
+        &json!({"externalMcp":{"name":name,"arguments":args}}),
+        cancelled,
+        disconnected,
+    )
+}
+
 fn call_at(url: &str, token: &str, args: &Value, cancelled: &AtomicBool) -> Reply {
     call_at_with_disconnect(url, token, args, cancelled, &AtomicBool::new(false))
 }
@@ -1073,3 +1272,11 @@ fn call_at_with_disconnect(
 #[cfg(test)]
 #[path = "cli_ssh_approval_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "cli_mcp_broker_tests.rs"]
+mod mcp_tests;
+
+#[cfg(test)]
+#[path = "cli_mcp_broker_real_tests.rs"]
+mod mcp_real_tests;

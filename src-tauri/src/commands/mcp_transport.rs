@@ -14,6 +14,7 @@ use tokio::process::{Child, Command};
 use tokio::sync::watch;
 use tokio::time::Instant;
 
+#[cfg(test)]
 const REQUEST_BUDGET: Duration = Duration::from_secs(120);
 const INITIALIZE_BUDGET: Duration = Duration::from_secs(10);
 const HTTP_IO_BUDGET: Duration = Duration::from_secs(20);
@@ -25,6 +26,11 @@ const MAX_DNS_BYTES: usize = 64 * 1024;
 const INITIALIZING: u8 = 0;
 const CALL_MAY_HAVE_BEEN_SENT: u8 = 1;
 const STOPPED_BEFORE_CALL: u8 = 2;
+
+/// Host authority owns the locks and invokes the transport-only action while they are held.
+/// The action must not borrow a watch receiver or perform network/process I/O.
+pub(crate) type McpDispatchGate =
+    Arc<dyn Fn(&dyn Fn() -> Result<(), String>) -> Result<(), String> + Send + Sync>;
 
 /// Secrets remain host-only. In particular, do not derive Serialize or Debug for this type.
 #[derive(Clone)]
@@ -113,6 +119,25 @@ impl Control {
 
     fn claim_call(&self, abort: &watch::Receiver<bool>) -> Result<(), String> {
         self.check(abort)?;
+        self.claim_phase()
+    }
+
+    fn check_without_watch(&self) -> Result<(), String> {
+        if Instant::now() >= self.deadline {
+            self.stop(StopReason::Deadline);
+        }
+        if self.stopped.load(Ordering::SeqCst) != 0 {
+            return Err("MCP 传输已停止".into());
+        }
+        Ok(())
+    }
+
+    fn claim_without_watch(&self) -> Result<(), String> {
+        self.check_without_watch()?;
+        self.claim_phase()
+    }
+
+    fn claim_phase(&self) -> Result<(), String> {
         self.phase
             .compare_exchange(
                 INITIALIZING,
@@ -122,6 +147,33 @@ impl Control {
             )
             .map(|_| ())
             .map_err(|_| "MCP 工具调用在发送前已停止".to_string())
+    }
+
+    fn dispatch_check(
+        &self,
+        abort: &watch::Receiver<bool>,
+        gate: Option<&McpDispatchGate>,
+    ) -> Result<(), String> {
+        self.check(abort)?;
+        if let Some(gate) = gate {
+            gate(&|| self.check_without_watch())?;
+        }
+        Ok(())
+    }
+
+    fn dispatch_claim(
+        &self,
+        abort: &watch::Receiver<bool>,
+        gate: Option<&McpDispatchGate>,
+    ) -> Result<(), String> {
+        if let Some(gate) = gate {
+            // The host may already hold these same watch read locks. Observe before
+            // entering its gate; the action itself only touches control atomics/time.
+            self.check(abort)?;
+            gate(&|| self.claim_without_watch())
+        } else {
+            self.claim_call(abort)
+        }
     }
 }
 
@@ -190,6 +242,7 @@ fn finish(
     }
 }
 
+#[cfg(test)]
 pub(crate) async fn mcp_invoke(
     invocation: McpInvocation,
     tool: &str,
@@ -206,6 +259,7 @@ pub(crate) async fn mcp_invoke(
     .await
 }
 
+#[cfg(test)]
 pub(crate) async fn mcp_invoke_until(
     invocation: McpInvocation,
     tool: &str,
@@ -226,6 +280,21 @@ pub(super) async fn mcp_invoke_tracked_until(
     deadline: Instant,
     keep_alive: Option<Box<dyn Send>>,
 ) -> Result<McpCallOutcome, String> {
+    mcp_invoke_tracked_gated_until(
+        invocation, tool, arguments, abort, deadline, keep_alive, None,
+    )
+    .await
+}
+
+pub(super) async fn mcp_invoke_tracked_gated_until(
+    invocation: McpInvocation,
+    tool: &str,
+    arguments: Value,
+    abort: &watch::Receiver<bool>,
+    deadline: Instant,
+    keep_alive: Option<Box<dyn Send>>,
+    gate: Option<McpDispatchGate>,
+) -> Result<McpCallOutcome, String> {
     let control = Arc::new(Control::new(deadline));
     if control.observe(abort).is_some() {
         return finish(Err("尚未开始工具调用".into()), &control, abort, Ok(()));
@@ -233,7 +302,10 @@ pub(super) async fn mcp_invoke_tracked_until(
     match invocation {
         McpInvocation::Stdio { command, args, env } => {
             let _keep_alive = keep_alive;
-            invoke_stdio(&command, &args, &env, tool, arguments, abort, &control).await
+            invoke_stdio(
+                &command, &args, &env, tool, arguments, abort, &control, gate.as_ref(),
+            )
+            .await
         }
         McpInvocation::Http {
             url,
@@ -249,6 +321,7 @@ pub(super) async fn mcp_invoke_tracked_until(
                 abort,
                 control,
                 keep_alive,
+                gate,
             )
             .await
         }
@@ -341,10 +414,17 @@ async fn invoke_stdio(
     arguments: Value,
     abort: &watch::Receiver<bool>,
     control: &Control,
+    gate: Option<&McpDispatchGate>,
 ) -> Result<McpCallOutcome, String> {
     let mut cmd = Command::new(crate::util::resolve_command(command));
     cmd.args(args).envs(env);
     configure_child(&mut cmd);
+    // Never launch a user-configured executable after host authority was revoked.
+    if let Some(gate) = gate {
+        if let Err(error) = control.dispatch_check(abort, Some(gate)) {
+            return finish(Err(error), control, abort, Ok(()));
+        }
+    }
     let mut child = match cmd
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
@@ -386,6 +466,9 @@ async fn invoke_stdio(
     } else {
         let exchange = async {
             control.check(abort)?;
+            if let Some(gate) = gate {
+                control.dispatch_check(abort, Some(gate))?;
+            }
             send_line(&mut stdin, initialize_message()).await?;
             check_initialize(&read_response(&mut stdout, 1, control.initialize_deadline).await?)?;
             control.check(abort)?;
@@ -400,7 +483,7 @@ async fn invoke_stdio(
                 "tools/call",
                 serde_json::json!({"name": tool, "arguments": arguments}),
             );
-            control.claim_call(abort)?;
+            control.dispatch_claim(abort, gate)?;
             // Claim immediately before the first possible tool byte; partial writes are unknown.
             send_line(&mut stdin, call).await?;
             let value = read_response(&mut stdout, 2, control.deadline).await?;
@@ -522,6 +605,7 @@ async fn invoke_http(
     abort: &watch::Receiver<bool>,
     control: Arc<Control>,
     keep_alive: Option<Box<dyn Send>>,
+    gate: Option<McpDispatchGate>,
 ) -> Result<McpCallOutcome, String> {
     if !super::is_allowed_mcp_http_url(&url) {
         return finish(
@@ -565,6 +649,7 @@ async fn invoke_http(
             &worker_control,
             netloc,
             addresses,
+            gate.as_ref(),
         )
     });
     let joined = tokio::select! {
@@ -597,6 +682,18 @@ pub(super) async fn mcp_refresh_http_until(
     abort: &watch::Receiver<bool>,
     deadline: Instant,
 ) -> Result<Value, String> {
+    mcp_refresh_http_until_gated(endpoint, form, abort, deadline, None).await
+}
+
+/// Only DSH supplies live authority. Its claim runs before refresh credentials can
+/// leave the worker, after bounded DNS and any blocking-pool scheduling delay.
+pub(super) async fn mcp_refresh_http_until_gated(
+    endpoint: &str,
+    form: &[(String, String)],
+    abort: &watch::Receiver<bool>,
+    deadline: Instant,
+    gate: Option<McpDispatchGate>,
+) -> Result<Value, String> {
     let deadline = deadline.min(Instant::now() + OAUTH_REFRESH_BUDGET);
     let control = Arc::new(Control::new(deadline));
     if control.observe(abort).is_some() {
@@ -618,6 +715,7 @@ pub(super) async fn mcp_refresh_http_until(
     }
     let endpoint = endpoint.to_string();
     let form = form.to_vec();
+    let gated = gate.is_some();
     let request_abort = abort.clone();
     let worker_control = control.clone();
     let mut worker = tokio::task::spawn_blocking(move || {
@@ -636,7 +734,7 @@ pub(super) async fn mcp_refresh_http_until(
             .iter()
             .map(|(name, value)| (name.as_str(), value.as_str()))
             .collect();
-        worker_control.claim_call(&request_abort)?;
+        worker_control.dispatch_claim(&request_abort, gate.as_ref())?;
         let response = request.send_form(&form).map_err(|error| match error {
             ureq::Error::Status(code, _) => format!("MCP 刷新请求失败（HTTP {code}）"),
             ureq::Error::Transport(_) => "MCP 刷新网络请求失败或超时".to_string(),
@@ -669,6 +767,22 @@ pub(super) async fn mcp_refresh_http_until(
     let result = joined
         .map_err(|_| "MCP 刷新 worker 未返回可核验结果".to_string())
         .and_then(|result| result);
+    let result = if gated
+        && result.is_err()
+        && control.phase.load(Ordering::SeqCst) != CALL_MAY_HAVE_BEEN_SENT
+    {
+        Err(format!(
+            "MCP_AUTH_REFRESH_PRE_DISPATCH：{}",
+            serde_json::json!({
+                "operation":"oauth_refresh",
+                "toolCallSent":false,
+                "refreshRequestMayHaveBeenSent":false,
+                "replayAllowed":false,
+            })
+        ))
+    } else {
+        result
+    };
     finish_refresh(result, &control, abort, Ok(()))
 }
 
@@ -743,8 +857,10 @@ fn http_exchange(
     control: &Control,
     netloc: String,
     addresses: Vec<SocketAddr>,
+    gate: Option<&McpDispatchGate>,
 ) -> Result<McpCallOutcome, String> {
-    control.check(abort)?;
+    // Recheck after DNS/worker scheduling, before any Authorization bytes leave.
+    control.dispatch_check(abort, gate)?;
     let agent = resolved_http_agent(tls, url, netloc, addresses);
     let (session, text) = http_rpc_until(
         &agent,
@@ -756,6 +872,9 @@ fn http_exchange(
     )?;
     control.check(abort)?;
     check_initialize(&mcp_http_payload(&text)?)?;
+    if let Some(gate) = gate {
+        control.dispatch_check(abort, Some(gate))?;
+    }
     http_rpc_until(
         &agent,
         url,
@@ -770,7 +889,7 @@ fn http_exchange(
         "tools/call",
         serde_json::json!({"name":tool,"arguments":arguments}),
     );
-    control.claim_call(abort)?;
+    control.dispatch_claim(abort, gate)?;
     let (_, text) = http_rpc_until(
         &agent,
         url,
@@ -1208,3 +1327,263 @@ impl ProcessTree {
 #[cfg(test)]
 #[path = "mcp_transport_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod dsh_dispatch_gate_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicBool, AtomicUsize};
+    use std::sync::Mutex;
+
+    // The fake host serializes revocation and dispatch claims with the same lock.
+    fn gate_for(allowed: Arc<Mutex<bool>>, claims: Arc<AtomicUsize>) -> McpDispatchGate {
+        Arc::new(move |action| {
+            let allowed = allowed.lock().map_err(|_| "fixture gate poisoned")?;
+            if !*allowed {
+                return Err("DSH_FIXTURE_REVOKED".into());
+            }
+            claims.fetch_add(1, Ordering::SeqCst);
+            action()
+        })
+    }
+
+    #[tokio::test]
+    async fn dsh_http_gate_rechecks_after_handshake_and_allows_exactly_once() {
+        for revoke in [true, false] {
+            let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+            let url = format!("http://{}/mcp", server.server_addr().to_ip().unwrap());
+            let allowed = Arc::new(Mutex::new(true));
+            let server_allowed = allowed.clone();
+            let calls = Arc::new(AtomicUsize::new(0));
+            let server_calls = calls.clone();
+            let initialized = Arc::new(AtomicBool::new(false));
+            let server_initialized = initialized.clone();
+            let done = Arc::new(AtomicBool::new(false));
+            let server_done = done.clone();
+            let worker = std::thread::spawn(move || {
+                let deadline = std::time::Instant::now() + Duration::from_secs(8);
+                while !server_done.load(Ordering::SeqCst) {
+                    assert!(std::time::Instant::now() < deadline, "fixture did not settle");
+                    let Some(mut request) = server.recv_timeout(Duration::from_millis(20)).unwrap() else {
+                        continue;
+                    };
+                    assert!(request.headers().iter().any(|header| {
+                        header.field.equiv("Authorization")
+                            && header.value.as_str() == "Bearer synthetic-fixture-only"
+                    }));
+                    let message: Value = serde_json::from_reader(request.as_reader()).unwrap();
+                    let body = match message["method"].as_str().unwrap() {
+                        "initialize" => serde_json::json!({"jsonrpc":"2.0","id":1,"result":{}}),
+                        "notifications/initialized" => {
+                            server_initialized.store(true, Ordering::SeqCst);
+                            // This response is the deterministic handshake barrier: the
+                            // worker cannot reach tools/call claim until revocation commits.
+                            if revoke {
+                                *server_allowed.lock().unwrap() = false;
+                            }
+                            request.respond(tiny_http::Response::empty(202)).unwrap();
+                            continue;
+                        }
+                        "tools/call" => {
+                            assert!(server_initialized.load(Ordering::SeqCst));
+                            server_calls.fetch_add(1, Ordering::SeqCst);
+                            serde_json::json!({"jsonrpc":"2.0","id":2,"result":{"content":[{"type":"text","text":"fixture"}]}})
+                        }
+                        method => panic!("unexpected fixture method: {method}"),
+                    };
+                    request.respond(tiny_http::Response::from_string(body.to_string())
+                        .with_header(tiny_http::Header::from_bytes("Content-Type", "application/json").unwrap()))
+                        .unwrap();
+                }
+            });
+            let claims = Arc::new(AtomicUsize::new(0));
+            let (_sender, abort) = watch::channel(false);
+            let result = mcp_invoke_tracked_gated_until(
+                McpInvocation::Http { url, bearer: Some("synthetic-fixture-only".into()), allow_insecure_local_tls: false },
+                "fixture", serde_json::json!({}), &abort,
+                Instant::now() + Duration::from_secs(5), None,
+                Some(gate_for(allowed, claims.clone())),
+            ).await;
+            done.store(true, Ordering::SeqCst);
+            worker.join().unwrap();
+            assert!(initialized.load(Ordering::SeqCst));
+            assert_eq!(calls.load(Ordering::SeqCst), if revoke { 0 } else { 1 });
+            if revoke {
+                assert!(result.unwrap_err().contains("DSH_FIXTURE_REVOKED"));
+                assert_eq!(claims.load(Ordering::SeqCst), 2);
+            } else {
+                assert!(!result.unwrap().is_error);
+                assert_eq!(claims.load(Ordering::SeqCst), 3);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn dsh_http_revoked_before_initialize_sends_no_credentials() {
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/mcp", server.server_addr().to_ip().unwrap());
+        let (_sender, abort) = watch::channel(false);
+        let result = mcp_invoke_tracked_gated_until(
+            McpInvocation::Http { url, bearer: Some("synthetic-fixture-only".into()), allow_insecure_local_tls: false },
+            "fixture", serde_json::json!({}), &abort,
+            Instant::now() + Duration::from_secs(5), None,
+            Some(gate_for(Arc::new(Mutex::new(false)), Arc::new(AtomicUsize::new(0)))),
+        ).await;
+        assert!(result.unwrap_err().contains("DSH_FIXTURE_REVOKED"));
+        assert!(server.try_recv().unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn dsh_oauth_refresh_gate_orders_revocation_before_credential_post() {
+        for revoke in [true, false] {
+            let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+            let endpoint = format!("http://{}/token", server.server_addr().to_ip().unwrap());
+            let posts = Arc::new(AtomicUsize::new(0));
+            let server_posts = posts.clone();
+            let done = Arc::new(AtomicBool::new(false));
+            let server_done = done.clone();
+            let server_thread = std::thread::spawn(move || {
+                let deadline = std::time::Instant::now() + Duration::from_secs(8);
+                while !server_done.load(Ordering::SeqCst) {
+                    assert!(std::time::Instant::now() < deadline, "refresh fixture did not settle");
+                    let Some(mut request) = server.recv_timeout(Duration::from_millis(20)).unwrap() else {
+                        continue;
+                    };
+                    assert_eq!(request.url(), "/token");
+                    let mut form = String::new();
+                    request.as_reader().read_to_string(&mut form).unwrap();
+                    assert!(form.contains("refresh_token=synthetic-refresh-only"));
+                    assert!(form.contains("client_secret=synthetic-secret-only"));
+                    server_posts.fetch_add(1, Ordering::SeqCst);
+                    request.respond(tiny_http::Response::from_string(
+                        r#"{"access_token":"synthetic-access-only","expires_in":3600}"#,
+                    ).with_header(tiny_http::Header::from_bytes("Content-Type", "application/json").unwrap())).unwrap();
+                }
+            });
+            let allowed = Arc::new(Mutex::new(true));
+            let gate_allowed = allowed.clone();
+            let (arrived, mut at_claim) = watch::channel(false);
+            let (release, released) = std::sync::mpsc::sync_channel::<()>(1);
+            let released = Mutex::new(released);
+            let gate: McpDispatchGate = Arc::new(move |action| {
+                // This marker is reached after DNS/pool scheduling but before any
+                // refresh POST. Revoke before releasing the simulated host claim.
+                arrived.send_replace(true);
+                released.lock().map_err(|_| "fixture barrier poisoned")?
+                    .recv_timeout(Duration::from_secs(4)).map_err(|_| "fixture claim timed out")?;
+                let allowed = gate_allowed.lock().map_err(|_| "fixture authority poisoned")?;
+                if !*allowed {
+                    return Err("DSH_REFRESH_FIXTURE_REVOKED".into());
+                }
+                action()
+            });
+            let (_sender, abort) = watch::channel(false);
+            let refresh = tokio::spawn(async move {
+                mcp_refresh_http_until_gated(
+                    &endpoint,
+                    &[("grant_type".into(), "refresh_token".into()),
+                      ("refresh_token".into(), "synthetic-refresh-only".into()),
+                      ("client_secret".into(), "synthetic-secret-only".into())],
+                    &abort, Instant::now() + Duration::from_secs(6), Some(gate),
+                ).await
+            });
+            tokio::time::timeout(Duration::from_secs(4), at_claim.wait_for(|value| *value))
+                .await.unwrap().unwrap();
+            assert_eq!(posts.load(Ordering::SeqCst), 0);
+            if revoke {
+                *allowed.lock().unwrap() = false;
+            }
+            release.send(()).unwrap();
+            let result = refresh.await.unwrap();
+            done.store(true, Ordering::SeqCst);
+            server_thread.join().unwrap();
+            assert_eq!(posts.load(Ordering::SeqCst), if revoke { 0 } else { 1 });
+            if revoke {
+                let error = result.unwrap_err();
+                assert!(error.contains("refreshRequestMayHaveBeenSent\":false"));
+                assert!(!error.contains("synthetic-refresh-only"));
+                assert!(!error.contains("synthetic-secret-only"));
+            } else {
+                assert_eq!(result.unwrap()["access_token"], "synthetic-access-only");
+            }
+        }
+    }
+
+    struct StdioFixture(std::path::PathBuf);
+    impl StdioFixture {
+        fn new() -> Self {
+            let root = std::env::temp_dir().canonicalize().unwrap()
+                .join(format!("dsh-mcp-gate-{}", uuid::Uuid::new_v4()));
+            std::fs::create_dir(&root).unwrap();
+            Self(root)
+        }
+    }
+    impl Drop for StdioFixture {
+        fn drop(&mut self) {
+            if self.0.is_absolute()
+                && self.0.file_name().is_some_and(|name| name.to_string_lossy().starts_with("dsh-mcp-gate-"))
+                && std::env::temp_dir().canonicalize().ok().as_deref() == self.0.parent()
+            {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn dsh_stdio_gate_rechecks_after_handshake_and_allows_exactly_once() {
+        for revoke in [true, false] {
+            let fixture = StdioFixture::new();
+            let handshake = fixture.0.join("initialized");
+            let effect = fixture.0.join("calls");
+            let script = [
+                "const fs=require('fs');",
+                "require('readline').createInterface({input:process.stdin}).on('line',line=>{",
+                "const m=JSON.parse(line);",
+                "if(m.method==='initialize'){fs.writeFileSync(process.env.DSH_GATE_HANDSHAKE,'ready');process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:1,result:{}})+'\\n');}",
+                "if(m.method==='tools/call'){fs.appendFileSync(process.env.DSH_GATE_EFFECT,'x');process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:2,result:{content:[{type:'text',text:'fixture'}]}})+'\\n');}",
+                "});",
+            ].join("\n");
+            let gate_checks = Arc::new(AtomicUsize::new(0));
+            let observed = gate_checks.clone();
+            let handshake_for_gate = handshake.clone();
+            let gate: McpDispatchGate = Arc::new(move |action| {
+                observed.fetch_add(1, Ordering::SeqCst);
+                // The child writes this marker before its initialize response. Thus
+                // denial is deterministic at claim, never a timing-dependent sleep.
+                if revoke && handshake_for_gate.exists() {
+                    return Err("DSH_FIXTURE_REVOKED".into());
+                }
+                action()
+            });
+            let mut env = BTreeMap::new();
+            env.insert("DSH_GATE_HANDSHAKE".into(), handshake.to_string_lossy().into_owned());
+            env.insert("DSH_GATE_EFFECT".into(), effect.to_string_lossy().into_owned());
+            let (_sender, abort) = watch::channel(false);
+            let result = mcp_invoke_tracked_gated_until(
+                McpInvocation::Stdio { command: "node".into(), args: vec!["-e".into(), script], env },
+                "fixture", serde_json::json!({}), &abort,
+                Instant::now() + Duration::from_secs(5), None, Some(gate),
+            ).await;
+            assert!(handshake.exists());
+            assert_eq!(gate_checks.load(Ordering::SeqCst), 3);
+            if revoke {
+                assert!(result.unwrap_err().contains("DSH_FIXTURE_REVOKED"));
+                assert!(!effect.exists());
+            } else {
+                assert!(!result.unwrap().is_error);
+                assert_eq!(std::fs::read(&effect).unwrap(), b"x");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn dsh_stdio_revoked_before_spawn_never_launches_child() {
+        let (_sender, abort) = watch::channel(false);
+        let result = mcp_invoke_tracked_gated_until(
+            McpInvocation::Stdio { command: "nonexistent-dsh-fixture-executable".into(), args: vec![], env: BTreeMap::new() },
+            "fixture", serde_json::json!({}), &abort,
+            Instant::now() + Duration::from_secs(5), None,
+            Some(gate_for(Arc::new(Mutex::new(false)), Arc::new(AtomicUsize::new(0)))),
+        ).await;
+        assert!(result.unwrap_err().contains("DSH_FIXTURE_REVOKED"));
+    }
+}

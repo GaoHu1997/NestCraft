@@ -7,6 +7,14 @@ parent: FEAT-011
 
 # STORY-176：新增执行器普通会话适配
 
+> **2026-12-23 01:50 当前状态：开发中／部分验证，未完成开放验收。** 最新稳定源码 gate 5/5、broker 5/5、审批桥 18 通过、OAuth 6/6、真实 300 秒过期 1/1、cargo check/debug binary build 均 exit 0。官方 DSH rc1 经正式 workbench broker 的隔离 allow/deny/stop 测试通过，上游分别 1/0/0；AppHandle resolver 仍为测试替代，生产凭据/完整配置投影、桌面审批 UI、close 后代排空及原生绑定重启隔离未闭环。AC-13 不标通过，普通 DSH 门禁继续关闭，未替换便携版／发布。下文“尚未重跑／未执行真实 broker”均为此前检查点，当前证据以[报告最终复验](../../Test/REPORT-CR139-v3-npm与平台配置验证.md#最终稳定源码复验2026-12-23-01300150当前结论)为准。
+
+### 2026-12-22 候选刷新与 DSH 安全门禁修复（授权开发）
+
+- MiMo：成功的 SDK 检测/操作完成后通过 `app:settings-changed` 通知已挂载普通会话重新读取 `sdk_cli_candidates`；候选读取暂时失败时保留上次成功快照，避免误报 CLI 失效。
+- DSH：已实现普通会话前置 MCP broker 安全链路，但继续保持版本与真实发行门禁关闭；当前 `0.2.0-rc.1` 不能因“已安装”直接开放。宿主启动时冻结 serverId/configuration fingerprint/tool schema，DSH 只得到受管 workbench broker 的名称与 schema；每次 `tools/call` 在 upstream 前逐次审批，并贯穿请求取消/EOF、父轮停止、权限/配置/审批 epoch 及持久 operation unknown 门禁。resources/templates/prompts 不透出。
+- 验证：MiMo `sdk_detect_one` 成功通知、失败不通知、只读查询不通知 3/3。2026-12-23 真实 DSH `0.2.0-rc.1` 无 MCP 两轮/恢复合同曾在隔离 HOME + 本地 synthetic model 1/1 实际通过（0 工具、0 付费），见验证报告；该结论不证明 broker。宿主/transport 早期快照测试值 4/4、4/4、2/2、17/17 已执行，但最新 source 加入 gated OAuth refresh、CAS、真实 broker test 后尚未重新验证；最近重跑在 `driver_real_tests.rs` 发现 E0382 并停止，修复后总回归待执行。AC-STORY-176-13 的真实 broker allow/deny/stop 尚未运行，普通会话保持关闭。
+
 > 2026-12-09 现行执行：继承用户「同意，授权编码」，按 [CR-139-v3 执行包](../../LLD/WP-CR139-v3-Kimi与Antigravity-CLI.md) 移除 ZCode、新增 Kimi，统一 npm 安装和平台模型／工具；Antigravity 已取消，无占位。UI-v3 设置与退役场景已准入，软件及真实 CLI 验证进行中，未获用户验收。下列旧方案／实际结果保留版本边界，现行增量优先。
 
 - 类型：用户故事；唯一所属 [FEAT-011](../Feature/FEAT-011-会话历史与后台任务.md)，EPIC-006。
@@ -31,6 +39,7 @@ parent: FEAT-011
 | AC-STORY-176-09 | SC-139-04～08 可操作设计、版本总览及适用授权齐备后开发，浅深／宽窄成对视觉，继承中性错误与原阅读列，不增加技术重建横幅。 |
 | AC-STORY-176-10 | UI-SCROLL-001 在消息、工具详情、历史与菜单验证初始、滚动、连续、700ms 停止、嵌套及焦点／光标／选区保持，有成对动态证据。 |
 | AC-STORY-176-11 | 模拟 DSH 输入已入队而 RPC 返回错误、断线或后续 wake 会执行旧输入。关闭并重启平台后，原绑定仍阻止自动重发、手动重试与继续发送。只有可靠证据可解除原绑定阻断，无法核对时由用户选择新线程和是否重发，历史与草稿可回读。 |
+| AC-STORY-176-13 | SDK 检测成功后已挂载普通会话刷新执行器候选；检测失败和只读查询不伪造刷新，候选读取暂时失败保留上次成功快照。DSH 只有当宿主 broker 在 `tools/call` 前审批、拒绝/未知/超时/停止均零上游副作用、清单冻结且 session close 排空，并通过锁定发行隔离测试后才可进入候选。 |
 
 ## 方案、数据与准入
 

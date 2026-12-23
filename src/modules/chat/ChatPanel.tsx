@@ -1082,19 +1082,20 @@ function Panel(props: PanelProps) {
     let alive = true, inventoryGeneration = 0;
     const load = async () => {
       const gen = ++inventoryGeneration;
-      const [clis, mds] = await Promise.all([api.sdkCliCandidates().catch(() => [] as SdkState[]), api.modelCandidates().catch(() => [] as ModelCandidate[])]);
+      const [clis, mds] = await Promise.all([api.sdkCliCandidates().catch(() => null), api.modelCandidates().catch(() => null)]);
       const [value, platform, recent, ...cliPrefs] = await Promise.all([
         api.getSetting("chat.sendMode").catch(() => null).then(mode => mode ?? api.getSetting("chat.sendBehavior").catch(() => null)),
         api.getSetting("chat.defaultPlatformPermission").then(mode => platformPermissionChoice(mode ?? "limited")).catch(() => null),
         api.getSetting("chat.lastModel").then(lastModelPreference).catch(() => null),
-        ...clis.map(async cli => [cli.id, cliDefaultPermission(await api.getSetting(`cli.preferences.${cli.id}`), cli.id)] as const).map(task => task.catch(() => null)),
+        ...(clis ?? []).map(async cli => [cli.id, cliDefaultPermission(await api.getSetting(`cli.preferences.${cli.id}`), cli.id)] as const).map(task => task.catch(() => null)),
       ]);
       if (!alive || gen !== inventoryGeneration) return;
-      setCliCands(clis.filter(c => c.enabled && c.installState === "installed")); setModels(mds);
+      if (clis !== null) setCliCands(clis.filter(c => c.enabled && c.installState === "installed"));
+      if (mds !== null) setModels(mds);
       setSendMode(value === "immediate" ? "immediate" : "queue");
       setSavedPlatformPermission(platform);
       setLastModel(recent);
-      setSavedCliPermissions(Object.fromEntries(cliPrefs.filter(entry => entry !== null)));
+      if (clis !== null) setSavedCliPermissions(Object.fromEntries(cliPrefs.filter(entry => entry !== null)));
     };
     const refresh = () => { void load().catch(() => {}); };
     refresh();

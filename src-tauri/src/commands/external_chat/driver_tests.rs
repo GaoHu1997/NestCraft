@@ -338,6 +338,232 @@ async fn empty_end_turn_is_not_success_and_unknown_native_tool_is_not_accepted()
         .contains("不能确认"));
 }
 
+/// Windows fake-process evidence only: not a claim about real DSH descendants or UI.
+#[cfg(windows)]
+fn lifecycle_spec(fixture: &Fixture, phase: &str) -> DriverSpec {
+    let script = fixture.0.join("lifecycle.cjs");
+    std::fs::write(&script, FAKE_LIFECYCLE).unwrap();
+    let mut spec = fixture.spec("lifecycle");
+    spec.args = vec![script.to_string_lossy().into_owned()];
+    spec.env.insert(
+        "LIFECYCLE_ROOT".into(),
+        fixture.0.to_string_lossy().into_owned(),
+    );
+    spec.env.insert("LIFECYCLE_PHASE".into(), phase.into());
+    spec
+}
+
+#[cfg(windows)]
+fn lifecycle_lines(fixture: &Fixture) -> Vec<Value> {
+    std::fs::read_to_string(fixture.0.join("lifecycle.jsonl"))
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
+}
+
+#[cfg(windows)]
+fn assert_lifecycle_job_empty(driver: &PreparedDriver) {
+    use windows_sys::Win32::System::JobObjects::*;
+    let mut accounting: JOBOBJECT_BASIC_ACCOUNTING_INFORMATION = unsafe { std::mem::zeroed() };
+    assert_ne!(
+        unsafe {
+            QueryInformationJobObject(
+                driver.tree.0,
+                JobObjectBasicAccountingInformation,
+                &mut accounting as *mut _ as *mut _,
+                std::mem::size_of_val(&accounting) as u32,
+                std::ptr::null_mut(),
+            )
+        },
+        0
+    );
+    assert_eq!(
+        accounting.ActiveProcesses, 0,
+        "quiescent must mean the owned Job is empty"
+    );
+}
+
+#[cfg(windows)]
+async fn assert_lifecycle_markers_stopped(fixture: &Fixture) {
+    let before = std::fs::read(fixture.0.join("heartbeat.txt")).unwrap();
+    assert!(
+        !before.is_empty(),
+        "child must really have started before cancellation"
+    );
+    tokio::time::sleep(Duration::from_millis(180)).await;
+    assert_eq!(
+        std::fs::read(fixture.0.join("heartbeat.txt")).unwrap(),
+        before,
+        "owned descendant continued writing after quiescent"
+    );
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn dsh_fake_cancel_drains_late_prompt_then_close_and_reaps_orphan_job() {
+    for phase in ["stop-live-parent", "stop-orphan-parent"] {
+        let fixture = Fixture::new();
+        let (cancel, abort) = watch::channel(false);
+        let observed = Arc::new(Mutex::new(Vec::<Value>::new()));
+        let events = observed.clone();
+        let event_sink: EventSink = Arc::new(move |event| {
+            if event.pointer("/content/text").and_then(Value::as_str) == Some("child-ready") {
+                cancel.send_replace(true);
+            }
+            events.lock().unwrap().push(event);
+            Ok(())
+        });
+        let mut driver = PreparedDriver::prepare(
+            lifecycle_spec(&fixture, phase),
+            None,
+            abort.clone(),
+            event_sink,
+            accept(),
+        )
+        .await
+        .unwrap();
+        let result = tokio::time::timeout(
+            Duration::from_secs(15),
+            driver.prompt("stop exact input", abort),
+        )
+        .await
+        .expect("fake driver did not settle")
+        .unwrap();
+        assert!(result.cancelled && result.quiescent && !result.completed);
+        assert_eq!(result.native_session, "native-lifecycle");
+        assert_lifecycle_job_empty(&driver);
+        assert!(driver.child.try_wait().unwrap().is_some());
+        assert!(
+            driver.stderr.is_none(),
+            "prompt must join/take its stderr task before returning"
+        );
+        let lines = lifecycle_lines(&fixture);
+        let position = |name: &str| lines.iter().position(|v| v["event"] == name).unwrap();
+        assert!(position("child-ready") < position("cancel"));
+        assert!(position("cancel") < position("late-marker"));
+        assert!(position("late-marker") < position("stderr-flushed"));
+        assert!(position("stderr-flushed") < position("terminal"));
+        assert!(position("terminal") < position("close"));
+        if phase == "stop-orphan-parent" {
+            assert!(position("close") < position("orphan-close-ack"));
+        }
+        assert!(
+            observed.lock().unwrap().iter().any(|v| {
+                v.pointer("/content/text").and_then(Value::as_str) == Some("late-after-cancel")
+            }),
+            "original prompt must continue draining updates after cancellation"
+        );
+        assert_lifecycle_markers_stopped(&fixture).await;
+    }
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn dsh_fake_resume_after_stopped_driver_drop_keeps_same_native_binding() {
+    let fixture = Fixture::new();
+    let (cancel, abort) = watch::channel(false);
+    let event_sink: EventSink = Arc::new(move |event| {
+        if event.pointer("/content/text").and_then(Value::as_str) == Some("child-ready") {
+            cancel.send_replace(true);
+        }
+        Ok(())
+    });
+    let mut first = PreparedDriver::prepare(
+        lifecycle_spec(&fixture, "stop-orphan-parent"),
+        None,
+        abort.clone(),
+        event_sink,
+        accept(),
+    )
+    .await
+    .unwrap();
+    let stopped = tokio::time::timeout(Duration::from_secs(15), first.prompt("first input", abort))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(stopped.cancelled && stopped.quiescent);
+    let native = stopped.native_session.clone();
+    assert_lifecycle_job_empty(&first);
+    drop(first);
+    assert_lifecycle_markers_stopped(&fixture).await;
+    let (_cancel, abort) = watch::channel(false);
+    let mut reopened = PreparedDriver::prepare(
+        lifecycle_spec(&fixture, "resume"),
+        Some(&native),
+        abort.clone(),
+        Arc::new(|_| Ok(())),
+        accept(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(reopened.native_session(), native);
+    let completed = tokio::time::timeout(
+        Duration::from_secs(15),
+        reopened.prompt("second input", abort),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert!(completed.completed && completed.quiescent && !completed.cancelled);
+    assert_eq!(completed.native_session, native);
+    assert_lifecycle_job_empty(&reopened);
+    let lines = lifecycle_lines(&fixture);
+    let resume = lines.iter().find(|v| v["event"] == "resume").unwrap();
+    assert_eq!(resume["sessionId"], native);
+    assert_eq!(lines.iter().filter(|v| v["event"] == "new").count(), 1);
+    assert_eq!(lines.iter().filter(|v| v["event"] == "close").count(), 2);
+    let prompts = lines
+        .iter()
+        .filter(|v| v["event"] == "prompt")
+        .collect::<Vec<_>>();
+    assert_eq!(prompts.len(), 2);
+    assert_eq!(prompts[0]["text"], "first input");
+    assert_eq!(prompts[1]["text"], "second input");
+    assert_lifecycle_markers_stopped(&fixture).await;
+}
+
+#[cfg(windows)]
+const FAKE_LIFECYCLE: &str = r#"
+const fs=require('node:fs'), path=require('node:path'), cp=require('node:child_process');
+const root=process.env.LIFECYCLE_ROOT, phase=process.env.LIFECYCLE_PHASE;
+const log=(event,extra={})=>fs.appendFileSync(path.join(root,'lifecycle.jsonl'),JSON.stringify({event,...extra})+'\n');
+const emit=value=>process.stdout.write(JSON.stringify({jsonrpc:'2.0',...value})+'\n');
+const reply=(id,result)=>emit({id,result});
+const update=text=>emit({method:'session/update',params:{sessionId:'native-lifecycle',update:{sessionUpdate:'agent_message_chunk',content:{type:'text',text}}}});
+const childCode=[
+ "const fs=require('node:fs'),path=require('node:path');const root=process.env.LIFECYCLE_ROOT;",
+ "const log=e=>fs.appendFileSync(path.join(root,'lifecycle.jsonl'),JSON.stringify({event:e})+'\\n');",
+ "const tick=()=>fs.appendFileSync(path.join(root,'heartbeat.txt'),'.');tick();setInterval(tick,10);",
+ "let closeId;process.on('message',m=>{if(m==='cancel'){log('late-marker');process.send('late-ready');}else if(m.close!==undefined){closeId=m.close;process.send('close-ready');}});",
+ "process.on('disconnect',()=>{if(closeId!==undefined){log('orphan-close-ack');process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:closeId,result:{}})+'\\n');}});",
+ "process.send('ready');"
+].join('\n');
+let child,promptId,closeId;
+require('node:readline').createInterface({input:process.stdin}).on('line',line=>{
+ const f=JSON.parse(line),p=f.params||{};
+ if(f.method==='initialize') return reply(f.id,{protocolVersion:1,agentCapabilities:{sessionCapabilities:{resume:{},close:{}}}});
+ if(f.method==='session/new'){log('new');return reply(f.id,{sessionId:'native-lifecycle',configOptions:[]});}
+ if(f.method==='session/resume'){log('resume',{sessionId:p.sessionId});if(p.sessionId!=='native-lifecycle')process.exit(9);return reply(f.id,{configOptions:[]});}
+ if(f.method==='session/set_config_option')return reply(f.id,{configOptions:[{id:p.configId,type:'select',currentValue:p.value}]});
+ if(f.method==='session/prompt'){
+  promptId=f.id;log('prompt',{text:p.prompt[0].text});
+  // Windows 下 detached 让模拟孤儿子进程在假父进程退出后仍可回写关闭回执；仍继承 stdout 并受外层 Job 管理。
+  child=cp.spawn(process.execPath,['-e',childCode],{stdio:['ignore','inherit','inherit','ipc'],env:process.env,detached:true});
+  child.on('message',m=>{
+   if(m==='ready'){log('child-ready');update(phase==='resume'?'resumed-output':'child-ready');if(phase==='resume'){log('terminal');reply(promptId,{stopReason:'end_turn'});}}
+   if(m==='late-ready'){update('late-after-cancel');process.stderr.write('diagnostic'.repeat(250000),()=>{log('stderr-flushed');log('terminal');reply(promptId,{stopReason:'cancelled'});});}
+   if(m==='close-ready')process.exit(0);
+  });return;
+ }
+ if(f.method==='session/cancel'){log('cancel');child.send('cancel');return;}
+ if(f.method==='session/close'){
+  log('close');if(phase==='stop-orphan-parent'){closeId=f.id;child.send({close:closeId});return;}
+  return reply(f.id,{});
+ }
+});
+"#;
+
 const FAKE: &str = r#"
 const readline=require('node:readline'), fs=require('node:fs');
 const mode=process.env.FAKE_CASE; let promptId;
@@ -351,12 +577,16 @@ readline.createInterface({input:process.stdin}).on('line',line=>{
  if(f.method==='initialize') return reply(f.id,{protocolVersion:1,agentCapabilities:{sessionCapabilities:{resume:{},close:{}}}});
  if(f.method==='session/new') return reply(f.id,{sessionId:'native-test',configOptions:[]});
  if(f.method==='session/resume') return reply(f.id,{configOptions:[]});
- if(f.method==='session/set_config_option') return reply(f.id,{configOptions:[{id:p.configId,type:'select',currentValue:mode==='wrong-model'?'wrong':p.value}]});
+ if(f.method==='session/set_config_option') return mode==='reject-config'
+  ? emit({id:f.id,error:{code:-32602,message:'PRIVATE_UPSTREAM_DETAIL'}})
+  : reply(f.id,{configOptions:[{id:p.configId,type:'select',currentValue:mode==='wrong-model'?'wrong':p.value}]});
  if(f.method==='session/close') return reply(f.id,{});
  if(f.method==='session/cancel') return reply(promptId,{stopReason:'cancelled'});
  if(f.method==='session/prompt') {
    promptId=f.id; fs.writeFileSync(process.env.FAKE_MARKER,p.prompt[0].text);
    if(mode==='empty') return terminal();
+   if(mode==='reject-prompt') return emit({id:f.id,error:{code:-32000,message:'PRIVATE_UPSTREAM_DETAIL'}});
+   if(mode==='large-update') update({sessionUpdate:'agent_message_chunk',content:{type:'text',text:'x'.repeat(3*1024*1024)}});
    if(mode==='foreign') return update({sessionUpdate:'agent_message_chunk',content:{type:'text',text:'foreign'}},'other-session');
    if(mode==='unknown') return emit({id:'reverse-unknown',method:'session/request_user_question',params:{sessionId:'native-test'}});
    if(mode==='approval') {

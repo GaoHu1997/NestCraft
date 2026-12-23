@@ -9,17 +9,20 @@ use std::{
     },
 };
 
-struct Server {
-    address: String,
+pub(crate) struct Server {
+    pub(crate) address: String,
     stopped: Arc<AtomicBool>,
-    requests: Arc<Mutex<Vec<Value>>>,
+    pub(crate) requests: Arc<Mutex<Vec<Value>>>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
 impl Server {
     fn start() -> Self {
         Self::start_with_tool(false)
     }
-    fn start_with_tool(tool: bool) -> Self {
+    pub(crate) fn start_with_tool(tool: bool) -> Self {
+        Self::start_with_broker_tool(tool, None)
+    }
+    pub(crate) fn start_with_broker_tool(tool: bool, broker_tool: Option<String>) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         listener.set_nonblocking(true).unwrap();
         let address = listener.local_addr().unwrap().to_string();
@@ -32,6 +35,7 @@ impl Server {
                 match listener.accept() {
                     Ok((mut stream, _)) => {
                         let seen = seen.clone();
+                        let broker_tool = broker_tool.clone();
                         std::thread::spawn(move || {
                             // Winsock may inherit nonblocking mode from the listening socket.
                             stream.set_nonblocking(false).unwrap();
@@ -145,11 +149,16 @@ impl Server {
                                     if std::env::var("CR139_REAL_MCP").ok().as_deref() == Some("1")
                                     {
                                         if let Some(name) = names.iter().copied().find(|name| {
-                                            name.starts_with("mcp__nc-workbench__")
-                                                || name.starts_with("nc-workbench_")
+                                            if let Some(expected) = broker_tool.as_deref() {
+                                                *name == expected
+                                            } else {
+                                                name.starts_with("mcp__nc-workbench__")
+                                                    || name.starts_with("nc-workbench_")
+                                            }
                                         }) {
                                             Some((name, json!({"text":"platform fixture"})))
-                                        } else if names.contains(&"mcp_tool_use")
+                                        } else if broker_tool.is_none()
+                                            && names.contains(&"mcp_tool_use")
                                             && body["messages"]
                                                 .to_string()
                                                 .contains("nc-workbench_echo")

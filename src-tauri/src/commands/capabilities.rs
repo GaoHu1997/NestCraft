@@ -2044,8 +2044,8 @@ fn mcp_http_discover(
 }
 
 /// HTTP MCP 凭据：OAuth 走受管令牌/刷新，bearer 走静态受管密钥，none 不加认证头。
-fn mcp_http_bearer(
-    app: &tauri::AppHandle,
+fn mcp_http_bearer<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
     server_id: &str,
     auth_mode: &str,
 ) -> Result<Option<String>, String> {
@@ -2199,7 +2199,30 @@ pub(crate) fn mcp_cached_tools(conn: &rusqlite::Connection) -> Vec<McpCachedTool
 
 #[path = "mcp_transport.rs"]
 mod mcp_transport;
-pub(crate) use mcp_transport::{mcp_invoke, mcp_invoke_until, McpInvocation};
+#[cfg(test)]
+pub(crate) use mcp_transport::{mcp_invoke, mcp_invoke_until};
+pub(crate) use mcp_transport::{McpDispatchGate, McpInvocation};
+
+#[cfg(test)]
+pub(crate) async fn test_mcp_invoke_gated(
+    invocation: McpInvocation,
+    tool: &str,
+    args: serde_json::Value,
+    abort: &tokio::sync::watch::Receiver<bool>,
+    deadline: tokio::time::Instant,
+    gate: McpDispatchGate,
+) -> Result<McpCallOutcome, String> {
+    mcp_transport::mcp_invoke_tracked_gated_until(
+        invocation,
+        tool,
+        args,
+        abort,
+        deadline,
+        None,
+        Some(gate),
+    )
+    .await
+}
 
 /// MCP 执行结果完整保留协议字段（包括非文本 content 与 structuredContent）。
 #[derive(Debug, Clone)]
@@ -2422,8 +2445,8 @@ pub(crate) async fn mcp_call_tool_until(
 
 /// The caller supplies its own live/fingerprint check. No Node authority is minted here,
 /// and neither DB lock crosses credential refresh or a transport await.
-pub(crate) async fn mcp_call_tool_checked(
-    app: &tauri::AppHandle,
+pub(crate) async fn mcp_call_tool_checked<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
     server_id: &str,
     tool: &str,
     arguments: serde_json::Value,
@@ -2431,6 +2454,50 @@ pub(crate) async fn mcp_call_tool_checked(
     session_id: Option<&str>,
     deadline: tokio::time::Instant,
     check: &(dyn Fn(&rusqlite::Connection) -> Result<(), String> + Send + Sync),
+) -> Result<McpCallOutcome, String> {
+    mcp_call_tool_checked_inner(
+        app, server_id, tool, arguments, abort, session_id, deadline, check, None,
+    )
+    .await
+}
+
+/// DSH-only live dispatch gate. The host revalidates and claims under its own locks;
+/// no such lock is retained across credential refresh, process I/O, or network awaits.
+pub(crate) async fn mcp_call_tool_checked_gated<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    server_id: &str,
+    tool: &str,
+    arguments: serde_json::Value,
+    abort: &tokio::sync::watch::Receiver<bool>,
+    session_id: Option<&str>,
+    deadline: tokio::time::Instant,
+    check: &(dyn Fn(&rusqlite::Connection) -> Result<(), String> + Send + Sync),
+    gate: McpDispatchGate,
+) -> Result<McpCallOutcome, String> {
+    mcp_call_tool_checked_inner(
+        app,
+        server_id,
+        tool,
+        arguments,
+        abort,
+        session_id,
+        deadline,
+        check,
+        Some(gate),
+    )
+    .await
+}
+
+async fn mcp_call_tool_checked_inner<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    server_id: &str,
+    tool: &str,
+    arguments: serde_json::Value,
+    abort: &tokio::sync::watch::Receiver<bool>,
+    session_id: Option<&str>,
+    deadline: tokio::time::Instant,
+    check: &(dyn Fn(&rusqlite::Connection) -> Result<(), String> + Send + Sync),
+    gate: Option<McpDispatchGate>,
 ) -> Result<McpCallOutcome, String> {
     if *abort.borrow() || abort.has_changed().is_err() {
         return Err("MCP_CANCELLED：未开始工具调用".into());
@@ -2474,8 +2541,11 @@ pub(crate) async fn mcp_call_tool_checked(
         }
         "http" => {
             let url = url.ok_or("http 服务器缺少 URL")?;
+            if let Some(gate) = &gate {
+                gate(&|| Ok(()))?;
+            }
             let bearer = if auth_mode == "oauth" {
-                Some(mcp_access_token_until(app, server_id, abort, deadline).await?)
+                Some(mcp_access_token_until(app, server_id, abort, deadline, gate.clone()).await?)
             } else {
                 mcp_http_bearer(app, server_id, &auth_mode)?
             };
@@ -2495,10 +2565,26 @@ pub(crate) async fn mcp_call_tool_checked(
         .map(crate::commands::platform_agent::track_background)
         .transpose()?
         .map(|guard| Box::new(guard) as Box<dyn Send>);
-    mcp_transport::mcp_invoke_tracked_until(
-        invocation, tool, arguments, abort, deadline, keep_alive,
-    )
-    .await
+    match gate {
+        Some(gate) => {
+            mcp_transport::mcp_invoke_tracked_gated_until(
+                invocation,
+                tool,
+                arguments,
+                abort,
+                deadline,
+                keep_alive,
+                Some(gate),
+            )
+            .await
+        }
+        None => {
+            mcp_transport::mcp_invoke_tracked_until(
+                invocation, tool, arguments, abort, deadline, keep_alive,
+            )
+            .await
+        }
+    }
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -2611,12 +2697,16 @@ fn query_value(query: &str, key: &str) -> Option<String> {
         .next()
 }
 
-fn mcp_secret_path(app: &tauri::AppHandle) -> Result<std::path::PathBuf, String> {
+fn mcp_secret_path<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+) -> Result<std::path::PathBuf, String> {
     let _ = app;
     Ok(crate::storage_layout::category("secrets")?.join("secrets.json"))
 }
 
-fn read_secret_map(app: &tauri::AppHandle) -> Result<BTreeMap<String, String>, String> {
+fn read_secret_map<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+) -> Result<BTreeMap<String, String>, String> {
     match std::fs::read(mcp_secret_path(app)?) {
         Ok(bytes) => serde_json::from_slice(&bytes).map_err(|_| "受管密钥文件格式无效".into()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(BTreeMap::new()),
@@ -2624,7 +2714,10 @@ fn read_secret_map(app: &tauri::AppHandle) -> Result<BTreeMap<String, String>, S
     }
 }
 
-fn write_secret_map(app: &tauri::AppHandle, map: &BTreeMap<String, String>) -> Result<(), String> {
+fn write_secret_map<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    map: &BTreeMap<String, String>,
+) -> Result<(), String> {
     let path = mcp_secret_path(app)?;
     let tmp = path.with_file_name(format!("secrets-mcp-{}.tmp", uuid::Uuid::new_v4().simple()));
     let result = (|| {
@@ -2648,8 +2741,8 @@ fn write_secret_map(app: &tauri::AppHandle, map: &BTreeMap<String, String>) -> R
     result.map(|_| ()).map_err(|e| e.to_string())
 }
 
-fn save_mcp_token(
-    app: &tauri::AppHandle,
+fn save_mcp_token<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
     reference: &str,
     token: &StoredMcpToken,
 ) -> Result<(), String> {
@@ -2662,8 +2755,8 @@ fn save_mcp_token(
     write_secret_map(app, &map)
 }
 
-fn load_mcp_token(
-    app: &tauri::AppHandle,
+fn load_mcp_token<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
     reference: &str,
 ) -> Result<Option<StoredMcpToken>, String> {
     let _guard = secret_lock();
@@ -2673,7 +2766,10 @@ fn load_mcp_token(
         .transpose()
 }
 
-fn remove_mcp_token(app: &tauri::AppHandle, reference: &str) -> Result<(), String> {
+fn remove_mcp_token<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    reference: &str,
+) -> Result<(), String> {
     let _guard = secret_lock();
     let mut map = read_secret_map(app)?;
     map.remove(reference);
@@ -2681,14 +2777,21 @@ fn remove_mcp_token(app: &tauri::AppHandle, reference: &str) -> Result<(), Strin
 }
 
 /// 静态凭据（如 MCP Bearer）：与 OAuth 令牌共用受管密钥文件，但保存原始字符串。
-fn save_mcp_credential(app: &tauri::AppHandle, reference: &str, value: &str) -> Result<(), String> {
+fn save_mcp_credential<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    reference: &str,
+    value: &str,
+) -> Result<(), String> {
     let _guard = secret_lock();
     let mut map = read_secret_map(app)?;
     map.insert(reference.to_string(), value.to_string());
     write_secret_map(app, &map)
 }
 
-fn load_mcp_credential(app: &tauri::AppHandle, reference: &str) -> Result<Option<String>, String> {
+fn load_mcp_credential<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    reference: &str,
+) -> Result<Option<String>, String> {
     let _guard = secret_lock();
     let map = read_secret_map(app)?;
     Ok(map
@@ -2697,7 +2800,10 @@ fn load_mcp_credential(app: &tauri::AppHandle, reference: &str) -> Result<Option
         .cloned())
 }
 
-fn remove_mcp_credential(app: &tauri::AppHandle, reference: &str) -> Result<(), String> {
+fn remove_mcp_credential<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    reference: &str,
+) -> Result<(), String> {
     remove_mcp_token(app, reference)
 }
 
@@ -2843,6 +2949,22 @@ fn set_mcp_auth_status(
     let conn = guard.as_ref().ok_or("db not initialized")?;
     conn.execute("UPDATE mcp_server SET authStatus=?2, authCredentialRef=?3, authRevision=authRevision+1 WHERE id=?1", rusqlite::params![server_id, status, reference]).map_err(|e| e.to_string())?;
     Ok(())
+}
+
+/// Update shared auth state only if the exact authorization snapshot is still current.
+fn set_mcp_auth_status_if_current(
+    server_id: &str,
+    expected_status: &str,
+    expected_reference: Option<&str>,
+    status: &str,
+) -> Result<bool, String> {
+    let guard = db::conn()?;
+    let conn = guard.as_ref().ok_or("db not initialized")?;
+    let changed = conn.execute(
+        "UPDATE mcp_server SET authStatus=?4,authRevision=authRevision+1 WHERE id=?1 AND authStatus=?2 AND authCredentialRef IS ?3",
+        rusqlite::params![server_id, expected_status, expected_reference, status],
+    ).map_err(|error| error.to_string())?;
+    Ok(changed == 1)
 }
 
 fn mark_mcp_attempt(state: &str, status: &str) -> Result<(), String> {
@@ -3180,7 +3302,10 @@ pub(crate) fn mcp_http_authorization(
 }
 
 /// 读取并在临近过期时刷新NestCraft拥有的MCP访问令牌。
-pub(crate) fn mcp_access_token(app: &tauri::AppHandle, server_id: &str) -> Result<String, String> {
+pub(crate) fn mcp_access_token<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    server_id: &str,
+) -> Result<String, String> {
     let prepared = prepare_mcp_access_token(app, server_id)?;
     let Some(form) = prepared.refresh_form.as_deref() else {
         return Ok(prepared.token.access_token);
@@ -3191,11 +3316,12 @@ pub(crate) fn mcp_access_token(app: &tauri::AppHandle, server_id: &str) -> Resul
 
 /// Async tool calls keep their original cancellation/deadline through credential refresh.
 /// The same private prepare/finalize stages preserve the synchronous credential policy.
-async fn mcp_access_token_until(
-    app: &tauri::AppHandle,
+async fn mcp_access_token_until<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
     server_id: &str,
     abort: &tokio::sync::watch::Receiver<bool>,
     deadline: tokio::time::Instant,
+    gate: Option<McpDispatchGate>,
 ) -> Result<String, String> {
     if *abort.borrow() || abort.has_changed().is_err() {
         return Err("MCP_CANCELLED：尚未开始凭据解析或工具调用".into());
@@ -3207,14 +3333,20 @@ async fn mcp_access_token_until(
     let Some(form) = prepared.refresh_form.as_deref() else {
         return Ok(prepared.token.access_token);
     };
-    let response = mcp_transport::mcp_refresh_http_until(
+    let response = mcp_transport::mcp_refresh_http_until_gated(
         &prepared.token.token_endpoint,
         form,
         abort,
         deadline,
+        gate,
     )
     .await;
-    finish_mcp_access_token(app, server_id, prepared, response)
+    // A DSH authority gate can reject before refresh_token/client_secret leaves the host.
+    // That is not evidence that the shared credential expired or was rejected upstream.
+    match response {
+        Err(error) if error.contains("refreshRequestMayHaveBeenSent\":false") => Err(error),
+        other => finish_mcp_access_token(app, server_id, prepared, other),
+    }
 }
 
 struct PreparedMcpAccess {
@@ -3223,8 +3355,8 @@ struct PreparedMcpAccess {
     refresh_form: Option<Vec<(String, String)>>,
 }
 
-fn prepare_mcp_access_token(
-    app: &tauri::AppHandle,
+fn prepare_mcp_access_token<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
     server_id: &str,
 ) -> Result<PreparedMcpAccess, String> {
     let (status, reference, current_url): (String, Option<String>, Option<String>) = {
@@ -3279,8 +3411,8 @@ fn prepare_mcp_access_token(
     })
 }
 
-fn finish_mcp_access_token(
-    app: &tauri::AppHandle,
+fn finish_mcp_access_token<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
     server_id: &str,
     prepared: PreparedMcpAccess,
     response: Result<Value, String>,
@@ -3294,14 +3426,24 @@ fn finish_mcp_access_token(
         Ok(response) => response,
         Err(error) => {
             // Keep the original refresh-failure transition; no late token is saved.
-            let _ = set_mcp_auth_status(server_id, "expired", Some(&reference));
+            let _ = set_mcp_auth_status_if_current(
+                server_id,
+                "authenticated",
+                Some(&reference),
+                "expired",
+            );
             return Err(error);
         }
     };
     let access = match response.get("access_token").and_then(|v| v.as_str()) {
         Some(value) => value,
         None => {
-            let _ = set_mcp_auth_status(server_id, "expired", Some(&reference));
+            let _ = set_mcp_auth_status_if_current(
+                server_id,
+                "authenticated",
+                Some(&reference),
+                "expired",
+            );
             return Err("MCP刷新响应缺少access_token".into());
         }
     };
@@ -3575,3 +3717,7 @@ mod cr107_stdio_cancel_tests {
         std::fs::remove_file(marker).unwrap();
     }
 }
+
+#[cfg(test)]
+#[path = "mcp_production_credential_tests.rs"]
+mod mcp_production_credential_tests;

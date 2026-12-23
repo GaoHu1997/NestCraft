@@ -35,6 +35,7 @@ pub(crate) struct PlatformToolsConfig {
     pub allowed_patterns: Vec<String>,
     pub fingerprint: String,
     bridge: Option<crate::commands::cli_ssh_approval::CliApprovalBridge>,
+    _image_scope: Option<crate::commands::image_artifacts::ChildScopeLease>,
 }
 
 impl PlatformToolsConfig {
@@ -57,11 +58,24 @@ pub(crate) fn prepare_platform_tools(
     permission: Option<&str>,
     channel: &tauri::ipc::Channel<serde_json::Value>,
     abort: tokio::sync::watch::Receiver<bool>,
+    dsh_broker: bool,
 ) -> Result<PlatformToolsConfig, String> {
     let root = crate::storage_layout::root()?;
     let mut rows = super::enabled_mcp_servers()?;
     let mut bridge = None;
-    if let Some((dir, project, feature)) = super::built_in_workbench_config(app, project_id, None)?
+    let broker_feature = if dsh_broker {
+        let guard = crate::db::conn()?;
+        let conn = guard.as_ref().ok_or("会话数据库不可用")?;
+        let (project, feature): (Option<String>, Option<String>) = conn.query_row(
+            "SELECT projectId,featureId FROM session WHERE id=?1", [session_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        ).map_err(|_| "DSH MCP broker 会话范围不可读取")?;
+        if project.as_deref() != project_id {
+            return Err("DSH MCP broker 会话项目不匹配，未发布工具".into());
+        }
+        feature
+    } else { None };
+    if let Some((dir, project, feature)) = super::built_in_workbench_config(app, project_id, broker_feature.as_deref())?
     {
         rows = super::merge_built_in_workbench(
             rows,
@@ -75,21 +89,42 @@ pub(crate) fn prepare_platform_tools(
         let context = crate::commands::ai_tools::ToolContext {
             project_id: project_id.map(str::to_owned),
             data_dir: root,
-            execution_feature_id: None,
+            execution_feature_id: feature.clone(),
             session_id: Some(session_id.to_owned()),
         };
-        let authority = crate::commands::cli_ssh_approval::CliApprovalBridge::start(
+        let (parent, catalog) = {
+            let guard = crate::db::conn()?;
+            let conn = guard.as_ref().ok_or("会话数据库不可用")?;
+            (
+                crate::commands::platform_agent::ParentPermissionSnapshot::capture(
+                    conn, session_id, permission,
+                )?,
+                if dsh_broker { super::mcp_broker::snapshot(conn)? } else { Vec::new() },
+            )
+        };
+        let wire_catalog = super::mcp_broker::wire_catalog(&catalog)?;
+        let authority = crate::commands::cli_ssh_approval::CliApprovalBridge::start_with_parent_and_mcp_app(
             context,
             &turn,
-            permission,
+            &parent,
             None,
             channel.clone(),
             abort,
+            None,
+            dsh_broker.then(|| (app.clone(), catalog)),
         )?;
         if let Some(workbench) = rows.iter_mut().find(|row| row.builtin) {
             workbench.env.extend(authority.environment());
+            if dsh_broker {
+                workbench.env.insert("DSH_MCP_BROKER".into(), "1".into());
+                workbench.env.insert("DSH_MCP_BROKER_TOOLS".into(), wire_catalog);
+            }
         }
         bridge = Some(authority);
+    }
+    if dsh_broker {
+        // DSH must never receive raw user stdio commands, environment secrets, HTTP URLs or tokens.
+        rows.retain(|row| row.builtin);
     }
     let (mcp_servers, allowed_patterns, fingerprint) =
         platform_tool_projection(&rows, &|server| {
@@ -100,6 +135,97 @@ pub(crate) fn prepare_platform_tools(
         allowed_patterns,
         fingerprint,
         bridge,
+        _image_scope: None,
+    })
+}
+
+/// 平台子代理（含 ACP 新执行器）使用的工具投影：与旧 CLI 子代理同源的
+/// child scope 与父轮审批桥，不能用普通会话的父授权代替。
+pub(crate) fn prepare_subagent_platform_tools(
+    app: &tauri::AppHandle,
+    ctx: &crate::commands::ai_tools::ToolContext,
+    parent_session_id: &str,
+    parent_turn_id: &str,
+    parent: &crate::commands::platform_agent::ParentPermissionSnapshot,
+    run: &crate::commands::subagent::AgentRun,
+    generation: u64,
+    channel: &tauri::ipc::Channel<serde_json::Value>,
+    cancel: &tokio::sync::watch::Receiver<bool>,
+) -> Result<PlatformToolsConfig, String> {
+    let mut rows = super::enabled_mcp_servers()?;
+    if let Some((dir, project, feature)) = super::built_in_workbench_config(
+        app,
+        ctx.project_id.as_deref(),
+        ctx.execution_feature_id.as_deref(),
+    )? {
+        if ctx.data_dir != dir {
+            return Err("子智能体工具的数据目录与宿主不同，未启动工具".into());
+        }
+        rows = super::merge_built_in_workbench(
+            rows,
+            &dir,
+            project.as_deref(),
+            feature.as_deref(),
+            None,
+        );
+    }
+    let mut bridge = None;
+    let mut image_scope = None;
+    if let Some(workbench) = rows.iter_mut().find(|server| server.builtin) {
+        let project_id = ctx
+            .project_id
+            .as_deref()
+            .ok_or("子智能体产物能力缺少项目身份")?;
+        workbench.args.push("--require-child-scope".into());
+        let scope = crate::commands::image_artifacts::issue_child_scope(
+            &ctx.data_dir,
+            parent_session_id,
+            parent_turn_id,
+            &run.agent_id,
+            generation,
+            project_id,
+            ctx.execution_feature_id.as_deref(),
+            &run.permission,
+            &run.cli,
+            parent,
+        )?;
+        scope.bind_cancel(cancel.clone())?;
+        let scope_token = scope.token().to_owned();
+        workbench.env.extend(scope.environment());
+        let context = crate::commands::ai_tools::ToolContext {
+            project_id: Some(project_id.to_owned()),
+            data_dir: ctx.data_dir.clone(),
+            execution_feature_id: ctx.execution_feature_id.clone(),
+            session_id: Some(parent_session_id.to_owned()),
+        };
+        let approval = crate::commands::cli_ssh_approval::CliApprovalBridge::start_with_parent(
+            context,
+            parent_turn_id,
+            parent,
+            Some((
+                run.agent_id.as_str(),
+                generation,
+                run.cli.as_str(),
+                run.permission.as_str(),
+            )),
+            channel.clone(),
+            cancel.clone(),
+            Some(&scope_token),
+        )?;
+        workbench.env.extend(approval.environment());
+        bridge = Some(approval);
+        image_scope = Some(scope);
+    }
+    let (mcp_servers, allowed_patterns, fingerprint) =
+        platform_tool_projection(&rows, &|server| {
+            crate::commands::capabilities::mcp_http_authorization(app, &server.id)
+        })?;
+    Ok(PlatformToolsConfig {
+        mcp_servers,
+        allowed_patterns,
+        fingerprint,
+        bridge,
+        _image_scope: image_scope,
     })
 }
 
@@ -264,6 +390,61 @@ pub(crate) fn prepare_provider_with_tools_for_attempt(
         (None, None)
     };
     let config = prepare_provider_with_endpoint(selection, data_root, attempt_id, permission, Some(app), allowed_patterns, endpoint)?;
+    Ok((config, lease))
+}
+
+/// 平台子代理的 ACP 供应商配置：复用 attempt 的端点/密钥/路由租约合同，
+/// 但父会话、代理身份与代次必须真正传入，不能把 attempt 冒充子代理。
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn prepare_provider_with_tools_for_subagent(
+    selection: &ProviderSelection,
+    data_root: &Path,
+    parent_session_id: &str,
+    agent_id: &str,
+    generation: u64,
+    permission: Option<&str>,
+    app: &tauri::AppHandle,
+    allowed_patterns: &[String],
+    cancel: &tokio::sync::watch::Receiver<bool>,
+) -> Result<
+    (
+        ExternalProviderConfig,
+        Option<crate::commands::model_routing_gateway::SubagentRouteLease>,
+    ),
+    String,
+> {
+    if *cancel.borrow() || cancel.has_changed().is_err() {
+        return Err("子智能体发送已停止".into());
+    }
+    let (endpoint, lease) = if let Some(candidate) = &selection.route_candidate {
+        let (target, lease) = crate::commands::model_routing_gateway::endpoint_for_subagent(
+            app.clone(),
+            parent_session_id,
+            agent_id,
+            generation,
+            cancel,
+        )?;
+        target.register_model(candidate.clone());
+        let base = target.cli_base_url(
+            if selection.model_api == ModelApi::AnthropicMessages {
+                "claude"
+            } else {
+                "grok"
+            },
+        );
+        (Some((base, target.token)), Some(lease))
+    } else {
+        (None, None)
+    };
+    let config = prepare_provider_with_endpoint(
+        selection,
+        data_root,
+        agent_id,
+        permission,
+        Some(app),
+        allowed_patterns,
+        endpoint,
+    )?;
     Ok((config, lease))
 }
 

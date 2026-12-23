@@ -376,7 +376,10 @@ fn dispatch_approval_aware_stdio(
                 && request.message.as_ref().is_some_and(|message| {
                     message["method"] == "tools/call"
                         && message["params"]["name"].as_str().is_some_and(|name| {
-                            name == "ssh_exec" || is_cli_builtin_approval_tool(name)
+                            name == "ssh_exec"
+                                || is_cli_builtin_approval_tool(name)
+                                || (std::env::var("DSH_MCP_BROKER").ok().as_deref() == Some("1")
+                                    && name.starts_with("mcp__nc-"))
                         })
                 });
             if !is_approval {
@@ -1624,6 +1627,11 @@ fn list_tools(ctx: &ToolContext) -> Result<Vec<Value>, String> {
         });
         business_cr111::managed_publication_names(conn, ctx)?;
     }
+    if std::env::var("DSH_MCP_BROKER").ok().as_deref() == Some("1") {
+        let raw = std::env::var("DSH_MCP_BROKER_TOOLS")
+            .map_err(|_| "DSH MCP broker 清单缺失".to_string())?;
+        out.extend(crate::commands::dispatch::mcp_broker::wire_definitions(&raw)?);
+    }
     Ok(out)
 }
 
@@ -1728,6 +1736,12 @@ fn call_tool_after_active_entry(
     cancelled: Option<&std::sync::atomic::AtomicBool>,
     disconnected: Option<&std::sync::atomic::AtomicBool>,
 ) -> Value {
+    if name.starts_with("mcp__nc-") {
+        return match dsh_mcp_broker_call(ctx, name, args, cancelled, disconnected) {
+            Ok(value) => value,
+            Err(error) => tool_error(&error),
+        };
+    }
     if name == "browser_batch" {
         return tool_error("批量操作由工作台平台会话提供");
     }
@@ -1844,6 +1858,51 @@ fn call_tool_after_active_entry(
         }
         Err(e) => tool_error(&e),
     }
+}
+
+fn dsh_mcp_broker_call(
+    ctx: &ToolContext,
+    name: &str,
+    args: &Value,
+    cancelled: Option<&std::sync::atomic::AtomicBool>,
+    disconnected: Option<&std::sync::atomic::AtomicBool>,
+) -> Result<Value, String> {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    if std::env::var("DSH_MCP_BROKER").ok().as_deref() != Some("1") {
+        return Err("MCP 工具未绑定到 DSH 宿主 broker；上游未调用".into());
+    }
+    let raw = std::env::var("DSH_MCP_BROKER_TOOLS")
+        .map_err(|_| "DSH MCP broker 清单不可用；上游未调用")?;
+    if !crate::commands::dispatch::mcp_broker::wire_definitions(&raw)?
+        .iter()
+        .any(|tool| tool["name"] == name)
+    {
+        return Err("MCP 工具不在 DSH 宿主冻结清单；上游未调用".into());
+    }
+    let payload = serde_json::to_vec(args).map_err(|_| "MCP 参数无法审阅；上游未调用")?;
+    if !args.is_object() || payload.len() > 64 * 1024 {
+        return Err("MCP 参数无效或超过审阅上限；上游未调用".into());
+    }
+    let not_cancelled = AtomicBool::new(false);
+    let not_disconnected = AtomicBool::new(false);
+    let cancelled = cancelled.unwrap_or(&not_cancelled);
+    let disconnected = disconnected.unwrap_or(&not_disconnected);
+    if cancelled.load(Ordering::Acquire) || disconnected.load(Ordering::Acquire) {
+        return Err("MCP 请求已停止或连接已关闭；上游未调用".into());
+    }
+    if ctx.session_id.is_none() {
+        return Err("DSH MCP broker 缺少可信会话身份；上游未调用".into());
+    }
+    let value = crate::commands::cli_ssh_approval::call_external_mcp_from_stdio(
+        name,
+        args,
+        cancelled,
+        disconnected,
+    )?;
+    if cancelled.load(Ordering::Acquire) || disconnected.load(Ordering::Acquire) {
+        return Err("MCP 请求停止或连接关闭，结果状态不确定；不得重放".into());
+    }
+    Ok(value)
 }
 
 pub(crate) fn image_tool_visible(
