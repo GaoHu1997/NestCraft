@@ -7,6 +7,8 @@ parent: EPIC-005
 
 # FEAT-009：知识库目录与正文阅读
 
+> **2026-12-21 BUG-055，已实现，定向验证通过，待桌面／用户验收**：用户反馈 Markdown 引用其他文件点击后仍回当前文档开头。本轮复用 [STORY-014 BUG-055](../Story/STORY-014-服务器列表与知识库三栏阅读.md#bug-055markdown-内部链接未切换文档2026-12-21)，先补UI设计再修库内双链、普通相对链接与标题定位；Reader矩阵36/36、纯函数35/35、CR-172 20/20、构建通过。完整视觉／原生场景未验，不发布、不替换便携版。[缺陷](../../PRD/BUG-055-知识库Markdown内部链接未切换文档.md)／[方案与义务](../../LLD/LLD-CR088-知识库链接与反链实现.md#8-bug-055库内链接导航修复2026-12-21)／[报告](../../Test/REPORT-BUG055-知识库Markdown内部链接导航验证.md)。
+
 > 2026-12-09，[STORY-118](../Story/STORY-118-知识库编辑与绘图技术调研.md)补充内嵌 Office 引擎复用调查：[RESEARCH-035](../../调研/RESEARCH-035-内嵌Office引擎复用与性能可行性.md)。主体代码可按许可复用，建议 PPTX 先试点；同样本速度、视觉及保存兼容性未测，方案待评审。本轮没有换内核或正式编码授权，现行软件与验收不变。
 
 > **2026-12-16 CR-152 路由已恢复，前端构建通过，原生桌面功能／视觉验证待执行。** 用户确认知识库所有 Office 格式统一使用 OnlyOffice，并移除内置 Office 路由；PDF 继续现有独立阅读路径。CR-150 原实现与验证作为历史保留，见 [STORY-182](../Story/STORY-182-知识库内置Office打开与编辑.md)、[PRD](../../PRD/CR-150-知识库内置Office编辑器.md)、[UI-CR150](../../UI/文档/UI-CR150-内置Office编辑器.md)、[LLD](../../LLD/LLD-CR150-知识库内置Office实现方案.md) 与 [历史验证报告](../../Test/REPORT-CR150-内置Office读写与性能验证.md)。
@@ -127,3 +129,7 @@ STORY-014 AC-33～39复用FEAT-009，改善ONLYOFFICE优先路由、移除产品
 ## CR-172 增量（2026-12-18）
 
 用户反馈知识库 Markdown 文档流程图显示为代码且要求一并排查公式等其他漏解析项 → [STORY-238 知识库 Markdown 流程图、公式与扩展语法完整解析](../Story/STORY-238-知识库Markdown流程图公式与扩展语法解析.md)。状态：**已授权编码 · 已实现，待验收**（`UI-CR172-v1` 设计 26/26；正式组件 `node scripts/verify-cr172-software.mjs` 20/20）。[需求](../../PRD/CR-172-知识库Markdown流程图公式与扩展语法解析补齐.md)／[方案](../../LLD/LLD-CR172-知识库Markdown流程图公式与扩展语法渲染方案.md)／[UI 设计](../../UI/文档/UI-CR172-知识库Markdown扩展语法渲染设计.md)／[可操作原型](../../UI/仿真原型UI.html?design=knowledge-markdown-cr172)／[设计验证](../../Test/REPORT-CR172-知识库Markdown扩展语法设计验证.md)／[正式实现验证](../../Test/REPORT-CR172-知识库Markdown扩展语法正式实现验证.md)。
+
+## CR-183 增量（2026-12-22，宿主 CSS 实现与隔离验证）
+
+用户反馈知识库 Word／PPT／Excel 正文底部留白并要求去除 → [STORY-014 CR-183](../Story/STORY-014-服务器列表与知识库三栏阅读.md#cr-183-知识库-office-正文底部空白收敛2026-12-22实现与隔离验证)。采用 UI-CR048-KB-v15.2：OnlyOffice 承载区随正文槽位 flex 铺满，不拉伸／裁切页面或表格。设计检查 7/7；宿主 CSS 已实现，真实 `OnlyOfficeDocument` React 组件隔离最终11/11通过，首开无需PDF样式，旧规则156px空白修复为0px；前一轮构建曾被并行数据库模块阻断，12:33最新复跑通过；真实内核滚动、内容几何与 Tauri/WebView2 仍待验证，Story 保持验证中。详见 [工作包](../../LLD/WP-CR183-FEAT009-Office正文底部空白修复工作包.md)、[正式验证与限制](../../Test/REPORT-CR183-知识库Office正文底部空白验证.md) 和 [隔离截图](../../Test/screenshots/cr183-software/)。[需求与 AC](../../PRD/CR-183-知识库Office正文底部空白收敛.md)／[UI 设计与场景](../../UI/文档/UI-CR048-文档自动保存与预览内编辑.md#v152-知识库-office-正文底部空白收敛2026-12-22仅需求与设计)／[唯一原型](../../UI/仿真原型UI.html?design=knowledge-inline-markdown)。

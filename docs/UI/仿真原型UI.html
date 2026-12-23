@@ -90,8 +90,19 @@
     resources['global-ux-cr171'] = 'global-ux-cr171/index.html';
     // CR-172：知识库 Markdown 流程图、数学公式与常见扩展语法解析补齐。
     resources['knowledge-markdown-cr172'] = 'knowledge-markdown-cr172/index.html';
+    // BUG-055：库内双链／相对链接的真实目标选择与章节定位。
+    resources['knowledge-links-bug055'] = 'knowledge-links-bug055/index.html';
     // CR-174：设置 → 模型路由精简重构（默认 Auto 难度分发 + 自定义纯模型路由，无测试/试算）。
     resources['model-routing-cr174'] = 'model-routing-cr174/index.html';
+    // CR-177：AI 思考过程子智能体点击直跳与过程行距统一。
+    resources['chat-process-cr177'] = 'chat-process-cr177/index.html';
+    resources['memory-inject-cr180'] = 'memory-inject-cr180/index.html';
+    // CR-182：AI 会话变更入口、拖动条与统计槽位布局稳定设计。
+    resources['chat-composer-cr182'] = 'chat-composer-cr182/index.html';
+    // CR-184：数据库数据源列表、表导航与 SQL 工作区静态设计演示（不连接真实数据库）。
+    resources['database-cr184'] = 'database-cr184/index.html';
+    // CR-179：受管生成图片在会话消息中的预览与历史恢复，复用会话反馈壳。
+    resources['chat-image-artifact-cr179'] = 'chat-feedback-cr141/index.html';
     // CR-143：现行任务入口统一使用通用编排，旧资源保留作历史证据。
     for (const name of ['orchestration', 'task-navigation', 'orchestration-cr136', 'reverse-template-cr136', 'orchestration-cr143', 'task-workflow-cr133']) {
       resources[name] = 'orchestration-cr143/index.html';
@@ -126,11 +137,30 @@
         if (query.has(key)) target.searchParams.set(key, query.get(key));
       }
     }
-    if (scene === 'cr138-search-settings' || scene === 'cr140-startup' || scene === 'cr140-general' || scene === 'chat-feedback-cr141' || scene === 'settings-plugins' || scene === 'editor-lsp' || scene === 'model-routing-cr161' || scene === 'model-routing-cr174' || scene === 'abilities-cr164' || scene === 'chat-thinking-cr166' || scene === 'settings-cr168' || scene === 'knowledge-graph-cr169' || scene === 'knowledge-markdown-cr172' || scene === 'global-ux-cr173' || scene === 'global-ux-cr171') {
+    if (scene === 'cr138-search-settings' || scene === 'cr140-startup' || scene === 'cr140-general' || scene === 'chat-feedback-cr141' || scene === 'settings-plugins' || scene === 'editor-lsp' || scene === 'model-routing-cr161' || scene === 'model-routing-cr174' || scene === 'abilities-cr164' || scene === 'chat-thinking-cr166' || scene === 'knowledge-graph-cr169' || scene === 'knowledge-markdown-cr172' || scene === 'global-ux-cr173' || scene === 'global-ux-cr171' || scene === 'chat-composer-cr182' || scene === 'database-cr184') {
       const query = new URLSearchParams(location.search);
-      for (const key of scene === 'chat-feedback-cr141' ? ['scene', 'theme', 'case'] : scene === 'editor-lsp' ? ['scene', 'theme', 'narrow'] : scene === 'knowledge-graph-cr169' ? ['scene', 'theme', 'holdSync'] : ['scene', 'theme']) {
+      for (const key of scene === 'chat-feedback-cr141' ? ['scene', 'theme', 'case'] : scene === 'editor-lsp' ? ['scene', 'theme', 'narrow'] : scene === 'knowledge-graph-cr169' ? ['scene', 'theme', 'holdSync'] : scene === 'chat-composer-cr182' ? ['theme', 'state', 'stats', 'handles'] : ['scene', 'theme']) {
         if (query.has(key)) target.searchParams.set(key, query.get(key));
       }
+    }
+    if (scene === 'chat-process-cr177') {
+      const query = new URLSearchParams(location.search);
+      for (const key of ['scene', 'layout', 'theme']) {
+        if (query.has(key)) target.searchParams.set(key, query.get(key));
+      }
+    }
+    if (scene === 'memory-inject-cr180') {
+      const query = new URLSearchParams(location.search);
+      for (const key of ['scene', 'theme']) {
+        if (query.has(key)) target.searchParams.set(key, query.get(key));
+      }
+    }
+    if (scene === 'chat-image-artifact-cr179') {
+      const query = new URLSearchParams(location.search);
+      for (const key of ['scene', 'theme']) {
+        if (query.has(key)) target.searchParams.set(key, query.get(key));
+      }
+      target.searchParams.set('design', 'chat-image-artifact-cr179');
     }
     if (scene === 'memory-scopes') {
       const query = new URLSearchParams(location.search);

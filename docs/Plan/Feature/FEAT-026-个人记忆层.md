@@ -44,3 +44,12 @@ parent: EPIC-009
 - **工具与跨层流转**：5 个 `memory_*` 工具扩展 `session | project | personal` 枚举，新增 Owner UI 命令 `memory_create_item`、`memory_move_item_scope`、`memory_clear_session`、`memory_tier_overview`。
 - **双入口界面（UI-FEAT-026-v3）**：知识库「记忆」页升级为三层记忆治理中心（三列层级切换卡、项目/会话目标选择器、新增弹窗、一键提炼到项目/升为个人/降级移出知识库、画像摘要编辑）；AI 会话顶栏新增 `SessionMemoryMenu` 三层记忆快捷浮层与临时记忆角标。
 - 详见 [CR-167](../../PRD/CR-167-AI会话三层记忆架构与知识库去污优化.md) ／ [LLD-CR167](../../LLD/LLD-CR167-AI会话三层记忆架构与界面治理方案.md) ／ [UI-FEAT-026-v3](../../UI/文档/UI-FEAT-026-记忆管理界面.md#cr-167--ui-feat-026-v3三层记忆治理中心与会话记忆浮层2026-12-18) ／ [REPORT-CR167](../../Test/REPORT-CR167-AI会话三层记忆架构与界面优化验证.md)。
+
+## CR-180：会话记忆总开关（2026-12-21～22）
+
+用户要求「在设置，会话中加一个记忆开关，默认开启，关闭后不再有项目/全局记忆」。归属本 Feature，子项 [STORY-241](../Story/STORY-241-会话记忆注入开关.md)；设置壳由 FEAT-013 承载。
+
+- 设置 → 通用 → 会话与行为新增左侧「记忆」总开关，默认开，键 `memory.inject.enabled`；右侧开关旁仅显示一次开启/关闭状态。
+- 关闭后停止所有 scope 的 AI 记忆读取、注入、写入与自动抽取（包括 session）；已有数据保留，Owner 在记忆管理页手动查看/维护不受影响。
+- 设计：[UI-CR180-v2](../../UI/文档/UI-CR180-会话记忆注入开关.md)；方案：[LLD-CR180](../../LLD/LLD-CR180-会话记忆注入开关实现方案.md)；工作包：[WP-CR180](../../LLD/WP-CR180-FEAT026-会话记忆注入开关工作包.md)。
+- 验证：[REPORT-CR180](../../Test/REPORT-CR180-记忆总开关语义修正验证.md)；原型 26/26、软件组件 15/15、子代理此前 `cargo check --lib` 一次通过；本代理复跑受 crates.io 超时、离线解析后既有 `database.rs` trait 导入错误阻断。Rust 测试 runner `0xC0000139` 未能启动，TypeScript/Vite 因既有 `src/App.tsx` 与缺失模块错误受阻。状态：实现中，正式桌面及用户验收待执行。
