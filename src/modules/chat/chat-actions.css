@@ -328,6 +328,10 @@ html[data-theme='dark'] .chat-mem-tab.active[data-tier="personal"] { color: #4fd
   color: var(--muted);
   border-bottom: 1px solid var(--line-soft);
 }
+/* CR-180：关闭总开关时隐藏内容，只保留不可操作提示。 */
+.chat-mem-rule.warn { color: #b45309; background: #fffbeb; }
+html[data-theme='dark'] .chat-mem-rule.warn { color: #fbbf24; background: #2a2113; }
+.chat-mem-tab:disabled { opacity: .45; cursor: not-allowed; }
 .chat-mem-quick {
   display: flex;
   align-items: center;

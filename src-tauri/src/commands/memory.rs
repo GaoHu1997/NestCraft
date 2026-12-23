@@ -540,6 +540,11 @@ pub fn extraction_enabled(conn: &Connection) -> bool {
     !disabled_value(setting_value(conn, "memory.extract.enabled"))
 }
 
+/// CR-180：抽取开关独立保留；自动积累还必须满足当前会话的记忆使用开关。
+fn extraction_enabled_for_session(conn: &Connection, session_id: &str, scope: &str) -> bool {
+    extraction_enabled(conn) && injection_enabled_for_session(conn, session_id, scope)
+}
+
 fn rank_memories(
     conn: &Connection,
     scope: &str,
@@ -909,7 +914,7 @@ pub fn run_extraction_for_session(session_id: &str) -> Result<MergeReport, Strin
     let (project_id, provider_id, model_id) = {
         let guard = crate::db::conn()?;
         let conn = guard.as_ref().ok_or("db not initialized")?;
-        if !extraction_enabled(conn) {
+        if !extraction_enabled_for_session(conn, session_id, "global") {
             return Ok(MergeReport::default());
         }
         let (project_id, provider_id, model_id): (Option<String>, Option<String>, Option<String>) =
@@ -919,6 +924,13 @@ pub fn run_extraction_for_session(session_id: &str) -> Result<MergeReport, Strin
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
             .map_err(|_| format!("MEMORY_EXTRACTION_SESSION_MISSING：会话不存在 {session_id}"))?;
+        let scope = project_id
+            .as_ref()
+            .map(|id| format!("project:{id}"))
+            .unwrap_or_else(|| "global".into());
+        if !extraction_enabled_for_session(conn, session_id, &scope) {
+            return Ok(MergeReport::default());
+        }
         let provider_id = provider_id
             .filter(|value| !value.trim().is_empty())
             .ok_or("MEMORY_MODEL_UNAVAILABLE：会话未绑定平台供应商")?;
@@ -972,17 +984,37 @@ pub fn run_extraction_for_session(session_id: &str) -> Result<MergeReport, Strin
 
     let guard = crate::db::conn()?;
     let conn = guard.as_ref().ok_or("db not initialized")?;
+    // 模型调用期间可能关闭开关：持有同一个 DB 锁重检、提交，禁止检查后解锁再落库。
+    let Some(report) = commit_extraction_for_session(conn, project_id.as_deref(), session_id, &extracted)? else {
+        return Ok(MergeReport::default());
+    };
+    sync_personal(conn)?;
+    Ok(report)
+}
+
+/// 调用方必须在此函数及后续同步期间持有 DB 锁；关闭时不创建事务、不更新画像或镜像。
+fn commit_extraction_for_session(
+    conn: &Connection,
+    project_id: Option<&str>,
+    session_id: &str,
+    extracted: &[Extracted],
+) -> Result<Option<MergeReport>, String> {
+    let scope = project_id
+        .map(|id| format!("project:{id}"))
+        .unwrap_or_else(|| "global".into());
+    if !extraction_enabled_for_session(conn, session_id, &scope) {
+        return Ok(None);
+    }
     let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
     let report = merge_routed_with_session(
         &tx,
-        project_id.as_deref(),
+        project_id,
         Some(session_id),
-        &extracted,
+        extracted,
         Some(session_id),
     )?;
     tx.commit().map_err(|e| e.to_string())?;
-    sync_personal(conn)?;
-    Ok(report)
+    Ok(Some(report))
 }
 
 /// 单轮抽取结果按每条的个人/项目范围路由；旧输出保守留项目。
@@ -1226,6 +1258,38 @@ mod scope_fix_tests {
         assert!(extraction_messages(&conn, "other", 4).unwrap().is_empty());
     }
 
+    #[test]
+    fn extraction_requires_both_independent_switches_and_rechecks_before_commit() {
+        let f = Fixture::new();
+        let extracted = parse_extraction(
+            r#"[{"kind":"fact","memoryScope":"session","content":"仅在提交开关打开时保存"}]"#,
+        );
+        assert!(extraction_enabled(&f.c));
+        assert!(injection_enabled(&f.c, "global"));
+        assert!(extraction_enabled_for_session(&f.c, "s", "project:p"));
+
+        f.c.execute("INSERT INTO setting_default VALUES('global','memory.extract.enabled','0',1)", []).unwrap();
+        assert!(!extraction_enabled_for_session(&f.c, "s", "project:p"));
+        f.c.execute("UPDATE setting_default SET value='1' WHERE key='memory.extract.enabled'", []).unwrap();
+        f.c.execute("INSERT INTO setting_default VALUES('global','memory.inject.enabled','false',1)", []).unwrap();
+        assert!(!extraction_enabled_for_session(&f.c, "s", "project:p"));
+        assert!(extraction_enabled(&f.c), "memory.extract.enabled remains independent");
+
+        assert!(commit_extraction_for_session(&f.c, Some("p"), "s", &extracted)
+            .unwrap()
+            .is_none());
+        assert!(memory_store::list(&f.c, Some("session:s"), None, None, 10).unwrap().is_empty());
+        assert!(memory_store::list(&f.c, Some("project:p"), None, None, 10).unwrap().is_empty());
+        assert!(memory_store::list(&f.c, Some("global"), None, None, 10).unwrap().is_empty());
+
+        f.c.execute("UPDATE setting_default SET value='true' WHERE key='memory.inject.enabled'", []).unwrap();
+        let report = commit_extraction_for_session(&f.c, Some("p"), "s", &extracted)
+            .unwrap()
+            .expect("restoring injection re-enables extraction commits");
+        assert_eq!(report.added, 1);
+        assert_eq!(memory_store::list(&f.c, Some("session:s"), None, None, 10).unwrap().len(), 1);
+    }
+
     struct Fixture {
         c: Connection,
         root: std::path::PathBuf,
@@ -1233,7 +1297,7 @@ mod scope_fix_tests {
     impl Fixture {
         fn new() -> Self {
             let c = Connection::open_in_memory().unwrap();
-            c.execute_batch("CREATE TABLE schema_version(version INTEGER PRIMARY KEY,appliedAt INTEGER); CREATE TABLE knowledge_library(id TEXT PRIMARY KEY,name TEXT,sourceKind TEXT,sourceRef TEXT,revision INTEGER,enabled INTEGER,createdAt INTEGER); CREATE TABLE knowledge_note_index(libraryId TEXT,noteId TEXT,title TEXT,relativeUri TEXT,contentHash TEXT,updatedAt INTEGER,PRIMARY KEY(libraryId,noteId),UNIQUE(libraryId,relativeUri));").unwrap();
+            c.execute_batch("CREATE TABLE schema_version(version INTEGER PRIMARY KEY,appliedAt INTEGER); CREATE TABLE setting_default(scope TEXT,key TEXT,value TEXT,updatedAt INTEGER,PRIMARY KEY(scope,key)); CREATE TABLE knowledge_library(id TEXT PRIMARY KEY,name TEXT,sourceKind TEXT,sourceRef TEXT,revision INTEGER,enabled INTEGER,createdAt INTEGER); CREATE TABLE knowledge_note_index(libraryId TEXT,noteId TEXT,title TEXT,relativeUri TEXT,contentHash TEXT,updatedAt INTEGER,PRIMARY KEY(libraryId,noteId),UNIQUE(libraryId,relativeUri));").unwrap();
             memory_store::ensure_schema(&c).unwrap();
             crate::commands::kb_index::migrate_cr030_knowledge_index(&c).unwrap();
             let root = std::fs::canonicalize(std::env::temp_dir())

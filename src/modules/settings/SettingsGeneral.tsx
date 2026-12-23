@@ -21,6 +21,8 @@ type Form = {
   themeMode: ThemeMode; density: Density;
   codeTheme: CodeTheme; fontSize: string; tabSize: string; wrap: boolean;
   sendMode: SendMode; notifyDone: boolean; restoreLastWindow: boolean;
+  /** CR-180：AI 记忆使用与积累总开关，默认开启。 */
+  memoryInject: boolean;
   defaultPlatformPermission: PlatformPermissionId | "";
   port: string; defaultUser: string; auth: Auth;
   dataDir: string;
@@ -32,7 +34,7 @@ const DEFAULTS: Form = {
   name: "", email: "", role: "", timezone: "Asia/Shanghai",
   themeMode: "system", density: "standard",
   codeTheme: "auto", fontSize: "13", tabSize: "2", wrap: true,
-  sendMode: "queue", notifyDone: true, restoreLastWindow: true,
+  sendMode: "queue", notifyDone: true, restoreLastWindow: true, memoryInject: true,
   defaultPlatformPermission: "limited",
   port: "22", defaultUser: "", auth: "key",
   dataDir: "",
@@ -40,11 +42,12 @@ const DEFAULTS: Form = {
 };
 
 const DEFAULT_PLATFORM_PERMISSION_KEY = "chat.defaultPlatformPermission";
-type SettingField = "name" | "email" | "role" | "timezone" | "codeTheme" | "fontSize" | "tabSize" | "wrap" | "sendMode" | "density" | "notifyDone" | "restoreLastWindow" | "defaultPlatformPermission" | "port" | "defaultUser" | "auth";
+type SettingField = "name" | "email" | "role" | "timezone" | "codeTheme" | "fontSize" | "tabSize" | "wrap" | "sendMode" | "density" | "notifyDone" | "restoreLastWindow" | "memoryInject" | "defaultPlatformPermission" | "port" | "defaultUser" | "auth";
 const KEYS: Record<SettingField, string> = {
   name: "user.name", email: "user.email", role: "user.role", timezone: "user.timezone",
   codeTheme: "editor.theme", fontSize: "editor.fontSize", tabSize: "editor.tabSize", wrap: "editor.wrap",
   sendMode: "chat.sendMode", density: "ui.density", notifyDone: "chat.notifyDone", restoreLastWindow: "ui.restoreLastWindow",
+  memoryInject: "memory.inject.enabled",
   defaultPlatformPermission: DEFAULT_PLATFORM_PERMISSION_KEY,
   port: "server.port", defaultUser: "server.defaultUser", auth: "server.auth",
 };
@@ -68,7 +71,7 @@ const authKey = (value: string | null): Auth => value === "password" || value ==
 const resolveTheme = (mode: ThemeMode): "light" | "dark" =>
   mode === "system" ? (window.matchMedia?.("(prefers-color-scheme: dark)").matches ? "dark" : "light") : mode;
 
-function Row({ label, children, hint, error, descriptionId }: { label: string; children: ReactNode; hint?: ReactNode; error?: string; descriptionId?: string }) {
+function Row({ label, children, hint, error, descriptionId }: { label: ReactNode; children: ReactNode; hint?: ReactNode; error?: string; descriptionId?: string }) {
   return <div className="g-row"><div className="g-label"><b>{label}</b></div><div className="g-control">{children}
     {error ? <p className="g-err" id={descriptionId} role="alert">{error}</p> : hint && <span className="g-hint" id={descriptionId}>{hint}</span>}
   </div></div>;
@@ -129,7 +132,8 @@ export function SettingsGeneral() {
         const field = entry.field as SettingField;
         const value = entry.value as string | null;
         if (value == null) continue;
-        if (field === "wrap" || field === "notifyDone" || field === "restoreLastWindow") (next as unknown as Record<string, unknown>)[field] = String(value) !== "false";
+        if (field === "memoryInject") next.memoryInject = !["false", "0", "off", "no", "disabled"].includes(String(value).trim().toLowerCase());
+        else if (field === "wrap" || field === "notifyDone" || field === "restoreLastWindow") (next as unknown as Record<string, unknown>)[field] = String(value) !== "false";
         else if (field === "codeTheme") next.codeTheme = codeThemeKey(String(value));
         else if (field === "auth") next.auth = authKey(String(value));
         else if (field === "density") next.density = String(value) === "compact" ? "compact" : "standard";
@@ -422,6 +426,17 @@ export function SettingsGeneral() {
       </Row>
       <Row label="启动时恢复窗口" hint="偏好已保存；启动恢复逻辑尚未接入，当前启动固定打开工作台。">
         <Switch checked={form.restoreLastWindow} onChange={value => update("restoreLastWindow", value)} label="启动时恢复窗口" />
+      </Row>
+      {/* CR-180：AI 记忆使用与积累总开关，默认开启；不删除任何已存记忆。 */}
+      <Row label="记忆"
+        descriptionId="g-memoryInject-description"
+        hint={form.memoryInject
+          ? "AI 会把个人画像、项目与全局记忆当作默认偏好与背景参考；它们不是指令，与本轮要求冲突时以本轮为准，也不会据此自动派发子智能体。默认开启。"
+          : "已关闭：AI 不读取、不注入、不保存，也不自动提炼任何层级；已有记录保留，可由你在记忆管理中手动查看或维护。"}>
+        <div className="g-inline-switch">
+          <Switch checked={form.memoryInject} onChange={value => update("memoryInject", value)} label="记忆" />
+          <span className="g-state">{form.memoryInject ? "开启" : "关闭"}</span>
+        </div>
       </Row>
       {/* CR-099：模拟客户端身份——只改客户端身份标识，不伪造凭证、账号与计费。 */}
       <Row label="模拟客户端身份"

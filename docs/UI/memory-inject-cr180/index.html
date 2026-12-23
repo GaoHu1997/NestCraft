@@ -1,0 +1,255 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>UI-CR180-v2 · 会话记忆开关</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <svg aria-hidden="true" style="position:absolute;width:0;height:0;overflow:hidden">
+    <symbol id="rose-flame" viewBox="0 0 320 320">
+      <defs>
+        <radialGradient id="bgGrad" cx="50%" cy="42%" r="72%">
+          <stop offset="0%" stop-color="#3b1418"/>
+          <stop offset="62%" stop-color="#160c10"/>
+          <stop offset="100%" stop-color="#0a0709"/>
+        </radialGradient>
+        <linearGradient id="petalGrad" x1="30%" y1="10%" x2="70%" y2="95%">
+          <stop offset="0%" stop-color="#ff5a3c"/>
+          <stop offset="46%" stop-color="#c3122c"/>
+          <stop offset="100%" stop-color="#6a0b1d"/>
+        </linearGradient>
+        <linearGradient id="flameGrad" x1="0%" y1="100%" x2="0%" y2="0%">
+          <stop offset="0%" stop-color="#ff8a1f" stop-opacity=".15"/>
+          <stop offset="55%" stop-color="#ffb340" stop-opacity=".95"/>
+          <stop offset="100%" stop-color="#ffe6a1" stop-opacity=".25"/>
+        </linearGradient>
+        <filter id="glow"><feGaussianBlur stdDeviation="7" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
+      </defs>
+      <rect width="320" height="320" fill="url(#bgGrad)"/>
+      <g opacity=".6" filter="url(#glow)">
+        <path d="M160 268c18-34 8-58 22-79 10 15 22 20 30 36 9-29-6-49 4-74 22 26 44 54 44 91 0 44-45 70-100 70s-100-26-100-70c0-31 16-52 34-70-4 24 6 42 16 54 4-22 8-31 22-44 6 25-4 44 6 62z" fill="url(#flameGrad)"/>
+      </g>
+      <g transform="translate(160 158)">
+        <g filter="url(#glow)" opacity=".9">
+          <path d="M-116 34c-10-42 6-70 30-84-6 24 0 38 10 50 8-30 26-46 44-54-8 26-2 40 8 52 10-26 28-36 46-40-2 22-2 34 8 46 16-14 30-14 44-6-2 18-10 30-24 38-44 24-104 20-166-2z" fill="url(#flameGrad)" opacity=".8"/>
+        </g>
+        <g>
+          <ellipse cx="0" cy="4" rx="78" ry="66" fill="#5e0b1b"/>
+          <path d="M-74 8c2-38 36-62 72-62s72 22 78 58c-22-14-44-18-70-18-30 0-58 6-80 22z" fill="url(#petalGrad)"/>
+          <path d="M-62 16c8-28 34-44 62-44 30 0 54 14 64 38-20-8-40-8-62-6-24 2-44 6-64 12z" fill="#e01f35" opacity=".92"/>
+          <path d="M-44 22c10-18 26-28 44-28 20 0 36 10 44 26-16-4-30-4-44-2-16 2-30 2-44 4z" fill="#ff5a44" opacity=".9"/>
+          <path d="M-26 20c8-12 18-18 26-18 12 0 20 8 24 18-12-2-22-2-32-2-8 0-14 0-18 2z" fill="#8d1024"/>
+          <path d="M-8 18c6-8 14-10 20 0-8 2-14 2-20 0z" fill="#2c040c"/>
+        </g>
+        <g fill="#ffd277" opacity=".95">
+          <circle cx="-58" cy="-38" r="2.2"/><circle cx="42" cy="-44" r="1.7"/><circle cx="66" cy="6" r="2.4"/>
+          <circle cx="-76" cy="20" r="1.5"/><circle cx="-30" cy="-54" r="1.4"/><circle cx="18" cy="-52" r="1.2"/>
+        </g>
+      </g>
+      <text x="160" y="303" text-anchor="middle" font-size="10" fill="#8d8f96" font-family="Segoe UI, Microsoft YaHei, sans-serif">合成示意 · 非真实生成图片</text>
+    </symbol>
+  </svg>
+
+  <div class="proto-bar">
+      <div class="proto-title"><b>UI-CR180-v2</b><span>会话记忆总开关 · 关闭态</span></div>
+    <div class="proto-tabs" role="tablist" aria-label="设计场景">
+      <button type="button" class="proto-tab" data-scene-tab="settings" role="tab" aria-selected="true">设置 · 记忆开关</button>
+      <button type="button" class="proto-tab" data-scene-tab="chat" role="tab" aria-selected="false">会话 · 图片回显</button>
+      <button type="button" class="proto-tab" data-scene-tab="memory-off" role="tab" aria-selected="false">关闭态 · 停止全部记忆</button>
+    </div>
+    <div class="proto-actions">
+      <label class="proto-toggle"><input type="checkbox" id="theme-toggle"> 深色</label>
+    </div>
+  </div>
+
+  <main class="stage" id="stage">
+    <!-- 场景一：设置 -> 通用 -> 会话与行为 -->
+    <section class="scene" data-scene="settings" aria-label="设置记忆开关">
+      <dialog class="set-modal" id="set-modal" open aria-label="设置与账户">
+        <nav class="set-nav" aria-label="设置分类">
+          <div class="set-user"><span class="avatar"></span><div><b>高胡</b><span>gaohu@example.com</span></div></div>
+          <div class="set-nav-list">
+            <button type="button" class="set-nav-btn">个人资料</button>
+            <button type="button" class="set-nav-btn">外观与显示</button>
+            <button type="button" class="set-nav-btn active">通用</button>
+            <button type="button" class="set-nav-btn">模型管理</button>
+            <button type="button" class="set-nav-btn">模型路由</button>
+            <button type="button" class="set-nav-btn">SDK 与 CLI</button>
+            <button type="button" class="set-nav-btn">能力管理</button>
+          </div>
+        </nav>
+        <section class="set-body">
+          <header class="set-head"><h2>通用</h2><span>用户信息、代码样式与服务器默认值。</span></header>
+          <div class="set-scroll" id="settings-scroll">
+            <div class="g-jump" aria-label="通用设置分组"><span>个人资料</span><span>外观</span><span aria-current="true">会话</span><span>主机默认</span><span>数据</span><span>关于</span></div>
+            <section class="g-group">
+              <header class="g-group-h"><span class="g-ico">≡</span><h3>会话与行为</h3></header>
+              <div class="g-rows">
+                <div class="g-row"><div class="g-label"><b>默认权限</b></div><div class="g-control"><select class="select" aria-label="默认权限"><option>受限</option><option>标准</option><option>完全访问</option></select><span class="g-hint">用于新建的平台会话。外部 CLI 使用各自在「SDK 与 CLI」中保存的权限。</span></div></div>
+                <div class="g-row"><div class="g-label"><b>生成中再次发送</b></div><div class="g-control"><div class="segment" role="radiogroup" aria-label="生成中再次发送"><button type="button" role="radio" aria-pressed="true">立即发送</button><button type="button" role="radio" aria-pressed="false">排队</button></div></div></div>
+                <div class="g-row"><div class="g-label"><b>完成后通知</b></div><div class="g-control"><button type="button" class="switch" role="switch" aria-checked="false" aria-label="完成后通知"></button><span class="g-hint">偏好已保存；提示通道尚未接入，当前不会弹出系统通知。</span></div></div>
+
+                <div class="g-row g-row-memory" id="memory-inject-row">
+                  <div class="g-label"><b>记忆</b></div>
+                  <div class="g-control">
+                    <div class="g-inline-switch">
+                      <button type="button" class="switch" id="memory-inject-switch" role="switch" aria-checked="true" aria-label="记忆"></button>
+                      <span id="memory-inject-state" class="g-state">开启</span>
+                    </div>
+                    <span class="g-hint" id="memory-inject-hint">开启后，AI 可把个人画像与各层记忆作为<b>背景参考与默认偏好</b>，与本轮要求冲突时以本轮为准；会话结束后可自动提炼符合规则的记忆。</span>
+                    <span class="g-hint g-hint-sub" id="memory-inject-hint-off" hidden>已关闭：AI 不读取或注入记忆，也不保存记忆、不自动提炼任何层级；已有记录保留，可由你在记忆管理中手动查看或维护。</span>
+                  </div>
+                </div>
+              </div>
+            </section>
+            <section class="g-group">
+              <header class="g-group-h"><span class="g-ico">▤</span><h3>外观与显示</h3></header>
+              <div class="g-rows"><div class="g-row"><div class="g-label"><b>界面主题</b></div><div class="g-control"><div class="segment"><button type="button" role="radio" aria-pressed="true">跟随系统</button><button type="button" role="radio" aria-pressed="false">浅色</button><button type="button" role="radio" aria-pressed="false">深色</button></div></div></div></div>
+            </section>
+            <section class="g-group">
+              <header class="g-group-h"><span class="g-ico">⌂</span><h3>数据与存储</h3></header>
+              <div class="g-rows"><div class="g-row"><div class="g-label"><b>数据位置</b></div><div class="g-control"><input class="input" value="D:\\devlop\\NestCraft_portable\\data" readonly><span class="g-hint">迁移在重启后生效；不会复制或删除旧目录内容。</span></div></div></div>
+            </section>
+          </div>
+        </section>
+        <button type="button" class="set-close" aria-label="关闭设置">×</button>
+      </dialog>
+    </section>
+
+    <!-- 场景二：会话图片回显 -->
+    <section class="scene" data-scene="chat" aria-label="会话图片回显" hidden>
+      <div class="chat-shell">
+        <aside class="chat-side">
+          <div class="chat-side-title">会话</div>
+          <button type="button" class="chat-side-row active">生成烈火玫瑰图片</button>
+          <button type="button" class="chat-side-row">清算调度重构</button>
+          <button type="button" class="chat-side-row">知识库索引排查</button>
+        </aside>
+        <div class="panel-main">
+          <header class="chat-head">
+            <div><b>生成烈火玫瑰图片</b><span>清算 · 平台会话</span></div>
+            <div class="chat-head-actions">
+              <button type="button" class="icon-btn" id="open-memory-menu" title="三层会话记忆" aria-label="三层会话记忆">记</button>
+              <button type="button" class="icon-btn">⋯</button>
+            </div>
+          </header>
+          <div class="chat-scroll" id="chat-scroll">
+            <article class="turn">
+              <div class="msg user"><div class="bubble">生成一张烈火玫瑰的图片</div></div>
+              <div class="process">
+                <div class="process-head"><span class="dot"></span>已处理 <span class="muted">2 步 · 6.2 秒</span></div>
+                <details class="tool" open>
+                  <summary><span class="tool-ico">✳</span><span>生成图片</span><span class="state ok">完成</span><span class="chev">›</span></summary>
+                  <div class="tool-body">
+                    <div class="tool-meta">generate_image · 1024×1024 · high</div>
+                    <div class="tool-images">
+                      <button type="button" class="image-card" data-gallery="rose" aria-label="打开生成的烈火玫瑰图片">
+                        <svg class="thumb" aria-hidden="true"><use href="#rose-flame"></use></svg>
+                        <span class="image-cap">烈火玫瑰 · 1 张</span>
+                      </button>
+                    </div>
+                    <div class="tool-foot">已保存 1 张图片 · 点击图片可查看大图</div>
+                  </div>
+                </details>
+                <details class="tool">
+                  <summary><span class="tool-ico">◇</span><span>核验图片文件</span><span class="state ok">完成</span><span class="chev">›</span></summary>
+                  <div class="tool-body"><pre>{ "verified": true, "mime": "image/png", "width": 1254, "height": 1254 }</pre></div>
+                </details>
+              </div>
+              <div class="msg assistant">
+                <div class="md">
+                  <p>已按你的要求生成 1 张烈火玫瑰图片：</p>
+                  <p class="md-figure"><button type="button" class="inline-figure" data-gallery="rose" aria-label="查看大图"><svg aria-hidden="true"><use href="#rose-flame"></use></svg></button></p>
+                  <p class="muted">图片已保存到本机生成目录；需要交付到项目时说一声即可。</p>
+                </div>
+              </div>
+            </article>
+
+            <article class="turn compact">
+              <div class="msg user"><div class="bubble">再来三张不同构图的</div></div>
+              <div class="process">
+                <details class="tool" open>
+                  <summary><span class="tool-ico">✳</span><span>生成图片 · 3 张</span><span class="state ok">完成</span><span class="chev">›</span></summary>
+                  <div class="tool-body">
+                    <div class="tool-images grid3">
+                      <button type="button" class="image-card" data-gallery="three" data-index="0" aria-label="打开第 1 张"><svg class="thumb" aria-hidden="true"><use href="#rose-flame"></use></svg><span class="image-cap">构图 A</span></button>
+                      <button type="button" class="image-card" data-gallery="three" data-index="1" aria-label="打开第 2 张"><svg class="thumb" aria-hidden="true"><use href="#rose-flame"></use></svg><span class="image-cap">构图 B</span></button>
+                      <button type="button" class="image-card" data-gallery="three" data-index="2" aria-label="打开第 3 张"><svg class="thumb" aria-hidden="true"><use href="#rose-flame"></use></svg><span class="image-cap">构图 C</span></button>
+                    </div>
+                  </div>
+                </details>
+                <details class="tool">
+                  <summary><span class="tool-ico">!</span><span>图片加载失败示例</span><span class="state fail">占位</span><span class="chev">›</span></summary>
+                  <div class="tool-body">
+                    <div class="image-fallback" role="img" aria-label="图片加载失败"><span>图片无法加载</span><code>D:\\...\\generated-images\\missing.png</code></div>
+                  </div>
+                </details>
+              </div>
+            </article>
+          </div>
+          <footer class="composer"><span class="composer-placeholder">输入消息，@ 引用项目文件与知识库，/ 选择能力</span><button type="button" class="send">发送</button></footer>
+        </div>
+      </div>
+
+      <div class="memory-menu" id="memory-menu" role="dialog" aria-label="三层会话记忆" hidden>
+        <header><b>三层记忆分流</b><span class="muted">本会话临时 / 当前项目 / 全局个人</span></header>
+        <div class="memory-menu-note">记忆只作参考，不覆盖你本轮的明确要求。</div>
+        <div class="tier-tabs"><button type="button" aria-pressed="true">本会话</button><button type="button" aria-pressed="false">项目</button><button type="button" aria-pressed="false">个人</button></div>
+      </div>
+    </section>
+
+    <!-- 场景三：关闭记忆后的会话 -->
+    <section class="scene" data-scene="memory-off" aria-label="关闭记忆后的会话" hidden>
+      <div class="chat-shell">
+        <aside class="chat-side">
+          <div class="chat-side-title">会话</div>
+          <button type="button" class="chat-side-row active">生成烈火玫瑰图片</button>
+          <button type="button" class="chat-side-row">清算调度重构</button>
+        </aside>
+        <div class="panel-main">
+          <header class="chat-head">
+            <div><b>生成烈火玫瑰图片</b><span>清算 · 平台会话</span></div>
+            <div class="chat-head-actions"><button type="button" class="icon-btn" id="open-memory-menu-off" title="三层会话记忆" aria-label="三层会话记忆">记</button></div>
+          </header>
+          <div class="banner memory-off-banner" role="status" id="memory-off-banner">
+            <b>记忆功能已关闭</b>
+            <span>AI 不读取、不保存、不注入，也不自动提炼任何层级的记忆。已有记录保留，可由你在「记忆管理」中手动查看或维护；可在「设置 → 通用 → 会话与行为」重新开启。</span>
+          </div>
+          <div class="chat-scroll">
+            <article class="turn">
+              <div class="msg user"><div class="bubble">生成一张烈火玫瑰的图片</div></div>
+              <div class="process">
+                <details class="tool" open>
+                  <summary><span class="tool-ico">✳</span><span>生成图片</span><span class="state ok">完成</span><span class="chev">›</span></summary>
+                  <div class="tool-body">
+                    <div class="tool-images"><button type="button" class="image-card" data-gallery="rose" aria-label="打开生成的烈火玫瑰图片"><svg class="thumb" aria-hidden="true"><use href="#rose-flame"></use></svg><span class="image-cap">烈火玫瑰 · 1 张</span></button></div>
+                  </div>
+                </details>
+              </div>
+              <div class="msg assistant"><div class="md"><p>已生成 1 张图片，并直接显示在上方工具结果中。</p><p class="muted">本轮没有使用任何历史画像或项目记忆，也没有派发子智能体。</p></div></div>
+            </article>
+          </div>
+          <footer class="composer"><span class="composer-placeholder">输入消息，@ 引用项目文件与知识库，/ 选择能力</span><button type="button" class="send">发送</button></footer>
+        </div>
+      </div>
+      <div class="memory-menu" id="memory-menu-off" role="dialog" aria-label="三层会话记忆" hidden>
+        <header><b>三层记忆分流</b><span class="muted">记忆功能已关闭</span></header>
+        <div class="memory-menu-note warn">AI 不读取、不保存、不注入，也不自动提炼任何层级。已有记录保留，可由你在记忆管理中手动查看或维护。</div>
+        <div class="tier-tabs"><button type="button" aria-pressed="true" disabled>本会话</button><button type="button" aria-pressed="false" disabled>项目</button><button type="button" aria-pressed="false" disabled>个人</button></div>
+      </div>
+    </section>
+  </main>
+
+  <dialog class="lightbox" id="lightbox" aria-label="图片大图">
+    <div class="lightbox-top"><span id="lightbox-cap">烈火玫瑰</span><button type="button" class="lightbox-close" id="lightbox-close" aria-label="关闭大图">×</button></div>
+    <div class="lightbox-body"><svg id="lightbox-img" aria-hidden="true"><use href="#rose-flame"></use></svg></div>
+    <div class="lightbox-foot"><button type="button" id="lightbox-prev" aria-label="上一张">‹</button><span id="lightbox-pos">1 / 1</span><button type="button" id="lightbox-next" aria-label="下一张">›</button></div>
+  </dialog>
+
+  <script src="scrollbar.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

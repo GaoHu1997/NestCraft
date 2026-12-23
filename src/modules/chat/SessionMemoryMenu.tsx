@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Icon } from "@/components/icons";
 import { useToast } from "@/components/ui";
+import { getSetting } from "@/api";
 import {
   memoryClearSession,
   memoryCreateItem,
@@ -48,24 +49,70 @@ export function SessionMemoryMenu({
   const [adding, setAdding] = useState(false);
   const [draftText, setDraftText] = useState("");
   const [draftKind, setDraftKind] = useState("event");
+  /** CR-180：null 表示尚未读取设置；关闭时所有 AI 记忆 scope 都不可用。 */
+  const [memoryEnabled, setMemoryEnabled] = useState<boolean | null>(null);
+  const [memorySettingLoaded, setMemorySettingLoaded] = useState(false);
+  const [memorySettingError, setMemorySettingError] = useState(false);
   const loadSeq = useRef(0);
 
-  const activeScope = tier === "personal"
+  const activeScope = memoryEnabled !== true ? "" : tier === "personal"
     ? "global"
     : tier === "project"
     ? (projectId ? `project:${projectId}` : "")
     : (sessionId ? `session:${sessionId}` : "");
 
   const loadCounts = useCallback(async () => {
+    if (!memorySettingLoaded || memoryEnabled !== true) {
+      setOverview(null);
+      return;
+    }
     try {
       const next = await memoryTierOverview(projectId ?? null, sessionId);
       setOverview(next);
     } catch {
       /* 非关键徽标静默降级 */
     }
-  }, [projectId, sessionId]);
+  }, [memoryEnabled, memorySettingLoaded, open, projectId, sessionId]);
+
+  useEffect(() => {
+    setMemorySettingLoaded(false);
+    setMemoryEnabled(null);
+    setMemorySettingError(false);
+    if (open) {
+      setOverview(null);
+      setItems(null);
+    }
+    let alive = true;
+    getSetting("memory.inject.enabled")
+      .then(value => {
+        if (!alive) return;
+        const enabled = value == null || !["false", "0", "off", "no", "disabled"].includes(String(value).trim().toLowerCase());
+        setMemoryEnabled(enabled);
+        setMemorySettingLoaded(true);
+        if (!enabled) {
+          setTier("session");
+          setOverview(null);
+          setItems(null);
+          setDraftText("");
+        }
+      })
+      .catch(() => {
+        if (!alive) return;
+        setMemoryEnabled(null);
+        setMemorySettingLoaded(true);
+        setMemorySettingError(true);
+        setOverview(null);
+        setItems(null);
+      });
+    return () => { alive = false; };
+  }, [open]);
 
   const loadItems = useCallback(async () => {
+    if (!memorySettingLoaded || memoryEnabled !== true) {
+      setItems(null);
+      setOverview(null);
+      return;
+    }
     void loadCounts();
     if (!open) return;
     if (!activeScope) {
@@ -81,7 +128,7 @@ export function SessionMemoryMenu({
       if (seq !== loadSeq.current) return;
       setItems([]);
     }
-  }, [activeScope, loadCounts, open]);
+  }, [activeScope, loadCounts, memoryEnabled, memorySettingLoaded, open]);
 
   useEffect(() => {
     void loadCounts();
@@ -95,7 +142,7 @@ export function SessionMemoryMenu({
 
   const handleQuickAdd = async () => {
     const content = draftText.trim();
-    if (!content || !activeScope || adding) return;
+    if (memoryEnabled !== true || !content || !activeScope || adding) return;
     setAdding(true);
     try {
       await memoryCreateItem({
@@ -115,7 +162,7 @@ export function SessionMemoryMenu({
   };
 
   const handlePromote = async (item: MemoryItem, targetScope: string, label: string) => {
-    if (busyId) return;
+    if (memoryEnabled !== true || busyId) return;
     setBusyId(item.id);
     try {
       await memoryMoveItemScope(item.id, targetScope);
@@ -129,7 +176,7 @@ export function SessionMemoryMenu({
   };
 
   const handleDelete = async (item: MemoryItem) => {
-    if (busyId) return;
+    if (memoryEnabled !== true || busyId) return;
     setBusyId(item.id);
     try {
       await memoryDeleteItem(item.id, false);
@@ -143,7 +190,7 @@ export function SessionMemoryMenu({
   };
 
   const handleResediment = async () => {
-    if (!sessionId || resedimenting) return;
+    if (memoryEnabled !== true || !sessionId || resedimenting) return;
     setResedimenting(true);
     try {
       await memoryResedimentSession(sessionId);
@@ -157,7 +204,7 @@ export function SessionMemoryMenu({
   };
 
   const handleClearSession = async () => {
-    if (!sessionId || clearing) return;
+    if (memoryEnabled !== true || !sessionId || clearing) return;
     setClearing(true);
     try {
       const res = await memoryClearSession(sessionId, true);
@@ -170,7 +217,7 @@ export function SessionMemoryMenu({
     }
   };
 
-  const sessionCount = overview?.currentSessionActive ?? 0;
+  const sessionCount = memoryEnabled === true ? overview?.currentSessionActive ?? 0 : 0;
 
   return (
     <div className="chat-drop-wrap">
@@ -198,6 +245,7 @@ export function SessionMemoryMenu({
             <button
               type="button"
               role="tab"
+              disabled={memoryEnabled !== true}
               aria-selected={tier === "session"}
               className={`chat-mem-tab ${tier === "session" ? "active" : ""}`}
               data-tier="session"
@@ -208,6 +256,7 @@ export function SessionMemoryMenu({
             <button
               type="button"
               role="tab"
+              disabled={memoryEnabled !== true}
               aria-selected={tier === "project"}
               className={`chat-mem-tab ${tier === "project" ? "active" : ""}`}
               data-tier="project"
@@ -218,6 +267,7 @@ export function SessionMemoryMenu({
             <button
               type="button"
               role="tab"
+              disabled={memoryEnabled !== true}
               aria-selected={tier === "personal"}
               className={`chat-mem-tab ${tier === "personal" ? "active" : ""}`}
               data-tier="personal"
@@ -227,15 +277,25 @@ export function SessionMemoryMenu({
             </button>
           </div>
 
-          <div className="chat-mem-rule" data-tier={tier}>
+          {memoryEnabled !== true && (
+            <div className="chat-mem-rule warn" role="status">
+              {memoryEnabled === false
+                ? "记忆功能已关闭：AI 不读取、不注入、不保存，也不自动提炼任何层级。已有记录保留，可由你在记忆管理中手动查看或维护。"
+                : memorySettingError
+                ? "无法确认记忆开关状态，快捷记忆暂不可用；请检查设置后重试。"
+                : "正在读取记忆设置…"}
+            </div>
+          )}
+
+          {memoryEnabled === true && <div className="chat-mem-rule" data-tier={tier}>
             {tier === "session"
               ? "临时工作便签：仅本会话可见，会话删除自动清理，可一键提炼至项目或个人。"
               : tier === "project"
               ? (projectId ? "项目长期约束：同项目多会话共享，不写入个人记忆知识库。" : "当前会话未绑定项目，项目记忆不可用。")
               : "跨项目个人画像：同步至「个人记忆」知识库 Markdown，请保持精炼高价值。"}
-          </div>
+          </div>}
 
-          {activeScope && (
+          {memoryEnabled === true && activeScope && (
             <div className="chat-mem-quick">
               <select
                 aria-label="记忆类型"
@@ -274,7 +334,7 @@ export function SessionMemoryMenu({
             </div>
           )}
 
-          <div className="chat-drop-list chat-mem-list">
+          {memoryEnabled === true && <div className="chat-drop-list chat-mem-list">
             {!activeScope ? (
               <div className="chat-mem-empty">
                 {tier === "session" ? "发送首条消息建立会话后即可记录临时便签" : "当前未绑定项目，无法读写项目级记忆"}
@@ -336,10 +396,12 @@ export function SessionMemoryMenu({
                 </div>
               ))
             )}
-          </div>
+          </div>}
 
           <div className="chat-drop-f chat-mem-foot">
-            {sessionId && messageCount > 0 ? (
+            {memoryEnabled !== true ? (
+              <span>快捷新增与自动提炼已停用；已有记忆由你在记忆管理中手动维护</span>
+            ) : sessionId && messageCount > 0 ? (
               <button
                 type="button"
                 className="chat-mem-fbtn"

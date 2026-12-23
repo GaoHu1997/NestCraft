@@ -111,3 +111,7 @@ html[data-density="compact"] .g-group-h { padding: 8px 16px; }
   .g-path-row { flex-wrap: wrap; }
   .g-path-row .input { flex: 1 1 100%; font-size: 11px; }
 }
+
+/* ---------- CR-180：记忆总开关 ---------- */
+.g-inline-switch { display: inline-flex; align-items: center; gap: 8px; }
+.g-inline-switch .g-state { min-width: 28px; }
