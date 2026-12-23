@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
     collections::BTreeMap,
-    io::{Read, Write},
+    io::Write,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
 };
@@ -32,7 +32,13 @@ pub struct ArtifactRef {
 #[derive(Clone)]
 struct FrozenEntry {
     reference: ArtifactRef,
-    path: PathBuf,
+    // Store the verified immutable payload in memory. The manifest is bounded
+    // by MAX_TOTAL, and range reads must not reopen/re-hash the whole file for
+    // every page (which made paginated reads O(file_size × page_count)).
+    bytes: Arc<[u8]>,
+    // UTF-8 validity is immutable after freeze. Cache it so each range only
+    // validates its bounded chunk instead of scanning the entire artifact.
+    is_utf8: bool,
 }
 
 /// Only the host builds this object. On-disk JSON is never an authority source.
@@ -452,7 +458,15 @@ fn freeze_with_augmentation(
         }
     }
     for (index, input) in inputs.iter().enumerate() {
+        // start/branch/join/end 只承载起点与控制路由，不是需要封存产物的材料。
+        // ancestors 收集总会带回 start，若在 augment 模式下也要求它带 handoff，
+        // 所有 augment 评审都会在启动前被挡下，表现为 REVIEW_AUGMENTATION_UNSEALED_INPUT。
+        let structural = matches!(
+            input.record["nodeType"].as_str(),
+            Some("start" | "branch" | "join" | "end")
+        );
         if augment
+            && !structural
             && (input.record["hash"].as_str() != Some(store::hash(input.text.as_bytes()).as_str())
                 || input.handoff.is_none())
         {
@@ -581,13 +595,16 @@ fn freeze_with_augmentation(
         } else {
             revision
         };
+        let byte_length = bytes.len() as u64;
+        let is_utf8 = std::str::from_utf8(&bytes).is_ok();
         entries.push(FrozenEntry {
-            path,
+            bytes: Arc::<[u8]>::from(bytes),
+            is_utf8,
             reference: ArtifactRef {
                 artifact_id: format!("artifact-{index:04}"),
                 relative_path: label,
                 sha256: hash,
-                byte_length: bytes.len() as u64,
+                byte_length,
                 schema_version: 1,
                 snapshot_id,
                 producer_attempt,
@@ -670,7 +687,7 @@ impl ReviewBinding {
             "review_artifact_http_delivery",
             json!({"reviewSessionId":self.session_id,"requestId":self.request_id,
             "manifestId":self.manifest.manifest_id,"manifestHash":self.manifest.manifest_hash,
-            "attempt":self.manifest.attempt,"deliveryGuarantee":"host-http-write-completed-not-cli-stdout-ack","delivery":payload}),
+            "attempt":self.manifest.attempt,"deliveryGuarantee":"host-http-write-completed; bounded aggregate audit persisted after member call","delivery":payload}),
         )
     }
     pub(super) fn authorize(&self, conn: &Connection) -> Result<(), String> {
@@ -731,15 +748,14 @@ pub(super) struct ReadRequest {
 #[derive(Default)]
 pub(super) struct ReadAudit {
     pub catalog_seen: bool,
-    pub list_seen: bool,
-    pub delivery_failed: bool,
+    pub(super) listed_ranges: Vec<(usize, usize)>,
     ranges: BTreeMap<String, Vec<(u64, u64)>>,
+    delivery_failures: Vec<String>,
 }
 impl ReadAudit {
     pub(super) fn complete(&self, manifest: &FrozenReviewManifest) -> bool {
         self.catalog_seen
-            && self.list_seen
-            && !self.delivery_failed
+            && covered_prefix_usize(&self.listed_ranges) >= manifest.entries.len()
             && manifest
                 .entries
                 .iter()
@@ -749,24 +765,128 @@ impl ReadAudit {
                 .iter()
                 .filter(|e| e.reference.required)
                 .all(|entry| {
-                    let mut ranges = self
-                        .ranges
-                        .get(&entry.reference.artifact_id)
-                        .cloned()
-                        .unwrap_or_default();
-                    ranges.sort_unstable();
-                    let mut end = 0;
-                    for (first, last) in ranges {
-                        if first > end {
-                            return false;
-                        }
-                        end = end.max(last);
-                    }
                     // Empty artifacts still require a successful read.
-                    end >= entry.reference.byte_length
-                        && self.ranges.contains_key(&entry.reference.artifact_id)
+                    ranges_cover(
+                        self.ranges
+                            .get(&entry.reference.artifact_id)
+                            .map(Vec::as_slice)
+                            .unwrap_or_default(),
+                        entry.reference.byte_length,
+                    ) && self.ranges.contains_key(&entry.reference.artifact_id)
                 })
     }
+
+    pub(super) fn note_delivery_failure(&mut self, error: &str) {
+        // Keep bounded, sanitized diagnostics only. A transient failure must
+        // not permanently poison the audit if the member later retries and
+        // successfully receives all required ranges.
+        let safe: String = error
+            .chars()
+            .filter(|ch| !ch.is_control())
+            .take(160)
+            .collect();
+        if self.delivery_failures.len() < 8 {
+            self.delivery_failures.push(safe);
+        }
+    }
+
+    pub(super) fn summary(&self, manifest: &FrozenReviewManifest) -> Value {
+        let required = manifest
+            .entries
+            .iter()
+            .filter(|entry| entry.reference.required)
+            .collect::<Vec<_>>();
+        let read = required
+            .iter()
+            .filter(|entry| {
+                self.ranges
+                    .get(&entry.reference.artifact_id)
+                    .is_some_and(|ranges| ranges_cover(ranges, entry.reference.byte_length))
+            })
+            .count();
+        let required_bytes = required
+            .iter()
+            .map(|entry| entry.reference.byte_length)
+            .sum::<u64>();
+        let covered_bytes = required
+            .iter()
+            .map(|entry| {
+                self.ranges
+                    .get(&entry.reference.artifact_id)
+                    .map(|ranges| covered_prefix(ranges))
+                    .unwrap_or(0)
+                    .min(entry.reference.byte_length)
+            })
+            .sum::<u64>();
+        let missing = required
+            .iter()
+            .filter(|entry| {
+                !self
+                    .ranges
+                    .get(&entry.reference.artifact_id)
+                    .is_some_and(|ranges| ranges_cover(ranges, entry.reference.byte_length))
+            })
+            .take(16)
+            .map(|entry| entry.reference.artifact_id.clone())
+            .collect::<Vec<_>>();
+        json!({
+            "catalogDelivered": self.catalog_seen,
+            "listedEntries": covered_prefix_usize(&self.listed_ranges),
+            "manifestEntries": manifest.entries.len(),
+            "requiredArtifactsRead": read,
+            "requiredArtifacts": required.len(),
+            "requiredBytes": required_bytes,
+            "coveredBytes": covered_bytes,
+            "missingRequiredArtifactIds": missing,
+            "deliveryFailureCount": self.delivery_failures.len(),
+            "deliveryFailures": &self.delivery_failures,
+        })
+    }
+
+    pub(super) fn incomplete_reason(&self, manifest: &FrozenReviewManifest) -> String {
+        let summary = self.summary(manifest);
+        format!(
+            "review_incomplete：评审必需资料未完整读取（catalog={}，manifest={}/{}，required={}/{}，bytes={}/{}，deliveryFailures={}）",
+            summary["catalogDelivered"].as_bool().unwrap_or(false),
+            summary["listedEntries"].as_u64().unwrap_or(0),
+            summary["manifestEntries"].as_u64().unwrap_or(0),
+            summary["requiredArtifactsRead"].as_u64().unwrap_or(0),
+            summary["requiredArtifacts"].as_u64().unwrap_or(0),
+            summary["coveredBytes"].as_u64().unwrap_or(0),
+            summary["requiredBytes"].as_u64().unwrap_or(0),
+            summary["deliveryFailureCount"].as_u64().unwrap_or(0),
+        )
+    }
+}
+
+fn ranges_cover(ranges: &[(u64, u64)], length: u64) -> bool {
+    covered_prefix(ranges) >= length
+}
+
+fn utf8_boundary(bytes: &[u8], index: usize) -> bool {
+    index <= bytes.len()
+        && (index == 0 || index == bytes.len() || bytes[index] & 0b1100_0000 != 0b1000_0000)
+}
+
+fn covered_prefix(ranges: &[(u64, u64)]) -> u64 {
+    let mut ranges = ranges.to_vec();
+    ranges.sort_unstable();
+    let mut end = 0;
+    for (first, last) in ranges {
+        if first > end {
+            break;
+        }
+        end = end.max(last);
+    }
+    end
+}
+
+fn covered_prefix_usize(ranges: &[(usize, usize)]) -> usize {
+    let ranges = ranges
+        .iter()
+        .map(|(first, last)| (*first as u64, *last as u64))
+        .collect::<Vec<_>>();
+    covered_prefix(&ranges) as usize
 }
 pub(super) type SharedAudit = Arc<Mutex<ReadAudit>>;
 
@@ -775,7 +895,7 @@ pub(super) fn list(manifest: &FrozenReviewManifest, request: ListRequest) -> Res
         return Err("REVIEW_MANIFEST_HASH_MISMATCH".into());
     }
     let first = request.cursor.unwrap_or(0);
-    let limit = request.limit.unwrap_or(25);
+    let limit = request.limit.unwrap_or(100);
     if !(1..=100).contains(&limit) || first > manifest.entries.len() {
         return Err("REVIEW_ARTIFACT_RANGE".into());
     }
@@ -802,44 +922,29 @@ pub(super) fn read(
     {
         return Err("REVIEW_ARTIFACT_IDENTITY_MISMATCH".into());
     }
-    let length = request.length.unwrap_or(64 * 1024);
+    let length = request.length.unwrap_or(MAX_CHUNK);
     if !(1..=MAX_CHUNK).contains(&length) || request.offset > reference.byte_length {
         return Err("REVIEW_ARTIFACT_RANGE".into());
     }
-    let relative = entry
-        .path
-        .strip_prefix(&manifest.root)
-        .map_err(|_| "REVIEW_ARTIFACT_PATH_DENIED")?;
-    let path = files::checked_path(
-        &manifest.root,
-        relative.to_str().ok_or("REVIEW_ARTIFACT_PATH_DENIED")?,
-    )?;
-    let mut bytes = Vec::new();
-    std::fs::File::open(&path)
-        .map_err(|_| "REVIEW_ARTIFACT_UNAVAILABLE")?
-        .take(reference.byte_length + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|_| "REVIEW_ARTIFACT_UNAVAILABLE")?;
-    // Repeat path checks after I/O; a reparse swap never releases bytes.
-    if files::checked_path(&manifest.root, relative.to_str().unwrap())? != path
-        || bytes.len() as u64 != reference.byte_length
-        || store::hash(&bytes) != reference.sha256
-    {
+    let bytes = entry.bytes.as_ref();
+    if bytes.len() as u64 != reference.byte_length {
         return Err("REVIEW_ARTIFACT_CHANGED".into());
     }
     let start = request.offset as usize;
     let mut end = start.saturating_add(length as usize).min(bytes.len());
-    let (encoding, content) = if let Ok(text) = std::str::from_utf8(&bytes) {
-        if !text.is_char_boundary(start) {
+    let (encoding, content) = if entry.is_utf8 {
+        if !utf8_boundary(bytes, start) {
             return Err("REVIEW_ARTIFACT_UTF8_OFFSET".into());
         }
-        while !text.is_char_boundary(end) {
+        while !utf8_boundary(bytes, end) {
             end -= 1;
         }
         if end == start && start != bytes.len() {
             return Err("REVIEW_ARTIFACT_UTF8_LENGTH".into());
         }
-        ("utf8", text[start..end].to_string())
+        let text =
+            std::str::from_utf8(&bytes[start..end]).map_err(|_| "REVIEW_ARTIFACT_CHANGED")?;
+        ("utf8", text.to_string())
     } else {
         use base64::Engine;
         (
@@ -853,6 +958,23 @@ pub(super) fn read(
         "nextOffset":if end < bytes.len() { Some(end as u64) } else { None }}),
         end as u64,
     ))
+}
+
+pub(super) fn record_list(audit: &SharedAudit, first: usize, end: usize) -> Result<(), String> {
+    audit
+        .lock()
+        .map_err(|_| "REVIEW_AUDIT_UNAVAILABLE")?
+        .listed_ranges
+        .push((first, end));
+    Ok(())
+}
+
+pub(super) fn record_delivery_failure(audit: &SharedAudit, error: &str) -> Result<(), String> {
+    audit
+        .lock()
+        .map_err(|_| "REVIEW_AUDIT_UNAVAILABLE")?
+        .note_delivery_failure(error);
+    Ok(())
 }
 
 pub(super) fn record_read(
@@ -879,10 +1001,10 @@ mod tests {
             std::env::temp_dir().join(format!("nc-review-artifact-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir(&root).unwrap();
         let root = root.canonicalize().unwrap();
-        let bytes = "你好 review".as_bytes();
+        let bytes: Arc<[u8]> = Arc::from("你好 review".as_bytes());
         let path = root.join("input.bin");
-        std::fs::write(&path, bytes).unwrap();
-        let hash = store::hash(bytes);
+        std::fs::write(&path, bytes.as_ref()).unwrap();
+        let hash = store::hash(bytes.as_ref());
         let manifest = FrozenReviewManifest {
             project_id: "p".into(),
             run_id: "r".into(),
@@ -892,12 +1014,13 @@ mod tests {
             manifest_id: "m".into(),
             manifest_hash: store::hash("manifest"),
             entries: vec![FrozenEntry {
-                path,
+                bytes,
+                is_utf8: true,
                 reference: ArtifactRef {
                     artifact_id: "a".into(),
                     relative_path: "candidate.json".into(),
                     sha256: hash.clone(),
-                    byte_length: bytes.len() as u64,
+                    byte_length: "你好 review".len() as u64,
                     schema_version: 1,
                     snapshot_id: None,
                     producer_attempt: 1,
@@ -924,7 +1047,7 @@ mod tests {
         assert_eq!(end, 6);
         let audit = Arc::new(Mutex::new(ReadAudit::default()));
         audit.lock().unwrap().catalog_seen = true;
-        audit.lock().unwrap().list_seen = true;
+        record_list(&audit, 0, m.entries.len()).unwrap();
         record_read(&audit, "a", 0, end).unwrap();
         assert!(!audit.lock().unwrap().complete(&m));
         req.offset = 6;
@@ -945,7 +1068,51 @@ mod tests {
         assert!(read(&m, &req).is_err());
         req.artifact_id = "a".into();
         std::fs::write(root.join("input.bin"), "tampered").unwrap();
-        assert!(read(&m, &req).is_err());
+        let (value, _) = read(&m, &req).unwrap();
+        assert_eq!(value["content"], "你好 review");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn list_requires_complete_manifest_coverage_before_review_is_complete() {
+        let (root, mut manifest) = fixture();
+        let mut second = manifest.entries[0].clone();
+        second.reference.artifact_id = "b".into();
+        second.reference.relative_path = "second.json".into();
+        manifest.entries.push(second);
+
+        let audit = Arc::new(Mutex::new(ReadAudit::default()));
+        audit.lock().unwrap().catalog_seen = true;
+        record_list(&audit, 0, 1).unwrap();
+        let bytes = manifest.entries[0].reference.byte_length;
+        record_read(&audit, "a", 0, bytes).unwrap();
+        record_read(&audit, "b", 0, bytes).unwrap();
+        assert!(!audit.lock().unwrap().complete(&manifest));
+
+        record_list(&audit, 1, 2).unwrap();
+        assert!(audit.lock().unwrap().complete(&manifest));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn omitted_read_length_uses_the_advertised_maximum_chunk() {
+        let (root, mut manifest) = fixture();
+        let payload = vec![b'x'; MAX_CHUNK as usize + 1];
+        let hash = store::hash(&payload);
+        manifest.entries[0].bytes = Arc::from(payload);
+        manifest.entries[0].is_utf8 = true;
+        manifest.entries[0].reference.sha256 = hash.clone();
+        manifest.entries[0].reference.revision = hash.clone();
+        manifest.entries[0].reference.byte_length = MAX_CHUNK + 1;
+        let request = ReadRequest {
+            artifact_id: "a".into(),
+            expected_sha256: hash.clone(),
+            expected_revision: hash,
+            offset: 0,
+            length: None,
+        };
+        let (value, end) = read(&manifest, &request).unwrap();
+        assert_eq!(end, MAX_CHUNK);
+        assert_eq!(value["content"].as_str().unwrap().len(), MAX_CHUNK as usize);
+        assert_eq!(value["nextOffset"], json!(MAX_CHUNK));
         std::fs::remove_dir_all(root).unwrap();
     }
     #[test]
@@ -1022,7 +1189,7 @@ mod tests {
         let (root, mut m) = fixture();
         let audit = Arc::new(Mutex::new(ReadAudit::default()));
         audit.lock().unwrap().catalog_seen = true;
-        audit.lock().unwrap().list_seen = true;
+        record_list(&audit, 0, m.entries.len()).unwrap();
         let bytes = m.entries[0].reference.byte_length;
         record_read(&audit, "a", 0, bytes).unwrap();
         let mut source = m.entries[0].clone();
@@ -1033,11 +1200,14 @@ mod tests {
             !audit.lock().unwrap().complete(&m),
             "candidate alone must not satisfy source review"
         );
+        record_list(&audit, 1, 2).unwrap();
         record_read(&audit, "source", 0, bytes).unwrap();
         assert!(audit.lock().unwrap().complete(&m));
-        audit.lock().unwrap().delivery_failed = true;
-        assert!(!audit.lock().unwrap().complete(&m));
-        audit.lock().unwrap().delivery_failed = false;
+        record_delivery_failure(&audit, "temporary transport failure").unwrap();
+        assert!(
+            audit.lock().unwrap().complete(&m),
+            "a failed attempt must not poison successful reads"
+        );
         m.entries.remove(0);
         assert!(
             !audit.lock().unwrap().complete(&m),
@@ -1149,7 +1319,7 @@ mod tests {
         );
         let audit = Arc::new(Mutex::new(ReadAudit::default()));
         audit.lock().unwrap().catalog_seen = true;
-        audit.lock().unwrap().list_seen = true;
+        record_list(&audit, 0, manifest.entries.len()).unwrap();
         for entry in &manifest.entries {
             if entry.reference.relative_path == "augmentation/baseline" {
                 continue;
@@ -1235,6 +1405,37 @@ mod tests {
         std::fs::create_dir(&root).unwrap();
         let node:NodeRun=serde_json::from_value(json!({"id":"n","nodeId":"review","title":"review","type":"review","status":"running","attempt":1,"config":{},"consumed":[],"usage":{}})).unwrap();
         assert!(freeze("p", "r", &node, &root, &Value::Null, &[]).is_err());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn augmentation_review_tolerates_structural_ancestors_without_handoff() {
+        let root =
+            std::env::temp_dir().join(format!("nc-review-structural-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&root).unwrap();
+        let node:NodeRun=serde_json::from_value(json!({"id":"n","nodeId":"review","title":"review","type":"review","status":"running","attempt":1,"config":{},"consumed":[],"usage":{}})).unwrap();
+        // start 没有产物与 handoff，却是 ancestors 收集的固定成员；它不能挡住 augment 评审。
+        let structural = NodeInput {
+            label: "开始（尝试1）".into(),
+            text: "{}".into(),
+            record: json!({"nodeId":"start","nodeType":"start","attempt":1,"hash":store::hash("{}")}),
+            handoff: None,
+        };
+        freeze_with_augmentation("p", "r", &node, &root, &Value::Null, &[structural], true)
+            .unwrap();
+        // 执行型上游仍必须封存；新尝试避免复用上一份清单。
+        let second:NodeRun=serde_json::from_value(json!({"id":"n2","nodeId":"review","title":"review","type":"review","status":"running","attempt":2,"config":{},"consumed":[],"usage":{}})).unwrap();
+        let exec = NodeInput {
+            label: "上游 scan（尝试1）".into(),
+            text: "{}".into(),
+            record: json!({"nodeId":"scan","nodeType":"exec","attempt":1,"hash":store::hash("{}")}),
+            handoff: None,
+        };
+        assert_eq!(
+            freeze_with_augmentation("p", "r", &second, &root, &Value::Null, &[exec], true)
+                .err()
+                .unwrap(),
+            "REVIEW_AUGMENTATION_UNSEALED_INPUT"
+        );
         std::fs::remove_dir_all(root).unwrap();
     }
     #[test]

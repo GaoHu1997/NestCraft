@@ -3297,7 +3297,7 @@ pub fn node_sources(
                         inputs.push(NodeInput {
                             label: format!("上游 {}（尝试{}）", n.title, n.attempt),
                             text: output.clone(),
-                            record: json!({"nodeId":n.node_id,"nodeRunId":n.id,"attempt":n.attempt,"hash":store::hash(output)}),
+                            record: json!({"nodeId":n.node_id,"nodeType": &n.kind,"nodeRunId":n.id,"attempt":n.attempt,"hash":store::hash(output)}),
                             handoff: n.artifact.as_ref().and_then(|item| item.get("handoff")).cloned(),
                         });
                     }

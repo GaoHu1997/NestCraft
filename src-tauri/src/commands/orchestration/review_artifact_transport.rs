@@ -6,7 +6,7 @@ use std::{
     net::{TcpListener, TcpStream},
     sync::{
         atomic::{AtomicBool, Ordering},
-        Arc, Mutex,
+        Arc, Condvar, Mutex,
     },
     time::{Duration, Instant},
 };
@@ -18,8 +18,66 @@ pub const WAIT_ENV: &str = "NESTCRAFT_NODE_TOOL_WAIT_SECONDS";
 pub const TOOLS: [&str; 2] = ["review_artifact_list", "review_artifact_read"];
 const MAX_REQUEST: usize = 64 * 1024;
 const MAX_RESPONSE: u64 = 2 * 1024 * 1024;
+pub(super) const REVIEW_RESPONSE_LIMIT: u64 = 8 * 1024 * 1024;
 const IO_TICK: Duration = Duration::from_millis(50);
 const IO_DEADLINE: Duration = Duration::from_secs(2);
+const DELIVERY_DRAIN_DEADLINE: Duration = Duration::from_secs(3);
+
+#[derive(Default)]
+struct DeliveryState {
+    closing: bool,
+    in_flight: usize,
+}
+
+/// Linearizes the final review audit after any response that the member has
+/// already received is committed to ReadAudit. New requests are refused once
+/// the member call has ended.
+#[derive(Default)]
+struct DeliveryBarrier {
+    state: Mutex<DeliveryState>,
+    drained: Condvar,
+}
+
+impl DeliveryBarrier {
+    fn begin(&self) -> Result<bool, String> {
+        let mut state = self.state.lock().map_err(|_| "REVIEW_AUDIT_UNAVAILABLE")?;
+        if state.closing {
+            return Ok(false);
+        }
+        state.in_flight = state.in_flight.saturating_add(1);
+        Ok(true)
+    }
+
+    fn finish(&self) -> Result<(), String> {
+        let mut state = self.state.lock().map_err(|_| "REVIEW_AUDIT_UNAVAILABLE")?;
+        state.in_flight = state.in_flight.saturating_sub(1);
+        if state.in_flight == 0 {
+            self.drained.notify_all();
+        }
+        Ok(())
+    }
+
+    fn close_and_drain(&self, timeout: Duration) -> Result<(), String> {
+        let mut state = self.state.lock().map_err(|_| "REVIEW_AUDIT_UNAVAILABLE")?;
+        state.closing = true;
+        let deadline = Instant::now() + timeout.min(DELIVERY_DRAIN_DEADLINE);
+        while state.in_flight != 0 {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Err("REVIEW_GATEWAY_DRAIN_TIMEOUT".into());
+            }
+            let (next, wait) = self
+                .drained
+                .wait_timeout(state, remaining)
+                .map_err(|_| "REVIEW_AUDIT_UNAVAILABLE")?;
+            state = next;
+            if wait.timed_out() && state.in_flight != 0 {
+                return Err("REVIEW_GATEWAY_DRAIN_TIMEOUT".into());
+            }
+        }
+        Ok(())
+    }
+}
 
 pub(super) struct ReviewGatewayGuard {
     url: String,
@@ -27,6 +85,8 @@ pub(super) struct ReviewGatewayGuard {
     stop: Arc<AtomicBool>,
     abort: watch::Receiver<bool>,
     audit: SharedAudit,
+    delivery: Arc<DeliveryBarrier>,
+    deadline: tokio::time::Instant,
     worker: Option<std::thread::JoinHandle<()>>,
     binding: ReviewBinding,
 }
@@ -39,14 +99,42 @@ impl ReviewGatewayGuard {
     }
     pub(super) fn verify_complete(&self) -> Result<(), String> {
         check_cancelled(&self.stop, &self.abort)?;
+        if tokio::time::Instant::now() >= self.deadline {
+            return Err("REVIEW_DEADLINE_EXCEEDED".into());
+        }
+        let remaining = self
+            .deadline
+            .saturating_duration_since(tokio::time::Instant::now());
+        self.delivery.close_and_drain(remaining)?;
+        if tokio::time::Instant::now() >= self.deadline {
+            return Err("REVIEW_DEADLINE_EXCEEDED".into());
+        }
         authorize(&self.binding)?;
-        if !self
-            .audit
-            .lock()
-            .map_err(|_| "REVIEW_AUDIT_UNAVAILABLE")?
-            .complete(&self.binding.manifest)
-        {
-            return Err("review_incomplete：工具目录未就绪、交付失败或必需资料未完整读取".into());
+        let audit = self.audit.lock().map_err(|_| "REVIEW_AUDIT_UNAVAILABLE")?;
+        let complete = audit.complete(&self.binding.manifest);
+        let summary = audit.summary(&self.binding.manifest);
+        let incomplete_reason = audit.incomplete_reason(&self.binding.manifest);
+        drop(audit);
+        // Persist one bounded summary after all HTTP writes instead of a SQLite
+        // transaction per page. Logging failure is explicit and does not poison
+        // a successfully delivered read or make later successful retries fail.
+        let conn = crate::db::conn()?;
+        let conn = conn.as_ref().ok_or("REVIEW_HOST_DATABASE_UNAVAILABLE")?;
+        check_cancelled(&self.stop, &self.abort)?;
+        if tokio::time::Instant::now() >= self.deadline {
+            return Err("REVIEW_DEADLINE_EXCEEDED".into());
+        }
+        self.binding
+            .audit_delivery(
+                conn,
+                json!({"summary":true,"complete":complete,"audit":summary}),
+            )
+            .map_err(|_| "REVIEW_AUDIT_PERSIST_FAILED")?;
+        if tokio::time::Instant::now() >= self.deadline {
+            return Err("REVIEW_DEADLINE_EXCEEDED".into());
+        }
+        if !complete {
+            return Err(incomplete_reason);
         }
         check_cancelled(&self.stop, &self.abort)
     }
@@ -69,17 +157,24 @@ pub(super) struct ScopedGatewayGuard {
     worker: Option<std::thread::JoinHandle<()>>,
 }
 impl ScopedGatewayGuard {
-    pub(super) fn url(&self) -> &str { &self.url }
-    pub(super) fn token(&self) -> &str { &self.token }
+    pub(super) fn url(&self) -> &str {
+        &self.url
+    }
+    pub(super) fn token(&self) -> &str {
+        &self.token
+    }
 }
 impl Drop for ScopedGatewayGuard {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
-        if let Some(worker) = self.worker.take() { let _ = worker.join(); }
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
     }
 }
 pub(super) type ScopeCheck = Arc<dyn Fn() -> Result<(), String> + Send + Sync>;
-pub(super) type ScopeDispatch = Arc<dyn Fn(&Value, &dyn Fn() -> Result<(), String>) -> Result<Value, String> + Send + Sync>;
+pub(super) type ScopeDispatch =
+    Arc<dyn Fn(&Value, &dyn Fn() -> Result<(), String>) -> Result<Value, String> + Send + Sync>;
 
 pub(super) fn start_scoped(
     abort: watch::Receiver<bool>,
@@ -92,8 +187,16 @@ pub(super) fn start_scoped(
         return Err("cancelled：节点工具范围已失效".into());
     }
     let listener = TcpListener::bind("127.0.0.1:0").map_err(|_| "EXECUTION_GATEWAY_UNAVAILABLE")?;
-    listener.set_nonblocking(true).map_err(|_| "EXECUTION_GATEWAY_UNAVAILABLE")?;
-    let url = format!("http://127.0.0.1:{}/review-mcp", listener.local_addr().map_err(|_| "EXECUTION_GATEWAY_UNAVAILABLE")?.port());
+    listener
+        .set_nonblocking(true)
+        .map_err(|_| "EXECUTION_GATEWAY_UNAVAILABLE")?;
+    let url = format!(
+        "http://127.0.0.1:{}/review-mcp",
+        listener
+            .local_addr()
+            .map_err(|_| "EXECUTION_GATEWAY_UNAVAILABLE")?
+            .port()
+    );
     let token = uuid::Uuid::new_v4().simple().to_string();
     let authorization = format!("Bearer {token}");
     let stop = Arc::new(AtomicBool::new(false));
@@ -158,7 +261,12 @@ pub(super) fn start_scoped(
             })();
         }
     }).map_err(|_| "EXECUTION_GATEWAY_UNAVAILABLE")?;
-    Ok(ScopedGatewayGuard { url, token, stop, worker: Some(worker) })
+    Ok(ScopedGatewayGuard {
+        url,
+        token,
+        stop,
+        worker: Some(worker),
+    })
 }
 
 fn check_cancelled(stop: &AtomicBool, abort: &watch::Receiver<bool>) -> Result<(), String> {
@@ -178,8 +286,15 @@ fn authorize(binding: &ReviewBinding) -> Result<(), String> {
 pub(super) fn start(
     binding: ReviewBinding,
     abort: watch::Receiver<bool>,
+    deadline: tokio::time::Instant,
 ) -> Result<ReviewGatewayGuard, String> {
+    if tokio::time::Instant::now() >= deadline {
+        return Err("REVIEW_DEADLINE_EXCEEDED".into());
+    }
     authorize(&binding)?;
+    if tokio::time::Instant::now() >= deadline {
+        return Err("REVIEW_DEADLINE_EXCEEDED".into());
+    }
     let listener = TcpListener::bind("127.0.0.1:0").map_err(|_| "REVIEW_GATEWAY_UNAVAILABLE")?;
     listener
         .set_nonblocking(true)
@@ -196,18 +311,36 @@ pub(super) fn start(
     let stopped = stop.clone();
     let audit = Arc::new(Mutex::new(ReadAudit::default()));
     let shared = audit.clone();
+    let delivery = Arc::new(DeliveryBarrier::default());
+    let in_flight = delivery.clone();
     let trusted = binding.clone();
     let authorization = format!("Bearer {token}");
     let cancelled = abort.clone();
     let worker=std::thread::Builder::new().name("review-artifact-gateway".into()).spawn(move||{
-        while check_cancelled(&stopped,&cancelled).is_ok(){
+        while check_cancelled(&stopped,&cancelled).is_ok() && tokio::time::Instant::now() < deadline {
             let (mut socket,peer)=match listener.accept(){Ok(v)=>v,Err(e) if e.kind()==std::io::ErrorKind::WouldBlock=>{std::thread::sleep(Duration::from_millis(10));continue},Err(_)=>break};
             if !peer.ip().is_loopback(){continue;}
-            let check=||{check_cancelled(&stopped,&cancelled)?;authorize(&trusted)};
+            match in_flight.begin() {
+                Ok(true) => {}
+                Ok(false) | Err(_) => break,
+            }
+            let check=||{
+                check_cancelled(&stopped,&cancelled)?;
+                if tokio::time::Instant::now() >= deadline {
+                    return Err("REVIEW_DEADLINE_EXCEEDED".into());
+                }
+                authorize(&trusted)
+            };
             let result=(||->Result<(),String>{
                 socket.set_read_timeout(Some(IO_TICK)).map_err(|_|"REVIEW_SOCKET_FAILED")?;
                 socket.set_write_timeout(Some(IO_TICK)).map_err(|_|"REVIEW_SOCKET_FAILED")?;
-                let body=read_http(&mut socket,&authorization,||check_cancelled(&stopped,&cancelled))?;
+                let body=read_http(&mut socket,&authorization,||{
+                    check_cancelled(&stopped,&cancelled)?;
+                    if tokio::time::Instant::now() >= deadline {
+                        return Err("REVIEW_DEADLINE_EXCEEDED".into());
+                    }
+                    Ok(())
+                })?;
                 let message:Value=serde_json::from_slice(&body).map_err(|_|"REVIEW_INVALID_JSON")?;
                 let (response,pending)=dispatch(&trusted,&message,&check);
                 let text=response.to_string();
@@ -215,17 +348,20 @@ pub(super) fn start(
                 check()?;
                 write_bounded(&mut socket,header.as_bytes(),&check)?;
                 write_bounded(&mut socket,text.as_bytes(),&check)?;
-                // Never commit read ranges/catalog on a failed delivery or final authorization.
+                // Commit only after the response is delivered and final authorization succeeds.
                 check()?;
-                let guard=crate::db::conn()?;
-                trusted.audit_delivery(guard.as_ref().ok_or("REVIEW_HOST_DATABASE_UNAVAILABLE")?,json!({
-                    "catalog":pending.catalog,"list":pending.list,"range":pending.range}))?;
-                drop(guard);
                 check_cancelled(&stopped,&cancelled)?;
+                let tool_error = pending.tool_error.clone();
                 commit(&shared,pending)?;
+                if let Some(error) = tool_error {
+                    artifacts::record_delivery_failure(&shared, &error)?;
+                }
                 Ok(())
             })();
-            if result.is_err(){if let Ok(mut audit)=shared.lock(){audit.delivery_failed=true;}}
+            if let Err(error) = result {
+                let _ = artifacts::record_delivery_failure(&shared, &error);
+            }
+            let _ = in_flight.finish();
         }
     }).map_err(|_|"REVIEW_GATEWAY_UNAVAILABLE")?;
     Ok(ReviewGatewayGuard {
@@ -234,6 +370,8 @@ pub(super) fn start(
         stop,
         abort,
         audit,
+        delivery,
+        deadline,
         worker: Some(worker),
         binding,
     })
@@ -349,16 +487,19 @@ fn write_bounded(
 #[derive(Default)]
 struct PendingAudit {
     catalog: bool,
-    list: bool,
+    list_range: Option<(usize, usize)>,
     range: Option<(String, u64, u64)>,
+    tool_error: Option<String>,
 }
 fn commit(audit: &SharedAudit, pending: PendingAudit) -> Result<(), String> {
     if let Some((id, first, end)) = pending.range {
         artifacts::record_read(audit, &id, first, end)?;
     }
+    if let Some((first, end)) = pending.list_range {
+        artifacts::record_list(audit, first, end)?;
+    }
     let mut audit = audit.lock().map_err(|_| "REVIEW_AUDIT_UNAVAILABLE")?;
     audit.catalog_seen |= pending.catalog;
-    audit.list_seen |= pending.list;
     Ok(())
 }
 fn dispatch(
@@ -382,16 +523,23 @@ fn dispatch(
                 pending.catalog = true;
                 json!({"tools":tool_catalog()})
             }
+            // Codex always exposes built-in MCP resource-discovery tools to the
+            // model. Answer them with an empty catalog instead of a JSON-RPC
+            // error so a probing turn cannot poison the member call or be
+            // mistaken for a transport failure. Nothing is marked as read or
+            // listed here; the frozen manifest is only served by the two
+            // audited review_artifact_* tools.
+            method if resource_discovery(method).is_some() => resource_discovery(method).unwrap(),
             "tools/call" => {
                 let arguments = message["params"]["arguments"].clone();
                 let value = match message["params"]["name"].as_str().unwrap_or("") {
                     "review_artifact_list" => {
-                        let value = artifacts::list(
-                            &binding.manifest,
-                            serde_json::from_value(arguments)
-                                .map_err(|_| "REVIEW_INVALID_ARGUMENTS")?,
-                        )?;
-                        pending.list = true;
+                        let request: artifacts::ListRequest = serde_json::from_value(arguments)
+                            .map_err(|_| "REVIEW_INVALID_ARGUMENTS")?;
+                        let first = request.cursor.unwrap_or(0);
+                        let value = artifacts::list(&binding.manifest, request)?;
+                        let item_count = value["items"].as_array().map_or(0, Vec::len);
+                        pending.list_range = Some((first, first.saturating_add(item_count)));
                         value
                     }
                     "review_artifact_read" => {
@@ -412,18 +560,30 @@ fn dispatch(
     })();
     match result {
         Ok(value) => (json!({"jsonrpc":"2.0","id":id,"result":value}), pending),
-        Err(error) if message["method"] == "tools/call" => (
-            json!({"jsonrpc":"2.0","id":id,"result":{"isError":true,"content":[{"type":"text","text":error}]}}),
-            PendingAudit::default(),
-        ),
+        Err(error) if message["method"] == "tools/call" => {
+            let mut pending = PendingAudit::default();
+            pending.tool_error = Some(error.clone());
+            (
+                json!({"jsonrpc":"2.0","id":id,"result":{"isError":true,"content":[{"type":"text","text":error}]}}),
+                pending,
+            )
+        }
         Err(error) => (rpc_error(id, -32000, &error), PendingAudit::default()),
+    }
+}
+fn resource_discovery(method: &str) -> Option<Value> {
+    match method {
+        "resources/list" => Some(json!({"resources":[]})),
+        "resources/templates/list" => Some(json!({"resourceTemplates":[]})),
+        "prompts/list" => Some(json!({"prompts":[]})),
+        _ => None,
     }
 }
 fn tool_catalog() -> Value {
     let schema = |properties: Value, required: Value| json!({"type":"object","properties":properties,"required":required,"additionalProperties":false});
     json!([
-        {"name":TOOLS[0],"description":"列出本次评审固定manifest的工件引用。","annotations":{"readOnlyHint":true,"destructiveHint":false,"openWorldHint":false},"inputSchema":schema(json!({"expectedManifestHash":{"type":"string"},"cursor":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":100}}),json!(["expectedManifestHash"]))},
-        {"name":TOOLS[1],"description":"校验hash/revision后分页读取已列举工件；offset/length是源字节。","annotations":{"readOnlyHint":true,"destructiveHint":false,"openWorldHint":false},"inputSchema":schema(json!({"artifactId":{"type":"string"},"expectedSha256":{"type":"string"},"expectedRevision":{"type":"string"},"offset":{"type":"integer","minimum":0},"length":{"type":"integer","minimum":1,"maximum":artifacts::MAX_CHUNK}}),json!(["artifactId","expectedSha256","expectedRevision","offset"]))}
+        {"name":TOOLS[0],"description":"本次评审冻结资料的唯一列表入口。直接调用本工具并建议limit=100追完nextCursor；不要调用 list_mcp_resources 或 list_mcp_resource_templates，宿主不提供 MCP 资源。","annotations":{"readOnlyHint":true,"destructiveHint":false,"openWorldHint":false},"inputSchema":schema(json!({"expectedManifestHash":{"type":"string"},"cursor":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":100}}),json!(["expectedManifestHash"]))},
+        {"name":TOOLS[1],"description":"本次评审冻结资料的唯一正文读取入口。校验hash/revision后读取已列举工件；offset/length是源字节，建议length=256KiB（每次最多256KiB），按nextOffset续读至byteLength。不要调用 read_mcp_resource。","annotations":{"readOnlyHint":true,"destructiveHint":false,"openWorldHint":false},"inputSchema":schema(json!({"artifactId":{"type":"string"},"expectedSha256":{"type":"string"},"expectedRevision":{"type":"string"},"offset":{"type":"integer","minimum":0},"length":{"type":"integer","minimum":1,"maximum":artifacts::MAX_CHUNK}}),json!(["artifactId","expectedSha256","expectedRevision","offset"]))}
     ])
 }
 fn rpc_error(id: &Value, code: i32, message: &str) -> Value {
@@ -461,7 +621,11 @@ fn run_stream(
     if !valid_endpoint(url) || token.len() != 32 || !token.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err("REVIEW_GATEWAY_NOT_BOUND".into());
     }
-    let wait = std::env::var(WAIT_ENV).ok().and_then(|value|value.parse::<u64>().ok()).unwrap_or(5).clamp(5,305);
+    let wait = std::env::var(WAIT_ENV)
+        .ok()
+        .and_then(|value| value.parse::<u64>().ok())
+        .unwrap_or(5)
+        .clamp(1, 305);
     let http = ureq::AgentBuilder::new()
         .redirects(0)
         .try_proxy_from_env(false)
@@ -506,10 +670,10 @@ fn run_stream(
         let mut bytes = Vec::new();
         response
             .into_reader()
-            .take(MAX_RESPONSE + 1)
+            .take(REVIEW_RESPONSE_LIMIT + 1)
             .read_to_end(&mut bytes)
             .map_err(|_| "REVIEW_GATEWAY_UNAVAILABLE")?;
-        if bytes.len() as u64 > MAX_RESPONSE {
+        if bytes.len() as u64 > REVIEW_RESPONSE_LIMIT {
             return Err("REVIEW_RESPONSE_TOO_LARGE".into());
         }
         let reply: Value =
@@ -524,6 +688,23 @@ fn run_stream(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn resource_discovery_is_empty_not_an_error() {
+        assert_eq!(
+            resource_discovery("resources/list"),
+            Some(json!({"resources":[]}))
+        );
+        assert_eq!(
+            resource_discovery("resources/templates/list"),
+            Some(json!({"resourceTemplates":[]}))
+        );
+        assert_eq!(
+            resource_discovery("prompts/list"),
+            Some(json!({"prompts":[]}))
+        );
+        assert_eq!(resource_discovery("resources/read"), None);
+        assert_eq!(resource_discovery("tools/call"), None);
+    }
     #[test]
     fn dedicated_catalog_has_only_two_read_tools() {
         let catalog = tool_catalog();
@@ -586,8 +767,9 @@ mod tests {
         let audit = Arc::new(Mutex::new(ReadAudit::default()));
         let pending = PendingAudit {
             catalog: true,
-            list: true,
+            list_range: Some((0, 1)),
             range: Some(("a".into(), 0, 10)),
+            tool_error: None,
         };
         assert!(!audit.lock().unwrap().catalog_seen);
         drop(pending);
@@ -596,16 +778,68 @@ mod tests {
             &audit,
             PendingAudit {
                 catalog: true,
-                list: true,
+                list_range: Some((0, 1)),
                 range: None,
+                tool_error: None,
             },
         )
         .unwrap();
         assert!(audit.lock().unwrap().catalog_seen);
+        assert_eq!(audit.lock().unwrap().listed_ranges, [(0, 1)]);
         let (tx, rx) = watch::channel(false);
         let stop = AtomicBool::new(false);
         assert!(check_cancelled(&stop, &rx).is_ok());
         tx.send(true).unwrap();
         assert!(check_cancelled(&stop, &rx).is_err());
+    }
+
+    #[test]
+    fn final_audit_waits_for_in_flight_delivery_commit() {
+        let barrier = Arc::new(DeliveryBarrier::default());
+        assert!(barrier.begin().unwrap());
+        let draining = barrier.clone();
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            let result = draining.close_and_drain(Duration::from_secs(1));
+            let _ = done_tx.send(result);
+        });
+
+        let close_deadline = Instant::now() + Duration::from_secs(1);
+        loop {
+            if !barrier.begin().unwrap() {
+                break;
+            }
+            barrier.finish().unwrap();
+            assert!(
+                Instant::now() < close_deadline,
+                "drain did not close admission"
+            );
+            std::thread::yield_now();
+        }
+        assert!(
+            done_rx.try_recv().is_err(),
+            "audit returned before the response committed"
+        );
+        barrier.finish().unwrap();
+        assert!(done_rx
+            .recv_timeout(Duration::from_secs(1))
+            .unwrap()
+            .is_ok());
+        worker.join().unwrap();
+        assert!(!barrier.begin().unwrap());
+    }
+
+    #[test]
+    fn delivery_drain_is_bounded_when_a_request_never_finishes() {
+        let barrier = DeliveryBarrier::default();
+        assert!(barrier.begin().unwrap());
+        let started = Instant::now();
+        assert_eq!(
+            barrier
+                .close_and_drain(Duration::from_millis(20))
+                .unwrap_err(),
+            "REVIEW_GATEWAY_DRAIN_TIMEOUT"
+        );
+        assert!(started.elapsed() < Duration::from_secs(1));
     }
 }

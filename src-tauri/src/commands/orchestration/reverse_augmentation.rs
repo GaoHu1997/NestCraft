@@ -116,6 +116,10 @@ pub(super) fn capture_baseline_for_project(root: &Path, pid: &str) -> Result<Val
 }
 
 pub(super) fn capture_with_tree(root: &Path, tree: Value) -> Result<Value, String> {
+    // A reverse run may be the project's first requirements tree. Establish the
+    // empty Plan scope before using the strict shared source collector, which
+    // correctly reports a missing scope as incomplete for ordinary readers.
+    files::ensure_directory(root, Path::new("docs/Plan"))?;
     let sources = projects::collect_requirement_sources(root)?;
     if !sources.complete {
         return Err(format!("{ERROR}: incomplete requirement sources"));
