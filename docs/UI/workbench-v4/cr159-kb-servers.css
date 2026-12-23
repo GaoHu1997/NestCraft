@@ -197,17 +197,17 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* 宽幅书册栅格：2560px 为 3 列宽幅书册，1440/1100 为 2 列宽幅书册（区别于项目的 3～5 列方卡！），≤980px 为 1 列 */
+/* UI-CR159-v1.1 / CR-186：标准桌面每行 3 张较窄书册卡；中屏 2 列，窄屏 1 列。 */
 .c159-kb-page .kb-grid {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 16px;
   align-items: stretch;
 }
-@media (min-width: 2160px) {
-  .c159-kb-page .kb-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+@media (max-width: 1180px) {
+  .c159-kb-page .kb-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
-@media (max-width: 980px) {
+@media (max-width: 720px) {
   .c159-kb-page .kb-grid { grid-template-columns: minmax(0, 1fr); }
 }
 

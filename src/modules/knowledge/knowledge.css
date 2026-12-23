@@ -232,18 +232,18 @@ html[data-theme='dark'] .kb-home.c159-kb-page {
   font-variant-numeric: tabular-nums;
 }
 
-/* 宽幅书册等宽栅格：≥2160px 为 3 列，981～2159px 为 2 列，≤980px 为 1 列 */
+/* CR-186：知识库书册卡桌面三列；中屏双列、窄屏单列。 */
 .kb-cards { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
 .kb-cards.kb-list,
 .kb-home.c159-kb-page .kb-cards.kb-list {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 16px;
   align-items: stretch;
 }
-@media (min-width: 2160px) {
+@media (max-width: 1180px) {
   .kb-home.c159-kb-page .kb-cards.kb-list {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
 
@@ -795,9 +795,11 @@ html[data-theme='dark'] .kb-home.c159-kb-page .kb-card:hover {
 .kb-content th { background: var(--th-bg); }
 .kb-content blockquote { margin: 12px 0; padding: 8px 14px; border-left: 3px solid var(--accent-line); background: var(--soft); color: var(--muted); }
 @media (max-width: 1180px) { .kb-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
-@media (max-width: 980px) {
+@media (max-width: 720px) {
   .kb-cards.kb-list,
   .kb-home.c159-kb-page .kb-cards.kb-list { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 980px) {
   .kb-reader { grid-template-columns: 220px minmax(0, 1fr); }
   .kb-toc { display: none; }
 }
