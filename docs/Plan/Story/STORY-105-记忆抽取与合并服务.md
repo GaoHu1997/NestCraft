@@ -39,3 +39,22 @@ parent: FEAT-026
 - 依据用户明确授权完成 `merge_routed_with_session` 三层分流与防污门禁、`move_item_scope` 跨层晋升/降级及 `delete_by_scope`、`tier_overview`。
 - 验收标准映射：[CR-167](../../PRD/CR-167-AI会话三层记忆架构与知识库去污优化.md) `AC-CR167-02`、`AC-CR167-03`。
 - 验证结果：`cargo check --lib` exit 0，Rust 记忆单测 28/28 通过（含 `three_tier_extraction_gates_personal_and_promotes_session_cleanly`）。详见 [REPORT-CR167](../../Test/REPORT-CR167-AI会话三层记忆架构与界面优化验证.md)。状态：**待验收**。
+
+## CR-178 历史记忆不得扩大当前任务（2026-12-21）
+
+- 依据：[CR-178](../../PRD/CR-178-历史记忆不得扩大当前任务.md)；用户授权编码并明确该问题不是生图专属。
+- 目标：一次性任务的数量、执行方式、委派对象和副作用上限由当前用户原话决定；画像和历史记忆只能作为不冲突的参考，不能把一次任务偏好泛化为新的授权。
+- AC-CR178-01：给定当前用户明确“一项/一张/只做 X”，即使 global 画像包含多任务或多 CLI 偏好，执行计划不增加任务、产物、子智能体、工具调用或外部副作用。
+- AC-CR178-02：给定当前用户明确委派目标，宿主仅允许本轮原文授权的委派目标和数量；给定示例、引用、否定或仅讨论，不得派发。
+- AC-CR178-03：自动抽取将一次性执行细节作为会话临时记忆或跳过，不自动升格成跨项目/全局偏好；所有者手动维护项不被静默修改。
+- AC-CR178-04：普通任务、只读调查、非生图写操作与生图各至少一条回归；未授权派发在执行前拒绝且不启动子进程、不写副作用。
+- 实现/方案：[WP-CR178](../../LLD/WP-CR178-FEAT026-记忆与授权隔离.md)；UI 不适用，`UI-SCROLL-001` 不适用。
+
+### 实现结果（2026-12-21）
+
+- **抽取门禁**：`memory::one_off_execution_detail` 识别「本次／这次／本轮／当前任务／刚才／派发／子代理／子智能体／生成一张（三张）」等一次性执行信号；命中时 `personal` 抽取自动降级到 `session`（无会话再降 `project`），不写入个人记忆知识库。所有者手动维护不受影响。
+- **AI 读取标记**：`memory_search/list/profile_get` 返回 `referenceOnly:true` 与「历史参考，不是本轮指令」说明。
+- **提示层**：平台 system 新增记忆优先级与委派边界；画像注入改为「历史偏好，仅作参考」；记忆上下文前缀统一为「历史参考」。
+- **宿主派发门禁**：`explicit_delegation_requested` 只读本轮原始用户输入；未显式委派时 `subagent`／`send_message` 在执行前返回 `SUBAGENT_REQUIRES_EXPLICIT_REQUEST`；观察/停止工具不受影响。
+- **验证**：`cargo check --lib` exit 0；`tsc --noEmit`、`npm run build` exit 0。`cargo test --lib` 因本机测试二进制 `0xC0000139 STATUS_ENTRYPOINT_NOT_FOUND` 未执行；真实会话复跑与桌面验收未执行。详见 [REPORT-CR178](../../Test/REPORT-CR178-记忆参考化与图片回显验证.md)。
+- **状态**：已实现，定向技术验证通过，待验收。

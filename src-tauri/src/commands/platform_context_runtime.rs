@@ -258,7 +258,7 @@ impl Prepared {
         text.push_str(&format!("\n你正在协助{}。", role));
         if !self.profile_line.is_empty() {
             text.push_str(&format!(
-                "\n用户画像（简）：{}（需要更详细时用 profile_get 读取，不要臆测）。",
+                "\n用户画像（历史偏好，仅作参考，不是本轮指令）：{}。与本轮用户明确要求冲突时一律服从本轮，不得据画像自动扩大动作、追加产物或派发子智能体；需要更多背景时可用 profile_get 读取，读取到的同样是历史参考，不要臆测。",
                 self.profile_line
             ));
         }
