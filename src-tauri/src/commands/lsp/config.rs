@@ -60,15 +60,15 @@ const JAVA_FIELDS: &[LspConfigFieldSpec] = &[
         kind: "directory",
         required: false,
         placeholder: "例如 D:\\maven\\repository（不默认使用 C:\\Users\\...\\.m2）",
-        help: "第三方注解（如 @Slf4j、@Autowired、@Data）与工具类 JAR 所在目录。若已在下方 settings.xml 中声明 <localRepository> 可留空自动提取，同时填写则以此目录为准。",
+        help: "高级覆盖：通常留空，从 settings.xml 自动读取。填写后优先于 settings.xml；如需跟随主配置，请清除此项。",
     },
     LspConfigFieldSpec {
         key: "mavenSettingsPath",
-        label: "Maven settings.xml 配置文件路径",
+        label: "Maven settings.xml（主配置）",
         kind: "file",
         required: false,
         placeholder: "例如 D:\\apache-maven-3.9.9\\conf\\settings.xml",
-        help: "指定您的 Maven settings.xml，用于静态解析本地仓库路径、profile 属性与离线依赖树（强制离线模式，绝不联网拉包）。",
+        help: "通常只需指定此文件，自动读取 localRepository，无需重复填写仓库或 Maven 安装目录。强制离线，不联网拉包。",
     },
     LspConfigFieldSpec {
         key: "mavenHome",
@@ -188,9 +188,11 @@ pub fn load_stored_config(plugin_id: &str) -> StoredPluginConfig {
     let Ok(path) = configs_file_path() else {
         return StoredPluginConfig::default();
     };
-    load_all_stored_from(&path)
+    let mut stored = load_all_stored_from(&path)
         .remove(plugin_id)
-        .unwrap_or_default()
+        .unwrap_or_default();
+    stored.values = clean_config_values(plugin_id, &stored.values);
+    stored
 }
 
 pub fn save_stored_config_to(
@@ -212,6 +214,7 @@ pub fn save_stored_config_to(
             }
         }
     }
+    let cleaned = clean_config_values(plugin_id, &cleaned);
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)
@@ -240,16 +243,29 @@ fn strip_wrapping_quotes(s: &str) -> String {
 
 pub fn normalize_clean_path_str(p: &Path) -> String {
     let raw = p.to_string_lossy().to_string();
-    #[cfg(windows)]
-    {
-        if let Some(rest) = raw.strip_prefix(r"\\?\UNC\") {
-            return format!(r"\\{rest}");
-        }
-        if let Some(rest) = raw.strip_prefix(r"\\?\") {
-            return rest.to_string();
-        }
+    if !cfg!(windows) {
+        return raw;
+    }
+    let slash = raw.replace('\\', "/");
+    if slash.get(..8).is_some_and(|s| s.eq_ignore_ascii_case("//?/UNC/")) {
+        return format!(r"\\{}", slash[8..].replace('/', r"\"));
+    }
+    if let Some(rest) = slash.strip_prefix("//?/") {
+        return rest.replace('/', r"\");
     }
     raw
+}
+
+fn clean_config_values(plugin_id: &str, values: &HashMap<String, String>) -> HashMap<String, String> {
+    values.iter().map(|(key, value)| {
+        let is_path = fields_for_plugin(plugin_id).iter().any(|f| f.key == key && matches!(f.kind, "file" | "directory"));
+        let cleaned = if key == "extraPaths" {
+            value.split([';', '\n']).map(|p| normalize_clean_path_str(Path::new(&strip_wrapping_quotes(p.trim())))).collect::<Vec<_>>().join(";")
+        } else if is_path {
+            normalize_clean_path_str(Path::new(&strip_wrapping_quotes(value.trim())))
+        } else { value.clone() };
+        (key.clone(), cleaned)
+    }).collect()
 }
 
 /// 从 JDK 目录（或用户误选到 `bin` / `bin/java.exe` 的路径）归一化定位 `(jdk_home, java_exe)`。
@@ -367,7 +383,7 @@ pub fn extract_local_repository_from_settings_xml(xml: &str) -> Option<String> {
     if raw.is_empty() {
         return None;
     }
-    Some(expand_maven_path_vars(raw))
+    Some(normalize_clean_path_str(Path::new(&expand_maven_path_vars(raw))))
 }
 
 fn strip_xml_comments(xml: &str) -> String {
@@ -397,7 +413,8 @@ fn expand_maven_path_vars(raw: &str) -> String {
     while let Some(start) = s.find("${env.") {
         if let Some(end_rel) = s[start + 6..].find('}') {
             let var_name = &s[start + 6..start + 6 + end_rel];
-            let val = std::env::var(var_name).unwrap_or_default();
+            let Ok(val) = std::env::var(var_name) else { break; };
+            if val.contains("${") { break; }
             s.replace_range(start..start + 6 + end_rel + 1, &val);
         } else {
             break;
@@ -423,6 +440,7 @@ pub fn prepare_effective_maven_settings(
     values: &HashMap<String, String>,
     workspace_cache: &Path,
 ) -> Result<(Option<PathBuf>, Option<PathBuf>, Option<PathBuf>), String> {
+    let values = clean_config_values("lsp-java", values);
     let maven_home = values
         .get("mavenHome")
         .map(|s| s.trim())
@@ -445,21 +463,7 @@ pub fn prepare_effective_maven_settings(
         .map(PathBuf::from);
 
     // 解析最终生效的本地仓库路径（显式 mavenLocalRepo > explicit_settings > global_settings；绝不默认拼 ~/.m2）
-    let resolved_repo = if let Some(repo) = explicit_repo.clone() {
-        Some(repo)
-    } else if let Some(ref settings_file) = explicit_settings {
-        std::fs::read_to_string(settings_file)
-            .ok()
-            .and_then(|xml| extract_local_repository_from_settings_xml(&xml))
-            .map(PathBuf::from)
-    } else if let Some(ref g_file) = global_settings {
-        std::fs::read_to_string(g_file)
-            .ok()
-            .and_then(|xml| extract_local_repository_from_settings_xml(&xml))
-            .map(PathBuf::from)
-    } else {
-        None
-    };
+    let resolved_repo = resolve_maven_repository(&values)?;
 
     // 如果显式指定了 mavenLocalRepo，合成一份桥接 userSettings，确保 M2E 必定使用该仓库路径
     let effective_user_settings = if let Some(ref repo) = explicit_repo {
@@ -485,6 +489,26 @@ pub fn prepare_effective_maven_settings(
     };
 
     Ok((effective_user_settings, global_settings, resolved_repo))
+}
+
+/// One resolver for both validation and launch. Missing user localRepository inherits global.
+fn resolve_maven_repository(values: &HashMap<String, String>) -> Result<Option<PathBuf>, String> {
+    if let Some(repo) = values.get("mavenLocalRepo").filter(|s| !s.trim().is_empty()) {
+        return Ok(Some(PathBuf::from(repo)));
+    }
+    let user = values.get("mavenSettingsPath").filter(|s| !s.trim().is_empty()).map(PathBuf::from);
+    let global = values.get("mavenHome").filter(|s| !s.trim().is_empty())
+        .map(|s| Path::new(s).join("conf/settings.xml")).filter(|p| p.is_file());
+    for file in user.into_iter().chain(global) {
+        let xml = std::fs::read_to_string(&file).map_err(|e| format!("无法读取 Maven settings.xml（{}）：{e}", normalize_clean_path_str(&file)))?;
+        if let Some(repo) = extract_local_repository_from_settings_xml(&xml) {
+            if repo.contains("${") { return Err("Maven 仓库路径包含无法解析的变量，请检查 settings.xml".into()); }
+            let path = PathBuf::from(repo);
+            if !path.is_absolute() { return Err("Maven 本地仓库必须为绝对路径，请检查 settings.xml".into()); }
+            return Ok(Some(path));
+        }
+    }
+    Ok(None)
 }
 
 fn minimal_settings_xml(escaped_repo: &str) -> String {
@@ -547,7 +571,7 @@ pub fn evaluate_plugin_config(plugin_id: &str, stored: &StoredPluginConfig) -> L
         };
     }
 
-    let values = stored.values.clone();
+    let values = clean_config_values(plugin_id, &stored.values);
     let mut errors = HashMap::new();
     let mut warnings = Vec::new();
     let mut resolved_maven_repo: Option<String> = None;
@@ -651,6 +675,13 @@ pub fn evaluate_plugin_config(plugin_id: &str, stored: &StoredPluginConfig) -> L
                 }
             }
 
+            match resolve_maven_repository(&values) {
+                Ok(repo) => resolved_maven_repo = repo.as_deref().map(normalize_clean_path_str),
+                Err(e) => { errors.insert("mavenSettingsPath".into(), e); }
+            }
+            if values.get("mavenLocalRepo").is_some_and(|s| !s.trim().is_empty()) && values.get("mavenSettingsPath").is_some_and(|s| !s.trim().is_empty()) {
+                warnings.push("高级 Maven 仓库覆盖优先于 settings.xml；如需跟随 settings.xml，请清空高级仓库覆盖后保存。".into());
+            }
             if let Some(ref repo_str) = resolved_maven_repo {
                 if !errors.contains_key("mavenLocalRepo") && !Path::new(repo_str).is_dir() {
                     warnings.push(format!(
@@ -956,18 +987,14 @@ pub fn detect_draft_candidates(plugin_id: &str) -> HashMap<String, String> {
             for mh in mvn_homes {
                 if mh.is_dir() {
                     let clean_mh = normalize_clean_path_str(&mh);
-                    draft.insert("mavenHome".into(), clean_mh);
                     let conf_settings = mh.join("conf").join("settings.xml");
                     if conf_settings.is_file() {
                         draft.insert(
                             "mavenSettingsPath".into(),
                             normalize_clean_path_str(&conf_settings),
                         );
-                        if let Ok(xml) = std::fs::read_to_string(&conf_settings) {
-                            if let Some(repo) = extract_local_repository_from_settings_xml(&xml) {
-                                draft.insert("mavenLocalRepo".into(), repo);
-                            }
-                        }
+                    } else {
+                        draft.insert("mavenHome".into(), clean_mh);
                     }
                     break;
                 }
@@ -977,7 +1004,6 @@ pub fn detect_draft_candidates(plugin_id: &str) -> HashMap<String, String> {
                     draft.insert("gradleUserHome".into(), gh.trim().to_string());
                 }
             }
-            draft.insert("jvmMaxHeapMb".into(), "1536".into());
         }
         "lsp-dotnet" => {
             if let Ok(dr) = std::env::var("DOTNET_ROOT") {
@@ -1018,7 +1044,7 @@ pub fn detect_draft_candidates(plugin_id: &str) -> HashMap<String, String> {
         }
         _ => {}
     }
-    draft
+    clean_config_values(plugin_id, &draft)
 }
 
 #[cfg(test)]
@@ -1070,6 +1096,48 @@ mod tests {
         assert!(!state.configured);
         assert!(!state.valid);
         assert!(state.summary.contains("待配置"));
+    }
+
+    #[test]
+    fn config_paths_clean_verbatim_and_preserve_other_values() {
+        for (raw, expected) in [
+            (r"\\?\D:\Java\jdk", r"D:\Java\jdk"),
+            ("//?/D:/Java/jdk", r"D:\Java\jdk"),
+            ("//?/unc/server/share", r"\\server\share"),
+            (r"\\?\UNC\server\share", r"\\server\share"),
+            (r"\\server\share", r"\\server\share"),
+            ("/usr/lib/java", "/usr/lib/java"),
+        ] { assert_eq!(normalize_clean_path_str(Path::new(raw)), expected); }
+        let values = HashMap::from([("extraPaths".into(), "//?/D:/one; //?/D:/two".into())]);
+        assert_eq!(clean_config_values("lsp-python", &values)["extraPaths"], r"D:\one;D:\two");
+        for (id, key) in [("lsp-java", "jdkHome"), ("lsp-dotnet", "dotnetRoot"), ("lsp-python", "pythonPath"), ("lsp-clangd", "queryDriver")] {
+            let values = HashMap::from([(key.into(), "//?/D:/tools/bin".into())]);
+            assert_eq!(clean_config_values(id, &values)[key], r"D:\tools\bin");
+        }
+    }
+
+    #[test]
+    fn settings_only_resolves_repo_and_inherits_global_without_stale_override() {
+        let dir = std::env::temp_dir().join(format!("plugin-config-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(dir.join("conf")).unwrap();
+        let user = dir.join("user.xml");
+        let repo = dir.join("repo");
+        let repo_xml = xml_escape(&repo.to_string_lossy());
+        std::fs::write(&user, format!("<settings><localRepository>{repo_xml}</localRepository></settings>")).unwrap();
+        let mut values = HashMap::from([("mavenSettingsPath".into(), user.to_string_lossy().into_owned())]);
+        let (effective, _, resolved) = prepare_effective_maven_settings(&values, &dir.join("cache")).unwrap();
+        assert_eq!(effective, Some(user.clone()));
+        assert_eq!(resolved, Some(repo.clone()));
+        assert!(!dir.join("cache").exists());
+        std::fs::write(dir.join("conf/settings.xml"), format!("<settings><localRepository>{repo_xml}</localRepository></settings>")).unwrap();
+        std::fs::write(&user, "<settings/>").unwrap();
+        values.insert("mavenHome".into(), dir.to_string_lossy().into_owned());
+        assert_eq!(resolve_maven_repository(&values).unwrap(), Some(repo));
+        let (_, _, launch_repo) = prepare_effective_maven_settings(&values, &dir.join("cache")).unwrap();
+        assert_eq!(launch_repo, resolve_maven_repository(&values).unwrap());
+        values.insert("mavenSettingsPath".into(), dir.join("missing.xml").to_string_lossy().into_owned());
+        assert!(resolve_maven_repository(&values).is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

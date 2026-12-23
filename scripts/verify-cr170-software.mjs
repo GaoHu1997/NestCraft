@@ -617,6 +617,8 @@ const initialMvnInputVal = await page.locator('input[data-cfg-key="mavenLocalRep
 check('插件参数配置表单初始严格为空，绝不暗中填入默认 ~/.m2 路径', initialJdkInputVal === '' && initialMvnInputVal === '');
 
 // 测试校验拦截低版本 JDK 1.8
+check('Java 基础配置只显示 JDK 与 settings，高级覆盖默认折叠', await page.locator('input[data-cfg-key="mavenSettingsPath"]').isVisible() && !(await page.locator('input[data-cfg-key="mavenLocalRepo"]').isVisible()));
+await page.locator('.plug-cfg-advanced summary').click();
 await page.locator('input[data-cfg-key="jdkHome"]').fill('C:\\Program Files\\Java\\jdk1.8.0_402');
 await page.locator('input[data-cfg-key="mavenLocalRepo"]').fill('D:\\custom_mvn_repo');
 await page.locator('button[data-save-plugin-config="lsp-java"]').click();
@@ -626,8 +628,13 @@ check('填入 JDK 1.8 时校验精准拦截并提示 JDT.LS 需要 JDK 17+ 驱�
 
 // 测试点击「扫描本机候选填入草稿」+ 用户自定义修改后保存配置
 await page.locator('button', { hasText: '扫描本机候选填入草稿' }).click();
+check('扫描不覆盖用户已填写 JDK', (await page.locator('input[data-cfg-key="jdkHome"]').inputValue()).includes('jdk1.8'));
+await page.locator('input[data-cfg-key="jdkHome"]').fill('');
+await page.locator('button', { hasText: '扫描本机候选填入草稿' }).click();
 await page.waitForTimeout(150);
 check('手动点击扫描候选仅填入表单草稿且可自由修改自定义仓库', (await page.locator('input[data-cfg-key="jdkHome"]').inputValue()).includes('jdk-21'));
+await page.locator('input[data-cfg-key="mavenSettingsPath"]').fill('D:\\new-maven\\conf\\settings.xml');
+check('更换 settings 清空旧仓库与安装目录覆盖草稿', (await page.locator('input[data-cfg-key="mavenLocalRepo"]').inputValue()) === '' && (await page.locator('input[data-cfg-key="mavenHome"]').inputValue()) === '');
 await page.locator('input[data-cfg-key="mavenLocalRepo"]').fill('D:\\my_enterprise_maven\\repo');
 await page.locator('button[data-save-plugin-config="lsp-java"]').click();
 await page.waitForTimeout(200);

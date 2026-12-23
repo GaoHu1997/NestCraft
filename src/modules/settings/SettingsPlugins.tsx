@@ -8,6 +8,7 @@ import {
   type LspPluginConfigState, type LspPluginKind, type PluginEntry, type PluginKind,
 } from './pluginStore';
 import './plugins-cr157.css';
+import { cleanPluginPath, cleanPluginConfigValues, editPluginConfigValue, JAVA_ADVANCED_CONFIG_KEYS } from './pluginConfigPaths';
 
 type PluginTab = 'installed' | 'available' | 'all';
 type PluginCategoryFilter = 'all' | 'lsp' | 'kb';
@@ -429,7 +430,7 @@ export function SettingsPlugins({ initialKind = null, initialOpenConfig = false,
       .then(st => {
         if (!alive) return;
         setCfgState(st);
-        setCfgDraft(st.values ?? {});
+        setCfgDraft(cleanPluginConfigValues(st.values ?? {}));
         setCfgErrors(st.errors ?? {});
       })
       .catch(() => {
@@ -552,7 +553,7 @@ export function SettingsPlugins({ initialKind = null, initialOpenConfig = false,
       if (keys.length === 0) {
         setCfgBanner({ tone: 'warn', text: '未在本机环境变量或常见安装位置探测到候选路径，请手动填写或点击「选择目录/文件」。' });
       } else {
-        setCfgDraft(prev => ({ ...prev, ...detected }));
+        setCfgDraft(prev => ({ ...cleanPluginConfigValues(detected), ...Object.fromEntries(Object.entries(cleanPluginConfigValues(prev)).filter(([, v]) => v.trim())) }));
         setCfgBanner({ tone: 'warn', text: '已将探测到的本机候选路径填入表单草稿（尚未生效）；请核对或改为您的自定义目录后点击「保存配置」。' });
       }
     } catch (e) {
@@ -567,13 +568,13 @@ export function SettingsPlugins({ initialKind = null, initialOpenConfig = false,
       if (fieldKind === 'directory') {
         const chosen = await invoke<string | null>('pick_project_directory');
         if (chosen) {
-          setCfgDraft(prev => ({ ...prev, [fieldKey]: chosen }));
+          setCfgDraft(prev => editPluginConfigValue(selected ?? '', prev, fieldKey, cleanPluginPath(chosen)));
           setCfgErrors(prev => { const next = { ...prev }; delete next[fieldKey]; return next; });
         }
       } else {
         const files = await invoke<string[]>('pick_local_files');
         if (Array.isArray(files) && files[0]) {
-          setCfgDraft(prev => ({ ...prev, [fieldKey]: files[0]! }));
+          setCfgDraft(prev => editPluginConfigValue(selected ?? '', prev, fieldKey, cleanPluginPath(files[0]!)));
           setCfgErrors(prev => { const next = { ...prev }; delete next[fieldKey]; return next; });
         }
       }
@@ -599,7 +600,7 @@ export function SettingsPlugins({ initialKind = null, initialOpenConfig = false,
         });
         return;
       }
-      setCfgDraft(res.config.values ?? {});
+      setCfgDraft(cleanPluginConfigValues(res.config.values ?? {}));
       setCfgBanner({
         tone: 'ok',
         text: '配置已保存并即时生效（已自动清理旧索引缓存，下次在编码区跳转将按新配置解析依赖）。',
@@ -853,14 +854,14 @@ export function SettingsPlugins({ initialKind = null, initialOpenConfig = false,
                   </div>
                   <div className="plug-section-lead">
                     {cfgState.requiresConfig
-                      ? '为防止使用默认目录（如 ~/.m2 或低版本默认 JDK）导致找不到注解与工具类定义，请显式指定您的本机路径并保存。'
-                      : '当您的工具链或依赖包缓存不在标准目录时，可在此显式指定路径；留空仅对项目内文件做基础静态分析。'}
+                      ? '指定 JDK 与 Maven settings.xml 即可读取其中的仓库配置，无需重复填写。高级仓库覆盖优先于 settings.xml；不使用隐式 .m2。'
+                      : '优先沿用项目和语言服务自身的配置；只有自动识别不适用时才填写以下可选覆盖，无需逐项填写。'}
                   </div>
 
                   {(cfgState.detectedJdkVersion || cfgState.resolvedMavenRepo) && (
                     <div className="plug-cfg-resolved" role="status">
                       {cfgState.detectedJdkVersion && <span><b>已校验 JDK：</b>{cfgState.detectedJdkVersion}</span>}
-                      {cfgState.resolvedMavenRepo && <span><b>生效 Maven 仓库：</b><code>{cfgState.resolvedMavenRepo}</code></span>}
+                      {cfgState.resolvedMavenRepo && <span><b>生效 Maven 仓库：</b><code>{cleanPluginPath(cfgState.resolvedMavenRepo)}</code></span>}
                     </div>
                   )}
 
@@ -871,7 +872,10 @@ export function SettingsPlugins({ initialKind = null, initialOpenConfig = false,
                   )}
 
                   <div className="plug-cfg-fields">
-                    {cfgState.fields.map(field => {
+                    {[false, true].map(advanced => {
+                      const fields = cfgState.fields.filter(field => (selected === 'lsp-java' && JAVA_ADVANCED_CONFIG_KEYS.has(field.key)) === advanced);
+                      if (!fields.length) return null;
+                      const content = fields.map(field => {
                       const val = cfgDraft[field.key] ?? '';
                       const fieldErr = cfgErrors[field.key];
                       return (
@@ -890,8 +894,11 @@ export function SettingsPlugins({ initialKind = null, initialOpenConfig = false,
                               placeholder={field.placeholder}
                               value={val}
                               onChange={event => {
-                                const nextVal = event.target.value;
-                                setCfgDraft(prev => ({ ...prev, [field.key]: nextVal }));
+                                const nextVal = cleanPluginPath(event.target.value);
+                                setCfgDraft(prev => editPluginConfigValue(selected ?? '', prev, field.key, nextVal));
+                                if (selected === 'lsp-java' && field.key === 'mavenSettingsPath') {
+                                  setCfgBanner({ tone: 'warn', text: '已清空旧仓库与安装目录覆盖草稿，改用新 settings.xml 解析；保存后生效。如有需要可在高级区重新指定覆盖。' });
+                                }
                                 if (fieldErr) {
                                   setCfgErrors(prev => { const next = { ...prev }; delete next[field.key]; return next; });
                                 }
@@ -911,6 +918,11 @@ export function SettingsPlugins({ initialKind = null, initialOpenConfig = false,
                           <div className="plug-cfg-help">{field.help}</div>
                         </div>
                       );
+                      });
+                      return advanced ? <details key="advanced" className="plug-cfg-advanced" open={fields.some(field => Boolean(cfgErrors[field.key])) || undefined}>
+                        <summary>高级覆盖（仅在自动解析不适用时）{cfgDraft.mavenLocalRepo?.trim() ? ' · 已有仓库覆盖' : ''}</summary>
+                        {content}
+                      </details> : <div key="basic">{content}</div>;
                     })}
                   </div>
 

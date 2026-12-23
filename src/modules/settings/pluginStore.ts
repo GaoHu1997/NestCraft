@@ -1,6 +1,7 @@
 // CR-157 / CR-160 / FEAT-013：应用级插件状态仓库（含知识库插件与 6 大静态代码语言分析插件，设置关闭后下载任务仍可恢复）。
 import { invoke } from '@/api';
 import { listen } from '@tauri-apps/api/event';
+import { cleanPluginPath, cleanPluginConfigValues } from './pluginConfigPaths';
 
 export type LspPluginKind =
   | 'lsp-java'
@@ -155,6 +156,9 @@ function emit() {
 }
 
 function update(kind: PluginKind, patch: Partial<PluginEntry>) {
+  for (const key of ['dir', 'envSummary', 'configSummary', 'error'] as const) {
+    if (typeof patch[key] === 'string') patch[key] = cleanPluginPath(patch[key]!);
+  }
   entries = { ...entries, [kind]: { ...entries[kind], ...patch } };
   emit();
 }
@@ -423,7 +427,7 @@ export async function savePluginConfig(
 ): Promise<LspPluginConfigSaveResult> {
   const res = await invoke<LspPluginConfigSaveResult>('lsp_plugin_config_save', {
     pluginId: kind,
-    values,
+    values: cleanPluginConfigValues(values),
   });
   if (res?.plugin) {
     update(kind, fromState(kind, res.plugin, entries[kind]));

@@ -50,3 +50,45 @@
 - **后端 Rust**：`src-tauri/src/commands/lsp/{config.rs,mod.rs,installer.rs,registry.rs,transport.rs,external.rs}`、`src-tauri/src/lib.rs`
 - **前端 TS/React/CSS**：`src/modules/settings/{pluginStore.ts,SettingsPlugins.tsx,plugins-cr157.css,index.tsx}`、`src/App.tsx`、`src/modules/editor/index.tsx`、`src/modules/editor/navigation/{lspClient.ts,goto.ts,symbols.ts,navigation.css}`、`src/modules/editor/navigation/adapters/java.ts`
 - **`UI-SCROLL-001` 义务登记**：插件参数配置面板内嵌于 `.plug-drawer-scroll`（复用 `UI-CR049-v1` 700ms 动态按需滚动机制，不引入独立嵌套常显滚动条，不改变容器宽度与输入框焦点/选区）。
+
+---
+
+## 3. BUG-058：CR-170 后复发排查方案（2026-12-22）
+
+- **关联**：[BUG-058](../PRD/BUG-058-Java注解与依赖类符号跳转复发排查.md)；复用 FEAT-007／STORY-111 与 UI-CR160-v2。2026-12-22 用户明确「授权编码」后，本节在 FEAT-007／BUG-058 内进入实施；未授权发布、推送或替换便携版。
+- **当前代码观察**：前端 Ctrl 点击由 CodeMirror `mousedown` 取得坐标位置后进入定义导航；后端 `lsp_navigate` 发送 `textDocument/definition`，在首次启动且尚未标记 ready 时对空结果作有界等待/重试，再试 `typeDefinition`；无目标时前端仍可能落入语法索引。JDT 的 ServiceReady/ProjectStatus 以及固定 25 秒状态阈值是服务生命周期信号，不足以证明 Maven/Gradle 项目的 classpath 已成功解析。因此下一步必须由实际样例和诊断记录确认失败发生在点击、文档同步、项目导入、classpath、LSP 响应、URI 解析/白名单还是外部只读打开阶段；不得预判为 CR-170 已修复的同一根因。
+
+### 3.1 取证与隔离
+
+1. 以脱敏最小项目逐项覆盖项目内注解、外部注解、依赖类/方法、Maven 单/多模块、Gradle、依赖已缓存/缺失及源码包有/无。Gradle wrapper 和用户构建脚本始终不执行。
+2. 为一次查询建立关联诊断：项目根标识、源文件、符号位置、LSP server/plugin、进程存活、初始化/项目导入/依赖解析阶段、最近进度/错误、请求耗时、definition response 的形态与 URI scheme、路径解码/allowlist 结果、readonly payload 与页签结果。日志避免记录源码内容、凭证；用户盘符路径按最小化/脱敏处理。
+3. 诊断信号应区分 `process alive`、LSP `initialized`、workspace/project import、classpath dependency resolved、definition query completed。若当前语言服务协议无法可靠提供某一阶段，状态必须标为未知/超时，不能从“没有错误”或固定时长推导依赖就绪。
+4. 用 mock transport/夹具分别覆盖空结果、错误响应、项目 URI、`jdt://` 与 `jar:`、路径白名单拒绝、源码文档缺失/反编译、多个位置；最后再用用户许可的真实最小项目验证 E2E。
+
+### 3.2 修复与验收原则
+
+- 按首个失败边界最小修复；服务/索引尚未 ready 时保留可重试的明确状态，依赖不可解析时展示具体可行动原因，不得把“server started”当作“依赖可导航”。
+- 若 LSP 返回成功目标，必须证明 URI 能安全归一化、通过会话白名单并进入只读内容读取/打开流程；不得为兼容而放宽任意外部路径权限。
+- 外部包支持依赖本地现有 Maven/Gradle cache 与项目 classpath；缺包只提示本地不可用，不联网下载、不调用 Maven/Gradle、不执行 wrapper。
+- UI 若需新增状态文案或交互，先补 UI 原型与覆盖；纯后台协议/状态修复应维持当前 UI 基线。UI 发生变化时按 UI-SCROLL-001 规范验证适用滚动容器。
+- 不改数据库；配置仍复用既有 `plugins/lsp-configs.json`。自动化回归必须覆盖 AC-BUG058-01～05；原生 WebView2/真实 JDT.LS 证据与单测分开记录，不能以组件隔离测试代替真实端验证。
+
+### 3.3 依赖的外部机制调研
+
+外部项目调研结论仅供本地方案核对；正式设计采用本项目术语，不依赖或复制外部实现。来源、具体文件/issue 与许可登记在本地唯一参考索引；没有克隆或运行上游。
+
+机制结论（外部报告／源码不是本产品行为保证，必须由本地复现确认）：
+
+1. Java 定义服务先将当前文件定位为 Java 类型根，再依据选区解析 `IJavaElement`；选区解析为空可以直接产生空定义，因此应把 Ctrl 点击 token/位置与 Java binding 解析分开取证。
+2. 依赖目标定位与目标呈现是两层：定义位置可落到源码、classfile 或 decompiled 内容；source attachment、反编译偏好和客户端消费 `jdt://` / jar URI 会影响最终显示，但不能将“未能显示源码”误归成“未解析到符号”。
+3. JAR 文件出现在磁盘或 workspace symbol 能搜索到，不代表其已成为当前 Java project 的 resolved classpath entry；Maven/Gradle 导入失败、多模块刷新时序和 classpath 模型需单独检查。workspace symbol/search、definition、implementation 与 references 是不同请求/打开链路，任一成功不能替代其他链路的验收。
+4. 修复前需要保存本地 LSP 请求的文档 URI、0-based UTF-16 位置、响应或错误以及返回目标 URI scheme，再比较客户端 URI/content/open 处理；只有服务端返回空结果时才进一步检查项目与依赖解析。对 source jar / 反编译的验证另列，不应作为 classfile definition 的先决条件。
+
+故而 BUG-058 的首要方案是“分阶段观测 + 失败分类 + 最小修复”，不是继续盲目调整固定等待时间或扩大语法索引。本轮已修复导航快照版本不一致并完成前端类型/构建与版本状态回归；用户项目、真实 JDT.LS 和桌面端尚未复现验证。不新增依赖、插件或运行时。
+
+### 3.4 2026-12-22 实施：导航请求文档版本一致性
+
+- **证据与根因边界**：`lspClient.ts` 已维护 `rootUri + docPath` 的递增版本，并通过 `lsp_sync_document` 把版本传给 Rust；但 `lsp_navigate` 的导航前同步原先固定传 `1`。Rust 对已打开文档只接受高于 `opened_versions[uri]` 的 `didChange`，因此编辑到 version > 1 后导航同步被忽略，definition 查询可能仍基于旧的服务端文档快照。这是代码中可确认的缺陷；由于没有用户仓库样例，不能断言它是本次依赖类故障的唯一原因。
+- **实现**：新增纯状态模块 `src/modules/editor/navigation/documentVersions.ts`，`lspSyncDocument` 与 `lspNavigate` 共用同一版本；`lsp_navigate` IPC 接收该 `version`，同步当前缓冲区后再请求 definition/implementation/typeDefinition/references。没有修改可见 UI、插件协议之外的项目导入策略、数据库或安全白名单。
+- **回归**：`src/modules/editor/navigation/documentVersions.test.mjs` 通过 Node 24 原生 TypeScript stripping 测试连续递增、导航读取当前版本及 close/reopen 重置。前端 `npm run build` 通过。Rust `cargo test --lib commands::lsp::` 编译成功，但二进制运行时因本机 `0xC0000139 STATUS_ENTRYPOINT_NOT_FOUND` 异常退出，故 Rust 单测运行未验证。
+- **尚待真实验证**：当前未获得用户项目/符号或日志，未在真实 Tauri + JDT.LS 环境验证 Maven/Gradle classpath 与 JAR URI 导航。AC-BUG058-01～05 整体保持验证中；本修复不授权联网补包、执行构建脚本、运行用户代码、推送或发布。

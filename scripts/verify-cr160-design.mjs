@@ -1,4 +1,4 @@
-// CR-160 设计验证：验证 UI-CR160-v1 可操作原型的 7 大场景、7 组语言包内跳转、设置插件联动、浅深窄屏与 UI-SCROLL-001 动态显隐。
+// CR-160-v3-config 设计验证：验证 7 大场景、7 组语言包内跳转、设置插件联动、主配置折叠、浅深窄屏与 UI-SCROLL-001 动态显隐。
 // 仅验证 docs/UI 设计资源，不触碰任何正式软件源码。
 import assert from 'node:assert/strict';
 import { mkdirSync, writeFileSync, readFileSync, existsSync } from 'node:fs';
@@ -34,7 +34,7 @@ async function openAt(qs = '', viewport = { width: 1440, height: 900 }) {
 // 1. SC-160-01: 默认入口 + Java 方法级实现 + Hover
 const p1 = await openAt();
 const st1 = await p1.evaluate(() => window.designState());
-check('唯一入口 design=editor-lsp 正常跳转至 UI-CR160-v1', st1.version === 'UI-CR160-v1' && st1.scene === 'ready-method-impl');
+check('唯一入口 design=editor-lsp 正常跳转至 UI-CR160-v3-config', st1.version === 'UI-CR160-v3-config' && st1.scene === 'ready-method-impl');
 check('默认展示多目标方法实现选择器且与 Hover 互斥不遮挡', (await p1.locator('#picker').isVisible()) && (await p1.locator('#hoverTip').isHidden()));
 check('实现列表包含项目内方法实现与外部 jar 包实现', (await p1.locator('#pickerList .pick').count()) === 4 && (await p1.locator('#pickerList').textContent()).includes('pay-sdk-2.4.jar'));
 check('无运行/调试按钮且底部明示纯静态不启动运行时', (await p1.locator('#statusBar').textContent()).includes('纯静态，不启动运行时'));
@@ -88,6 +88,7 @@ check('文档与知识分类下保留 2 个既有插件卡片', (await p1.locato
 await p1.locator('#plugCat button[data-cat="all"]').click();
 await p1.locator('#plugGrid .pcard[data-pid="lsp-java"]').click();
 check('点击 Java 插件卡片打开右侧详情抽屉', await p1.locator('#plugDrawer').isVisible());
+check('Java 主配置突出 JDK 与 settings，重复仓库覆盖默认折叠', await p1.locator('#cfgJdk').isVisible() && await p1.locator('#cfgSet').isVisible() && !(await p1.locator('.cfg-advanced').evaluate(el => el.open)));
 await p1.screenshot({ path: join(outDir, '03-settings-lsp-plugins-light.png') });
 
 // 7. 深色主题（SC-160-05 深色）
@@ -130,7 +131,7 @@ check('全程零页面脚本错误', errors.length === 0);
 
 const sha256 = (p) => createHash('sha256').update(readFileSync(p)).digest('hex').toUpperCase();
 const report = {
-  version: 'UI-CR160-v1',
+  version: 'UI-CR160-v3-config',
   executedAt: new Date().toISOString(),
   passed: checks.length,
   failed: 0,
