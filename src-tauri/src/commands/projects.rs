@@ -237,6 +237,7 @@ pub fn create_project(
     owner: Option<String>,
     description: Option<String>,
     tags: Option<Vec<String>>,
+    id: Option<String>,
 ) -> Result<Project, String> {
     if kind != "code" && kind != "work" {
         return Err("项目类型必须是 code 或 work".into());
@@ -258,13 +259,13 @@ pub fn create_project(
     if dup > 0 {
         return Err(format!("已存在同名项目：{}", name));
     }
-    let id = new_id("proj");
+    let id = resolve_project_id(conn, id.as_deref())?;
     let now = now_ms();
     conn.execute(
         "INSERT INTO project (id, name, type, rootUri, createdAt, updatedAt, owner, description, tagsJson) VALUES (?1,?2,?3,?4,?5,?5,?6,?7,?8)",
         rusqlite::params![id, name, kind, canonical.to_string_lossy(), now, owner, description, tags_json],
     )
-    .map_err(|e| e.to_string())?;
+    .map_err(|error| project_insert_error(conn, &id, error))?;
     Ok(Project {
         id,
         name,
@@ -281,6 +282,71 @@ pub fn create_project(
         story_done: 0,
         running_count: 0,
     })
+}
+
+fn validated_project_id(value: &str) -> Result<String, String> {
+    let value = value.trim();
+    let valid = (1..=64).contains(&value.len())
+        && value.as_bytes()[0].is_ascii_alphanumeric()
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-');
+    if valid {
+        Ok(value.to_string())
+    } else {
+        Err("项目标识须为 1～64 位 ASCII 字母、数字、连字符或下划线，且以字母或数字开头".into())
+    }
+}
+
+fn resolve_project_id(
+    conn: &rusqlite::Connection,
+    requested: Option<&str>,
+) -> Result<String, String> {
+    let requested = requested
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(validated_project_id)
+        .transpose()?;
+    if let Some(id) = requested {
+        let duplicate: i64 = conn
+            .query_row("SELECT COUNT(*) FROM project WHERE id=?1", [&id], |row| {
+                row.get(0)
+            })
+            .map_err(|e| e.to_string())?;
+        if duplicate > 0 {
+            return Err(format!("项目标识已存在：{}", id));
+        }
+        return Ok(id);
+    }
+    loop {
+        let candidate = new_id("proj");
+        let duplicate: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM project WHERE id=?1",
+                [&candidate],
+                |row| row.get(0),
+            )
+            .map_err(|e| e.to_string())?;
+        if duplicate == 0 {
+            return Ok(candidate);
+        }
+    }
+}
+
+fn project_insert_error(conn: &rusqlite::Connection, id: &str, error: rusqlite::Error) -> String {
+    if error.sqlite_error_code() == Some(rusqlite::ErrorCode::ConstraintViolation) {
+        let id_exists: i64 = conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM project WHERE id=?1)",
+                [id],
+                |row| row.get(0),
+            )
+            .unwrap_or(0);
+        if id_exists != 0 {
+            return format!("项目标识已存在：{}", id);
+        }
+    }
+    error.to_string()
 }
 
 #[tauri::command]
@@ -629,6 +695,64 @@ mod tests {
         assert!(accessible_project_directory(root.to_str().unwrap()).is_err());
         std::fs::remove_file(root).unwrap();
         assert!(validated_project_name("\n\t").is_err());
+    }
+
+    #[test]
+    fn project_id_validation_trims_and_accepts_safe_case_sensitive_slugs() {
+        assert_eq!(
+            validated_project_id("  Booking_2026-1  ").unwrap(),
+            "Booking_2026-1"
+        );
+        assert_eq!(validated_project_id("a").unwrap(), "a");
+        assert!(validated_project_id("").is_err());
+        assert!(validated_project_id("-leading").is_err());
+        assert!(validated_project_id("with space").is_err());
+        assert!(validated_project_id("with/slash").is_err());
+        assert!(validated_project_id("with\\backslash").is_err());
+        assert!(validated_project_id("项目").is_err());
+        assert!(validated_project_id(&"a".repeat(65)).is_err());
+        assert!(validated_project_id(&"a".repeat(64)).is_ok());
+    }
+
+    #[test]
+    fn project_id_selection_uses_manual_value_or_unique_generated_id() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch("CREATE TABLE project(id TEXT PRIMARY KEY);")
+            .unwrap();
+        conn.execute("INSERT INTO project(id) VALUES('Existing_ID')", [])
+            .unwrap();
+        assert_eq!(
+            resolve_project_id(&conn, Some(" New-Project ")).unwrap(),
+            "New-Project"
+        );
+        assert_eq!(
+            resolve_project_id(&conn, Some("existing_id")).unwrap(),
+            "existing_id"
+        );
+        assert!(resolve_project_id(&conn, Some("Existing_ID"))
+            .unwrap_err()
+            .contains("已存在"));
+        let generated = resolve_project_id(&conn, None).unwrap();
+        assert!(generated.starts_with("proj-"));
+        conn.execute("INSERT INTO project(id) VALUES(?1)", [&generated])
+            .unwrap();
+        assert_ne!(generated, resolve_project_id(&conn, Some(" ")).unwrap());
+    }
+
+    #[test]
+    fn project_id_insert_conflict_returns_a_correctable_duplicate_message() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch("CREATE TABLE project(id TEXT PRIMARY KEY);")
+            .unwrap();
+        conn.execute("INSERT INTO project(id) VALUES('Raced_ID')", [])
+            .unwrap();
+        let error = conn
+            .execute("INSERT INTO project(id) VALUES('Raced_ID')", [])
+            .unwrap_err();
+        assert_eq!(
+            project_insert_error(&conn, "Raced_ID", error),
+            "项目标识已存在：Raced_ID"
+        );
     }
 
     /// CR-163：项目卡片进度改单次聚合后，必须同时认中文「已完成」与历史 `completed`。

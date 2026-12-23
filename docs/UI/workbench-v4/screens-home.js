@@ -144,7 +144,7 @@
       : `<span class="project-name-tile" title="创建项目后可在卡片上修改图标">${projTile({ icon: p.icon || null, iconColor: p.iconColor || null, kind: p.kind }, "", "ico-20")}</span>`;
     const body = `<div class="form-grid">
       <div class="form-row"><label>项目名称</label><div class="project-name-row">${tileBtn}<input class="input" id="pf-name" value="${esc(p.name)}" placeholder="例如：活动签到">${mode === "edit" ? "" : `<span class="caption">创建后可修改图标</span>`}</div></div>
-      <div class="form-row two"><div><label>项目标识</label><input class="input" id="pf-key" value="${esc(p.key)}" placeholder="BOOKING"></div><div><label>类型</label><select class="select" id="pf-kind"><option value="code" ${p.kind === "code" ? "selected" : ""}>编码项目</option><option value="work" ${p.kind === "work" ? "selected" : ""}>办公项目</option></select></div></div>
+      <div class="form-row two"><div><label>项目标识${mode === "edit" ? "" : "（可选）"}</label><input class="input" id="pf-key" value="${esc(mode === "edit" ? p.id : p.key)}" placeholder="${mode === "edit" ? "" : "留空则自动生成"}" maxlength="64" ${mode === "edit" ? "readonly" : ""}>${mode === "new" ? `<small>1–64 位，字母、数字、- 或 _；创建后不可修改。</small>` : ""}</div><div><label>类型</label><select class="select" id="pf-kind"><option value="code" ${p.kind === "code" ? "selected" : ""}>编码项目</option><option value="work" ${p.kind === "work" ? "selected" : ""}>办公项目</option></select></div></div>
       <div class="form-row"><label>负责人</label><input class="input" id="pf-owner" value="${esc(p.owner)}" placeholder="填写负责人"></div>
       <div class="form-row"><label>项目描述</label><textarea class="textarea" id="pf-desc" rows="3" placeholder="一句话说明项目目标">${esc(p.desc)}</textarea></div>
       <div class="form-row"><label>本地目录</label><div class="input-with-btn"><input class="input" id="pf-path" value="${esc(displayPath(p.path))}" title="${esc(displayPath(p.path))}" data-raw-path="${esc(p.path || "")}" placeholder="尚未选择" readonly><button class="btn" type="button" data-act="dir-pick">${icon("folder", "ico-14")}浏览…</button></div><small>从本机目录树选择，不手工输入路径。</small></div>
@@ -327,4 +327,3 @@
   Screens.projectById = projectById;
   Screens.cliTile = cliTile;
 })();
-

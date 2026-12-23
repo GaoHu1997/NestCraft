@@ -294,6 +294,7 @@ function ProjectFormModal({ project, onClose, onSaved, onRequestDelete, onIconCh
 }) {
   const toast = useToast();
   const [name, setName] = useState(project?.name ?? "");
+  const [projectId, setProjectId] = useState("");
   const [kind, setKind] = useState<"code" | "work">(project?.kind ?? "code");
   const [rootUri, setRootUri] = useState(project?.rootUri ?? "");
   const [owner, setOwner] = useState(project?.owner ?? "");
@@ -335,7 +336,7 @@ function ProjectFormModal({ project, onClose, onSaved, onRequestDelete, onIconCh
       const tags = splitTags(tagsText);
       const saved = project
         ? await api.updateProject(project.id, name.trim(), rootUri, undefined, undefined, owner.trim(), description.trim(), tags)
-        : await api.createProject(name.trim(), kind, rootUri, owner.trim(), description.trim(), tags);
+        : await api.createProject(name.trim(), kind, rootUri, owner.trim(), description.trim(), tags, projectId.trim() || undefined);
       toast(project ? "项目已保存" : "项目已创建");
       onSaved(saved);
       // 卡片、侧栏、授权弹窗三处同步：App 监听该事件统一刷新。
@@ -359,7 +360,9 @@ function ProjectFormModal({ project, onClose, onSaved, onRequestDelete, onIconCh
         </div>
       </Field>
       <div className="form-two">
-        <Field label="项目标识"><input className="input" value={project?.id ?? "创建后自动生成"} readOnly /></Field>
+        <Field label={project ? "项目标识" : "项目标识（可选）"} hint={!project ? "1～64 位字母、数字、- 或 _，字母或数字开头；留空自动生成，创建后不可修改。" : undefined}>
+          <input className="input" value={project?.id ?? projectId} onChange={e => setProjectId(e.target.value)} readOnly={!!project} disabled={busy} maxLength={64} placeholder={project ? undefined : "留空则自动生成"} />
+        </Field>
         <Field label="类型"><select className="input" value={kind} disabled={!!project || busy} onChange={e => setKind(e.target.value as "code" | "work")}><option value="code">编码项目</option><option value="work">办公项目</option></select></Field>
       </div>
       <Field label="负责人"><input className="input" value={owner} onChange={e => setOwner(e.target.value)} disabled={busy} placeholder="填写负责人" /></Field>

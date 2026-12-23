@@ -205,8 +205,8 @@ export type WeatherResult =
   | { kind: "disabled" };
 export const weatherCurrent = () => invoke<WeatherResult>("weather_current");
 export const weatherRefresh = () => invoke<WeatherResult>("weather_refresh");
-export const createProject = (name: string, kind: string, rootUri: string, owner?: string, description?: string, tags?: string[]) =>
-  invoke<Project>("create_project", { name, kind, rootUri, owner: owner ?? null, description: description ?? null, tags: tags ?? null });
+export const createProject = (name: string, kind: string, rootUri: string, owner?: string, description?: string, tags?: string[], projectId?: string) =>
+  invoke<Project>("create_project", { name, kind, rootUri, owner: owner ?? null, description: description ?? null, tags: tags ?? null, id: projectId ?? null });
 export const deleteProject = (id: string) => invoke<void>("delete_project", { id });
 /**
  * CR-051：icon / iconColor 参数缺省（undefined）=保持不变；null=清空回默认；

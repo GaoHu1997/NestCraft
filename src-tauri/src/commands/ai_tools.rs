@@ -2824,7 +2824,7 @@ fn tool_create_project(args: &Value) -> Result<Value, String> {
     let kind = req_str(args, "kind")?;
     let root_uri = req_str(args, "rootUri")?;
     let project =
-        crate::commands::projects::create_project(name, kind, root_uri, None, None, None)?;
+        crate::commands::projects::create_project(name, kind, root_uri, None, None, None, None)?;
     Ok(
         json!({ "projectId": project.id, "name": project.name, "kind": project.kind, "rootUri": project.root_uri }),
     )

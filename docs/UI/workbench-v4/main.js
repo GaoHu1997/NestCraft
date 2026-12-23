@@ -215,18 +215,25 @@
       const mode = el.dataset.mode;
       /* CR-073：成员字段移除，保存不再读写 members。 */
       const data = {
-        name: val("pf-name").trim(), key: (val("pf-key").trim() || "NEW").toUpperCase(), kind: val("pf-kind"),
+        name: val("pf-name").trim(), key: val("pf-key").trim(), kind: val("pf-kind"),
         owner: val("pf-owner").trim(), desc: val("pf-desc").trim(),
         path: store.projectPathDraft || val("pf-path").trim()
       };
       if (!data.name) { toast("请填写项目名称"); return; }
+      if (data.key && !/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(data.key)) { toast("项目标识须为 1–64 位字母、数字、连字符或下划线，且以字母或数字开头"); return; }
       if (mode === "edit") {
         const p = projById(el.dataset.id);
         Object.assign(p, data, { ownerInitials: (data.owner || "—").slice(0, 1).toUpperCase(), updated: "刚刚" });
         /* CR-073：编辑弹窗保存后，把表单里的名称/负责人/描述同步到卡片与侧栏。 */
         toast("项目已保存");
       } else {
-        const id = "PRJ-" + (1000 + D.projects.length + 1);
+        let id = data.key;
+        if (!id) {
+          let next = 1000 + D.projects.length + 1;
+          do { id = "PRJ-" + next++; } while (D.projects.some(project => project.id === id));
+        }
+        if (D.projects.some(project => project.id === id)) { toast("该项目标识已存在，请更换一个标识"); return; }
+        data.key = id;
         D.projects.push({
           id, ...data, ownerInitials: (data.owner || "—").slice(0, 1).toUpperCase(), tone: data.kind === "code" ? "blue" : "amber",
           stories: 0, done: 0, running: 0, updated: "刚刚", tags: ["新建"], branch: data.kind === "code" ? "main" : "", repo: data.path, createdAt: "今天"
@@ -1601,9 +1608,6 @@
   if (window.innerWidth <= 960) store.aiOpen = false;
   render();
 })();
-
-
-
 
 
 
