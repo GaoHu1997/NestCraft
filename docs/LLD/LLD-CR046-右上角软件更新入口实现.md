@@ -8,7 +8,9 @@
 - 顺序：本地检查 → 提交推送 main → 核对同 SHA 的 CI 成功 → 创建新的 `v0.0.16` 标签并普通推送 → 确认构建、Release 四项资产和版本／SHA-256。不提前发布未通过 CI 的构建；不强推 main、不重写旧标签。
 - 本地实际检查：`npm run build`（tsc + Vite）通过；`cargo check --offline --manifest-path src-tauri/Cargo.toml --all-targets` 通过；`npm ci --dry-run --ignore-scripts --no-audit --no-fund` 通过；Rust 定向 124 passed／0 failed；`verify-cr143-flow-edit` 38/38、`verify-cr155-executors` 8/8。仅有既存编译／分包警告，无新增依赖解析。
 - 未执行：本轮全量本地 Rust 单测、真实供应商／数据库与桌面全量功能视觉验收；完整单测以同提交 GitHub CI 为准，不用构建或流水线结果替代逐 AC 验收。本机 `D:\devlop\NestCraft_portable` 不修改。
-- 远端结果：待运行；完成后补记实际 run ID、提交 SHA、结论与资产核验，不提前记成功。
+- 首次 CI：`51597012745`（提交 `0fee17bf457744d986e6e4663802a38cc4358dfa`）failure；前端与全目标编译通过，Rust 单测 4146 passed／2 failed／102 ignored／33 filtered（1977.77s）。失败均为 CR-190 新增测试在未创建 `docs/LLD` 时写夹具，报路径不存在；尚未发布标签或触发 Release。
+- 测试修复：仅在 `requirement_sources.rs` 两项 CR-190 测试中补 `create_dir_all(root.join("docs/LLD"))`；不改业务逻辑、不削减断言、不增加跳过项。正确模块名为 `commands::projects::sources::tests`（文件名过滤不能覆盖），本地复跑该模块 8 passed／0 failed（含原两项失败），测试二进制编译通过。
+- 后续：推送测试修复后复跑同 SHA 的完整 CI；通过后才推 `v0.0.16` 新标签，资产核验和最终结论待补记。
 
 - 关联需求／Story／AC：[CR-046](../PRD/CR-046-右上角软件更新入口.md)、[STORY-064](../Plan/Story/STORY-064-主界面按评审意见重构.md#cr-046右上角软件更新入口) AC-35～39；UI 基准 [UI-CR046](../UI/文档/UI-CR046-右上角更新入口.md)。
 - 本次解决的问题：应用没有更新能力；用户希望有更新时标题栏出现「更新」、下载校验后变「重启」，并同时适配安装版与免安装版。

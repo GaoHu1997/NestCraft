@@ -1260,6 +1260,7 @@ mod tests {
     #[test]
     fn cr190_manifest_cache_reuses_and_invalidates_on_source_changes() {
         let root = fixture_root();
+        std::fs::create_dir_all(root.join("docs/LLD")).unwrap();
         std::fs::write(root.join("docs/LLD/fixture.md"), "# LLD\n").unwrap();
         let story = root.join("docs/Plan/Story/STORY-001.md");
         std::fs::write(&story, story_text("AC-STORY-001-01", &scenario_json("AC-STORY-001-01"))).unwrap();
@@ -1301,6 +1302,7 @@ mod tests {
     #[test]
     fn cr190_feature_manifest_cache_tracks_design_ref_and_agents_changes() {
         let root = fixture_root();
+        std::fs::create_dir_all(root.join("docs/LLD")).unwrap();
         let lld = root.join("docs/LLD/fixture.md");
         std::fs::write(&lld, "# LLD v1\n").unwrap();
         std::fs::write(
