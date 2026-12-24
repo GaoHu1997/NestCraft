@@ -10,7 +10,10 @@
 - 未执行：本轮全量本地 Rust 单测、真实供应商／数据库与桌面全量功能视觉验收；完整单测以同提交 GitHub CI 为准，不用构建或流水线结果替代逐 AC 验收。本机 `D:\devlop\NestCraft_portable` 不修改。
 - 首次 CI：`51597012745`（提交 `0fee17bf457744d986e6e4663802a38cc4358dfa`）failure；前端与全目标编译通过，Rust 单测 4146 passed／2 failed／102 ignored／33 filtered（1977.77s）。失败均为 CR-190 新增测试在未创建 `docs/LLD` 时写夹具，报路径不存在；尚未发布标签或触发 Release。
 - 测试修复：仅在 `requirement_sources.rs` 两项 CR-190 测试中补 `create_dir_all(root.join("docs/LLD"))`；不改业务逻辑、不削减断言、不增加跳过项。正确模块名为 `commands::projects::sources::tests`（文件名过滤不能覆盖），本地复跑该模块 8 passed／0 failed（含原两项失败），测试二进制编译通过。
-- 后续：推送测试修复后复跑同 SHA 的完整 CI；通过后才推 `v0.0.16` 新标签，资产核验和最终结论待补记。
+- 最终 CI：`51608496599`（提交 `c0ad0c369064deea175538fc592d8d3f163ce202`）success；依赖安装、前端构建与 Rust 全目标检查通过，完整 Rust 单测 **4148 passed／0 failed／102 ignored／33 filtered out**（2092.99s），原两项失败已通过。CI 成功后才创建并普通推送 `v0.0.16`；旧标签未移动。
+- 最终构建：`51617944110`（同一 `c0ad0c3`，标签 `v0.0.16`）success，Windows x64 免安装 Release 已发布，`releases/latest` 指向 `v0.0.16`，非草稿／非预发布；exe、zip、`.sha256` 和 `nestcraft-win64.json` 四项齐全。
+- 资产核验（2026-12-25）：实际下载清单与 `.sha256`，版本 0.0.16、exe 大小 165,065,216 字节及 SHA-256 `9b63515116c4a54b82c71fbffc56e522f836f508001583d7e3127e532adbee3a` 与 GitHub asset digest 一致；zip 大小 61,044,020 字节，asset digest `9c671ac3bf88ee6e6649dbb8630e40d3a38fb1c3ce34e97f18c15d408719b271`。exe／zip 大文件本地下载在 600s 后超时，只有约 2.7MB 部分文件，**未完成二进制哈希复算、VersionInfo 读取及 zip 解包检查**；不将部分文件视为可运行产物。
+- 交付边界：本轮发布快照固定于 `c0ad0c3`。等待 CI 时出现的搜索／能力管理等并行未提交改动均保留原样，不混入本版；本机便携程序与用户数据未替换，GUI／真实供应商／数据库与逐功能用户验收仍未执行。此处结果回填仅涉及发布文档，不修改已通过 CI 的软件快照。
 
 - 关联需求／Story／AC：[CR-046](../PRD/CR-046-右上角软件更新入口.md)、[STORY-064](../Plan/Story/STORY-064-主界面按评审意见重构.md#cr-046右上角软件更新入口) AC-35～39；UI 基准 [UI-CR046](../UI/文档/UI-CR046-右上角更新入口.md)。
 - 本次解决的问题：应用没有更新能力；用户希望有更新时标题栏出现「更新」、下载校验后变「重启」，并同时适配安装版与免安装版。
