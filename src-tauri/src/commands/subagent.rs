@@ -51,10 +51,16 @@ impl StderrCapture {
 
     fn category(&self) -> &'static str {
         let text = String::from_utf8_lossy(&self.tail).to_ascii_lowercase();
-        if text.contains("unknown option") || text.contains("invalid argument") {
-            "invalid_cli_arguments"
+        if text.contains("image_artifact_scope_denied") {
+            // 子代理工具（workbench MCP）子作用域校验拒绝：工作台工具不可用。
+            "child_scope_denied"
         } else if text.contains("invalid api key") || text.contains("authentication_error") {
             "authentication"
+        } else if text.contains("api error") || text.contains("api_error") || text.contains("invalid_request_error") {
+            // 上游模型接口拒绝/失败：CLI 自己退出，常被误读为“进程异常”。
+            "upstream_api_error"
+        } else if text.contains("unknown option") || text.contains("invalid argument") {
+            "invalid_cli_arguments"
         } else if text.contains("permission denied") || text.contains("access is denied") {
             "permission_denied"
         } else if text.contains("econnrefused") || text.contains("enotfound") || text.contains("etimedout") {
@@ -912,6 +918,8 @@ fn emit_payload(
             ev[key] = value.clone();
         }
     }
+    // 任何真实事件（文本、思考、工具、状态）都刷新该 agent 的最近活动时间。
+    touch_activity(&run.agent_id);
     let _ = channel.send(ev);
 }
 
@@ -1810,7 +1818,7 @@ async fn run_external_agent(
         );
     }
     let result = driver
-        .prompt(&platform_task_prompt(&run.prompt), abort.clone())
+        .prompt(&platform_task_prompt_for(&run.cli, &run.prompt), abort.clone())
         .await;
     drop(driver);
     tools.finish().await;
@@ -2001,7 +2009,7 @@ async fn run_agent_with_dispatch(
         })
     });
 
-    let prompt = platform_task_prompt(&run.prompt);
+    let prompt = platform_task_prompt_for(&run.cli, &run.prompt);
     let mut early_exit = None;
     let mut sink = Sink::default();
     let grok = run.cli == "grok";
@@ -2196,14 +2204,19 @@ async fn run_agent_with_dispatch(
         }
     }
     let tokens = sink.usage.map(|(input, output, _)| input + output);
+    let category = stderr_buf.lock().unwrap().category();
+    let exit_reason = match category {
+        "upstream_api_error" => "子代理模型接口返回错误，CLI 已退出（非工作台工具故障）".to_string(),
+        "authentication" => "子代理模型鉴权失败，CLI 已退出".to_string(),
+        "child_scope_denied" => "子代理工作台工具校验被拒绝，已退出".to_string(),
+        "connection" => "子代理连接中断，CLI 已退出".to_string(),
+        "permission_denied" => "子代理权限被拒绝，CLI 已退出".to_string(),
+        _ => "子代理进程退出异常，执行未成功".to_string(),
+    };
     let reason = if status == "stopped" {
         Some("子代理已停止".to_string())
     } else if status == "failed" {
-        Some(
-            sink.failed
-                .clone()
-                .unwrap_or_else(|| "子代理进程退出异常，执行未成功".into()),
-        )
+        Some(sink.failed.clone().unwrap_or(exit_reason))
     } else {
         None
     };
@@ -2295,6 +2308,9 @@ pub struct AgentSnapshot {
     pub tokens: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub duration_ms: Option<u64>,
+    /// 运行中距最近一次真实活动（事件、输出）的毫秒数；仅用于观察，不触发终止。
+    #[serde(rename = "idleMs", skip_serializing_if = "Option::is_none")]
+    pub idle_ms: Option<u64>,
 }
 
 struct AgentEntry {
@@ -2321,6 +2337,30 @@ struct AgentEntry {
     generation: u64,
     notifications: std::collections::VecDeque<AgentSnapshot>,
     cancel: watch::Sender<bool>,
+    /// 本次执行开始时刻（毫秒）。用于在没有更快活动的观察窗口内报告空闲时长，
+    /// 不改变“长时间无输出不终止进程、由用户决定停止或继续等待”的既有约定。
+    started_ms: i64,
+}
+
+/// 每个 agent 最近一次真实事件的时间戳（毫秒）。只在内存中，不持久化。
+static ACTIVITY: OnceLock<Mutex<HashMap<String, i64>>> = OnceLock::new();
+
+fn activity_map() -> &'static Mutex<HashMap<String, i64>> {
+    ACTIVITY.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn touch_activity(agent_id: &str) {
+    if let Ok(mut map) = activity_map().lock() {
+        map.insert(agent_id.to_string(), crate::models::now_ms());
+    }
+}
+
+fn last_activity_ms(agent_id: &str, fallback: i64) -> i64 {
+    activity_map()
+        .lock()
+        .ok()
+        .and_then(|map| map.get(agent_id).copied())
+        .unwrap_or(fallback)
 }
 
 struct AgentSlot {
@@ -2378,6 +2418,10 @@ fn take_queued_run(entry: &mut AgentEntry, current: &AgentRun) -> Option<AgentRu
     entry.output.clear();
     entry.tokens = None;
     entry.duration_ms = None;
+    entry.started_ms = crate::models::now_ms();
+    if let Ok(mut map) = activity_map().lock() {
+        map.insert(entry.id.clone(), entry.started_ms);
+    }
     Some(AgentRun {
         prompt: message.text,
         resume_ref: entry.resume_ref.clone(),
@@ -2404,6 +2448,12 @@ fn session_state(session_id: &str) -> Arc<SessionState> {
 }
 
 fn snapshot_entry(entry: &AgentEntry) -> AgentSnapshot {
+    let idle_ms = if entry.status == AgentStatus::Running {
+        let last = last_activity_ms(&entry.id, entry.started_ms);
+        Some(crate::models::now_ms().saturating_sub(last).max(0) as u64)
+    } else {
+        None
+    };
     AgentSnapshot {
         id: entry.id.clone(),
         generation: entry.generation,
@@ -2413,6 +2463,7 @@ fn snapshot_entry(entry: &AgentEntry) -> AgentSnapshot {
         output: entry.output.clone(),
         tokens: entry.tokens,
         duration_ms: entry.duration_ms,
+        idle_ms,
     }
 }
 
@@ -2839,6 +2890,7 @@ fn spawn_cli_subagent_for_tool_scoped(
         generation: 1,
         notifications: std::collections::VecDeque::new(),
         cancel: cancel_tx.clone(),
+        started_ms: crate::models::now_ms(),
     };
     let slot = Arc::new(AgentSlot {
         entry: Mutex::new(entry),
@@ -2868,8 +2920,23 @@ fn spawn_cli_subagent_for_tool_scoped(
     Ok(snapshot_slot(&slot))
 }
 
+/// 子代理可用的工作台 generate_image 工具名随执行器而变：
+/// - 旧 CLI（claude/codex/grok）按 `mcpServers` 配置里的服务器名暴露为 `mcp__workbench__generate_image`；
+/// - 受管 ACP 执行器（mimo/kimi/dsh）经平台工具投影使用 `nc-workbench` 别名，
+///   暴露为 `mcp__nc-workbench__generate_image`（MiMo 侧亦可能显示为 `nc-workbench_generate_image`）。
+/// 提示词不再写死单一名字，避免误导新执行器。
+fn platform_task_prompt_for(cli: &str, task: &str) -> String {
+    let tool_hint = if crate::commands::executor_capabilities::is_external_executor(cli) {
+        "mcp__nc-workbench__generate_image（也可能是 nc-workbench_generate_image）"
+    } else {
+        "mcp__workbench__generate_image"
+    };
+    format!("<nestcraft_subtask>这是平台受管 CLI 子任务。只使用本轮实际提供并已授权的工具，不递归创建子智能体。需要生成图片时优先发现并调用工作台的 generate_image（通常为 {tool_hint}），使用平台已配置的生图模型；不要改用 CLI 原生 image_gen、外部生图技能或自行选择另一生图服务。工具未提供、被停用、初始化失败或权限拒绝时，报告真实缺项，不虚构图片或改用其它入口。平台产物按工具返回的受管引用核验／交付，不能绕过路径边界读取应用数据目录。最终返回任务结果、真实产物引用及实际失败原因。</nestcraft_subtask>\n\n{task}")
+}
+
+#[cfg(test)]
 fn platform_task_prompt(task: &str) -> String {
-    format!("<nestcraft_subtask>这是平台受管 CLI 子任务。只使用本轮实际提供并已授权的工具，不递归创建子智能体。需要生成图片时优先发现并调用工作台的 generate_image（通常为 mcp__workbench__generate_image），使用平台已配置的生图模型；不要改用 CLI 原生 image_gen、外部生图技能或自行选择另一生图服务。工具未提供、被停用、初始化失败或权限拒绝时，报告真实缺项，不虚构图片或改用其它入口。平台产物按工具返回的受管引用核验／交付，不能绕过路径边界读取应用数据目录。最终返回任务结果、真实产物引用及实际失败原因。</nestcraft_subtask>\n\n{task}")
+    platform_task_prompt_for("claude", task)
 }
 
 /// 给子代理续发一条消息（参考 ZCode `SendMessage` / codex `send_input` / DSH `send_message`）：
@@ -3039,6 +3106,7 @@ fn send_subagent_message_scoped(
     entry.output.clear();
     entry.tokens = None;
     entry.duration_ms = None;
+    entry.started_ms = crate::models::now_ms();
     let snapshot = snapshot_entry(&entry);
     let identity = RunIdentity {
         parent_session_id: session_id.to_string(),
@@ -3222,6 +3290,7 @@ pub(crate) fn seed_notification(session_id: &str, snapshot: AgentSnapshot) {
                 generation: snapshot.generation,
                 notifications: Default::default(),
                 cancel,
+                started_ms: crate::models::now_ms(),
             }),
         })
     });
@@ -3297,6 +3366,16 @@ mod tests {
         assert_eq!(capture.tail.len(), MAX_STDERR_BYTES);
         assert_eq!(capture.category(), "unknown");
         assert!(!capture.complete);
+        // 工作台子作用域拒绝与上游 API 错误分类互斥且优先于泛化 unknown
+        let mut scope = StderrCapture::default();
+        scope.push(b"ai-tools stdio server failed: IMAGE_ARTIFACT_SCOPE_DENIED: x [stage=live_host_transport kind=Io]");
+        assert_eq!(scope.category(), "child_scope_denied");
+        let mut api = StderrCapture::default();
+        api.push(b"API Error: 400 invalid_request_error: simulated upstream rejection");
+        assert_eq!(api.category(), "upstream_api_error");
+        let mut auth = StderrCapture::default();
+        auth.push(b"API Error: 401 authentication_error invalid api key");
+        assert_eq!(auth.category(), "authentication");
     }
 
     #[test]
@@ -3727,6 +3806,9 @@ mod tests {
         assert!(prompt.ends_with(task));
         assert!(prompt.contains("mcp__workbench__generate_image"));
         assert!(prompt.contains("不要改用 CLI 原生 image_gen"));
+        let acp = platform_task_prompt_for("mimo", task);
+        assert!(acp.contains("mcp__nc-workbench__generate_image"));
+        assert!(!acp.contains("通常为 mcp__workbench__generate_image"));
         assert!(prompt.contains("不递归创建子智能体"));
         assert!(prompt.contains("不能绕过路径边界"));
     }
@@ -4056,6 +4138,7 @@ mod tests {
             output: "7".into(),
             tokens: Some(12),
             duration_ms: Some(345),
+            idle_ms: None,
         };
         let text = format_task_notification(&snapshot);
         assert!(text.starts_with("<task-notification>"), "{text}");
@@ -4190,6 +4273,7 @@ mod tests {
             generation: 1,
             notifications: std::collections::VecDeque::new(),
             cancel,
+            started_ms: crate::models::now_ms(),
         };
         (
             Arc::new(AgentSlot {

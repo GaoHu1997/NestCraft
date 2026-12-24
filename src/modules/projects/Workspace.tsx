@@ -6,7 +6,7 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type
 import * as api from "@/api";
 import type { RequirementNode } from "@/api";
 import { useApp } from "@/store/app";
-import { Empty, Field, Modal, extractToc, renderMarkdown, useToast } from "@/components/ui";
+import { Empty, Field, Modal, PanelSkeleton, extractToc, renderMarkdown, useToast } from "@/components/ui";
 import { GitPanel } from "@/modules/git";
 import { onLocate, takePendingLocate } from "@/modules/locate";
 import { OfficeFileTree } from "@/modules/office/OfficeFileTree";
@@ -235,7 +235,7 @@ function OfficeWorkspace({ project, tab, active, flowFocus, onOpenFile }: { proj
         <div className="pane-controls"><PaneToggle pane={filePane} label="办公文件" /></div>
       </div>
     </section>
-    <VisitedPane selected={tab === "orchestration"} active={active && tab === "orchestration"}><Suspense fallback={<Empty title="加载编排画布…" />}><OrchestrationPanel project={project} active={active && tab === "orchestration"} runFocus={flowFocus} /></Suspense></VisitedPane>
+    <VisitedPane selected={tab === "orchestration"} active={active && tab === "orchestration"}><Suspense fallback={<PanelSkeleton title="加载编排画布…" />}><OrchestrationPanel project={project} active={active && tab === "orchestration"} runFocus={flowFocus} /></Suspense></VisitedPane>
     <section className="pw-pane" hidden={tab !== "design"}><OrchestrationArtifacts project={project} active={active && tab === "design"} /><OfficeArtifacts projectId={project.id} onOpenFile={fileId => { officeLocateFile(project.id, fileId); onOpenFile(); }} /></section>
   </>;
 }
@@ -259,20 +259,24 @@ function TaskViews({ project, active, targetTaskId, targetRun, targetFlow, entry
   useEffect(() => {
     if (!active) return;
     let current = true;
-    void Promise.allSettled([
-      api.invoke<api.ExecutionTask[]>("execution_forward_task_list", { projectId: project.id }),
-      reverseReviewApi.runs(project.id),
-      loadRequirementTree(project.id),
-    ]).then(([taskResult, runResult, requirements]) => {
+    const failed: string[] = [];
+    const report = () => { if (current) setHistoryError(failed.length ? `${failed.join("；")}。已读取的记录继续保留。` : null); };
+    /* CR-190：任务列表、逆向记录与需求标题各自独立上屏，任务列表不再等待需求树全量扫描。 */
+    void api.invoke<api.ExecutionTask[]>("execution_forward_task_list", { projectId: project.id }).then(list => {
       if (!current) return;
-      const errors: string[] = [];
-      if (taskResult.status === "fulfilled" && taskResult.value.every(task => task.projectId === project.id)) setTasks(taskResult.value);
-      else errors.push("历史任务暂时无法读取");
-      if (runResult.status === "fulfilled" && runResult.value.every(run => run.projectId === project.id)) setRuns(runResult.value);
-      else errors.push("历史分析记录暂时无法读取");
-      if (requirements.status === "fulfilled") setNames(Object.fromEntries(flattenRequirements(requirements.value).map(node => [node.entityId, node.title])));
-      setHistoryError(errors.length ? `${errors.join("；")}。已读取的记录继续保留。` : null);
-    });
+      if (list.every(task => task.projectId === project.id)) setTasks(list);
+      else failed.push("历史任务暂时无法读取");
+      report();
+    }).catch(() => { if (!current) return; failed.push("历史任务暂时无法读取"); report(); });
+    void reverseReviewApi.runs(project.id).then(list => {
+      if (!current) return;
+      if (list.every(run => run.projectId === project.id)) setRuns(list);
+      else failed.push("历史分析记录暂时无法读取");
+      report();
+    }).catch(() => { if (!current) return; failed.push("历史分析记录暂时无法读取"); report(); });
+    void loadRequirementTree(project.id).then(tree => {
+      if (current) setNames(Object.fromEntries(flattenRequirements(tree).map(node => [node.entityId, node.title])));
+    }).catch(() => undefined);
     return () => { current = false; };
   }, [active, project.id, historyRevision]);
   useEffect(() => { if (targetTaskId) { focusLegacy(`task:${targetTaskId}`); onTaskLocated(); } }, [targetTaskId, onTaskLocated, focusLegacy]);
@@ -311,7 +315,7 @@ function TaskViews({ project, active, targetTaskId, targetRun, targetFlow, entry
   };
   return <div className="task-unified-host" data-ui-version="UI-CR143-v1">
     {historyError && <div className="task-unified-warning" role="alert"><span>{historyError}</span><button className="btn sm" onClick={() => setHistoryRevision(value => value + 1)}>重试</button></div>}
-    <Suspense fallback={<Empty title="加载编排画布…" />}><OrchestrationPanel project={project} active={active} runFocus={targetFlow} entry={panelEntry}
+    <Suspense fallback={<PanelSkeleton title="加载编排画布…" />}><OrchestrationPanel project={project} active={active} runFocus={targetFlow} entry={panelEntry}
       requirementAdapter={{ Picker: RequirementFlowPicker, generate: generateRequirementFlow }}
       legacyItems={legacyItems} legacyDetail={legacyDetail} legacyFocus={legacyFocus} legacyFocusNonce={legacyFocusNonce} />
     </Suspense>

@@ -1,9 +1,9 @@
 # UI-CR184：数据库管理与查询工作区
 
-- 状态：**v20 增量设计已补；首期 v1 仍为开发后补建的设计记录**。用户 2026-12-22 明确「授权先开发，后补充文档」；v2 是多 SQL 标签、v3 是选区优先执行、v4 是结果本地筛选/排序、v5 是当前结果视图复制、v6 是 SQL 格式化、v7 是驱动检测、v8 是查询历史、v9 是 SQL 补全、v10 是事务控制、v11 是 CSV 导出、v12 是已加载结果分页、v13 是 CSV 导入预览、v14 是多结果集、v15 是表结构主键元数据、v16 是表数据主键更新、v17 是驱动版本诊断、v18 是表数据 NULL 改写、v19 是表数据按主键删除行、v20 是表数据预览导出 CSV 增量编码前的设计基线，不倒写为首期编码前设计。
-- 关联：[CR-184](../../PRD/CR-184-数据库管理模块.md)、FEAT-070、STORY-242/243。
-- 唯一入口：[仿真原型UI.html?design=database-cr184](../仿真原型UI.html?design=database-cr184)。v20 资源 `docs/UI/database-cr184/index.html`，当前 SHA-256 `729173F3FE3BB0E11761E25F1888DAE1303355C5B7C5D140B8CEE58C3C687922`；局部脚本仅模拟界面，不连真实数据库、不保存凭证。
-- 页面实现：`src/modules/database/index.tsx`；样式 `database.css`；v1 为首期事后记录，v2 多标签，v3 选区优先执行，v4 仅对 SQL 已加载结果本地筛选/排序，v5 视图复制，v6 SQL 格式化，v7 驱动检测，v8 查询历史，v9 SQL 补全，v10 事务控制，v11 CSV 导出，v12 已加载结果分页，v13 CSV 导入预览，v14 多结果集，v15 表结构主键元数据，v16 表数据主键更新，v17 驱动版本诊断，v18 表数据 NULL 改写，v19 表数据按主键删除行，v20 表数据预览导出 CSV。
+- 状态：**当前壳层布局正式实现基线为 UI-CR184-v28（2026-12-24，CR-191 增量；已授权编码并实现，隔离真实组件验证 28/28、`npm run build` 通过；待真实 Tauri／WebView2 桌面与用户验收，未发布）；当前设计浏览基准为 UI-CR184-v29（2026-12-24，BUG-063 增量：数据源树展开数据库后的节点列对齐；用户「授权修复」后已实现，设计验证 26/26、软件隔离验证 29/29，待真实 Tauri／WebView2 桌面与用户验收，未发布）**。v20 增量设计已补；首期 v1 仍为开发后补建的设计记录。用户 2026-12-22 明确「授权先开发，后补充文档」；v2 是多 SQL 标签、v3 是选区优先执行、v4 是结果本地筛选/排序、v5 是当前结果视图复制、v6 是 SQL 格式化、v7 是驱动检测、v8 是查询历史、v9 是 SQL 补全、v10 是事务控制、v11 是 CSV 导出、v12 是已加载结果分页、v13 是 CSV 导入预览、v14 是多结果集、v15 是表结构主键元数据、v16 是表数据主键更新、v17 是驱动版本诊断、v18 是表数据 NULL 改写、v19 是表数据按主键删除行、v20 是表数据预览导出 CSV 增量编码前的设计基线，不倒写为首期编码前设计。
+- 关联：[CR-184](../../PRD/CR-184-数据库管理模块.md)、[CR-191](../../PRD/CR-191-数据库管理工作区命令条与数据源树对齐调整.md)、[BUG-063](../../PRD/BUG-063-数据源树展开数据库后同级节点对齐错位.md)、FEAT-070、STORY-242/243。
+- 唯一入口：[仿真原型UI.html?design=database-cr184](../仿真原型UI.html?design=database-cr184)。当前设计浏览基准 v29 资源 `docs/UI/database-cr184/v29/index.html`，SHA-256 `5B3BE53054C623F4716638D28FECD5FC8ACF6436DC7C0FD8DAACE51063801300`；v28 壳层设计资源 `docs/UI/database-cr184/v28/index.html`，SHA-256 `3F06C3E8C1CD74A884CABF5A06661399EF3C27B6FEF708333A5E909D21104F5B`（历史入口 `?design=database-cr184-v28`）；v20 资源 `docs/UI/database-cr184/index.html` 保留为历史资源（可用 `?design=database-cr184-v20` 追溯）；局部脚本仅模拟界面，不连真实数据库、不保存凭证。
+- 页面实现：当前正式软件实际挂载 `src/App.tsx` → `src/dbkit-mount/DbKitPage.tsx` → `src/dbkit/`（v24 起直接复用工作台，v25～v27 为栖造侧嵌入优化）；**v28 布局已于 2026-12-24 获「授权编码实现」后落地**：`src/dbkit/embedded.css`（限定 `.app-shell.source-workspace-mode` 的网格与 UI-SCROLL-001 规则）与 `src/dbkit/core/App.ts`（仅分隔条语义类名 `splitter-tree`/`splitter-info`）；隔离组件验证见 [REPORT-CR191-软件实现验证](../../Test/REPORT-CR191-软件实现验证.md)，待真实桌面与用户验收。早期 v1 自写实现位于 `src/modules/database/index.tsx`、`database.css`（保留不再路由）：v1 为首期事后记录，v2 多标签，v3 选区优先执行，v4 仅对 SQL 已加载结果本地筛选/排序，v5 视图复制，v6 SQL 格式化，v7 驱动检测，v8 查询历史，v9 SQL 补全，v10 事务控制，v11 CSV 导出，v12 已加载结果分页，v13 CSV 导入预览，v14 多结果集，v15 表结构主键元数据，v16 表数据主键更新，v17 驱动版本诊断，v18 表数据 NULL 改写，v19 表数据按主键删除行，v20 表数据预览导出 CSV。
 - 主题/视口：复用 `src/theme/tokens.css` 浅/深语义令牌；1440×900、1100×700、390×844；100% 缩放。
 
 ## 场景
@@ -252,3 +252,60 @@
 - 方案：不恢复顶部菜单栏，改为在工作台命令条右端增加「工具 ▾」Dropdown 按钮（`RIBBON_MAIN` 新增 `tool-menu`，图标复用"其它"四宫格；`ribbonDropdown` 打开 `toolMenuEntries()` 菜单）；同时数据源管理页右上角在「＋ 新建数据源」左侧增加「工具 ▾」按钮，管理页也可直接使用工具。菜单分组依次为：打开 SQL 文件；导入 / 导出 / SQL 转储 / 数据传输；数据同步 / 数据生成 / 数据字典；驱动管理 / 数据库监控 / 历史日志。
 - 兼容处理：管理页未选中连接时，数据同步以空源打开对话框（由对话框内选择受支持连接）；数据生成以第一个可写连接作为初始上下文并可在对话框内切换；数据字典/监控本身支持无预选连接。数据源内「工具」菜单仍不包含新建数据源/新建组/复制连接。
 - 验证：`npx tsc --noEmit`、`npm run build`（24.41s）通过；dev 实机打开数据源管理页可见右上角「工具 ▾」按钮（截图 10）。下拉菜单点击展开因测试环境 CUA 窗口被系统顶层窗口遮挡未完成实机点击，菜单内容与点击入口以源码核对为准。
+
+## UI-CR184-v28：数据库管理工作区命令条右移与数据源树通栏到顶（2026-12-24，仅需求与设计）
+
+- **触发与工作层级**：用户 2026-12-24 贴出数据库管理工作区截图，反馈「红框位置的功能区右移，左侧的侧栏上一，位置需要设计对齐一下」。代理核对现状：命令条横跨在左侧数据源树上方，数据源树从命令条下方开始，树顶线低于命令条 44px。询问目标时用户选择「树通栏到顶＋命令条只占右侧工作区上方」。初版仅更新需求、可操作设计与设计验证（28/28）；随后用户回复 **「授权编码实现」**，正式实现落于 `src/dbkit/embedded.css` 与 `src/dbkit/core/App.ts`（仅分隔条语义类名），隔离真实 dbkit 组件验证 **28/28 通过、0 页面异常**、`npm run build` 通过；详见 [REPORT-CR191-软件实现验证](../../Test/REPORT-CR191-软件实现验证.md)。
+- **与既有版本关系**：v24～v27 保留为历史记录（嵌入优化说明不变）；v28 已成为正式实现基线（仅单数据源工作区壳层布局与滚动规则改动，入口、命令与业务功能不变）。v20 旧自写界面原型保留在 `docs/UI/database-cr184/index.html` 供追溯，不再作为当前设计基准。
+- **布局结构（目标，CSS px）**：
+
+```text
+┌──────────────────────────── 栖造顶栏（56px，通栏） ────────────────────────────┐
+├──────────────┬────────────────────────────────────────────────────────────────┤
+│              │ 命令条（44px，仅右侧工作区上方，左缘 = 右侧工作区左缘）         │
+│ 栖造应用侧栏 ├──────────────┬───────────────────────────────┬─────────────────┤
+│   224px      │ 数据源树     │ 标签条 32px                   │ 信息栏 292px    │
+│              │ 264px        │ 内容区 / 查询工作区           │（查询工作区时  │
+│              │ 通栏到顶     │                               │ 显示）          │
+│              │ 顶线=命令条  │                               │                 │
+│              │ 底缘=状态栏  │                               │                 │
+├──────────────┴──────────────┴───────────────────────────────┴─────────────────┤
+│ 状态栏 26px（通栏，跨数据源树与右侧工作区）                                    │
+└────────────────────────────────────────────────────────────────────────────────┘
+```
+
+- **精确对齐规则**：
+  - 数据源树（`.sidebar`）：`grid-column: 1; grid-row: 1 / 3`，顶线 = 工作台根上缘 = 命令条顶线；左缘贴工作台根左缘；底缘贴状态栏上缘；宽 264px（含 1px 右侧分隔），高 = 命令条 44 + 主区高度。`← 数据源管理`、搜索框、树滚动区依次排列，树滚动区纵向滚动至状态栏上方。
+  - 命令条（`.ribbon`）：位于右侧列第 1 行（`grid-column: 2 / 4; grid-row: 1`），左缘 = 数据源树右缘 = 右侧工作区左缘，右缘贴工作台根右缘，高 44px；按钮最小宽 58px、间距 1px、分组分隔线不变；单数据源工作区仍不显示「连接」。
+  - 主工作区（`.main-panel`）与信息栏（`.info-panel`）：位于右侧列第 2 行、命令条下方；查询工作区打开 292px 信息栏时，主区右缘 = 信息栏左缘，信息栏顶线 = 命令条底线、右缘贴根右缘；命令条仍横跨主区 + 信息栏上方通栏。
+  - 标签条（`.tabstrip`）：位于主区顶部 32px，顶线 = 命令条底线，左缘 = 命令条左缘；有信息栏时只延展到主区右缘；空态显示「没有打开的标签页」。
+  - 状态栏（`.statusbar`）：`grid-column: 1 / 4; grid-row: 3`，通栏底部 26px，跨数据源树与右侧工作区。
+  - 实现结构（2026-12-24 已落地）：在 `src/dbkit/embedded.css` 中仅对 `.app-shell.source-workspace-mode` 启用 3 列 × 3 行网格（`auto minmax(0,1fr) auto` / `var(--h-command) minmax(0,1fr) auto`），`.workarea { display: contents }`；`.sidebar` 跨第 1/2 行，`.ribbon` 第 2/4 列第 1 行，`.main-panel` 第 2 列第 2 行，`.info-panel` 第 3 列第 2 行，`.statusbar` 跨 1/4 列第 3 行；`splitter-tree`（第 1 列两行 `justify-self:end`）覆盖树右边框、`splitter-info`（第 3 列第 2 行 `justify-self:start`）覆盖信息栏左边框，拖拽写内联宽度时 `auto` 列随动；工具栏隐藏时 `:has(> .ribbon[style*="display: none"])` 折叠首行，侧栏/信息栏/状态栏隐藏时对应 `auto` 行列自然折叠；数据源管理页 `.source-manage-mode` 保持原 flex 布局。真实组件验证与设计几何一致。
+- **调整前对照（仅用于证明问题基线，不作目标）**：命令条 `grid-column: 1 / 4` 从工作台根左缘通栏；数据源树从第 2 行开始，顶线 = 命令条底线（低 44px）。原型 `?layout=before` 提供同屏对照。
+- **场景覆盖**：SC-191-01 调整后空工作区（1440×900 浅色）、SC-191-02 调整前对照、SC-191-03 查询工作区 + 信息栏（1440×900）、SC-191-04 深色主题、SC-191-05 数据源树纵向滚动与嵌套隔离、SC-191-06 1100×700 窄屏与命令条横向滚动、SC-191-07 设计预览控制（仅原型审阅）、SC-191-08 公开入口路由。不适用：数据源管理卡片页（壳层隐藏，不受影响）、对话框、菜单、工具下拉与既有命令／快捷键行为、数据库结构（无变更）。详细 AC 见 [CR-191](../../PRD/CR-191-数据库管理工作区命令条与数据源树对齐调整.md) 与 [STORY-242 AC-09](../../Plan/Story/STORY-242-数据库数据源管理与连接.md#验收标准)。
+- **滚动义务（`UI-SCROLL-001` / `UI-CR049-v1`）**：本次受影响滚动区为数据源树纵向滚动区 `.tree-scroll` 与窄屏命令条横向溢出区 `.ribbon`（1100×700 下命令条内容宽 681 > 可见 612）。要求：初始滑块透明、实际滚动仅目标容器显示滑块、连续滚动保持、停止 700ms 隐藏；显隐不改变容器宽高/位置和原生占位；数据源树与命令条各自独立计时、互不唤醒；命令条高始终 44px、主区左缘不变；标签条沿用原有永久隐藏横向条（不重新显示）。正式实现已在 `embedded.css` 追加限定本工作区的滑块着色规则（复用共享 `src/components/scrollbar.ts` 的 `.scrollbar-active`，700ms）；原型与隔离真实组件均完成动态与截图验证，见 [设计验证](../../Test/REPORT-CR191-设计验证.md) 与 [软件实现验证](../../Test/REPORT-CR191-软件实现验证.md)。真实 Tauri／WebView2 系统滚动条外观仍待桌面验收。
+- **设计资源与验证**：可操作原型 `docs/UI/database-cr184/v28/index.html`，SHA-256 `3F06C3E8C1CD74A884CABF5A06661399EF3C27B6FEF708333A5E909D21104F5B`；唯一公开入口 `仿真原型UI.html?design=database-cr184`（透传 `layout=before|after`、`scene=empty|query`、`theme=light|dark`、`guides=1`、`bare=1`）。原型为合成样例与栖造外壳／工作台布局演示，不连接真实数据库、不调用真实命令。`node scripts/verify-cr191-design.mjs` **28/28 通过、0 页面异常**；10 张截图与 `results.json` 位于 `docs/Test/screenshots/cr191-design/`；完整记录见 [REPORT-CR191-设计验证](../../Test/REPORT-CR191-设计验证.md)。正式软件：`node scripts/verify-cr191-software.mjs` **28/28 通过、0 页面异常**，`npm run build` 通过；截图与结果位于 `docs/Test/screenshots/cr191-software/`，详见 [REPORT-CR191-软件实现验证](../../Test/REPORT-CR191-软件实现验证.md) 与 [工作包](../../LLD/WP-CR191-FEAT070-数据库工作区命令条与数据源树对齐工作包.md)。
+- **未验证与下一步**：真实 Tauri／WebView2 桌面整窗（含真实宿主顶栏与系统滚动条）、真实数据库连接/查询、用户验收未执行；正式 dbkit 当前仅浅色令牌，查询内容与深色为设计原型演示范围。真实桌面验收前状态保持待验收，不宣称已发布或已替换便携版。
+
+## UI-CR184-v29：数据源树展开数据库后的节点列对齐（BUG-063，2026-12-24，仅需求与设计）
+
+- **触发与工作层级**：用户 2026-12-24 贴出 MySQL 数据源树截图并反馈「数据源中，打开某个数据库，整颗树的对齐存在问题」。截图状态为连接根展开、`dbswitch` 已打开并列出「表／视图／函数／查询／备份」5 个分组、其余数据库未打开。代理只读隔离复现确认：真实 `src/dbkit` 在不加载宿主主题样式时列对齐正确，加载宿主 `src/theme/base.css` 后复现与截图一致的错位；根因是宿主全局 `.empty`（空态组件 `padding:40px 16px; flex-direction:column; gap:8px`）命中 dbkit 树箭头占位 `.tree-arrow.empty`，把 16px 占位撑成 32px 宽、80px 高，所有未打开数据库行图标／标签右移 16px；数据库打开后该行移除 `empty` 类回到正确列，而其余同级数据库仍右移，形成错列。详见 [BUG-063](../../PRD/BUG-063-数据源树展开数据库后同级节点对齐错位.md)。初版仅更新需求、设计原型与设计验证（26/26）；随后用户回复 **「授权修复」**，正式实现落于 `src/dbkit/ui/TreePanel.ts`、`src/dbkit/ui/TableDesigner.ts`、`src/dbkit/ui/TableFilterControls.ts`、`src/dbkit/styles/base.css`、`src/dbkit/styles/table-designer.css`（裸 `empty` 修饰类统一改 `is-empty`；`.dbkit-root .sidebar` 复位 `padding:0; gap:0` 隔离宿主 `.sidebar` 全局样式渗入），`npm run build` 通过，`node scripts/verify-bug063-software.mjs`（真实 dbkit + 宿主 `src/theme/base.css`）**29/29 通过、0 页面异常**，详见 [REPORT-BUG063-软件实现验证](../../Test/REPORT-BUG063-软件实现验证.md) 与 [工作包](../../LLD/WP-BUG063-FEAT070-数据源树节点对齐修复工作包.md)。
+- **与既有版本关系**：v28（CR-191）壳层布局（数据源树通栏到顶、命令条只占右侧工作区上方、状态栏通栏）继续作为正式实现基线并全部继承；v29 只补数据源树内部节点列对齐规则与「打开数据库」状态覆盖，不改变壳层几何、命令条、主区、信息栏、状态栏或业务功能。v28 原型保留为历史资源（`?design=database-cr184-v28`），唯一公开入口 `仿真原型UI.html?design=database-cr184` 指向 v29。
+- **树节点列规则（CSS px，相对 `.tree-scroll` 内容区左缘）**：
+
+| 层级 | 代表行 | 行 `padding-left` | 箭头槽（宽 16 + `margin-left:6`） | 图标槽（宽 20 + `margin-right:6`） | 标签列 | 行高 |
+| --- | --- | --- | --- | --- | --- | --- |
+| depth 0 | 连接根 MySQL（展开箭头可见） | 2 | left 8（可视） | left 24 | left 50 | 24 |
+| depth 1 已打开 | `dbswitch`（展开箭头向下、图标亮起） | 16 | left 22（可视） | **left 38** | **left 64** | 24 |
+| depth 1 未打开／不可展开 | `information_schema`、`mysql` … | 16 | left 22（隐藏占位，宽 16、padding 0） | **left 38** | **left 64** | 24 |
+| depth 2 分组 | 表／视图／函数／查询／备份（折叠箭头向右可见） | 30 | left 36（可视） | **left 52**（= depth1 + 14） | **left 78**（= depth1 + 14） | 24 |
+
+- **硬性约束**：
+  - 同级所有数据库（已打开、未打开）必须共享同一图标列 38 与标签列 64；未打开／不可展开数据库隐藏箭头但**必须保留 16px 占位**，连同 `margin-left:6px` 共占 22px，占位元素 `padding:0`、`gap:0`（无纵向 flex 列与内边距），不得使用会被宿主全局 `.empty` 命中的裸类名或等效无作用域样式。
+  - 已打开数据库的二级分组相对数据库行精确缩进 14px（图标 52、标签 78），不得与同级数据库列（38/64）近似对齐；展开／折叠、打开／关闭数据库后列位置保持。
+  - 标签槽 `overflow:hidden; text-overflow:ellipsis` 省略长库名；树无横向溢出（`scrollWidth === clientWidth`），行右缘与标签右缘 ≤ 264px；字体 13px，行右内边距 8px，树滚动区 `padding:4px 0 12px`。颜色／图标沿用既有令牌与图标：未打开数据库为灰色库图标，已打开为亮起库图标，分组图标复用命令条同源 pict 图标（表蓝、视图青、函数紫、查询蓝、备份灰）。
+  - 继承 v28 全部壳层几何与 `UI-SCROLL-001`（`UI-CR049-v1`，700ms）：数据源树纵向仅实际滚动时显示滑块，停止 700ms 隐藏，不改变宽度/位置/节点列；命令条窄屏横向滚动独立。深色令牌按原型呈现（正式 dbkit 仍仅浅色基线，深色不声明为正式软件已支持）。
+- **状态覆盖（SC-063-01～25）**：打开数据库状态（1440×900 浅色，默认 `tree=open`）、全部数据库未打开（`tree=closed`）、打开状态深色、查询工作区+信息栏、数据源树纵向滚动 `UI-SCROLL-001` 动态、1100×700 窄屏、预览控制条（调整前/后、空/查询、数据库未打开/打开 dbswitch、浅/深、参考线）、公开入口路由（当前 v29 与 v28 历史资源）。不适用：右键菜单、搜索结果、连接/表数据/查询执行逻辑、数据源管理卡片页、后端与数据库结构（均未改）。
+- **实现结构（2026-12-24 用户「授权修复」后已落地）**：dbkit 侧 `src/dbkit/ui/TreePanel.ts`（箭头占位不再使用宿主可命中的裸 `empty` 修饰类，改 `is-empty`）、`src/dbkit/styles/base.css`（`.tree-arrow.is-empty` 对应选择器；`.fb-val.empty`→`.is-empty`；`.dbkit-root .sidebar` 显式 `padding:0; gap:0` 隔离宿主 `.sidebar` 全局样式）；同源裸 `empty` 使用点 `TableDesigner`、`TableFilterControls` 及其 `table-designer.css` 一并改 `is-empty`。不改宿主 `src/theme/base.css` 的 `.empty`／`.sidebar` 语义、不改业务逻辑、数据或后端。
+- **设计资源与验证**：可操作原型 `docs/UI/database-cr184/v29/index.html`，SHA-256 `5B3BE53054C623F4716638D28FECD5FC8ACF6436DC7C0FD8DAACE51063801300`；唯一公开入口 `仿真原型UI.html?design=database-cr184`，透传 `layout=before|after`、`scene=empty|query`、`theme=light|dark`、`tree=closed|open`、`guides=1`、`bare=1`；v28 历史入口 `?design=database-cr184-v28`。`node scripts/verify-bug063-design.mjs` **26/26 通过、0 页面异常**；6 张截图与 `results.json` 位于 `docs/Test/screenshots/bug063-design/`。根因隔离复现证据（真实 dbkit + 宿主 `src/theme/base.css`）位于 `docs/Test/screenshots/bug063-rootcause/`。正式软件：`npm run build` 通过，`node scripts/verify-bug063-software.mjs`（真实 dbkit + 宿主 `src/theme/base.css`）**29/29 通过、0 页面异常**；5 张软件截图、设计/软件树区域并排对照 `compare-tree-design-vs-software.png` 与 `results.json` 位于 `docs/Test/screenshots/bug063-software/`。完整记录见 [REPORT-BUG063-根因复现与设计验证](../../Test/REPORT-BUG063-根因复现与设计验证.md) 与 [REPORT-BUG063-软件实现验证](../../Test/REPORT-BUG063-软件实现验证.md)。
+- **未验证与下一步**：正式软件修复已实现并隔离验证通过；真实 Tauri／WebView2 桌面整窗、真实数据库连接/查询、`TableDesigner`／`TableFilterControls` 真实交互完整视觉回归与用户验收未执行；未发布、未替换便携版。状态保持待验收，不宣称用户已验收或便携版已更新。

@@ -21,19 +21,10 @@ const MAX_PREVIEW_BYTES: u64 = 8 * 1024 * 1024;
 const TTL_MS: i64 = 24 * 60 * 60 * 1000;
 const DENIED: &str = "IMAGE_ARTIFACT_SCOPE_DENIED: 图片引用不属于当前有效运行";
 
-/// Runtime debug diagnostics use fixed stages and transport/io enum codes only;
-/// release and tests keep the original denial text. Never include scope values
-/// or raw transport/source error messages.
+/// 固定阶段码只描述拒绝发生在哪个校验步骤，不含令牌、路径、端点或上游正文。
+/// 启动瞬断（安全软件重启、短暂端口占用）后需要能判断该不该重试，因此诊断不随构建开关隐藏。
 fn scope_denied(stage: &'static str) -> String {
-    format_scope_denied(stage, cfg!(all(debug_assertions, not(test))))
-}
-
-fn format_scope_denied(stage: &'static str, diagnostics: bool) -> String {
-    if diagnostics {
-        format!("{DENIED} [stage={stage}]")
-    } else {
-        DENIED.to_string()
-    }
+    format!("{DENIED} [stage={stage}]")
 }
 
 struct HostBroker {
@@ -162,43 +153,97 @@ fn process_started(pid: u32) -> Result<u64, String> {
     }
 }
 
-fn verify_live_host(token: &str, pid: u32, started: u64, port: u16) -> Result<(), String> {
-    if pid == 0
-        || port == 0
-        || started == 0
-        || process_started(pid).map_err(|error| {
-            if error == DENIED {
-                scope_denied("host_process")
-            } else {
-                error
+/// 宿主活性探测只回答“这次请求失败是不是短暂环境干扰”。瞬断可以有限重试，
+/// 但每次重试都重新走完整的身份、租约撤销与到期校验；确定性拒绝不重试。
+const LIVE_PROBE_ATTEMPTS: u32 = 3;
+const LIVE_PROBE_RETRY_DELAY: Duration = Duration::from_millis(300);
+
+fn live_probe_retryable(transport: &ureq::Transport) -> bool {
+    use std::error::Error;
+    let mut source = transport.source();
+    for _ in 0..16 {
+        let Some(error) = source else {
+            break;
+        };
+        if let Some(io) = error.downcast_ref::<std::io::Error>() {
+            if matches!(
+                io.kind(),
+                std::io::ErrorKind::TimedOut
+                    | std::io::ErrorKind::WouldBlock
+                    | std::io::ErrorKind::ConnectionRefused
+                    | std::io::ErrorKind::ConnectionReset
+                    | std::io::ErrorKind::ConnectionAborted
+                    | std::io::ErrorKind::Interrupted
+            ) {
+                return true;
             }
-        })? != started
-    {
+        }
+        source = error.source();
+    }
+    // Transport 层未暴露 IO 细节时，按“可能瞬断”保守重试；重试仍受总次数与全部权限校验约束。
+    matches!(
+        transport.kind(),
+        ureq::ErrorKind::Io | ureq::ErrorKind::ConnectionFailed
+    )
+}
+
+/// 探活期间不持有任何租约锁：宿主活性端点只需进程存活且令牌仍在活登记表中。
+fn verify_live_host(token: &str, pid: u32, started: u64, port: u16) -> Result<(), String> {
+    if pid == 0 || port == 0 || started == 0 {
         return Err(scope_denied("live_host_identity"));
     }
-    // This bounded startup RPC window allows host/MCP initialization; it is not
-    // the CLI lifetime. The connect limit remains shorter than the whole request.
-    let response = ureq::AgentBuilder::new()
+    let current = process_started(pid).map_err(|error| {
+        if error == DENIED {
+            scope_denied("host_process")
+        } else {
+            error
+        }
+    })?;
+    if current != started {
+        return Err(scope_denied("live_host_identity"));
+    }
+    let agent = ureq::AgentBuilder::new()
         .try_proxy_from_env(false)
         .redirects(0)
         .timeout_connect(Duration::from_secs(2))
-        .build()
-        .get(&format!("http://127.0.0.1:{port}/image-scope/live"))
-        .timeout(Duration::from_secs(10))
-        .set("Authorization", &format!("Bearer {token}"))
-        .call()
-        .map_err(|error| match error {
-            ureq::Error::Status(_, _) => scope_denied("live_host_status"),
-            ureq::Error::Transport(transport) => live_host_transport_denied(&transport),
-        })?;
-    if response.status() != 204 {
-        return Err(scope_denied("live_host_status"));
+        .build();
+    let mut attempt = 0;
+    loop {
+        attempt += 1;
+        match agent
+            .get(&format!("http://127.0.0.1:{port}/image-scope/live"))
+            .timeout(Duration::from_secs(10))
+            .set("Authorization", &format!("Bearer {token}"))
+            .call()
+        {
+            Ok(response) if response.status() == 204 => return Ok(()),
+            Ok(_) => return Err(scope_denied("live_host_status")),
+            Err(ureq::Error::Status(_, _)) => return Err(scope_denied("live_host_status")),
+            Err(ureq::Error::Transport(transport)) => {
+                if attempt < LIVE_PROBE_ATTEMPTS && live_probe_retryable(&transport) {
+                    // 宿主进程身份与租约在重试前复核：宿主若已退出，立即拒绝而非等满重试。
+                    let again = process_started(pid).map_err(|error| {
+                        if error == DENIED {
+                            scope_denied("host_process")
+                        } else {
+                            error
+                        }
+                    })?;
+                    if again != started {
+                        return Err(scope_denied("live_host_identity"));
+                    }
+                    std::thread::sleep(LIVE_PROBE_RETRY_DELAY);
+                    continue;
+                }
+                return Err(live_host_transport_denied(&transport));
+            }
+        }
     }
-    Ok(())
 }
 
+/// 传输诊断只含固定枚举与 OS 数值码；不含端点、令牌或上游错误正文。
 fn live_host_transport_denied(transport: &ureq::Transport) -> String {
-    format_live_host_transport_denied(transport, cfg!(all(debug_assertions, not(test))))
+    format_live_host_transport_denied(transport, true)
 }
 
 fn format_live_host_transport_denied(transport: &ureq::Transport, diagnostics: bool) -> String {
@@ -1407,7 +1452,7 @@ fn reject_hardlink(file: &File) -> Result<(), String> {
 
 #[cfg(test)]
 mod scope_diagnostic_tests {
-    use super::{format_scope_denied, scope_denied, DENIED};
+    use super::{scope_denied, DENIED};
 
     #[test]
     fn stages_are_static_redacted_and_preserve_denial_text() {
@@ -1433,11 +1478,10 @@ mod scope_diagnostic_tests {
             "scope_cli_lease",
         ] {
             assert!(stage.bytes().all(|b| b.is_ascii_lowercase() || b == b'_'));
-            assert_eq!(format_scope_denied(stage, false), DENIED);
-            let diagnostic = format_scope_denied(stage, true);
+            // 诊断阶段码在发行构建同样可见，便于区分瞬断与确定性拒绝。
+            let diagnostic = scope_denied(stage);
             assert_eq!(diagnostic, format!("{DENIED} [stage={stage}]"));
             assert!(diagnostic.starts_with(DENIED));
-            assert_eq!(scope_denied(stage), DENIED);
         }
     }
 }
@@ -1458,14 +1502,11 @@ mod live_host_regression_tests {
         .unwrap();
         assert!(recheck_scope_lease(&conn, "target-hash", 100).is_ok());
         // A successful live response does not change this final SQL predicate.
-        assert_eq!(
-            recheck_scope_lease(&conn, "target-hash", 101),
-            Err(DENIED.into())
-        );
-        assert_eq!(
-            recheck_scope_lease(&conn, "target-hash", 102),
-            Err(DENIED.into())
-        );
+        for now in [101, 102] {
+            let error = recheck_scope_lease(&conn, "target-hash", now).unwrap_err();
+            assert!(error.starts_with(DENIED), "{error}");
+            assert!(error.contains("stage=scope_row_missing"), "{error}");
+        }
         conn.execute(
             "UPDATE generated_image_scope SET revokedAt=100 WHERE tokenHash='target-hash'",
             [],
@@ -1473,18 +1514,18 @@ mod live_host_regression_tests {
         .unwrap();
         assert_eq!(
             recheck_scope_lease(&conn, "target-hash", 100),
-            Err(DENIED.into())
+            Err(scope_denied("scope_row_missing"))
         );
         assert!(recheck_scope_lease(&conn, "other-hash", 100).is_ok());
         assert_eq!(
             recheck_scope_lease(&conn, "missing-hash", 100),
-            Err(DENIED.into())
+            Err(scope_denied("scope_row_missing"))
         );
         conn.execute_batch("DROP TABLE generated_image_scope")
             .unwrap();
         assert_eq!(
             recheck_scope_lease(&conn, "target-hash", 100),
-            Err(DENIED.into())
+            Err(scope_denied("scope_sql_row"))
         );
     }
 
@@ -1507,11 +1548,16 @@ mod live_host_regression_tests {
             panic!("expected transport");
         };
         let diagnostic = format_live_host_transport_denied(&transport, true);
+        assert!(diagnostic.contains("stage=live_host_transport"));
         assert!(diagnostic.contains("kind=Io"));
         assert!(diagnostic.contains("io_kind="));
         assert!(diagnostic.contains("os_error=10061"));
         assert_eq!(format_live_host_transport_denied(&transport, false), DENIED);
-        assert_eq!(live_host_transport_denied(&transport), DENIED);
+        assert!(live_probe_retryable(&transport), "连接拒绝属于可重试瞬断");
+        assert_eq!(
+            live_host_transport_denied(&transport),
+            format_live_host_transport_denied(&transport, true)
+        );
 
         let error = ureq::Error::from(std::io::Error::new(
             std::io::ErrorKind::TimedOut,
@@ -1524,7 +1570,32 @@ mod live_host_regression_tests {
             format_live_host_transport_denied(&transport, true),
             format!("{DENIED} [stage=live_host_transport kind=Io io_kind=TimedOut]")
         );
-        assert_eq!(live_host_transport_denied(&transport), DENIED);
+        assert!(live_probe_retryable(&transport), "超时可以有限重试");
+        assert!(!format_live_host_transport_denied(&transport, true).contains("private"));
+        assert!(!format_live_host_transport_denied(&transport, true).contains("secret"));
+        assert_eq!(
+            live_host_transport_denied(&transport),
+            format!("{DENIED} [stage=live_host_transport kind=Io io_kind=TimedOut]")
+        );
+    }
+
+    #[test]
+    fn cr190_live_host_probe_retries_transient_failures_without_weakening_denial() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+        // 端口已关闭：连接被拒属于瞬断，重试后仍失败才拒绝，且诊断带阶段码而非原始错误。
+        let started = process_started(std::process::id()).unwrap();
+        let error = verify_live_host("dummy-token", std::process::id(), started, port).unwrap_err();
+        assert!(error.starts_with(DENIED), "{error}");
+        assert!(error.contains("stage=live_host_transport"), "{error}");
+        assert!(!error.contains("dummy-token"), "{error}");
+        // 身份不匹配是确定性拒绝，不会进入重试。
+        let identity = verify_live_host("dummy-token", std::process::id(), started + 1, port).unwrap_err();
+        assert_eq!(identity, scope_denied("live_host_identity"));
+        // 宿主已退出（PID 不存在）属于瞬断前必须拒绝的确定性条件。
+        let missing = verify_live_host("dummy-token", u32::MAX, 1, port).unwrap_err();
+        assert!(missing.contains("stage=host_process"), "{missing}");
     }
 }
 

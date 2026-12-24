@@ -1286,6 +1286,8 @@ describe("容量", () => {
       ] },
       { id: "DB-002", title: "用户与角色权限模型", project: "PRJ-1042", relPath: "docs/DB/DB-002-用户与角色权限模型.md", featureIds: ["FEAT-012"], summary: "user、role 与只读运营角色的授权关系；操作审计留痕。", body: "# 用户与角色权限模型\n\n用户通过 user_role 关联角色；运营只读权限不能执行写操作。", tables: [ { name: "user_role", description: "用户与角色的多对多关系", fields: [ { name: "user_id", type: "UUID", constraint: "复合主键之一；外键 → user.id" }, { name: "role_id", type: "UUID", constraint: "复合主键之一；外键 → role.id" }, { name: "granted_at", type: "TIMESTAMP", constraint: "非空" } ] } ] },
       { id: "DB-003", title: "通知与消息模型", project: "PRJ-1042", relPath: "docs/DB/DB-003-通知与消息模型.md", summary: "站内消息与回执的读写路径；当前受消息通道配置阻塞。" },
+      { id: "DB-004", title: "预约统计模型", project: "PRJ-1042", relPath: "docs/DB/DB-004-预约统计模型.md", summary: "预约占用与取消回补的日汇总维度；只读聚合，不参与预约事务。" },
+      { id: "DB-005", title: "审计留痕模型", project: "PRJ-1042", relPath: "docs/DB/DB-005-审计留痕模型.md", summary: "关键操作与权限变更的审计记录；不保存凭据或密钥明文。" },
       { id: "DB-011", title: "主机与巡检模型", project: "PRJ-1031", relPath: "docs/DB/DB-011-主机与巡检模型.md", summary: "host、group 与巡检指标的存储；高风险命令逐次审批留档。" }
     ],
     clock: "14:32", date: "2026-11-19 周四"

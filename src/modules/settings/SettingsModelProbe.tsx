@@ -1,91 +1,139 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import * as api from "@/api";
-import type { ProbeAttribution, ProbeHistoryItem, ProbeItemState, ProbeProgressEvent, ProbeReport, Provider } from "@/api";
+import type { DetectChallenge, DetectEvent, DetectHistoryItem, DetectReport, DetectSample, Provider } from "@/api";
 import { useToast } from "@/components/ui";
 import { SettingsIcon } from "./SettingsDialog";
 import { errMsg } from "./shared";
 import "./cr085-models.css";
-import "./cr120-probe.css";
+import "./cr193-probe.css";
 
-// CR-058：模型检测探针（设置左栏「模型检测」页签；r4 十九针，r5 结果区置顶 + 历史改悬浮下拉；r5(CR-058 r5) 增 P20 行为指纹与归因面板）。
-// 固定 20 针、无探针选择入口；端点与密钥取自已保存供应商配置；历史保留最近 10 次。
-const PROBE_STATUS_LABEL: Record<string, string> = { pass: "通过", warn: "警示", fail: "不通过", skip: "未执行", na: "不适用" };
-const EMPTY_ITEMS: ProbeItemState[] = [];
-const PENDING_SLOTS = 20;
-// 固定 20 针清单：与后端 PROBE_CODES / PROBE_NAMES 一致（r5 末位 P20 行为指纹与归因，权重 0 辅助信号）。
-// 名称在此固定，保证「执行中」阶段就能显示编号+名称，不依赖后端回传（AC-03）。
-const PROBE_LIST: [string, string][] = [
-  ["P1", "连通与鉴权握手"],
-  ["P2", "模型回显与跨档偷换"],
-  ["P3", "响应 Schema 与 ID 规范"],
-  ["P4", "SSE 真流式与假首字"],
-  ["P5", "网关响应头指纹"],
-  ["P6", "System 金丝雀服从"],
-  ["P7", "隐藏注入与套壳嗅探"],
-  ["P8", "多轮记忆保持"],
-  ["P9", "Stop 序列截断"],
-  ["P10", "Max Tokens 硬截断"],
-  ["P11", "原生工具调用验真"],
-  ["P12", "Strict JSON Schema"],
-  ["P13", "动态逻辑与防背题"],
-  ["P14", "并发混池快照"],
-  ["P15", "识图多模态验真"],
-  ["P16", "Responses 协议探测"],
-  ["P17", "输入 Token 对账"],
-  ["P18", "流式输出对账"],
-  ["P19", "长前缀缓存命中"],
-  ["P20", "行为指纹与归因"],
-];
+/* CR-193（UI-CR193-v2）：模型检测＝三道整数挑战取样 → 指纹库候选概率排序。
+   固定高度三段卡片（检测目标 122px / 三道挑战 180px·单卡 130px / 指纹库候选 226px），
+   数据、状态、换词与浮层（原题对话框、全部候选、历史下拉）都不改变版面尺寸。
+   不带客户端身份、20 针、评分/等级/真伪/渠道。 */
 
-interface Slot {
-  phase: "idle" | "running" | "settled";
-  status?: ProbeItemState["status"];
-  ms?: number;
-  note?: string;
+type CardStatus = "wait" | "running" | "ok" | "invalid" | "failed" | "anomaly" | "stopped";
+
+interface ChalCard {
+  index: number;
+  lang: string;
+  prompt: string;
+  count: number;
+  status: CardStatus;
+  sample?: DetectSample | null;
 }
-const freshSlots = (): Slot[] => Array.from({ length: PENDING_SLOTS }, () => ({ phase: "idle" as const }));
-const gradeClass = (grade: string) => `grade-badge ${grade.toLowerCase()}`;
-const fmtDuration = (ms: number) => (ms >= 1000 ? `${(ms / 1000).toFixed(1)}s` : `${ms}ms`);
+
+const EMPTY_SAMPLES: (DetectSample | null)[] = [null, null, null];
+const FAMILY_LABEL: Record<string, string> = {
+  GPT: "OpenAI · GPT",
+  Claude: "Anthropic · Claude",
+  Gemini: "Google · Gemini",
+  Grok: "xAI · Grok",
+  GLM: "Zhipu · GLM",
+  Qwen: "Alibaba · Qwen",
+  Kimi: "Moonshot · Kimi",
+  MiMo: "Xiaomi · MiMo",
+  DeepSeek: "DeepSeek",
+  Seed: "ByteDance · Seed",
+  Step: "StepFun · Step",
+  MiniMax: "MiniMax",
+  Hunyuan: "Tencent · Hunyuan",
+  Muse: "Muse",
+  SWE: "SWE",
+  "Amazon Ergo": "Amazon · Ergo",
+  openPangu: "openPangu",
+};
+const familyLabel = (familyName?: string | null) => (familyName && FAMILY_LABEL[familyName]) || familyName || "—";
+
+const clampPct = (p: number) => Math.max(0, Math.min(1, p)) * 100;
+/** 第一候选/历史摘要的展示百分比：>=10% 取整，较小值保留一位小数。 */
+const topPctText = (p: number | null | undefined) => {
+  if (p == null) return "—";
+  const v = p * 100;
+  if (v >= 10) return `${Math.round(v)}%`;
+  return v >= 0.05 ? `${v.toFixed(1)}%` : "<0.1%";
+};
+/** 候选行的概率：一位小数，低于 0.05% 记作 <0.1%。 */
+const rowPctText = (p: number) => (p * 100 >= 0.05 ? `${(p * 100).toFixed(1)}%` : "<0.1%");
+const fmtDuration = (ms: number) => (ms >= 1000 ? `${(ms / 1000).toFixed(1)}s` : `${Math.round(ms)}ms`);
 const fmtTime = (createdAt: number) =>
   new Date(createdAt).toLocaleString("zh-CN", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" });
-const verdictTone = (verdict: string) => (verdict === "真实" ? "good" : verdict === "存疑" ? "warn" : "bad");
-const identityLabel = (value?: string | null) => value === "default" ? "默认（未模拟）" : value === "codex" ? "Codex" : value === "claude" ? "Claude" : value === "loading" ? "正在读取…" : value === "unavailable" ? "读取失败，开始时由后端确认" : "未记录（历史记录）";
 
-function Dot({ slot }: { slot: Slot }) {
-  const cls = slot.phase === "running" ? "running" : slot.phase === "settled" ? slot.status || "skip" : "pending";
-  const label = slot.phase === "running" ? "执行中" : slot.phase === "settled" ? PROBE_STATUS_LABEL[slot.status || "skip"] : "等待";
-  return <span className={`probe-dot ${cls}`} role="img" aria-label={label} />;
+const Chevron = ({ open }: { open?: boolean }) => (
+  <svg className={`cr193-chev${open ? " up" : ""}`} viewBox="0 0 10 6" width="8" height="5" aria-hidden="true">
+    <path d="M1 1l4 4 4-4" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+  </svg>
+);
+const RefreshIcon = () => (
+  <svg className="cr193-ico" viewBox="0 0 14 14" width="12" height="12" aria-hidden="true">
+    <path d="M11.6 7a4.6 4.6 0 1 1-1.5-3.35" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+    <path d="M11.7 1.1v2.9H8.8" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+  </svg>
+);
+const WarnIcon = () => (
+  <svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true">
+    <path d="M8 2.2 14.4 13H1.6L8 2.2Z" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round" />
+    <path d="M8 6.4v3.2" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+    <circle cx="8" cy="11.3" r=".9" fill="currentColor" />
+  </svg>
+);
+
+function CardBadge({ status }: { status: CardStatus }) {
+  const label: Record<CardStatus, string> = {
+    wait: "待发送", running: "取样中", ok: "有效", invalid: "无效", failed: "失败", anomaly: "分布异常", stopped: "已停止",
+  };
+  const tone: Record<CardStatus, string> = {
+    wait: "wait", running: "run", ok: "ok", invalid: "bad", failed: "bad", anomaly: "warn", stopped: "wait",
+  };
+  return (
+    <span className={`cr193-badge cr193-badge--${tone[status]}`}>
+      {status === "running" ? <i className="cr193-spin" aria-hidden="true" /> : <i className="cr193-bdot" aria-hidden="true" />}
+      {label[status]}
+    </span>
+  );
 }
 
-function ProbeRows({ slots, items }: { slots: Slot[]; items: ProbeItemState[] }) {
-  return <div className="probe-rows" role="list" aria-label="二十针探针结果">
-    {slots.map((slot, i) => {
-      // 名称取固定清单（后端回传仅用于覆盖状态与证据，不作为名称来源）。
-      const [code, name] = PROBE_LIST[i] || [`P${i + 1}`, ""];
-      const item = items[i];
-      return <div className="probe-row" key={i} role="listitem">
-        <span className="p-code mono">{code}</span>
-        <Dot slot={slot} />
-        <span className="p-name">{name}{slot.phase === "settled" && slot.note ? <span className="p-note mono">{slot.note}</span> : null}{slot.phase === "running" ? <span className="p-note">探针执行中…</span> : null}</span>
-        <span className="p-ms">{slot.phase === "settled" && slot.ms != null ? `${slot.ms}ms` : slot.phase === "running" ? "—" : ""}</span>
-      </div>;
-    })}
-  </div>;
-}
-
-/* CR-099：这一段只讲「指纹归因到哪个模型」。
-   用户明确要求移除整段「存在不通过项」并去掉独立框，因此这里只生成一行纯文本，
-   无边框、无底色、无阴影、无独立卡片。概率性措辞保留，不出现实锤断言。 */
-function AttributionLine({ attr }: { attr: ProbeAttribution }) {
-  if (attr.schemaVersion !== 2) return <p className="probe-attr-line" aria-label="指纹归因"><b>指纹归因：</b>旧版未校准，仅保留历史结果；请重新检测。</p>;
-  const candidates = Array.isArray(attr.candidates) ? attr.candidates : [];
-  const top = candidates[0];
-  const rest = candidates.slice(1, 3).map((x, i) => `#${i + 2} ${x.name}${x.probability != null ? ` ${(x.probability * 100).toFixed(1)}%` : ""}`).join("、");
-  return <p className="probe-attr-line" aria-label="指纹归因">
-    <b>指纹归因：</b>
-    {top ? <>库内首选 <span className="mono">{top.name}</span>{top.probability != null ? `（库内概率 ${(top.probability * 100).toFixed(1)}%）` : ""}；</> : null}
-    {attr.note}{rest ? ` 其余库内候选 ${rest}。` : ""} <span className="probe-attr-claimed">有效样本 {attr.validSamples ?? 0} / 3 · 参考 {attr.reference?.version || "不可用"} · 来源 {attr.reference?.sourceTier || "未核实"}（未独立核实）</span>
-  </p>;
+function ChalStat({
+  card, running, stopping, canAct, onStop, onRetry,
+}: {
+  card: ChalCard; running: boolean; stopping: boolean; canAct: boolean; onStop: () => void; onRetry: () => void;
+}) {
+  const s = card.sample;
+  switch (card.status) {
+    case "ok":
+    case "anomaly":
+      return (
+        <div className="cr193-chal-stat">
+          <span>有效整数 <b>{s?.validNumbers ?? 0}</b></span>
+          <span>{fmtDuration(s?.durationMs ?? 0)}</span>
+        </div>
+      );
+    case "running":
+      return (
+        <div className="cr193-chal-stat">
+          <span>正在发送题目并等待作答…</span>
+          <button type="button" className="cr193-link" disabled={stopping} onClick={onStop}>{stopping ? "正在停止…" : "停止"}</button>
+        </div>
+      );
+    case "wait":
+      return <div className="cr193-chal-stat"><span>等待发送</span><span>—</span></div>;
+    case "invalid":
+      return (
+        <div className="cr193-chal-stat">
+          <span className="cr193-err" title={s?.error}>有效整数 {s?.validNumbers ?? 0} · 需 ≥ {s?.minimumNumbers ?? 0}</span>
+          <button type="button" className="cr193-link" disabled={!canAct || running} onClick={onRetry}>重试</button>
+        </div>
+      );
+    case "failed":
+      return (
+        <div className="cr193-chal-stat">
+          <span className="cr193-err" title={s?.error}>{s?.error || "取样失败"}</span>
+          <button type="button" className="cr193-link" disabled={!canAct || running} onClick={onRetry}>重试</button>
+        </div>
+      );
+    case "stopped":
+      return <div className="cr193-chal-stat"><span>已停止</span><span>—</span></div>;
+  }
 }
 
 export function SettingsModelProbe() {
@@ -96,36 +144,33 @@ export function SettingsModelProbe() {
   const [providerNotice, setProviderNotice] = useState("");
   const [providerId, setProviderId] = useState("");
   const [modelId, setModelId] = useState("");
-  const [slots, setSlots] = useState<Slot[]>(freshSlots());
-  const [items, setItems] = useState<ProbeItemState[]>(EMPTY_ITEMS);
-  const [report, setReport] = useState<ProbeReport | null>(null);
+  const [challenges, setChallenges] = useState<DetectChallenge[]>([]);
+  const [challengeState, setChallengeState] = useState<"loading" | "ready" | "error">("loading");
   const [running, setRunning] = useState(false);
-  const runId = useRef("");
-  const [sampling, setSampling] = useState(false);
   const [stopping, setStopping] = useState(false);
-  const [runningLabel, setRunningLabel] = useState("");
-  const [savedIdentity, setSavedIdentity] = useState<api.ProbeClientIdentity | "loading" | "unavailable">("loading");
-  const [runIdentity, setRunIdentity] = useState<api.ProbeClientIdentity | null>(null);
+  const [runtimeSamples, setRuntimeSamples] = useState<(DetectSample | null)[]>(EMPTY_SAMPLES);
+  const [runningIndex, setRunningIndex] = useState<number | null>(null);
+  const [completedCount, setCompletedCount] = useState(0);
+  const [report, setReport] = useState<DetectReport | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
-  const [history, setHistory] = useState<ProbeHistoryItem[]>([]);
+  const [history, setHistory] = useState<DetectHistoryItem[]>([]);
   const [historyState, setHistoryState] = useState<"loading" | "ready" | "error">("loading");
   const [historyError, setHistoryError] = useState("");
-  const [viewing, setViewing] = useState<ProbeHistoryItem | null>(null);
-  const historyRef = useRef<HTMLDivElement>(null);
+  const [viewing, setViewing] = useState<DetectHistoryItem | null>(null);
+  const [promptOpen, setPromptOpen] = useState<number | null>(null);
+  const [candOpen, setCandOpen] = useState(false);
+
+  const runId = useRef("");
+  const runningRef = useRef(running); runningRef.current = running;
   const providerIdRef = useRef(providerId); providerIdRef.current = providerId;
   const modelIdRef = useRef(modelId); modelIdRef.current = modelId;
-  const runningRef = useRef(running); runningRef.current = running;
+  const runningIndexRef = useRef<number | null>(null); runningIndexRef.current = runningIndex;
+  const rootRef = useRef<HTMLDivElement>(null);
+  const historyRef = useRef<HTMLDivElement>(null);
+  const resRef = useRef<HTMLDivElement>(null);
   const reloadTimer = useRef<number | undefined>(undefined);
-  const loadIdentity = useCallback(async () => {
-    try {
-      const raw = await api.getSetting("chat.clientIdentity");
-      let value: unknown; try { value = JSON.parse(raw || "null"); } catch { value = null; }
-      const identity = value as { enabled?: unknown; preset?: unknown } | null;
-      setSavedIdentity(identity?.enabled === true && (identity.preset === "codex" || identity.preset === "claude") ? identity.preset : "default");
-    } catch { setSavedIdentity("unavailable"); }
-  }, []);
 
-  /* CR-068 P01：检测页必须读取配置权威，并订阅供应商增删启停事件；读取失败保留旧候选并可重试。 */
+  /* CR-068 P01：检测页读取供应商配置权威，并订阅供应商增删启停事件；读取失败保留旧候选并可重试。 */
   const loadProviders = useCallback(async () => {
     setProviderState(prev => (prev === "ready" ? "ready" : "loading"));
     setProviderError("");
@@ -139,6 +184,7 @@ export function SettingsModelProbe() {
       if (pid && !enabled.some(p => p.id === pid)) {
         setProviderId(""); setModelId("");
         setProviderNotice("原选择的供应商已停用或删除，候选已清理，请重新选择。");
+        setReport(null); setViewing(null); setRuntimeSamples(EMPTY_SAMPLES);
         return;
       }
       const mid = modelIdRef.current;
@@ -147,6 +193,7 @@ export function SettingsModelProbe() {
         if (!(p?.models || []).some(m => m.modelId === mid && !m.imageGen)) {
           setModelId("");
           setProviderNotice("原选择的模型已删除或停用，已清理该选择，请重新选择。");
+          setReport(null); setViewing(null); setRuntimeSamples(EMPTY_SAMPLES);
         }
       }
     } catch (e) {
@@ -159,7 +206,7 @@ export function SettingsModelProbe() {
     setHistoryState(prev => (prev === "ready" ? "ready" : "loading"));
     setHistoryError("");
     try {
-      setHistory(await api.modelProbeHistoryList());
+      setHistory(await api.modelDetectHistoryList());
       setHistoryState("ready");
     } catch (e) {
       setHistoryState("error");
@@ -167,13 +214,28 @@ export function SettingsModelProbe() {
     }
   }, []);
 
+  const loadChallenges = useCallback(async (showError: boolean): Promise<DetectChallenge[] | null> => {
+    setChallengeState(prev => (prev === "ready" ? "ready" : "loading"));
+    try {
+      const res = await api.modelDetectChallenges();
+      const list = Array.isArray(res?.challenges) ? res.challenges : [];
+      if (list.length !== 3) throw new Error("题目生成异常");
+      setChallenges(list);
+      setChallengeState("ready");
+      return list;
+    } catch (e) {
+      setChallengeState("error");
+      if (showError) toast(errMsg(e) || "题目生成失败，请重试", "err");
+      return null;
+    }
+  }, [toast]);
+
   useEffect(() => {
     void loadProviders();
     void loadHistory();
-    void loadIdentity();
+    void loadChallenges(false);
     const onChanged = (event: Event) => {
       const detail = (event as CustomEvent<{ keys?: string[]; command?: string }>).detail;
-      if (detail?.keys?.includes("chat.clientIdentity") || detail?.command === "set_setting") void loadIdentity();
       const relevant = detail?.keys?.includes("providers") || /^provider_(save|delete|set_disabled)$/.test(detail?.command || "");
       if (!relevant) return;
       if (reloadTimer.current) window.clearTimeout(reloadTimer.current);
@@ -184,13 +246,69 @@ export function SettingsModelProbe() {
       window.removeEventListener("app:settings-changed", onChanged);
       if (reloadTimer.current) window.clearTimeout(reloadTimer.current);
     };
-  }, [loadProviders, loadHistory, loadIdentity]);
+  }, [loadProviders, loadHistory, loadChallenges]);
+
+  /* 浮层关闭：点击外部或 Esc（历史下拉 / 全部候选 / 原题对话框）。 */
+  useEffect(() => {
+    if (!historyOpen && !candOpen && promptOpen === null) return;
+    const onDown = (e: MouseEvent) => {
+      const target = e.target as Node;
+      if (historyOpen && historyRef.current && !historyRef.current.contains(target)) setHistoryOpen(false);
+      if (candOpen && resRef.current && !resRef.current.contains(target)) setCandOpen(false);
+      if (promptOpen !== null && !(target instanceof Element && (target.closest(".cr193-prompt-pop") || target.closest("[data-cr193-prompt]")))) setPromptOpen(null);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      setHistoryOpen(false); setCandOpen(false); setPromptOpen(null);
+    };
+    document.addEventListener("mousedown", onDown);
+    document.addEventListener("keydown", onKey);
+    return () => { document.removeEventListener("mousedown", onDown); document.removeEventListener("keydown", onKey); };
+  }, [historyOpen, candOpen, promptOpen]);
+
+  /* 浮层锚定触发按钮附近：优先按钮下方，放不下翻到上方，并夹在视口内；不改卡片尺寸。 */
+  useEffect(() => {
+    if (promptOpen === null && !candOpen) return;
+    const position = () => {
+      const root = rootRef.current;
+      if (!root) return;
+      const place = (pop: HTMLElement, anchor: HTMLElement, align: "left" | "right") => {
+        const a = anchor.getBoundingClientRect();
+        const vw = document.documentElement.clientWidth;
+        const vh = document.documentElement.clientHeight;
+        const pad = 8, gap = 6;
+        const w = pop.offsetWidth, h = pop.offsetHeight;
+        let left = align === "right" ? a.right - w : a.left;
+        left = Math.max(pad, Math.min(left, vw - w - pad));
+        let top = a.bottom + gap;
+        if (top + h > vh - pad && a.top - gap - h >= pad) top = a.top - gap - h;
+        if (top + h > vh - pad) top = Math.max(pad, vh - pad - h);
+        pop.style.left = `${Math.round(left)}px`;
+        pop.style.top = `${Math.round(top)}px`;
+        pop.style.visibility = "visible";
+      };
+      if (promptOpen !== null) {
+        const pp = root.querySelector(".cr193-prompt-pop") as HTMLElement;
+        const pa = root.querySelector(`[data-cr193-prompt="${promptOpen}"]`) as HTMLElement;
+        if (pp && pa) place(pp, pa, "left");
+      }
+      if (candOpen) {
+        const cp = root.querySelector(".cr193-cand-pop") as HTMLElement;
+        const ca = root.querySelector("[data-cr193-cand]") as HTMLElement;
+        if (cp && ca) place(cp, ca, "right");
+      }
+    };
+    position();
+    window.addEventListener("resize", position);
+    document.addEventListener("scroll", position, true);
+    return () => { window.removeEventListener("resize", position); document.removeEventListener("scroll", position, true); };
+  }, [promptOpen, candOpen, viewing, report, running]);
 
   const provider = providers.find(p => p.id === providerId);
   const models = (provider?.models || []).filter(m => !m.imageGen);
-  // 禁用原因必须说清，否则用户只知道按钮点不了、不知道为什么（AC-10 前端侧）。
+  const challengesReady = challengeState === "ready" && challenges.length === 3;
   const blockReason = providerState === "error"
-    ? "供应商配置读取失败，请先重试"
+    ? ""
     : providerState === "loading" && !providers.length
       ? "正在读取供应商配置…"
       : !providerId
@@ -201,176 +319,519 @@ export function SettingsModelProbe() {
             ? "该供应商没有可检测的模型（生图模型不参与检测）"
             : !modelId
               ? "再选择要检测的模型"
-              : running
-                ? "检测进行中"
+              : !challengesReady
+                ? (challengeState === "error" ? "题目生成失败，请点击「换一组提示词」重试" : "正在生成题目…")
                 : "";
-  // 历史悬浮框：点击外部或 Esc 收起（不用弹窗）。
-  useEffect(() => {
-    if (!historyOpen) return;
-    const onDown = (e: MouseEvent) => {
-      if (historyRef.current && !historyRef.current.contains(e.target as Node)) setHistoryOpen(false);
-    };
-    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") setHistoryOpen(false); };
-    document.addEventListener("mousedown", onDown);
-    document.addEventListener("keydown", onKey);
-    return () => { document.removeEventListener("mousedown", onDown); document.removeEventListener("keydown", onKey); };
-  }, [historyOpen]);
 
-  const onEvent = (ev: ProbeProgressEvent) => {
-    if (ev.type === "fingerprint") {
-      setSampling(true);
-      setRunningLabel(`P20 指纹采样 ${ev.completed || 0} / 3 · 有效 ${ev.valid || 0} 条`);
-      return;
-    }
-    if (ev.type === "identity") { setRunIdentity(ev.clientIdentity); return; }
-    if (ev.type !== "probe") return;
-    if (ev.index === 19 && ev.phase === "running") setSampling(true);
-    setSlots(prev => prev.map((slot, i) => (i === ev.index ? (ev.phase === "running" ? { phase: "running" } : { phase: "settled", status: ev.status, ms: ev.ms, note: ev.note }) : slot)));
-    if (ev.phase === "running") setRunningLabel(`${ev.code} ${ev.name}`);
-    // 逐针证据同步累积：运行中即可看到已完成各针的状态与摘要（AC-03）。
-    if (ev.phase === "settled" && ev.status) {
-      const status = ev.status;
-      setItems(prev => {
+  const clearResult = () => {
+    setReport(null); setViewing(null);
+    setRuntimeSamples(EMPTY_SAMPLES); setRunningIndex(null); setCompletedCount(0);
+    setPromptOpen(null); setCandOpen(false);
+  };
+
+  const onDetectEvent = (ev: DetectEvent) => {
+    if (ev.type !== "detect") return;
+    if (ev.phase === "sample-start") {
+      setRunningIndex(ev.index);
+    } else if (ev.phase === "sample-done") {
+      setRuntimeSamples(prev => {
         const next = prev.slice();
-        next[ev.index] = { code: ev.code, name: ev.name, status, ms: ev.ms || 0, note: ev.note || "" };
+        next[ev.index] = ev.sample;
         return next;
       });
+      if (runningIndexRef.current === ev.index) setRunningIndex(null);
+    } else if (ev.phase === "progress") {
+      setCompletedCount(ev.completed);
     }
   };
-  const run = async () => {
-    if (!providerId || !modelId || running) return;
+
+  const run = async (override?: DetectChallenge[]) => {
+    const list = (override || challenges).map(c => ({ prompt: c.prompt, count: c.count }));
+    if (!providerId || !modelId || running || list.length !== 3) return;
     setRunning(true);
-    runId.current = crypto.randomUUID();
-    setSampling(false);
     setStopping(false);
-    setRunIdentity(null);
-    setViewing(null);
-    setSlots(freshSlots());
-    setItems(EMPTY_ITEMS);
+    setRunningIndex(null);
+    setRuntimeSamples(EMPTY_SAMPLES);
+    setCompletedCount(0);
     setReport(null);
-    setRunningLabel("正在连接目标网关…");
+    setViewing(null);
+    setPromptOpen(null);
+    setCandOpen(false);
+    runId.current = crypto.randomUUID();
     try {
-      const finalReport = await api.modelProbeRun(providerId, modelId, onEvent, runId.current);
-      const finalItems = finalReport.items || EMPTY_ITEMS;
-      setItems(finalItems);
-      setSlots(finalItems.map(item => ({ phase: "settled", status: item.status, ms: item.ms, note: item.note })));
+      const finalReport = await api.modelDetectRun(providerId, modelId, list, onDetectEvent, runId.current);
       setReport(finalReport);
-      if (finalReport.ratingAvailable === false) toast("检测结束，证据不足。", "warn");
-      else toast(`检测完成：${finalReport.score} 分 · ${finalReport.grade} 级 · ${finalReport.verdict}`);
+      setRuntimeSamples(EMPTY_SAMPLES);
+      setRunningIndex(null);
+      const top = finalReport.candidates?.[0];
+      if (finalReport.state === "complete" && top) {
+        toast(`检测完成：第一候选 ${top.name}${top.probability != null ? ` · ${topPctText(top.probability)}` : ""}`);
+      } else if (finalReport.state === "not_model") {
+        toast("检测完成：不像语言模型回答", "warn");
+      } else if (finalReport.state === "partial" || finalReport.state === "cancelled") {
+        toast("检测结束：有效样本不足 3 道，仅显示排名", "warn");
+      } else {
+        toast("检测结束：未取得有效结果", "warn");
+      }
       void loadHistory();
-    } catch (error) {
-      toast(String(error).replace(/^Error:\s*/, "") || "检测失败", "err");
+    } catch (e) {
+      toast(errMsg(e) || "检测失败", "err");
     } finally {
       setRunning(false);
-      setSampling(false);
       setStopping(false);
-      setRunningLabel("");
+      setRunningIndex(null);
     }
   };
 
-  // 选中历史：下拉收起，结果区与 20 针列表切到该次结果。
-  const openHistory = () => { setHistoryOpen(v => !v); if (!historyOpen) void loadHistory(); };
-  const pickHistory = (h: ProbeHistoryItem) => {
-    setHistoryOpen(false);
-    setViewing(h);
-    setReport(null);
-    setRunning(false);
-    setItems(h.items || EMPTY_ITEMS);
-    setSlots((h.items || []).map(item => ({ phase: "settled" as const, status: item.status, ms: item.ms, note: item.note })));
+  const stopDetection = async () => {
+    if (!running || stopping) return;
+    setStopping(true);
+    try {
+      const stopped = await api.modelDetectCancel(runId.current);
+      if (!stopped) {
+        setStopping(false);
+        toast("检测已结束或无法停止", "warn");
+      }
+    } catch (e) {
+      setStopping(false);
+      toast(errMsg(e) || "停止失败", "err");
+    }
   };
 
-  const doneCount = slots.filter(s => s.phase === "settled").length;
-  const progressPct = Math.round((doneCount / PENDING_SLOTS) * 100);
-  const shown = report || viewing;
-  const ratingAvailable = !!shown && shown.ratingAvailable !== false;
+  /** 换一组提示词：整组换题、清空当前取样与结果、回到待检测，保留目标。 */
+  const refreshPrompts = async () => {
+    if (running) return;
+    const list = await loadChallenges(true);
+    if (!list) return;
+    clearResult();
+  };
 
-  /* CR-168：模型检测页整页重构——配置卡 → 六格结果概览 → 20 针两列清单。
-     业务状态、文案与 aria 契约原样保留；旧 .probe-result/.probe-rows 类名保留供样式与定位。 */
-  return <section className="set-section probe-section" aria-label="模型检测">
-    <div className="probe-page">
-      <div className="probe-config-card">
-        <div className="probe-config-head">
-          <div><b>检测目标</b><span className="set-caption">读取已保存的供应商配置，固定 20 针黑盒检测；不修改任何配置</span></div>
-          <div className="probe-config-tools">
-            {viewing && <button className="btn sm" onClick={() => { setViewing(null); setItems(EMPTY_ITEMS); setSlots(freshSlots()); setRunIdentity(null); }}>退出历史回看</button>}
-            <div className="probe-hist-wrap" ref={historyRef}>
-              <button className="btn sm" aria-expanded={historyOpen} onClick={openHistory}>
-                <SettingsIcon name="history" />历史记录<SettingsIcon name={historyOpen ? "chevronUp" : "chevronDown"} />
+  /** 只更换指定题目的题面并立即重测（样本分布异常 / 单题重试）。 */
+  const rerollQuestionAndRetry = async (index: number) => {
+    if (running) return;
+    try {
+      const res = await api.modelDetectChallenges();
+      if (!Array.isArray(res?.challenges) || res.challenges.length !== 3) throw new Error("题目生成异常");
+      const next = challenges.slice();
+      while (next.length < 3) next.push(res.challenges[next.length]);
+      next[index] = { ...res.challenges[index], index };
+      setChallenges(next);
+      if (providerId && modelId) {
+        await run(next);
+      } else {
+        clearResult();
+      }
+    } catch (e) {
+      toast(errMsg(e) || "更换题目失败", "err");
+    }
+  };
+
+  /** 换一组提示词并重测（不像语言模型回答 / 未取得候选时）。 */
+  const refreshAndRetry = async () => {
+    if (running) return;
+    const list = await loadChallenges(true);
+    if (!list) return;
+    clearResult();
+    if (providerId && modelId) await run(list);
+  };
+
+  const pickHistory = (h: DetectHistoryItem) => {
+    setHistoryOpen(false);
+    setViewing(h);
+    setPromptOpen(null);
+    setCandOpen(false);
+  };
+
+  const shownReport = viewing ? viewing.report : report;
+  const showingHistory = Boolean(viewing);
+
+  /* ---------- 三道挑战卡片视图（来自报告 / 取样中 / 待发送） ---------- */
+  const cards: ChalCard[] = [0, 1, 2].map(i => {
+    const fallback = challenges.find(c => c.index === i) || challenges[i];
+    if (shownReport) {
+      const sample = (shownReport.samples || []).find(s => s.index === i);
+      if (sample) return { index: i, lang: sample.lang, prompt: sample.prompt, count: sample.expectedCount, status: sample.status, sample };
+      return {
+        index: i, lang: fallback?.lang ?? "—", prompt: fallback?.prompt ?? "（本次未发送该题）",
+        count: fallback?.count ?? 0, status: "stopped", sample: null,
+      };
+    }
+    if (running) {
+      const sample = runtimeSamples[i];
+      if (sample) return { index: i, lang: sample.lang, prompt: sample.prompt, count: sample.expectedCount, status: sample.status, sample };
+      if (runningIndex === i) {
+        return { index: i, lang: fallback?.lang ?? "—", prompt: fallback?.prompt ?? "正在发送题目…", count: fallback?.count ?? 0, status: "running" };
+      }
+      return { index: i, lang: fallback?.lang ?? "—", prompt: fallback?.prompt ?? "", count: fallback?.count ?? 0, status: "wait" };
+    }
+    const placeholder = challengeState === "loading" ? "正在生成题目…" : challengeState === "error" ? "题目生成失败，请点击「换一组提示词」重试。" : "";
+    return { index: i, lang: fallback?.lang ?? "—", prompt: fallback?.prompt ?? placeholder, count: fallback?.count ?? 0, status: "wait" };
+  });
+  const validCards = cards.filter(c => c.status === "ok" || c.status === "anomaly").length;
+  const runtimeValid = runtimeSamples.filter(s => s && (s.status === "ok" || s.status === "anomaly")).length;
+
+  /* ---------- 结果卡数据 ---------- */
+  const candidates = shownReport?.candidates || [];
+  const hasCandidates = candidates.length > 0 && !!shownReport && (shownReport.state === "complete" || shownReport.state === "partial" || shownReport.state === "cancelled");
+  const top = candidates[0];
+  const withConfidence = !!shownReport && shownReport.state === "complete" && top?.probability != null;
+  const lowConfidence = withConfidence && top.probability != null && top.probability < 0.75;
+  const lib = shownReport?.libraryCount || 0;
+  const anomalySample = (shownReport?.samples || []).find(s => s.status === "anomaly");
+  const hiddenRest = Math.max(0, candidates.length - 5);
+  const restProb = candidates.slice(5).reduce((sum, c) => sum + (c.probability ?? 0), 0);
+  const restText = withConfidence
+    ? `其余 ${hiddenRest} 个模型合计 ${(restProb * 100).toFixed(1)}%`
+    : `其余 ${hiddenRest} 个模型按相似度排在后面`;
+
+  const banner = (() => {
+    if (showingHistory && viewing) {
+      return {
+        tone: "info" as const,
+        text: `历史回看 · ${fmtTime(viewing.createdAt)} · ${viewing.providerName} / ${viewing.modelDisplayName || viewing.modelId}`,
+        action: "退出历史回看",
+        onAction: () => setViewing(null),
+      };
+    }
+    if (!shownReport) return null;
+    if (anomalySample) {
+      const idx = anomalySample.index;
+      return {
+        tone: "warn" as const,
+        text: `样本 ${idx + 1} 的最小有效数字为 ${anomalySample.minimumValue ?? "—"}（≥200），分布异常；建议只更换该题后重测。`,
+        action: `更换第 ${idx + 1} 题并重测`,
+        onAction: () => void rerollQuestionAndRetry(idx),
+      };
+    }
+    if (lowConfidence) {
+      return { tone: "warn" as const, text: "置信度不足：第一候选低于 75%，建议换一组提示词重测或结合其他证据。" };
+    }
+    if (shownReport.state === "cancelled") {
+      return { tone: "warn" as const, text: `检测已停止：已完成 ${shownReport.validSamples} / 3 道有效回答，仅显示排名，不计算置信度。` };
+    }
+    if (shownReport.state === "partial") {
+      return { tone: "warn" as const, text: "证据不足：至少 3 道有效回答才计算置信度，当前只显示排名；可重试未通过的挑战。" };
+    }
+    return null;
+  })();
+
+  const canRetryQuestion = Boolean(providerId && modelId) && !running;
+
+  /* ---------- 配置卡状态文案 ---------- */
+  let metaText = "";
+  if (running) metaText = "正在发送挑战并等待模型作答…";
+  else if (showingHistory) metaText = "正在回看历史记录";
+  else if (shownReport) {
+    if (shownReport.state === "complete" || shownReport.state === "not_model") metaText = "三道挑战均已取样完成";
+    else if (shownReport.state === "cancelled") metaText = "检测已停止";
+    else if (shownReport.state === "partial") metaText = `${shownReport.validSamples} 道有效，${3 - shownReport.validSamples} 道未通过`;
+    else metaText = shownReport.validSamples > 0 ? `${shownReport.validSamples} 道有效，${3 - shownReport.validSamples} 道未通过` : "未取得有效回答";
+  } else if (providerNotice) metaText = providerNotice;
+  else if (blockReason) metaText = blockReason;
+  else if (providerId && modelId) metaText = "三道挑战待发送，点击开始检测";
+
+  const runDisabled = running || !providerId || !modelId || providerState === "error" || !challengesReady;
+  const metaLine = shownReport ? `有效样本 ${shownReport.validSamples} / 3 · ${(shownReport.state === "complete" || shownReport.state === "not_model") ? `用时 ${fmtDuration(shownReport.durationMs)}` : "仅排名"}` : running ? `有效样本 ${runtimeValid} / 3` : "";
+  const resNoteTitle = showingHistory ? "历史记录回看" : (shownReport && !hasCandidates ? "未给出排名" : "按库内相对概率从高到低");
+
+  const historyRowSub = (h: DetectHistoryItem) => {
+    if (h.state === "not_model") return <span className="cr193-hi-warn">不像语言模型回答（无排名）</span>;
+    if (h.state === "complete" && h.topName) {
+      const low = h.topProbability != null && h.topProbability < 0.75;
+      return <>第一候选 <b>{h.topName}</b> · <span className="cr193-hi-pct">{topPctText(h.topProbability)}</span>{low && <> <span className="cr193-hi-warn">置信度不足</span></>}</>;
+    }
+    if (h.state === "partial" || h.state === "cancelled") return <span className="cr193-hi-warn">证据不足（仅排名）</span>;
+    return <span className="cr193-hi-warn">未取得有效结果</span>;
+  };
+
+  return (
+    <div className="set-section cr193-probe" role="region" aria-label="模型检测" ref={rootRef}>
+      <div className="cr193-page">
+        {/* 检测目标：定高 122px */}
+        <div className="cr193-card cr193-cfg">
+          <div className="cr193-cfg-head">
+            <div className="cr193-cfg-title">
+              <b>检测目标</b>
+              <span className="set-caption">读取已保存的供应商配置，选择模型后自动发送三道挑战</span>
+            </div>
+            <div className="cr193-hist-wrap" ref={historyRef}>
+              <button type="button" className="btn sm cr193-hist-btn" aria-haspopup="listbox" aria-expanded={historyOpen} onClick={() => { setHistoryOpen(v => !v); if (!historyOpen) void loadHistory(); }}>
+                <SettingsIcon name="history" />历史记录<Chevron open={historyOpen} />
               </button>
-              {historyOpen && <div className="probe-hist-pop" role="listbox" aria-label="历史检测记录">
-                {history.length ? history.map(h => <button
-                  key={h.id}
-                  type="button"
-                  role="option"
-                  aria-selected={viewing?.id === h.id}
-                  className={`probe-hist-item ${viewing?.id === h.id ? "on" : ""}`}
-                  onClick={() => pickHistory(h)}
-                >
-                  <span className="h-when">{fmtTime(h.createdAt)}</span>
-                  <span className="h-target">{h.providerName}<span className="mono"> · {h.modelId}</span></span>
-                  <span className="h-score mono">{h.ratingAvailable === false ? "—" : h.score}</span>
-                  <span className={gradeClass(h.grade)}>{h.grade}</span>
-                </button>) : historyState === "error" ? <div className="probe-hist-state" role="alert">
-                  <p className="set-caption">历史记录读取失败：{historyError}</p>
-                  <button className="btn sm" onClick={() => void loadHistory()}>重试</button>
-                </div> : <p className="set-caption probe-hist-empty">{historyState === "loading" ? "正在读取历史…" : "还没有检测记录"}</p>}
-              </div>}
+              {historyOpen && (
+                <div className="cr193-hist-pop" role="listbox" aria-label="历史检测记录">
+                  {history.length ? history.map(h => (
+                    <button
+                      key={h.id}
+                      type="button"
+                      role="option"
+                      aria-selected={viewing?.id === h.id}
+                      className={`cr193-hist-item${viewing?.id === h.id ? " on" : ""}`}
+                      onClick={() => pickHistory(h)}
+                    >
+                      <span className="cr193-hi-top">
+                        <span className="cr193-hi-time">{fmtTime(h.createdAt)}</span>
+                        <span className="cr193-hi-target">{h.providerName} · {h.modelDisplayName || h.modelId}</span>
+                      </span>
+                      <span className="cr193-hi-sub">{historyRowSub(h)}</span>
+                    </button>
+                  )) : historyState === "error" ? (
+                    <div className="cr193-hist-state" role="alert">
+                      <p className="set-caption">历史记录读取失败：{historyError}</p>
+                      <button type="button" className="btn sm" onClick={() => void loadHistory()}>重试</button>
+                    </div>
+                  ) : (
+                    <p className="set-caption cr193-hist-empty">{historyState === "loading" ? "正在读取历史…" : "暂无历史检测记录"}</p>
+                  )}
+                </div>
+              )}
             </div>
           </div>
+          <div className="cr193-cfg-grid">
+            <label className="cr193-field">
+              <span>供应商</span>
+              <select
+                className="select"
+                aria-label="选择供应商"
+                value={providerId}
+                disabled={running || (providerState === "loading" && !providers.length)}
+                onChange={e => {
+                  setProviderNotice("");
+                  setProviderId(e.target.value);
+                  setModelId("");
+                  clearResult();
+                }}
+              >
+                <option value="" disabled>选择供应商</option>
+                {providers.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
+              </select>
+            </label>
+            <label className="cr193-field">
+              <span>模型</span>
+              <select
+                className="select"
+                aria-label="选择模型"
+                value={modelId}
+                disabled={!provider || running || providerState === "error"}
+                onChange={e => {
+                  setProviderNotice("");
+                  setModelId(e.target.value);
+                  clearResult();
+                }}
+              >
+                <option value="" disabled>{provider ? "选择模型" : "先选择供应商"}</option>
+                {models.map(m => <option key={m.modelId} value={m.modelId}>{m.displayName || m.modelId}</option>)}
+              </select>
+            </label>
+            <div className="cr193-cfg-actions">
+              {running ? (
+                <>
+                  <button type="button" className="btn sm" disabled={stopping} onClick={() => void stopDetection()}>{stopping ? "正在停止…" : "停止检测"}</button>
+                  <button type="button" className="btn sm primary" disabled>检测中…</button>
+                </>
+              ) : (
+                <button type="button" className="btn sm primary cr193-run-btn" disabled={runDisabled} onClick={() => void run()}>
+                  {shownReport ? "重新检测" : "开始检测"}
+                </button>
+              )}
+            </div>
+          </div>
+          {providerState === "error" ? (
+            <div className="cr193-cfg-meta cr193-cfg-meta--alert" role="alert">
+              <span className="cr193-grow">供应商配置读取失败：{providerError || "请重试"}</span>
+              <button type="button" className="cr193-link" disabled={running} onClick={() => void loadProviders()}>重试</button>
+            </div>
+          ) : (
+            <div className="cr193-cfg-meta"><span className="cr193-grow">{metaText}</span></div>
+          )}
         </div>
-        <div className="probe-config-grid">
-          <label className="probe-field"><span>供应商</span>
-            <select className="select" aria-label="选择供应商" value={providerId} disabled={running || (providerState === "loading" && !providers.length)} onChange={e => { setProviderNotice(""); setProviderId(e.target.value); setModelId(""); setSlots(freshSlots()); setItems(EMPTY_ITEMS); setReport(null); setViewing(null); setRunIdentity(null); }}>
-              <option value="" disabled>选择供应商</option>
-              {providers.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
-            </select>
-          </label>
-          <label className="probe-field"><span>模型</span>
-            <select className="select" aria-label="选择模型" value={modelId} disabled={!provider || running} onChange={e => { setProviderNotice(""); setModelId(e.target.value); setSlots(freshSlots()); setItems(EMPTY_ITEMS); setReport(null); setViewing(null); setRunIdentity(null); }}>
-              <option value="" disabled>{provider ? "选择模型" : "先选择供应商"}</option>
-              {models.map(m => <option key={m.modelId} value={m.modelId}>{m.displayName || m.modelId}</option>)}
-            </select>
-          </label>
-          <div className="probe-run-actions">
-            <button className="btn sm primary probe-run-btn" title="包含 3 条约 300 个整数的指纹采样，会消耗目标模型额度。输出预算受模型配置的上下文窗口和最大输出约束。" disabled={!providerId || !modelId || running || providerState === "error"} onClick={() => void run()}>{running ? "检测中…" : "开始检测"}</button>
-            {running && sampling && <button className="btn sm" disabled={stopping} onClick={() => {
-              setStopping(true);
-              void api.modelProbeCancelFingerprint(runId.current).catch(e => { setStopping(false); toast(errMsg(e), "err"); });
-            }}>{stopping ? "正在停止…" : "停止指纹采样"}</button>}
+
+        {/* 三道挑战：定高 180px，单卡 130px */}
+        <div className="cr193-card cr193-chals">
+          <div className="cr193-sec-head">
+            <div className="cr193-sec-title">
+              <b>三道挑战</b>
+              <span className="set-caption">每道要求写出约 300 个 1–355 的整数，语言与措辞随机</span>
+            </div>
+            <div className="cr193-sec-tools">
+              <span className="cr193-sec-meta">{validCards} / 3 有效</span>
+              <button type="button" className="btn sm cr193-refresh" disabled={running || challengeState === "loading"} onClick={() => void refreshPrompts()}>
+                <RefreshIcon />换一组提示词
+              </button>
+            </div>
+          </div>
+          <div className="cr193-chal-grid">
+            {cards.map(card => {
+              const tone = card.status === "ok" ? "ok" : card.status === "running" ? "run" : card.status === "anomaly" ? "warn" : (card.status === "invalid" || card.status === "failed") ? "bad" : "";
+              return (
+                <article key={card.index} className={`cr193-chal${tone ? ` cr193-chal--${tone}` : ""}`} aria-label={`挑战 ${card.index + 1}`}>
+                  <div className="cr193-chal-top">
+                    <span className="cr193-chal-idx">挑战 {card.index + 1}<span className="cr193-chal-lang">{card.lang}</span></span>
+                    <CardBadge status={card.status} />
+                  </div>
+                  <p className="cr193-chal-prompt">{card.prompt}</p>
+                  <button
+                    type="button"
+                    className="cr193-link cr193-chal-toggle"
+                    data-cr193-prompt={card.index}
+                    aria-expanded={promptOpen === card.index}
+                    onClick={() => setPromptOpen(prev => (prev === card.index ? null : card.index))}
+                  >
+                    展开原题 <Chevron />
+                  </button>
+                  <ChalStat
+                    card={card}
+                    running={running}
+                    stopping={stopping}
+                    canAct={canRetryQuestion}
+                    onStop={() => void stopDetection()}
+                    onRetry={() => void rerollQuestionAndRetry(card.index)}
+                  />
+                </article>
+              );
+            })}
           </div>
         </div>
-        <div className="probe-config-meta">
-          <span className="probe-identity-chip" role="status">客户端身份：{running ? runIdentity ? identityLabel(runIdentity) : "正在确认…" : shown ? identityLabel(shown.clientIdentity) : identityLabel(runIdentity ?? savedIdentity)}</span>
-          {viewing && <span>正在回看历史记录</span>}
+
+        {/* 指纹库候选：定高 226px */}
+        <div className="cr193-card cr193-res" ref={resRef}>
+          {!shownReport && !running ? (
+            <>
+              <div className="cr193-steps">
+                <div className="cr193-step"><span className="cr193-snum">1</span><div><b>三道挑战已生成</b><p>每道要求凭第一反应写出约 300 个 1–355 的整数，语言与措辞随机</p></div></div>
+                <div className="cr193-step"><span className="cr193-snum">2</span><div><b>模型作答</b><p>三道题自动发送给所选模型，逐题收取整数序列并统计有效整数</p></div></div>
+                <div className="cr193-step"><span className="cr193-snum">3</span><div><b>比对指纹库</b><p>提取数字偏好特征，按库内概率从高到低列出最可能的模型</p></div></div>
+              </div>
+              <p className="cr193-empty-note">至少 3 道有效回答才计算置信度；只有 1–2 道有效时仅显示排名。置信度是指纹库内的相对概率，不是身份证明。</p>
+            </>
+          ) : (
+            <>
+              <div className="cr193-res-head">
+                <div className="cr193-res-title"><b>指纹库候选</b><span className="set-caption">{resNoteTitle}</span></div>
+                <span className="cr193-res-meta">{metaLine}</span>
+              </div>
+              <div className="cr193-res-slot">
+                {banner && (
+                  <div className={`cr193-res-banner cr193-res-banner--${banner.tone}`} role="status">
+                    {banner.tone === "warn" && <span className="cr193-bi" aria-hidden="true">!</span>}
+                    <span className="cr193-btext">{banner.text}</span>
+                    {banner.action && <button type="button" className="cr193-link" onClick={banner.onAction}>{banner.action}</button>}
+                  </div>
+                )}
+              </div>
+              {running && !shownReport ? (
+                <div className="cr193-pending">
+                  <div className="cr193-pending-head"><b>正在取样…</b><span className="set-caption">已有效 {runtimeValid} / 3 道</span></div>
+                  <div className="cr193-bar cr193-pending-bar" role="progressbar" aria-valuemin={0} aria-valuemax={3} aria-valuenow={Math.min(3, completedCount)} aria-label="取样进度">
+                    <i style={{ width: `${(Math.min(3, completedCount) / 3) * 100}%` }} />
+                  </div>
+                  <p className="set-caption">三道挑战取样全部有效后自动比对指纹库；只有 1–2 道有效时仅显示排名，不计算置信度。</p>
+                </div>
+              ) : shownReport && hasCandidates && top ? (
+                <div className={`cr193-res-body${withConfidence ? "" : " cr193-res-body--noconf"}`}>
+                  <div className="cr193-hero">
+                    <div className="cr193-hero-top">
+                      <div className="cr193-hero-id">
+                        <div className="cr193-hero-label">
+                          第一候选
+                          {lowConfidence && <span className="cr193-badge cr193-badge--warn"><i className="cr193-bdot" aria-hidden="true" />置信度不足</span>}
+                        </div>
+                        <div className="cr193-hero-name">{top.name}</div>
+                        <div className="cr193-hero-family">{familyLabel(top.familyName)} 家族</div>
+                      </div>
+                      <div className="cr193-hero-score">
+                        <b className={withConfidence ? "" : "cr193-na"}>{withConfidence ? topPctText(top.probability) : "—"}</b>
+                        <span>{withConfidence ? "置信度（指纹库内）" : "置信度不可用"}</span>
+                      </div>
+                    </div>
+                    <div className={`cr193-bar cr193-hero-bar${withConfidence ? "" : " cr193-bar--empty"}`} aria-hidden="true">
+                      {withConfidence && <i style={{ width: `${clampPct(top.probability ?? 0)}%` }} />}
+                    </div>
+                    <p className="cr193-hero-note">
+                      {withConfidence
+                        ? `置信度只在指纹库 ${lib} 个模型之间分配，合计 100%，不包含库外模型；排名不是身份证明。`
+                        : "有效回答不足 3 道，不计算置信度；排名只反映与指纹库参考回答的相似程度，不是身份证明。"}
+                    </p>
+                  </div>
+                  <div className={`cr193-cand${withConfidence ? "" : " cr193-cand--noconf"}`}>
+                    <ol className="cr193-cand-list" aria-label="其余候选模型">
+                      {candidates.slice(1, 5).map((c, i) => (
+                        <li key={c.modelId} className="cr193-cand-row">
+                          <span className="cr193-rk">{i + 2}</span>
+                          <span className="cr193-nm">{c.name}</span>
+                          <span className="cr193-fm">{familyLabel(c.familyName)}</span>
+                          {withConfidence && c.probability != null && (
+                            <>
+                              <span className="cr193-bar" aria-hidden="true"><i style={{ width: `${clampPct(c.probability)}%` }} /></span>
+                              <span className="cr193-pc">{rowPctText(c.probability)}</span>
+                            </>
+                          )}
+                        </li>
+                      ))}
+                    </ol>
+                    <div className="cr193-cand-rest">{restText}</div>
+                    <button type="button" className="cr193-link cr193-cand-toggle" data-cr193-cand="1" aria-expanded={candOpen} onClick={() => setCandOpen(v => !v)}>
+                      {candOpen ? "收起候选列表" : `查看全部 ${candidates.length} 个候选`} <Chevron open={candOpen} />
+                    </button>
+                  </div>
+                </div>
+              ) : shownReport ? (
+                <>
+                  <div className="cr193-state-block">
+                    <span className="cr193-nm-ico" aria-hidden="true"><WarnIcon /></span>
+                    <div className="cr193-nm-copy">
+                      <b>{shownReport.state === "not_model" ? "不像语言模型回答" : "未能给出候选模型"}</b>
+                      <p>
+                        {shownReport.state === "not_model"
+                          ? "三道回答的相邻数字过于规则，疑似由程序、脚本或人工排列生成，因此不给出候选排名与置信度。"
+                          : (shownReport.note || "没有足够的有效数字回复，无法给出候选模型。")}
+                      </p>
+                    </div>
+                    <button type="button" className="btn sm" disabled={running} onClick={() => void refreshAndRetry()}>换一组提示词并重测</button>
+                  </div>
+                  <p className="cr193-res-foot-note">
+                    {shownReport.state === "not_model" ? "该判定只检查数字序列形态，不能证明数字来源。" : "可检查该模型的协议与额度后重试；本次结果已写入历史记录。"}
+                  </p>
+                </>
+              ) : null}
+              {candOpen && shownReport && hasCandidates ? (
+                <div className="cr193-cand-pop" role="dialog" aria-label="全部候选模型">
+                  <div className="cr193-pop-head">
+                    <span>全部 {candidates.length} 个候选 · 按{withConfidence ? "库内相对概率" : "相似度"}排序</span>
+                    <button type="button" className="cr193-link" onClick={() => setCandOpen(false)}>收起候选列表 <Chevron open /></button>
+                  </div>
+                  <ol className="cr193-cand-list">
+                    {candidates.map((c, i) => (
+                      <li key={c.modelId} className="cr193-cand-row cr193-cand-row--pop">
+                        <span className="cr193-rk">{i + 1}</span>
+                        <span className="cr193-nm">{c.name}</span>
+                        <span className="cr193-fm">{familyLabel(c.familyName)}</span>
+                        {withConfidence && c.probability != null && (
+                          <>
+                            <span className="cr193-bar" aria-hidden="true"><i style={{ width: `${clampPct(c.probability)}%` }} /></span>
+                            <span className="cr193-pc">{i === 0 ? topPctText(c.probability) : rowPctText(c.probability)}</span>
+                          </>
+                        )}
+                      </li>
+                    ))}
+                  </ol>
+                </div>
+              ) : null}
+            </>
+          )}
         </div>
-        {providerState === "error" && <div className="set-note probe-error" role="alert">
-          <span>供应商配置读取失败：{providerError}</span>
-          <button className="btn sm" disabled={running} onClick={() => void loadProviders()}>重试</button>
-        </div>}
-        {providerNotice && <p className="set-caption probe-hint" role="status">{providerNotice}<button className="set-link" onClick={() => setProviderNotice("")}>知道了</button></p>}
-        {blockReason && !running && <p className="set-caption probe-hint">{blockReason}</p>}
       </div>
 
-      <div className={`probe-result cr085-result ${running ? "running" : shown ? "done" : "idle"}${!running && shown?.attribution ? " has-attribution" : ""}`}>
-        <div className="cr085-result-grid">
-          {[
-            ["状态", running ? "检测中" : shown ? ratingAvailable ? "已检测" : "证据不足" : "待检测"],
-            ["评分", !running && shown && ratingAvailable ? `${shown.score} / 100` : "—"],
-            ["等级", !running && shown && ratingAvailable ? shown.grade : "—"],
-            ["真伪", !running && shown ? shown.verdict : "—"],
-            ["渠道", !running && shown ? shown.channel : "—"],
-            ["耗时", !running && shown ? fmtDuration(shown.durationMs) : "—"],
-          ].map(([label, value]) => <div key={label}><span className="cr085-result-label">{label}</span><b title={value}>{value}</b></div>)}
+      {/* 原题浮层：锚定在「展开原题」按钮附近，不改卡片尺寸 */}
+      {promptOpen !== null && cards[promptOpen] && (
+        <div className="cr193-prompt-pop" role="dialog" aria-label={`挑战 ${promptOpen + 1} 原题`}>
+          <div className="cr193-pop-head">
+            <span>挑战 {promptOpen + 1} · {cards[promptOpen].lang} · 要求 {cards[promptOpen].count || "—"} 个 1–355 的整数</span>
+            <button type="button" className="cr193-link" onClick={() => setPromptOpen(null)}>收起原题</button>
+          </div>
+          <p>{cards[promptOpen].prompt}</p>
         </div>
-        <div className="cr085-result-summary">{running ? `${runningLabel || "正在连接目标网关…"} · ${doneCount} / ${PENDING_SLOTS}` : shown?.summary || ""}</div>
-        {!running && shown?.attribution ? <AttributionLine attr={shown.attribution} /> : null}
-        {running && <div className="probe-progress cr085-probe-progress" role="progressbar" aria-valuemin={0} aria-valuemax={PENDING_SLOTS} aria-valuenow={doneCount}><span className="probe-progress-fill" style={{ width: `${progressPct}%` }} /></div>}
-      </div>
-
-      <div className="probe-list-card">
-        <div className="probe-list-head"><div><b>20 针探针</b><span className="set-caption">固定清单 · 逐针状态与耗时</span></div><span className="probe-list-count">{doneCount} / {PENDING_SLOTS}</span></div>
-        <ProbeRows slots={slots} items={items} />
-      </div>
+      )}
     </div>
-  </section>;
+  );
 }

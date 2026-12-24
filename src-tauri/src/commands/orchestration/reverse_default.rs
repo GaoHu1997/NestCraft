@@ -931,6 +931,18 @@ pub(super) fn source_facets(path: &str, body: &str) -> Value {
     })
 }
 
+pub(super) fn frontend_present(snapshots: &Value) -> bool {
+    let paths = snapshots["__sourceScope"]["paths"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    let sources = snapshots.get("__reverseSources").and_then(Value::as_object);
+    project_profile(&paths, sources)["facets"]["interaction"] == "present"
+}
+
 fn project_profile(paths: &[String], sources: Option<&serde_json::Map<String, Value>>) -> Value {
     let mut evidence: BTreeMap<&str, BTreeSet<String>> = BTreeMap::new();
     let mut desktop = false;

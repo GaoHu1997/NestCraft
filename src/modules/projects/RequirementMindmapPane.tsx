@@ -126,6 +126,8 @@ export function RequirementMindmapPane(props: MindmapPaneProps) {
   const canvasRef = useRef<HTMLDivElement>(null);
   const [locate, setLocate] = useState<string | null>(null);
   const [panOffset, setPanOffset] = useState({ x: 0, y: 0 });
+  /* CR-189：未关联模型默认收起，由顶部按钮展开／收起底部网格面板。 */
+  const [unlinkedOpen, setUnlinkedOpen] = useState(false);
   /* 画布滚动位置按项目保留；切换阅读方式回来时回到原处。 */
   const scrollRef = useRef<[number, number]>([0, 0]);
 
@@ -159,13 +161,14 @@ export function RequirementMindmapPane(props: MindmapPaneProps) {
     );
   }, [vision, nodes, collapsed, childIndex, rootId]);
 
-  /* CR-187：没有显式 Feature 关联的模型保留在独立「未关联模型」区域；关系来源未加载完前不误归为未关联。 */
+  /* CR-187／CR-189：没有显式 Feature 关联的模型收纳在默认收起的「未关联模型」面板；关系来源未加载完前不误归为未关联。 */
   const unlinkedModels = useMemo(() => {
     if (featureModelIds === undefined) return [];
     const referenced = new Set<string>();
     for (const ids of Object.values(featureModelIds)) for (const id of ids) referenced.add(id);
     return models.filter(model => !referenced.has(model.id));
   }, [models, featureModelIds]);
+  const showUnlinked = featureModelIds !== undefined && unlinkedModels.length > 0;
 
   const selectedNode: MindmapNode | null = selectedId ? layout?.nodes.find(node => node.id === selectedId) ?? null : null;
   const selectedSource = selectedNode && selectedNode.kind !== "model" ? byId.get(selectedNode.id) ?? null : null;
@@ -313,6 +316,12 @@ export function RequirementMindmapPane(props: MindmapPaneProps) {
     props.onToggleFold(id);
   };
 
+  const toggleUnlinked = () => {
+    const next = !unlinkedOpen;
+    setUnlinkedOpen(next);
+    if (!next && selectedUnlinked) props.onCloseDetail();
+  };
+
   const canEdit = Boolean(selectedSource?.node);
   const detailPanel = (() => {
     if (props.creating) return props.createPanel;
@@ -436,6 +445,9 @@ export function RequirementMindmapPane(props: MindmapPaneProps) {
         <button className="btn sm" onClick={() => { setPanOffset({ x: 0, y: 0 }); props.onFit(1); }}>重置</button>
         <button className="btn sm" onClick={fitToView}>适应窗口</button>
         <button className="btn sm" onClick={() => toggleFold("__all__")}>全部展开</button>
+        {showUnlinked && <button type="button" className={`btn sm req-map-unlinked-toggle${unlinkedOpen ? " on" : ""}`} aria-expanded={unlinkedOpen} aria-controls="req-map-unlinked-panel" onClick={toggleUnlinked}>
+          <Icon name="database" size={14} />未关联模型 <span className="req-map-count">{unlinkedModels.length}</span>
+        </button>}
         <span className="spacer" />
         <span className="caption">空白处拖动平移 · Ctrl+滚轮缩放</span>
         {!vision.displayRoot && <button className="btn sm" onClick={() => { const source = byId.get(vision.entityId ?? vision.key); if (source) props.onAddChild(source); }}><Icon name="plus" size={14} />新增 Epic</button>}
@@ -451,7 +463,7 @@ export function RequirementMindmapPane(props: MindmapPaneProps) {
           <div className="req-map-scaled" style={{ width: scaledWidth, height: scaledHeight }}>
             <div className="req-map-inner" style={{ width: layout.width, height: layout.height, transform: `translate(${panOffset.x}px, ${panOffset.y}px) scale(${zoom})`, transformOrigin: "top left" }}>
               <svg className="req-map-edges" width={layout.width} height={layout.height} aria-hidden="true">
-                {layout.edges.map(edge => <path key={`${edge.from}->${edge.to}`} className={edge.dashed ? "req-map-edge dashed" : "req-map-edge"} d={edge.d} />)}
+                {layout.edges.map(edge => <path key={`${edge.from}->${edge.to}`} className={`req-map-edge${edge.dashed ? " dashed" : ""}${edge.lantern ? " lantern" : ""}`} d={edge.d} />)}
               </svg>
               {layout.nodes.map(node => {
                 const source = byId.get(node.id);
@@ -461,7 +473,7 @@ export function RequirementMindmapPane(props: MindmapPaneProps) {
                 const on = selectedId === node.id;
                 const labelKind = relation ? "模型关联" : mindmapKindLabel(node.kind);
                 const displayId = relation ? node.modelId ?? "" : node.kind !== "project" && node.id ? node.id : "";
-                return <div key={node.id} className={`req-map-node ${node.kind}${relation ? " relation" : ""}${node.missingModel ? " missing" : ""}${on ? " on" : ""}${node.broken ? " broken" : ""}`}
+                return <div key={node.id} className={`req-map-node ${node.kind}${relation ? " relation" : ""}${node.lantern ? " lantern" : ""}${node.missingModel ? " missing" : ""}${on ? " on" : ""}${node.broken ? " broken" : ""}`}
                   data-node-id={node.id}
                   style={{ left: node.x, top: node.y, width: node.width, height: node.height }}
                   tabIndex={0} role="treeitem" aria-selected={on}
@@ -504,13 +516,14 @@ export function RequirementMindmapPane(props: MindmapPaneProps) {
         </div>
         {detailPanel}
       </div>
-      {featureModelIds !== undefined && unlinkedModels.length > 0 && <div className="req-map-unlinked" role="group" aria-label="未关联模型">
-        <span className="caption">未关联模型</span>
-        {unlinkedModels.map(model => <button type="button" key={model.id} className={`req-map-unlinked-item${selectedId === model.id ? " on" : ""}`} data-model-id={model.id} title={model.relPath} onClick={() => props.onSelect(model.id)}>
-          <Icon name="database" size={14} /><span className="req-kind model">模型</span><b>{model.id}</b><span className="ellipsis">{model.title}</span>
-        </button>)}
+      {showUnlinked && unlinkedOpen && <div className="req-map-unlinked" id="req-map-unlinked-panel" role="region" aria-label="未关联模型列表">
+        <div className="req-map-unlinked-grid">
+          {unlinkedModels.map(model => <button type="button" key={model.id} className={`req-map-unlinked-item${selectedId === model.id ? " on" : ""}`} data-model-id={model.id} title={model.relPath} onClick={() => props.onSelect(model.id)}>
+            <Icon name="database" size={14} /><b>{model.id}</b><span className="ellipsis">{model.title}</span>
+          </button>)}
+        </div>
       </div>}
-      <div className="req-map-help">需求实线：{vision.displayRoot ? "项目名称" : "Vision"} → Epic → Feature → Story；模型虚线：Feature 附属关联（与 Story 并列）。点击节点查看源正文；点击「编辑」后修改需求。</div>
+      <div className="req-map-help">需求实线：{vision.displayRoot ? "项目名称" : "Vision"} → Epic → Feature → Story；模型虚线：Feature 下方灯笼式附属悬挂（不是需求子级）。点击节点查看源正文；点击「编辑」后修改需求。</div>
     </section>
   </>;
 }

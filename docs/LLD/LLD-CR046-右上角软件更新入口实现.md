@@ -1,5 +1,15 @@
 # LLD-CR046：右上角软件更新入口实现方案
 
+## v0.0.16发布集成（2026-12-24）
+
+- 授权：用户本轮原话「版本号+1，推送到gjthub，需要通过ci检测，触发构建」。工作层级为现有成果发布集成，不启动新业务开发、不改变已有功能验收结论。
+- 起点：本地与 GitHub main 均为 `f2ed5015274d7297db34957de204f7930b082d97`，版本 0.0.15；本轮五处版本升至 0.0.16，依赖版本与两条工作流保持原样，保护既有未提交业务改动。
+- 收录现有成果：CR-189 模型灯笼布局与未关联折叠、CR-190 需求／任务读取缓存与加载态、CR-191／BUG-063 数据库工作区与节点对齐、CR-192 逆向模板四类设计资料、CR-193 三题整数模型指纹检测、BUG-064 多 CLI 子代理加固、BUG-061 原生 Logo 重采样，及其需求／方案／设计／验证脚本与上版发布核验记录；临时文件、参考项目、应用数据与忽略目录不纳入。
+- 顺序：本地检查 → 提交推送 main → 核对同 SHA 的 CI 成功 → 创建新的 `v0.0.16` 标签并普通推送 → 确认构建、Release 四项资产和版本／SHA-256。不提前发布未通过 CI 的构建；不强推 main、不重写旧标签。
+- 本地实际检查：`npm run build`（tsc + Vite）通过；`cargo check --offline --manifest-path src-tauri/Cargo.toml --all-targets` 通过；`npm ci --dry-run --ignore-scripts --no-audit --no-fund` 通过；Rust 定向 124 passed／0 failed；`verify-cr143-flow-edit` 38/38、`verify-cr155-executors` 8/8。仅有既存编译／分包警告，无新增依赖解析。
+- 未执行：本轮全量本地 Rust 单测、真实供应商／数据库与桌面全量功能视觉验收；完整单测以同提交 GitHub CI 为准，不用构建或流水线结果替代逐 AC 验收。本机 `D:\devlop\NestCraft_portable` 不修改。
+- 远端结果：待运行；完成后补记实际 run ID、提交 SHA、结论与资产核验，不提前记成功。
+
 - 关联需求／Story／AC：[CR-046](../PRD/CR-046-右上角软件更新入口.md)、[STORY-064](../Plan/Story/STORY-064-主界面按评审意见重构.md#cr-046右上角软件更新入口) AC-35～39；UI 基准 [UI-CR046](../UI/文档/UI-CR046-右上角更新入口.md)。
 - 本次解决的问题：应用没有更新能力；用户希望有更新时标题栏出现「更新」、下载校验后变「重启」，并同时适配安装版与免安装版。
 - 不在本次范围：更新说明弹窗、跳过版本、自动更新开关、差分更新、断点续传、代码签名、发布流程改造；正式源码改动以用户明确指令「再改代码实现」为授权依据。
@@ -221,3 +231,4 @@ https://github.com/GaoHu1997/NestCraft/releases/latest/download/nestcraft-win64.
 
 | 2026-12-23 | 0.0.15 发布启动：版本统一为 0.0.15（package.json、package-lock.json、tauri.conf.json、Cargo.toml、Cargo.lock 五处同步）；0.0.14 之后 CR-184～CR-188、BUG-054～BUG-062 等批量成果随 main 一并发布，含 CR-184 数据库管理改为复制参考项目 dbkit 工作台（后端 265 文件/前端 149 文件，数据源限七类）；修复 main 上一提交 CI 4 项失败与 dbkit 9 项单测适配；CI 与 Release 任务超时提高至 180 分钟；推送 main 与 v0.0.15 标签触发 CI 与 release-windows，仍只发布 Windows x64 免安装 exe | 用户 2026-12-23 指令「版本号+1，推送到github，需要通过ci检测，触发构建」；发布前本地验证 npm run build exit 0、cargo check --offline --all-targets exit 0、受影响 4 项原失败用例与 dbkit 四组 16 项通过 |
 | 2026-12-24 | 0.0.15 首轮流水线与修复：① Release run 51385072787 在 Tauri 构建因 npm/crate 版本错配失败（@tauri-apps/api 2.13.0 vs tauri 2.12.5；plugin-dialog 2.9.0 vs 2.8.4），精确锁定 2.12.5／2.8.4 后 run 51391927765 成功发布；② CI run 51391854530 `cargo test --lib` 4121 passed / 16 failed，根因 mongodb 默认 bson 2.15 打开 serde_json/preserve_order 改变 JSON 键序与知识围栏哈希，改 mongodb `bson-3`+`compat-3-3-0` 并直接依赖 bson 3.1（serde_json-1），适配 5 处 bson 3 API 后 `preserve_order` 归零，本地定向 93 项通过（含原 16 项失败与 Mongo 导出） | CI run 51391854530 日志、本地 `cargo tree -e features -i serde_json`、`cargo check --offline --all-targets`、定向 `cargo test` 结果；终版资产与 CI 结论以修复提交流水线为准 |
+| 2026-12-24 | 0.0.15 发布验证（终版）：CI run 51418608534（head `f2ed501`）success，`cargo test --lib` 4137 passed / 0 failed / 102 ignored / 33 filtered out（2905.14s）；Release run 51418659152 success，Release `v0.0.15` 四项资产更新为 `f2ed501` 构建：exe 167,112,704 字节、SHA-256 `274ef8fe…04e2e`，清单 version 0.0.15 与 `.sha256`、asset digest、实际下载 exe 哈希、VersionInfo（0.0.15／栖造）一致；zip 61,552,748 字节仅核对 digest／大小（未下载解包）；`releases/latest` 指向 v0.0.15；GUI 启动未执行，列待用户验收 | 用户 2026-12-23 指令；Actions run 结论、Release API 与下载资产逐项核对 |

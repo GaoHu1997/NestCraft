@@ -665,9 +665,15 @@ pub fn execution_worker_stop(
     require_trusted_main(&window)?;
     stop_authorized_task_bound(&project_id, &task_id, Some(&expected_receipt_id))
 }
+/// CR-190：执行状态轮询改为异步执行，避免阻塞 WebView 主线程。
 #[tauri::command]
-pub fn execution_worker_status(project_id: String, task_id: String) -> Result<Value, String> {
-    task_runtime_status(&project_id, &task_id)
+pub async fn execution_worker_status(
+    project_id: String,
+    task_id: String,
+) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || task_runtime_status(&project_id, &task_id))
+        .await
+        .map_err(|error| format!("WORKER_STATUS_WORKER_FAILED: {error}"))?
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

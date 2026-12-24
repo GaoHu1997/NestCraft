@@ -75,6 +75,7 @@ mod imp {
     static MOTION: OnceLock<bool> = OnceLock::new();
     static FINISHED: AtomicBool = AtomicBool::new(false);
     static LOGO: OnceLock<Option<Logo>> = OnceLock::new();
+    static LOGO_RASTER: OnceLock<(usize, Vec<u8>)> = OnceLock::new();
     const LOGO_PNG: &[u8] = include_bytes!("../../public/brand/logo-sail.png");
 
     struct Logo {
@@ -98,6 +99,101 @@ mod imp {
             return Err(());
         }
         Ok(Logo { pixels, width: frame.width, height: frame.height })
+    }
+
+    const LOGO_TAPS: f32 = 3.0;
+
+    fn lanczos3(x: f32) -> f32 {
+        let distance = x.abs();
+        if distance < 1e-6 {
+            return 1.0;
+        }
+        if distance >= LOGO_TAPS {
+            return 0.0;
+        }
+        let px = std::f32::consts::PI * x;
+        let px3 = px / LOGO_TAPS;
+        (px.sin() / px) * (px3.sin() / px3)
+    }
+
+    /// Premultiplied, separable Lanczos3 downsampling. Every source contributor is evaluated once per DPI.
+    fn resample_logo(logo: &Logo, side: usize) -> Vec<u8> {
+        let (sw, sh) = (logo.width as usize, logo.height as usize);
+        if side == 0 || sw == 0 || sh == 0 || logo.pixels.len() < sw * sh * 4 {
+            return Vec::new();
+        }
+        let scale_x = sw as f32 / side as f32;
+        let mut horizontal = vec![0.0f32; side * sh * 4];
+        for dx in 0..side {
+            let center = (dx as f32 + 0.5) * scale_x - 0.5;
+            let radius = LOGO_TAPS * scale_x;
+            let start = (center - radius).floor().max(0.0) as usize;
+            let end = (center + radius).ceil().min((sw - 1) as f32) as usize;
+            if start > end || end >= sw {
+                continue;
+            }
+            let weights: Vec<f32> = (start..=end)
+                .map(|ix| lanczos3((ix as f32 - center) / scale_x))
+                .collect();
+            let total: f32 = weights.iter().sum();
+            if total.abs() < 1e-8 {
+                continue;
+            }
+            for iy in 0..sh {
+                let mut acc = [0.0f32; 4];
+                for (offset, weight) in weights.iter().enumerate() {
+                    let index = (iy * sw + start + offset) * 4;
+                    let alpha = logo.pixels[index + 3] as f32 / 255.0;
+                    acc[0] += logo.pixels[index] as f32 * alpha * weight;
+                    acc[1] += logo.pixels[index + 1] as f32 * alpha * weight;
+                    acc[2] += logo.pixels[index + 2] as f32 * alpha * weight;
+                    acc[3] += logo.pixels[index + 3] as f32 * weight;
+                }
+                let destination = (iy * side + dx) * 4;
+                for channel in 0..4 {
+                    horizontal[destination + channel] = acc[channel] / total;
+                }
+            }
+        }
+
+        let scale_y = sh as f32 / side as f32;
+        let mut bgra = vec![0u8; side * side * 4];
+        for dy in 0..side {
+            let center = (dy as f32 + 0.5) * scale_y - 0.5;
+            let radius = LOGO_TAPS * scale_y;
+            let start = (center - radius).floor().max(0.0) as usize;
+            let end = (center + radius).ceil().min((sh - 1) as f32) as usize;
+            if start > end || end >= sh {
+                continue;
+            }
+            let weights: Vec<f32> = (start..=end)
+                .map(|iy| lanczos3((iy as f32 - center) / scale_y))
+                .collect();
+            let total: f32 = weights.iter().sum();
+            if total.abs() < 1e-8 {
+                continue;
+            }
+            for dx in 0..side {
+                let mut acc = [0.0f32; 4];
+                for (offset, weight) in weights.iter().enumerate() {
+                    let index = ((start + offset) * side + dx) * 4;
+                    for channel in 0..4 {
+                        acc[channel] += horizontal[index + channel] * weight;
+                    }
+                }
+                let alpha = (acc[3] / total).clamp(0.0, 255.0);
+                let destination = (dy * side + dx) * 4;
+                // AlphaBlend requires premultiplied BGRA; ringing cannot make RGB exceed alpha.
+                for (channel, output) in bgra[destination..destination + 3].iter_mut().enumerate() {
+                    let source_channel = 2 - channel;
+                    *output = (acc[source_channel] / total)
+                        .clamp(0.0, alpha)
+                        .round() as u8;
+                }
+                bgra[destination + 3] = alpha.round() as u8;
+            }
+        }
+        bgra
     }
 
     const fn colour(r: u8, g: u8, b: u8) -> u32 {
@@ -393,49 +489,16 @@ mod imp {
     }
 
     unsafe fn draw_logo(dc: windows_sys::Win32::Graphics::Gdi::HDC, left: i32, top: i32, side: i32) {
-        let Some(logo) = logo() else { return };
         if side <= 1 {
             return;
         }
-        let (sw, sh) = (logo.width as i32, logo.height as i32);
-        let mut bgra = vec![0u8; side as usize * side as usize * 4];
-        for y in 0..side {
-            let sy = (((y as f32 + 0.5) * sh as f32 / side as f32) - 0.5).clamp(0.0, (sh - 1) as f32);
-            let y0 = sy.floor() as i32;
-            let y1 = (y0 + 1).min(sh - 1);
-            let fy = sy - y0 as f32;
-            for x in 0..side {
-                let sx = (((x as f32 + 0.5) * sw as f32 / side as f32) - 0.5).clamp(0.0, (sw - 1) as f32);
-                let x0 = sx.floor() as i32;
-                let x1 = (x0 + 1).min(sw - 1);
-                let fx = sx - x0 as f32;
-                // Interpolate premultiplied RGBA so transparent padding never introduces a light fringe.
-                let sample = |ix: i32, iy: i32| -> [f32; 4] {
-                    let index = (iy as usize * logo.width as usize + ix as usize) * 4;
-                    let alpha = logo.pixels[index + 3] as f32;
-                    [
-                        logo.pixels[index] as f32 * alpha / 255.0,
-                        logo.pixels[index + 1] as f32 * alpha / 255.0,
-                        logo.pixels[index + 2] as f32 * alpha / 255.0,
-                        alpha,
-                    ]
-                };
-                let p00 = sample(x0, y0);
-                let p10 = sample(x1, y0);
-                let p01 = sample(x0, y1);
-                let p11 = sample(x1, y1);
-                let offset = (y as usize * side as usize + x as usize) * 4;
-                for (channel, output) in bgra[offset..offset + 3].iter_mut().enumerate() {
-                    // DIB channel order is B, G, R, A; source samples are R, G, B, A.
-                    let source_channel = 2 - channel;
-                    *output = ((p00[source_channel] * (1.0 - fx) + p10[source_channel] * fx) * (1.0 - fy)
-                        + (p01[source_channel] * (1.0 - fx) + p11[source_channel] * fx) * fy)
-                        .round().clamp(0.0, 255.0) as u8;
-                }
-                let alpha = (p00[3] * (1.0 - fx) + p10[3] * fx) * (1.0 - fy)
-                    + (p01[3] * (1.0 - fx) + p11[3] * fx) * fy;
-                bgra[offset + 3] = alpha.round().clamp(0.0, 255.0) as u8;
-            }
+        let side_px = side as usize;
+        let (cached_side, bgra) = LOGO_RASTER.get_or_init(|| {
+            let raster = logo().map(|source| resample_logo(source, side_px)).unwrap_or_default();
+            (side_px, raster)
+        });
+        if *cached_side != side_px || bgra.len() != side_px * side_px * 4 {
+            return;
         }
         let mut bitmap_info = BITMAPINFO {
             bmiHeader: BITMAPINFOHEADER {

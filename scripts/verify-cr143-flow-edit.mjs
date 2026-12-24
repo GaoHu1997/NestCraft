@@ -149,20 +149,30 @@ const reverse = methods.flowTemplate("reverse", [], [], [], exact);
 const reverseNode = id => reverse.nodes.find(node => node.id === id);
 const evidenceIds = ["evidence-interaction", "evidence-service", "evidence-integration"];
 const producers = ["scan", ...evidenceIds, "extract"];
-check("当前reverse@6自动登记且不含已移除的评审资料人工门", () => {
+check("当前reverse@6自动登记并补齐四类设计资料且不含人工评审门", () => {
   assert.equal(reverse.direction, "reverse"); assert.equal(reverseNode("start").config.templateVersion, 6);
-  assert.equal(reverse.nodes.length, 7); assert.equal(reverse.edges.length, 8);
+  assert.equal(reverse.nodes.length, 13); assert.equal(reverse.edges.length, 17);
   assert.equal(reverse.nodes.some(node => ["review", "human"].includes(node.type)), false);
-  assert.equal(reverse.nodes.some(node => node.config.documentKind), false);
+  assert.deepEqual(reverse.nodes.filter(node => node.config.documentKind).map(node => node.config.documentKind), ["prd", "lld", "db", "ui"]);
   assert.equal(reverseNode("extract").config.candidateMode, "auto-register");
   assert.equal(reverseNode("extract").config.resultAction, "register-requirements");
   assert.equal(methods.isSixStepReverse(reverse), true); assert.equal(methods.hasDependencyCycle(reverse), false);
 });
-check("reverse@6三槽边界与依赖保持完整", () => {
+check("reverse@6三槽边界与设计资料并行汇聚依赖完整", () => {
   assert.deepEqual(reverse.edges.filter(edge => edge.from === "scan").map(edge => edge.to), evidenceIds);
   assert.deepEqual(reverse.edges.filter(edge => edge.to === "extract").map(edge => edge.from), evidenceIds);
   assert.equal(reverse.edges.some(edge => edge.from === "scan" && edge.to === "extract"), false);
-  assert.ok(reverse.edges.some(edge => edge.from === "extract" && edge.to === "end"));
+  assert.ok(reverse.edges.some(edge => edge.from === "extract" && edge.to === "documents-fork"));
+  assert.deepEqual(reverse.edges.filter(edge => edge.from === "documents-fork").map(edge => edge.to), ["prd", "lld", "db", "ui"]);
+  assert.deepEqual(reverse.edges.filter(edge => edge.to === "documents-merge").map(edge => edge.from), ["prd", "lld", "db", "ui"]);
+  assert.ok(reverse.edges.some(edge => edge.from === "documents-merge" && edge.to === "end"));
+});
+check("reverse@6设计资料缺交视为未完成且无前端可省UI", () => {
+  for (const id of ["prd", "lld", "db", "ui"]) {
+    const config = reverseNode(id).config;
+    assert.equal(config.resultAction, "write-design-documents");
+    for (const text of ["本资料是本次逆向运行的必需交付", "缺失必交资料视为本次运行未完成", "PRD、LLD 必须产出正文", "UI 仅在项目确认没有前端时才可为空"]) assert.ok(config.prompt.includes(text), `${id}: ${text}`);
+  }
 });
 check("reverse@6沿用完整冻结域与原始预算标识", () => {
   const start = reverseNode("start").config;
@@ -292,7 +302,7 @@ check("定向回补控件保留通用目标文案", () => {
 
 console.log(JSON.stringify({ passed: checks.length, checks, historyFixture: historyRef,
   coverageChanges: [
-    "旧默认reverse@5的18节点/四资料/两阶段回补改为已保存历史夹具兼容测试；当前默认reverse@6的7节点自动登记另行实测，不倒退模板。",
+    "旧默认reverse@5的18节点/四资料/两阶段回补改为已保存历史夹具兼容测试；当前默认reverse@6的13节点自动登记并补齐四类设计资料另行实测，不倒退模板。",
     "旧Claude-only受限评审默认断言由当前exact执行器同源及重复席位测试替代，不恢复已废弃的品牌门禁。",
     "旧1800秒producer默认与原生reverse-default@4源文本解析不作为当前默认要求；当前3600秒/重试预算/自动登记及历史v2-v5无迁移测试取代。",
   ], unverified: ["后端图校验/执行", "完整桌面视觉", "UI-SCROLL-001动态与设计/软件成对证据"] }, null, 2));

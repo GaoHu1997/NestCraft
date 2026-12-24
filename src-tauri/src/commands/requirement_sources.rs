@@ -1,4 +1,5 @@
 //! CR045/CR107：完整需求源清单与磁盘权威义务，不依赖索引投影的完整性。
+use super::requirement_scan::Fingerprint;
 use super::semantics::acceptance_criteria_with_issues;
 use super::{parse_scenarios, RequirementCriterion, RequirementScenario};
 use crate::models::RequirementNode;
@@ -213,28 +214,31 @@ fn source_from_text(path: &Path, relative_uri: String, text: &str) -> Requiremen
     }
 }
 
-pub fn collect_requirement_sources(root: &Path) -> Result<RequirementSources, String> {
-    let pinned = super::requirement_scan::plan_scope(root)?;
-    let root = match &pinned {
-        Some(plan) => plan.root.clone(),
-        None => std::fs::canonicalize(root).map_err(|e| format!("项目目录不可访问：{e}"))?,
-    };
-    let mut out = RequirementSources {
-        root_uri: root.to_string_lossy().to_string(),
-        sources: vec![],
-        warnings: vec![],
-        complete: true,
-        manifest_hash: String::new(),
-    };
-    let Some(pinned) = pinned else {
-        out.warnings
-            .push("项目尚无 docs/Plan 目录；需求全集未知".into());
-        out.complete = false;
-        out.manifest_hash = super::document_hash("missing:docs/Plan");
-        return Ok(out);
-    };
-    let mut response_bytes = 2usize;
-    for (visited, result) in walkdir::WalkDir::new(&pinned.path)
+/// CR-190：源清单指纹缓存。指纹 = 每篇文档相对路径 + 修改时间 + 字节数；
+/// 磁盘未变化时直接复用上次完整结果，不再逐篇读盘、解析 AC/场景与重复序列化。
+struct ManifestCacheEntry {
+    fingerprint: Fingerprint,
+    sources: RequirementSources,
+}
+static SOURCES_CACHE: std::sync::OnceLock<
+    std::sync::Mutex<HashMap<String, ManifestCacheEntry>>,
+> = std::sync::OnceLock::new();
+
+struct SourceFile {
+    path: PathBuf,
+    uri: String,
+    relative_uri: String,
+}
+
+/// 只枚举并采集指纹，不做任何文件内容读取；安全校验（链接/重解析点拒绝、深度、
+/// 条目与文件上限）与逐篇读取时保持一致。
+fn enumerate_sources(
+    root: &Path,
+    plan_dir: &Path,
+) -> Result<(Vec<SourceFile>, Fingerprint), String> {
+    let mut files: Vec<SourceFile> = Vec::new();
+    let mut fingerprint: Fingerprint = Vec::new();
+    for (visited, result) in walkdir::WalkDir::new(plan_dir)
         .follow_links(false)
         .into_iter()
         .enumerate()
@@ -265,44 +269,138 @@ pub fn collect_requirement_sources(root: &Path) -> Result<RequirementSources, St
         {
             continue;
         }
-        if out.sources.len() >= super::requirement_scan::MAX_FILES {
+        if files.len() >= super::requirement_scan::MAX_FILES {
             return Err("REQUIREMENTS_FILE_LIMIT: 源清单超过5000文件，未发布不完整结果".into());
         }
         let uri = path.to_string_lossy().to_string();
         let relative_uri = path
-            .strip_prefix(&root)
+            .strip_prefix(root)
             .map_err(|_| "REQUIREMENTS_PATH_INVALID: 需求源不在项目根目录内")?
             .to_string_lossy()
             .replace('\\', "/");
-        let text = super::requirement_scan::read_source(&root, path);
-        match text {
-            Ok(text) => {
-                out.sources
-                    .push(source_from_text(path, relative_uri, &text));
+        let (mtime, size) = super::requirement_scan::file_stats(&metadata);
+        fingerprint.push((relative_uri.clone(), mtime, size));
+        files.push(SourceFile {
+            path: path.to_path_buf(),
+            uri,
+            relative_uri,
+        });
+    }
+    files.sort_by(|a, b| a.relative_uri.cmp(&b.relative_uri));
+    fingerprint.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok((files, fingerprint))
+}
+
+fn unreadable_source(uri: String, relative_uri: String, error: String) -> RequirementSource {
+    RequirementSource {
+        source_uri: uri,
+        node: None,
+        error: Some(error),
+        warning: None,
+        relative_uri,
+        document_hash: None,
+        metadata_origin: "unreadable".into(),
+        acceptance_criteria: Vec::new(),
+        scenarios: Vec::new(),
+        issues: Vec::new(),
+    }
+}
+
+pub fn collect_requirement_sources(root: &Path) -> Result<RequirementSources, String> {
+    collect_requirement_sources_with_fingerprint(root).map(|(sources, _)| sources)
+}
+
+fn collect_requirement_sources_with_fingerprint(
+    root: &Path,
+) -> Result<(RequirementSources, Fingerprint), String> {
+    let pinned = super::requirement_scan::plan_scope(root)?;
+    let root = match &pinned {
+        Some(plan) => plan.root.clone(),
+        None => std::fs::canonicalize(root).map_err(|e| format!("项目目录不可访问：{e}"))?,
+    };
+    let mut out = RequirementSources {
+        root_uri: root.to_string_lossy().to_string(),
+        sources: vec![],
+        warnings: vec![],
+        complete: true,
+        manifest_hash: String::new(),
+    };
+    let Some(pinned) = pinned else {
+        out.warnings
+            .push("项目尚无 docs/Plan 目录；需求全集未知".into());
+        out.complete = false;
+        out.manifest_hash = super::document_hash("missing:docs/Plan");
+        return Ok((out, Vec::new()));
+    };
+    let (files, fingerprint) = enumerate_sources(&root, &pinned.path)?;
+    let cache_key = root.to_string_lossy().to_string();
+    if let Ok(cache) = SOURCES_CACHE.get_or_init(Default::default).lock() {
+        if let Some(hit) = cache.get(&cache_key) {
+            if hit.fingerprint == fingerprint {
+                pinned.verify()?;
+                return Ok((hit.sources.clone(), fingerprint));
+            }
+        }
+    }
+    let mut response_bytes = 2usize;
+    let mut index = 0usize;
+    while index < files.len() {
+        let dir_path = files[index]
+            .path
+            .parent()
+            .ok_or("REQUIREMENTS_PATH_INVALID")?
+            .to_path_buf();
+        let mut end = index;
+        while end < files.len() && files[end].path.parent() == Some(dir_path.as_path()) {
+            end += 1;
+        }
+        // CR-190：同一目录的文档共享一次祖先句柄钉扎；文件读取仍拒绝重解析点。
+        match super::requirement_scan::PinnedDir::open(&root, &dir_path) {
+            Ok(dir) => {
+                for file in &files[index..end] {
+                    match dir.read(&file.path) {
+                        Ok(text) => out
+                            .sources
+                            .push(source_from_text(&file.path, file.relative_uri.clone(), &text)),
+                        Err(error) => {
+                            out.complete = false;
+                            out.sources.push(unreadable_source(
+                                file.uri.clone(),
+                                file.relative_uri.clone(),
+                                error,
+                            ));
+                        }
+                    }
+                    response_bytes +=
+                        super::requirement_scan::response_bytes(out.sources.last().unwrap())? + 1;
+                    if response_bytes > super::requirement_scan::MAX_RESPONSE {
+                        return Err(
+                            "REQUIREMENTS_RESPONSE_LIMIT: 需求源清单响应过大".into()
+                        );
+                    }
+                }
+                dir.verify()?;
             }
             Err(error) => {
                 out.complete = false;
-                out.sources.push(RequirementSource {
-                    source_uri: uri,
-                    node: None,
-                    error: Some(error),
-                    warning: None,
-                    relative_uri,
-                    document_hash: None,
-                    metadata_origin: "unreadable".into(),
-                    acceptance_criteria: Vec::new(),
-                    scenarios: Vec::new(),
-                    issues: Vec::new(),
-                });
+                for file in &files[index..end] {
+                    out.sources.push(unreadable_source(
+                        file.uri.clone(),
+                        file.relative_uri.clone(),
+                        error.clone(),
+                    ));
+                    response_bytes +=
+                        super::requirement_scan::response_bytes(out.sources.last().unwrap())? + 1;
+                    if response_bytes > super::requirement_scan::MAX_RESPONSE {
+                        return Err(
+                            "REQUIREMENTS_RESPONSE_LIMIT: 需求源清单响应过大".into()
+                        );
+                    }
+                }
             }
         }
-        response_bytes += super::requirement_scan::response_bytes(out.sources.last().unwrap())? + 1;
-        if response_bytes > super::requirement_scan::MAX_RESPONSE {
-            return Err("REQUIREMENTS_RESPONSE_LIMIT: 需求源清单响应过大".into());
-        }
+        index = end;
     }
-    out.sources
-        .sort_by(|a, b| a.relative_uri.cmp(&b.relative_uri));
     let mut ids = HashMap::<String, Vec<usize>>::new();
     for (index, source) in out.sources.iter().enumerate() {
         if let Some(node) = &source.node {
@@ -396,7 +494,19 @@ pub fn collect_requirement_sources(root: &Path) -> Result<RequirementSources, St
     );
     pinned.verify()?;
     super::requirement_scan::response_budget(&out)?;
-    Ok(out)
+    // CR-190：只缓存完整读取的结果；读取失败/不完整下次仍完整重扫。
+    if out.complete {
+        if let Ok(mut cache) = SOURCES_CACHE.get_or_init(Default::default).lock() {
+            cache.insert(
+                cache_key,
+                ManifestCacheEntry {
+                    fingerprint: fingerprint.clone(),
+                    sources: out.clone(),
+                },
+            );
+        }
+    }
+    Ok((out, fingerprint))
 }
 
 fn out_kind<'a>(
@@ -481,7 +591,7 @@ pub struct RequirementObligation {
     pub item_hash: String,
 }
 
-#[derive(Debug, serde::Serialize)]
+#[derive(Debug, Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RequirementFeatureManifest {
     pub feature_id: String,
@@ -495,11 +605,67 @@ pub struct RequirementFeatureManifest {
 }
 
 /// Independent authority denominator. The caller must compare every obligation, not a self-reported subset.
+/// CR-190：特性清单编译结果缓存。命中条件 = 全部 `docs/Plan` 文档指纹一致，
+/// 且所有冻结源（Feature／Story／祖先、设计引用文档、AGENTS.md）的 `(mtime, size)` 一致。
+/// 只缓存 `ready == true` 的清单，避免把「引用文件缺失」这类阻断状态缓存成过期结论。
+struct FeatureCacheEntry {
+    plan_fingerprint: Fingerprint,
+    frozen_stats: Vec<(String, Option<(u64, u64)>)>,
+    manifest: RequirementFeatureManifest,
+}
+static FEATURE_CACHE: std::sync::OnceLock<
+    std::sync::Mutex<HashMap<String, FeatureCacheEntry>>,
+> = std::sync::OnceLock::new();
+
+fn path_stats(path: &str) -> Option<(u64, u64)> {
+    std::fs::symlink_metadata(path)
+        .ok()
+        .map(|meta| super::requirement_scan::file_stats(&meta))
+}
+
 pub fn compile_feature_manifest(
     root: &Path,
     feature_id: &str,
 ) -> Result<RequirementFeatureManifest, String> {
-    let sources = collect_requirement_sources(root)?;
+    let (sources, plan_fingerprint) = collect_requirement_sources_with_fingerprint(root)?;
+    let cache_key = format!("{}\u{0}{feature_id}", sources.root_uri);
+    if let Ok(cache) = FEATURE_CACHE.get_or_init(Default::default).lock() {
+        if let Some(hit) = cache.get(&cache_key) {
+            if hit.plan_fingerprint == plan_fingerprint
+                && hit
+                    .frozen_stats
+                    .iter()
+                    .all(|(path, expected)| path_stats(path) == *expected)
+            {
+                return Ok(hit.manifest.clone());
+            }
+        }
+    }
+    let manifest = compile_feature_manifest_from(&sources, feature_id)?;
+    if manifest.ready {
+        let frozen_stats: Vec<(String, Option<(u64, u64)>)> = manifest
+            .frozen_sources
+            .iter()
+            .map(|source| (source.source_uri.clone(), path_stats(&source.source_uri)))
+            .collect();
+        if let Ok(mut cache) = FEATURE_CACHE.get_or_init(Default::default).lock() {
+            cache.insert(
+                cache_key,
+                FeatureCacheEntry {
+                    plan_fingerprint,
+                    frozen_stats,
+                    manifest: manifest.clone(),
+                },
+            );
+        }
+    }
+    Ok(manifest)
+}
+
+fn compile_feature_manifest_from(
+    sources: &RequirementSources,
+    feature_id: &str,
+) -> Result<RequirementFeatureManifest, String> {
     let root = PathBuf::from(&sources.root_uri);
     let mut blocking = Vec::new();
     if !sources.complete {
@@ -762,7 +928,7 @@ pub fn compile_feature_manifest(
         &serde_json::to_string(&(
             1,
             feature_id,
-            sources.manifest_hash,
+            &sources.manifest_hash,
             relative_facts,
             obligation_facts,
             &blocking,
@@ -1087,6 +1253,73 @@ mod tests {
                 .len(),
             failed.sources.len()
         );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// CR-190：清单指纹缓存命中返回等价结果，源内容/文件集合变化后必须失效并反映最新内容。
+    #[test]
+    fn cr190_manifest_cache_reuses_and_invalidates_on_source_changes() {
+        let root = fixture_root();
+        std::fs::write(root.join("docs/LLD/fixture.md"), "# LLD\n").unwrap();
+        let story = root.join("docs/Plan/Story/STORY-001.md");
+        std::fs::write(&story, story_text("AC-STORY-001-01", &scenario_json("AC-STORY-001-01"))).unwrap();
+        let first = collect_requirement_sources(&root).unwrap();
+        let second = collect_requirement_sources(&root).unwrap();
+        assert_eq!(first.manifest_hash, second.manifest_hash);
+        assert_eq!(first.sources.len(), second.sources.len());
+        assert!(first.complete && second.complete);
+
+        // 修改 Story 内容（大小变化 + mtime 变化）后缓存必须失效。
+        std::fs::write(
+            &story,
+            story_text("AC-STORY-001-01", &scenario_json("AC-STORY-001-01"))
+                + "\n补充说明：内容已更新。\n",
+        )
+        .unwrap();
+        let changed = collect_requirement_sources(&root).unwrap();
+        assert_ne!(first.manifest_hash, changed.manifest_hash);
+        let node = changed
+            .sources
+            .iter()
+            .find(|s| s.node.as_ref().map(|n| n.entity_id.as_str()) == Some("STORY-001"))
+            .unwrap();
+        assert_eq!(node.document_hash.as_deref(), Some(super::super::document_hash(&std::fs::read_to_string(&story).unwrap()).as_str()));
+
+        // 新增一篇文档后文件集合变化，缓存同样失效。
+        std::fs::write(
+            root.join("docs/Plan/Story/STORY-002.md"),
+            "---\nid: STORY-002\ntype: story\nparent: FEAT-001\n---\n# 新增故事\n",
+        )
+        .unwrap();
+        let added = collect_requirement_sources(&root).unwrap();
+        assert_eq!(added.sources.len(), changed.sources.len() + 1);
+        assert_ne!(changed.manifest_hash, added.manifest_hash);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// CR-190：特性清单编译结果按清单指纹 + 冻结源指纹复用；设计引用或 AGENTS.md 变化后重新编译。
+    #[test]
+    fn cr190_feature_manifest_cache_tracks_design_ref_and_agents_changes() {
+        let root = fixture_root();
+        let lld = root.join("docs/LLD/fixture.md");
+        std::fs::write(&lld, "# LLD v1\n").unwrap();
+        std::fs::write(
+            root.join("docs/Plan/Story/STORY-001.md"),
+            story_text("AC-STORY-001-01", &scenario_json("AC-STORY-001-01")),
+        )
+        .unwrap();
+        let first = compile_feature_manifest(&root, "FEAT-001").unwrap();
+        let second = compile_feature_manifest(&root, "FEAT-001").unwrap();
+        assert_eq!(first.manifest_hash, second.manifest_hash);
+        assert_eq!(first.frozen_sources.len(), second.frozen_sources.len());
+
+        std::fs::write(&lld, "# LLD v2 设计已更新\n").unwrap();
+        let after_design = compile_feature_manifest(&root, "FEAT-001").unwrap();
+        assert_ne!(first.manifest_hash, after_design.manifest_hash);
+
+        std::fs::write(root.join("AGENTS.md"), "# Isolated execution rules v2\n").unwrap();
+        let after_agents = compile_feature_manifest(&root, "FEAT-001").unwrap();
+        assert_ne!(after_design.manifest_hash, after_agents.manifest_hash);
         std::fs::remove_dir_all(root).unwrap();
     }
 }

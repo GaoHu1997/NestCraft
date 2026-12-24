@@ -100,7 +100,12 @@
     // CR-182：AI 会话变更入口、拖动条与统计槽位布局稳定设计。
     resources['chat-composer-cr182'] = 'chat-composer-cr182/index.html';
     // CR-184：数据库数据源列表、表导航与 SQL 工作区静态设计演示（不连接真实数据库）。
-    resources['database-cr184'] = 'database-cr184/index.html';
+    // CR-191：v28（数据源树通栏到顶、命令条只占右侧工作区上方）；BUG-063：当前设计基准 v29（数据源树展开数据库后的节点列对齐）；v20/v28 旧稿保留为历史资源。
+    resources['database-cr184'] = 'database-cr184/v29/index.html';
+    resources['database-cr184-v28'] = 'database-cr184/v28/index.html';
+    resources['database-cr184-v20'] = 'database-cr184/index.html';
+    // CR-193：设置 → 模型检测改为三题整数挑战取样 + 指纹库概率排序（UI-CR193-v1，仅设计稿，未授权编码）。
+    resources['probe-cr193'] = 'probe-cr193/index.html';
     // CR-179：受管生成图片在会话消息中的预览与历史恢复，复用会话反馈壳。
     resources['chat-image-artifact-cr179'] = 'chat-feedback-cr141/index.html';
     // CR-143：现行任务入口统一使用通用编排，旧资源保留作历史证据。
@@ -137,9 +142,21 @@
         if (query.has(key)) target.searchParams.set(key, query.get(key));
       }
     }
-    if (scene === 'cr138-search-settings' || scene === 'cr140-startup' || scene === 'cr140-general' || scene === 'chat-feedback-cr141' || scene === 'settings-plugins' || scene === 'editor-lsp' || scene === 'model-routing-cr161' || scene === 'model-routing-cr174' || scene === 'abilities-cr164' || scene === 'chat-thinking-cr166' || scene === 'knowledge-graph-cr169' || scene === 'knowledge-markdown-cr172' || scene === 'global-ux-cr173' || scene === 'global-ux-cr171' || scene === 'chat-composer-cr182' || scene === 'database-cr184') {
+    if (scene === 'cr138-search-settings' || scene === 'cr140-startup' || scene === 'cr140-general' || scene === 'chat-feedback-cr141' || scene === 'settings-plugins' || scene === 'editor-lsp' || scene === 'model-routing-cr161' || scene === 'model-routing-cr174' || scene === 'abilities-cr164' || scene === 'chat-thinking-cr166' || scene === 'knowledge-graph-cr169' || scene === 'knowledge-markdown-cr172' || scene === 'global-ux-cr173' || scene === 'global-ux-cr171' || scene === 'chat-composer-cr182') {
       const query = new URLSearchParams(location.search);
       for (const key of scene === 'chat-feedback-cr141' ? ['scene', 'theme', 'case'] : scene === 'editor-lsp' ? ['scene', 'theme', 'narrow'] : scene === 'knowledge-graph-cr169' ? ['scene', 'theme', 'holdSync'] : scene === 'chat-composer-cr182' ? ['theme', 'state', 'stats', 'handles'] : ['scene', 'theme']) {
+        if (query.has(key)) target.searchParams.set(key, query.get(key));
+      }
+    }
+    if (scene === 'probe-cr193') {
+      const query = new URLSearchParams(location.search);
+      for (const key of ['scene', 'theme', 'menu']) {
+        if (query.has(key)) target.searchParams.set(key, query.get(key));
+      }
+    }
+    if (scene === 'database-cr184' || scene === 'database-cr184-v28' || scene === 'database-cr184-v20') {
+      const query = new URLSearchParams(location.search);
+      for (const key of ['layout', 'scene', 'theme', 'guides', 'bare', 'tree']) {
         if (query.has(key)) target.searchParams.set(key, query.get(key));
       }
     }

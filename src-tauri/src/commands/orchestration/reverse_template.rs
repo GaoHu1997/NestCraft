@@ -65,6 +65,7 @@ pub(super) fn materialize_checked(
     root: &Path,
     output: &str,
     before_write: &mut dyn FnMut() -> Result<(), String>,
+    v6_frontend: Option<bool>,
 ) -> Result<String, String> {
     let Some(action) = node.config.get("resultAction") else {
         return Ok(output.to_owned());
@@ -207,7 +208,9 @@ pub(super) fn materialize_checked(
                 before_write,
             )
         }
-        Some("write-design-documents") => write_documents(run_id, node, root, output, before_write),
+        Some("write-design-documents") => {
+            write_documents(run_id, node, root, output, before_write, v6_frontend)
+        }
         _ => Err("reverse_result_invalid：未知或无效resultAction".into()),
     }
 }
@@ -1020,6 +1023,7 @@ fn write_documents(
     root: &Path,
     output: &str,
     before: &mut dyn FnMut() -> Result<(), String>,
+    v6_frontend: Option<bool>,
 ) -> Result<String, String> {
     let batch: Documents = serde_json::from_str(output)
         .map_err(|e| format!("reverse_document_invalid：文档JSON：{e}"))?;
@@ -1035,6 +1039,9 @@ fn write_documents(
         _ => return Err("reverse_document_invalid：未知documentKind".into()),
     };
     if batch.documents.is_empty() {
+        if kind == "ui" && v6_frontend == Some(true) {
+            return Err("reverse_document_invalid：项目存在前端，UI资料为必交，不能用不适用代替".into());
+        }
         if matches!(kind, "db" | "ui")
             && batch
                 .not_applicable
@@ -1929,6 +1936,16 @@ mod tests {
             assert!(html(content).is_err());
         }
     }
+    #[test]
+    fn v6_ui_not_applicable_is_rejected_when_frontend_exists() {
+        let node: NodeRun=serde_json::from_value(json!({"id":"nr","nodeId":"ui","title":"UI资料","type":"execute","status":"running","attempt":1,"reason":null,"failureClass":null,"startedAt":null,"endedAt":null,"executionTaskId":null,"executionAttemptId":null,"output":null,"input":null,"consumed":{},"usage":{},"config":{"documentKind":"ui"},"artifact":null,"review":null})).unwrap();
+        let output = json!({"documents":[],"notApplicable":"项目没有前端界面"}).to_string();
+        let error = write_documents("run", &node, Path::new("."), &output, &mut || Ok(()), Some(true)).unwrap_err();
+        assert!(error.contains("项目存在前端"), "{error}");
+        let ok = write_documents("run", &node, Path::new("."), &output, &mut || Ok(()), Some(false)).unwrap();
+        assert!(ok.contains("notApplicable"));
+        assert!(write_documents("run", &node, Path::new("."), &output, &mut || Ok(()), None).is_ok());
+    }
     #[cfg(windows)]
     #[test]
     fn create_only_documents_retry_and_conflict() {
@@ -1936,15 +1953,17 @@ mod tests {
         std::fs::create_dir(&root).unwrap();
         let node: NodeRun=serde_json::from_value(json!({"id":"nr","nodeId":"node","title":"docs","type":"execute","status":"running","attempt":1,"reason":null,"failureClass":null,"startedAt":null,"endedAt":null,"executionTaskId":null,"executionAttemptId":null,"output":null,"input":null,"consumed":{},"usage":{},"config":{"documentKind":"prd"},"artifact":null,"review":null})).unwrap();
         let output = json!({"documents":[{"name":"draft.md","content":"Full design"}]}).to_string();
-        let first = write_documents("run", &node, &root, &output, &mut || Ok(())).unwrap();
+        let first = write_documents("run", &node, &root, &output, &mut || Ok(()), None).unwrap();
         assert!(first.contains("docs/PRD/reverse-run-node-1-draft.md"));
-        write_documents("run", &node, &root, &output, &mut || panic!("retry writes")).unwrap();
+        write_documents("run", &node, &root, &output, &mut || panic!("retry writes"), None)
+            .unwrap();
         assert!(write_documents(
             "run",
             &node,
             &root,
             &output.replace("Full design", "Different"),
-            &mut || panic!("conflict writes")
+            &mut || panic!("conflict writes"),
+            None
         )
         .is_err());
         assert_eq!(

@@ -64,9 +64,9 @@
 .dbkit-root .table-designer .designer-key:hover { opacity: 1; background: var(--bg-hover); border-color: var(--border); }
 .dbkit-root .table-designer .designer-key.active { opacity: 1; color: var(--accent-600); background: var(--accent-50); border-color: var(--accent-200); }
 .dbkit-root .table-designer .designer-key svg { display: block; }
-.dbkit-root .table-designer .designer-key.empty { opacity: 1; }
-.dbkit-root .table-designer .designer-key.empty:hover { background: var(--bg-hover); border-color: var(--border); }
-.dbkit-root .table-designer .designer-key.empty:focus-visible { border-color: var(--accent-500); }
+.dbkit-root .table-designer .designer-key.is-empty { opacity: 1; }
+.dbkit-root .table-designer .designer-key.is-empty:hover { background: var(--bg-hover); border-color: var(--border); }
+.dbkit-root .table-designer .designer-key.is-empty:focus-visible { border-color: var(--accent-500); }
 .dbkit-root .table-designer .designer-key:disabled { opacity: .35; cursor: not-allowed; }
 /* 字段页：字段属性已并入表格列（默认值 / 自增 / 无符号 / 填充零），不再有底部属性面板 */
 /* 索引字段顺序编辑器：字段 / 排序 / 上移 / 删除 + 添加字段（浮层内固定列宽，行数变化不改变弹窗尺寸） */
@@ -160,7 +160,7 @@
 .dbkit-root .table-designer .designer-grid .designer-picker { width: 100%; display: flex; align-items: center; gap: 6px; height: 30px; padding: 0 4px 0 8px; color: var(--text-primary); cursor: pointer; }
 .dbkit-root .table-designer .designer-grid .designer-picker:hover { background: var(--bg-hover); }
 .dbkit-root .table-designer .designer-grid .designer-picker .designer-picker-text { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.dbkit-root .table-designer .designer-grid .designer-picker .designer-picker-text.empty { color: var(--text-tertiary); }
+.dbkit-root .table-designer .designer-grid .designer-picker .designer-picker-text.is-empty { color: var(--text-tertiary); }
 .dbkit-root .table-designer .designer-picker-more {
   flex: 0 0 24px; height: 24px; display: grid; place-items: center; border: 1px solid var(--border); border-radius: var(--r-2);
   background: var(--bg-surface); color: var(--text-secondary); cursor: pointer;
@@ -186,7 +186,7 @@
 .dbkit-root .table-designer .designer-ext:hover { background: var(--bg-hover); }
 .dbkit-root .table-designer .designer-ext:disabled { cursor: not-allowed; }
 .dbkit-root .table-designer .designer-ext-text { flex: 1 1 auto; min-width: 0; display: flex; align-items: center; gap: 4px; overflow: hidden; }
-.dbkit-root .table-designer .designer-ext-text.empty { color: var(--text-tertiary); }
+.dbkit-root .table-designer .designer-ext-text.is-empty { color: var(--text-tertiary); }
 .dbkit-root .table-designer .designer-ext-tag {
   flex: 0 0 auto; height: 18px; display: inline-flex; align-items: center; padding: 0 5px; border: 1px solid var(--accent-200);
   border-radius: var(--r-1); background: var(--accent-50); color: var(--accent-700); font-size: 11px; line-height: 1;

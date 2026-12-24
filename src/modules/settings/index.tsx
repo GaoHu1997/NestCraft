@@ -30,7 +30,7 @@ const TABS = [
   { id: "general", label: "通用", icon: "settings", sub: "用户信息、代码样式与服务器默认值。" },
   { id: "models", label: "模型管理", icon: "cpu", sub: "供应商、密钥、端点与模型配置。" },
   { id: "routes", label: "模型路由", icon: "layers", sub: "默认 Auto 按任务难度自动分发；自定义分组按顺序、流速等规则选模并依次故障切换" },
-  { id: "probe", label: "模型检测", icon: "shield", sub: "固定 20 针黑盒探针，检测模型是否被中转掺水。" },
+  { id: "probe", label: "模型检测", icon: "shield", sub: "三道整数挑战取样，比对指纹库列出最可能的模型。" },
   { id: "sdk", label: "SDK 与 CLI", icon: "terminal", sub: "CLI 管理与 SDK 管理。" },
   // CR-099：Skill / MCP / Tools / 搜索 合并为「能力管理」内的四个页签。
   { id: "abilities", label: "能力管理", icon: "layers", sub: "统一管理智能体可用的技能、MCP 服务、内置工具与联网搜索" },

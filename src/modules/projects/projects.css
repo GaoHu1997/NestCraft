@@ -591,6 +591,23 @@ button.project-name-tile:focus-visible { outline: none; box-shadow: var(--ring);
 .req-workspace .rail-btn.on { background: var(--soft); color: var(--accent); }
 .req-workspace .rail-btn:hover { background: var(--hover-bg); color: var(--ink); }
 .req-tree-pane { flex: 0 0 auto; min-width: 0; display: flex; flex-direction: column; border-right: 1px solid var(--line-soft); background: var(--paper); }
+/* CR-190 / UI-CR190-v1：需求页加载骨架（REQ-LOAD-01／02） */
+.req-sk-tree { padding: 2px 0 8px; }
+.req-sk-rows { display: grid; gap: 2px; padding: 4px 6px 0; }
+.req-sk-row { height: 30px; display: flex; align-items: center; gap: 8px; padding-right: 8px; }
+.req-sk-kind { width: 24px; height: 14px; border-radius: 4px; flex: 0 0 auto; }
+.req-sk-title { height: 10px; border-radius: 5px; min-width: 0; }
+.req-sk-reader { display: grid; gap: 12px; align-content: start; }
+.req-sk-reader > .ui-loading-caption { padding: 0 0 4px; }
+.req-sk-body { display: grid; gap: 12px; }
+.req-sk-meta { display: flex; gap: 8px; }
+.req-sk-meta .ui-skel { height: 18px; width: 74px; border-radius: 9px; }
+.req-sk-h1 { height: 26px; width: 58%; }
+.req-sk-src { height: 10px; width: 30%; }
+.req-sk-para { display: grid; gap: 8px; margin-top: 6px; }
+.req-sk-para .ui-skel { height: 11px; }
+@media (max-width: 720px) { .req-sk-h1 { width: 78%; } .req-sk-src { width: 48%; } }
+
 .req-document-pane { min-width: 0; min-height: 0; flex: 1 1 320px; display: flex; flex-direction: column; overflow: hidden; }
 /* UI-CR066：导图模式整块是思维导图，正文容器不占位。
    hidden 属性需覆盖 .req-document-pane 的 display:flex，故提高特异性。 */
@@ -713,12 +730,27 @@ button.project-name-tile:focus-visible { outline: none; box-shadow: var(--ring);
 .req-map-detail-acs .req-ac { padding: 8px 0; border-bottom: 1px solid var(--line-soft); }
 .req-map-detail-acs .req-ac:last-child { border-bottom: 0; }
 .req-map-detail-acs .req-ac p { margin: 4px 0 0; font-size: 11.5px; line-height: 1.65; }
-.req-map-unlinked { flex: 0 0 auto; display: flex; align-items: center; flex-wrap: wrap; gap: 6px; padding: 6px 10px; border-top: 1px solid var(--line-soft); background: var(--panel-2); font-size: 10px; }
-.req-map-unlinked .caption { color: var(--muted); margin-right: 2px; }
-.req-map-unlinked-item { display: inline-flex; align-items: center; gap: 5px; min-height: 24px; padding: 2px 8px; border: 1px dashed var(--line); border-radius: 5px; background: var(--paper); font-size: 10px; color: var(--ink); }
-.req-map-unlinked-item:hover, .req-map-unlinked-item.on { border-color: var(--accent); color: var(--accent); }
-.req-map-unlinked-item b { font: 10px var(--mono); color: var(--muted); }
-.req-map-unlinked-item .ellipsis { max-width: 160px; }
+/* UI-CR189：翻灯笼式模型悬挂 + 未关联模型顶部按钮折叠与底部整齐网格 */
+.req-map-node.lantern { overflow: visible; border-style: dashed; border-radius: 12px; }
+.req-map-node.lantern::before { content: ""; position: absolute; top: -5px; left: 50%; width: 8px; height: 8px; margin-left: -4px; border: 1px solid var(--teal, var(--accent)); border-radius: 50%; background: var(--paper); }
+.req-map-node.lantern .req-map-node-hit { padding: 2px 6px 2px 10px; gap: 0; }
+.req-map-node.lantern .req-map-node-hit small { font-size: 8.5px; }
+.req-map-node.lantern .req-map-node-hit b { font-size: 10.5px; }
+.req-map-node.lantern .req-map-node-tools { padding-right: 3px; }
+.req-map-node.lantern .req-map-node-tools button { width: 20px; height: 20px; }
+.req-map-edges path.lantern { stroke: var(--teal, var(--accent)); stroke-opacity: .75; stroke-dasharray: 3 3; }
+.req-map-unlinked-toggle { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
+.req-map-unlinked-toggle .req-map-count { font: 10px var(--mono); min-width: 16px; height: 16px; padding: 0 4px; display: inline-grid; place-items: center; border-radius: 8px; background: var(--panel-2); color: var(--muted); }
+.req-map-unlinked-toggle.on { border-color: var(--accent); color: var(--accent); background: var(--soft); }
+.req-map-unlinked-toggle.on .req-map-count { background: var(--accent); color: #fff; }
+.req-map-unlinked { flex: 0 0 auto; padding: 8px 10px; border-top: 1px solid var(--line-soft); background: var(--panel-2); }
+.req-map-unlinked-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 8px; max-height: 160px; overflow: auto; align-items: stretch; }
+.req-map-unlinked-item { display: flex; align-items: center; gap: 6px; min-width: 0; width: 100%; height: 38px; padding: 0 10px; border: 1px solid var(--line); border-radius: 7px; background: var(--paper); font-size: 11px; color: var(--ink); text-align: left; }
+.req-map-unlinked-item:hover { border-color: var(--accent); background: var(--soft); }
+.req-map-unlinked-item.on { border-color: var(--accent); background: var(--soft); color: var(--accent); }
+.req-map-unlinked-item > svg { flex: 0 0 auto; color: var(--teal, var(--accent)); }
+.req-map-unlinked-item b { flex: 0 0 auto; font: 10px var(--mono); color: var(--muted); }
+.req-map-unlinked-item .ellipsis { flex: 1 1 auto; min-width: 0; }
 .req-map-detail-foot { flex: 0 0 auto; display: flex; gap: 6px; padding: 9px 10px; border-top: 1px solid var(--line-soft); }
 .req-map-help { flex: 0 0 auto; padding: 5px 10px; color: var(--muted); font-size: 10px; border-top: 1px solid var(--line-soft); }
 /* UI-CR073：画布拖拽平移与右侧编辑面板。 */

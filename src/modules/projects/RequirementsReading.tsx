@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import * as api from "@/api";
 import { Icon } from "@/components/icons";
-import { Empty, renderMarkdown } from "@/components/ui";
+import { Empty, LoadingCaption, renderMarkdown, useDelayedFlag } from "@/components/ui";
 import { PaneToggle, ResizeHandle, usePaneWidth } from "@/components/pane-resize";
 import { TabMoreDropdown, TabMoreIcon, useTabOverflow } from "@/components/tab-overflow";
 import { useApp } from "@/store/app";
@@ -132,6 +132,11 @@ export function RequirementsReading({ project, sources, loading, errors: sourceE
       if (flushTimer.current !== null) { window.clearTimeout(flushTimer.current); flushTimer.current = null; }
     };
   }, []);
+  /* CR-190：加载骨架延迟约 150ms 显示，缓存命中时不闪现；阅读区仅在文档模式替代读取提示。 */
+  const showTreeLoading = useDelayedFlag(loading);
+  const currentReadState = current ? reads[current.key]?.state : undefined;
+  const readerLoading = mode === "document" && (loading ? !current : !currentReadState || currentReadState === "loading");
+  const showReaderLoading = useDelayedFlag(readerLoading);
   /* CR-163：全文预览会并发读取全部文档，原实现每篇两次 `setReads` 都触发整棵阅读区重渲染
    * （324 篇 ≈ 648 次），并连带触发 useLayoutEffect 的全 DOM 标题扫描。这里微批合并到
    * 50ms 窗口内的单次提交，渲染次数与批次数同阶（约 13 次）。 */
@@ -357,7 +362,7 @@ export function RequirementsReading({ project, sources, loading, errors: sourceE
         {children.has(source.key) ? <button className="req-tree-caret" aria-label={`${collapsed.has(source.key) ? "展开" : "折叠"}${source.title}`} onClick={() => toggle(source.key, setCollapsed)}><Icon name={collapsed.has(source.key) ? "chevronRight" : "chevronDown"} size={14} /></button> : <span className="req-tree-caret" />}
         <button className="req-tree-open" onClick={() => open(source)} title={`${source.displayRoot ? "项目" : source.entityId ?? "文件"} ${source.title}`}><span className={`req-kind ${source.kind}`}>{kindNames[source.kind]}</span><span className="ellipsis">{source.title}</span>{!source.displayRoot && <small>{source.entityId ?? source.sourceUri}</small>}</button>
         {source.node && <button className="req-row-more" aria-label={`更多操作 ${source.entityId}`} aria-haspopup="menu" aria-expanded={menu?.source.key === source.key} onClick={event => { const r = event.currentTarget.getBoundingClientRect(); menuTrigger.current = event.currentTarget; setMenu(menu?.source.key === source.key ? null : { source, left: Math.max(8, Math.min(r.right - 184, window.innerWidth - 192)), top: Math.max(8, Math.min(r.bottom + 4, window.innerHeight - 196)) }); }}><Icon name="more" size={14} /></button>}
-      </div>)}{loading && <Empty title="读取需求源…" />}{!loading && !visibleRows.length && <Empty title={matching ? "没有匹配的需求" : "暂无需求文档"} desc="搜索与折叠不会限制全文预览。" />}</div>
+      </div>)}{loading ? (showTreeLoading ? <ReqTreeSkeleton /> : null) : !visibleRows.length && <Empty title={matching ? "没有匹配的需求" : "暂无需求文档"} desc="搜索与折叠不会限制全文预览。" />}</div>
       <ResizeHandle pane={treePane} label="需求树" controls={`${scope}-tree`} />
     </aside>}
     <div className="req-main">
@@ -430,7 +435,7 @@ export function RequirementsReading({ project, sources, loading, errors: sourceE
                     <button className="btn sm" onClick={() => onOpenModel?.(model)}><Icon name="database" size={14} />打开模型文档</button>
                   </div>)}
                 </section>}</>
-                  : current ? document(current) : loading ? <Empty title="读取需求源…" /> : <h1>{project.name}</h1>}
+                  : current ? (readerLoading ? (showReaderLoading ? <ReqReaderSkeleton /> : null) : document(current)) : loading ? (showReaderLoading ? <ReqReaderSkeleton text="正在读取需求源…" /> : null) : <h1>{project.name}</h1>}
               </article>
             </section>}
         {!isMap && <aside {...tocPane.paneProps} id={`${scope}-toc`} className={`req-toc-pane ${tocPane.paneProps.className}`}>
@@ -480,4 +485,34 @@ function ReadingHtml({ html, prefix, baseLevel = 1 }: { html: string; prefix: st
     return doc.body.innerHTML;
   }, [html, prefix, baseLevel]);
   return <div className="req-markdown" dangerouslySetInnerHTML={{ __html: namespaced }} />;
+}
+
+/* ---------- CR-190 / UI-CR190-v1：需求页加载骨架（REQ-LOAD-01／02） ---------- */
+
+/** 骨架行：[左缩进 px, 标题条宽度 %]，模拟 Vision → Epic → Feature → Story 的层级。 */
+const REQ_TREE_SKELETON_ROWS: Array<[number, number]> = [[0, 72], [14, 64], [14, 78], [28, 58], [28, 70], [28, 62], [14, 66], [28, 54]];
+
+function ReqTreeSkeleton() {
+  return <div className="req-sk-tree">
+    <LoadingCaption text="正在读取需求源…" />
+    <div className="req-sk-rows" aria-hidden="true">
+      {REQ_TREE_SKELETON_ROWS.map(([indent, width], index) => <div key={index} className="req-sk-row" style={{ paddingLeft: indent + 8 }}>
+        <span className="ui-skel req-sk-kind" /><span className="ui-skel req-sk-title" style={{ width: `${width}%` }} />
+      </div>)}
+    </div>
+  </div>;
+}
+
+function ReqReaderSkeleton({ text = "正在读取文档…" }: { text?: string }) {
+  return <div className="req-sk-reader">
+    <LoadingCaption text={text} />
+    <div className="req-sk-body" aria-hidden="true">
+      <div className="req-sk-meta"><span className="ui-skel" /><span className="ui-skel" style={{ width: 56 }} /></div>
+      <span className="ui-skel req-sk-h1" />
+      <span className="ui-skel req-sk-src" />
+      <div className="req-sk-para"><span className="ui-skel" style={{ width: "100%" }} /><span className="ui-skel" style={{ width: "94%" }} /><span className="ui-skel" style={{ width: "62%" }} /></div>
+      <div className="req-sk-para"><span className="ui-skel" style={{ width: "100%" }} /><span className="ui-skel" style={{ width: "88%" }} /><span className="ui-skel" style={{ width: "74%" }} /><span className="ui-skel" style={{ width: "46%" }} /></div>
+      <div className="req-sk-para"><span className="ui-skel" style={{ width: "96%" }} /><span className="ui-skel" style={{ width: "58%" }} /></div>
+    </div>
+  </div>;
 }

@@ -1,0 +1,812 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>数据库管理工作区布局对齐 · UI-CR184-v28</title>
+  <style>
+    :root {
+      --bg: #f5f6f8;
+      --surface: #ffffff;
+      --surface-2: #fafbfc;
+      --surface-3: #f2f3f5;
+      --line: #e6e8eb;
+      --line-strong: #d7dbe0;
+      --line-soft: #eff1f3;
+      --ink: #1f2329;
+      --ink-2: #4e5969;
+      --muted: #86909c;
+      --primary: #2b6cf6;
+      --primary-strong: #1f5ee6;
+      --primary-soft: #eef3ff;
+      --font: "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", sans-serif;
+
+      --h-topbar: 56px;
+      --h-command: 44px;
+      --h-tabstrip: 32px;
+      --h-statusbar: 26px;
+      --w-app-sidebar: 224px;
+      --w-tree: 264px;
+      --w-info: 292px;
+
+      --db-app: #f7f8fa;
+      --db-surface: #ffffff;
+      --db-chrome: #f7f8fa;
+      --db-border: #e4e7ec;
+      --db-border-subtle: #e8ebef;
+      --db-text: #23272f;
+      --db-text-2: #5c6673;
+      --db-text-3: #7d8794;
+      --db-accent: #3574f0;
+      --db-selected: #e3edfd;
+      --db-hover: #f1f3f6;
+      --db-active-text: #2450b4;
+    }
+    html[data-theme="dark"] {
+      --bg: #17191d;
+      --surface: #1e2126;
+      --surface-2: #23262c;
+      --surface-3: #2a2e35;
+      --line: #32373f;
+      --line-strong: #3a404a;
+      --line-soft: #2a2e35;
+      --ink: #e8eaee;
+      --ink-2: #c2c8d0;
+      --muted: #9aa3ae;
+      --primary: #5b8dff;
+      --primary-strong: #7ba4ff;
+      --primary-soft: #1e2a44;
+      --db-app: #17191d;
+      --db-surface: #1e2126;
+      --db-chrome: #23262c;
+      --db-border: #32373f;
+      --db-border-subtle: #2a2e35;
+      --db-text: #e8eaee;
+      --db-text-2: #c2c8d0;
+      --db-text-3: #9aa3ae;
+      --db-accent: #5b8dff;
+      --db-selected: #1e2a44;
+      --db-hover: #2a2e35;
+      --db-active-text: #8fb2ff;
+    }
+    * { box-sizing: border-box; }
+    html, body { height: 100%; }
+    body {
+      margin: 0;
+      overflow: hidden;
+      background: var(--bg);
+      color: var(--ink);
+      font: 13px/1.5 var(--font);
+    }
+    button, input { font: inherit; color: inherit; }
+    button { cursor: pointer; }
+    .grow { flex: 1 1 auto; min-width: 0; }
+    .icon { display: block; width: 16px; height: 16px; flex: 0 0 auto; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+    .hidden, [hidden] { display: none !important; }
+
+    /* UI-SCROLL-001：默认透明，实际滚动显示目标滑块，最后滚动 700ms 后隐藏；保留原生占位。 */
+    * { scrollbar-width: thin; scrollbar-color: transparent transparent; }
+    .scrollbar-active { scrollbar-color: var(--muted) transparent; }
+    *::-webkit-scrollbar { width: 10px; height: 10px; }
+    *::-webkit-scrollbar-thumb { background: transparent; border: 3px solid transparent; background-clip: content-box; border-radius: 8px; }
+    .scrollbar-active::-webkit-scrollbar-thumb { background: var(--muted); background-clip: content-box; }
+    .scrollbar-active::-webkit-scrollbar-thumb:hover { background: var(--ink-2); background-clip: content-box; }
+    *::-webkit-scrollbar-track, *::-webkit-scrollbar-corner { background: transparent; }
+
+    /* ================= 栖造外壳 ================= */
+    .app { height: 100vh; width: 100vw; display: flex; flex-direction: column; min-width: 0; overflow: hidden; background: var(--bg); }
+    .nc-topbar {
+      height: var(--h-topbar); min-height: var(--h-topbar); flex: 0 0 auto;
+      display: flex; align-items: center; gap: 12px; padding: 0 0 0 16px;
+      background: var(--surface); border-bottom: 1px solid var(--line);
+      position: relative; z-index: 30;
+    }
+    .nc-brand { display: flex; align-items: center; gap: 8px; flex: 0 0 auto; width: 182px; min-width: 0; }
+    .brand-mark { width: 30px; height: 30px; display: grid; place-items: center; flex: 0 0 30px; }
+    .brand-mark img { width: 30px; height: 30px; object-fit: contain; display: block; }
+    .brand-copy { display: flex; flex-direction: column; line-height: 1.05; }
+    .brand-copy b { font-size: 15px; font-weight: 700; letter-spacing: .02em; color: var(--ink); }
+    .brand-copy span { font-size: 8.5px; letter-spacing: .12em; color: var(--muted); margin-top: 3px; }
+    .nc-top-sep { width: 1px; height: 20px; background: var(--line); flex: 0 0 1px; margin: 0 2px; }
+    .nc-window-tabs { display: flex; align-items: flex-end; align-self: stretch; gap: 0; min-width: 0; overflow: hidden; }
+    .nc-window-tab { height: 100%; display: inline-flex; align-items: center; gap: 6px; padding: 0 12px 0 14px; position: relative; color: var(--ink-2); font-size: 13px; white-space: nowrap; flex: 0 0 auto; max-width: 196px; }
+    .nc-window-tab + .nc-window-tab::before { content: ""; position: absolute; left: 0; top: 18px; bottom: 18px; width: 1px; background: var(--line-strong); }
+    .nc-window-tab.active { color: var(--primary); font-weight: 600; }
+    .nc-window-tab.active::after { content: ""; position: absolute; left: 10px; right: 10px; bottom: 0; height: 2px; border-radius: 2px; background: var(--primary); }
+    .nc-window-tab .icon { width: 15px; height: 15px; }
+    .nc-window-tab .tab-close { width: 18px; height: 18px; display: grid; place-items: center; border: 0; background: transparent; color: var(--muted); border-radius: 4px; padding: 0; }
+    .nc-window-tab .tab-close:hover { background: var(--surface-3); color: var(--ink); }
+    .nc-window-tab .tab-close .icon { width: 11px; height: 11px; }
+    .nc-window-tab .label { overflow: hidden; text-overflow: ellipsis; }
+    .nc-window-tabs .tabs-more { border: 0; background: transparent; color: var(--muted); height: 30px; width: 28px; display: grid; place-items: center; padding: 0; }
+    .nc-window-drag { flex: 1 1 auto; align-self: stretch; }
+    .nc-topbar-actions { display: flex; align-items: center; gap: 4px; flex: 0 0 auto; padding-right: 6px; }
+    .top-icon-btn { width: 32px; height: 32px; display: grid; place-items: center; border: 0; background: transparent; border-radius: 6px; color: var(--ink-2); padding: 0; }
+    .top-icon-btn:hover { background: var(--surface-3); color: var(--ink); }
+    .nc-window-sep { width: 1px; height: 18px; background: var(--line); margin: 0 4px; }
+    .nc-window-controls { display: flex; align-items: center; gap: 2px; }
+    .nc-window-control { width: 36px; height: 30px; border: 0; background: transparent; border-radius: 6px; display: grid; place-items: center; color: var(--ink-2); padding: 0; }
+    .nc-window-control:hover { background: var(--surface-3); }
+    .nc-window-control.window-close:hover { background: #e5484d; color: #fff; }
+
+    .nc-body { flex: 1 1 auto; min-height: 0; display: flex; }
+    .nc-sidebar {
+      width: var(--w-app-sidebar); flex: 0 0 var(--w-app-sidebar); min-height: 0;
+      background: var(--surface); border-right: 1px solid var(--line);
+      padding: 14px 12px 12px; display: flex; flex-direction: column; gap: 2px; overflow: hidden;
+    }
+    .nc-sidebar .nav-label { padding: 0 10px 8px; font-size: 11px; font-weight: 600; color: var(--muted); }
+    .nc-sidebar .nav-item { height: 36px; min-height: 36px; display: flex; align-items: center; gap: 10px; padding: 0 10px; border: 0; background: transparent; border-radius: 6px; color: var(--ink-2); font-size: 13px; font-weight: 400; text-align: left; width: 100%; }
+    .nc-sidebar .nav-item:hover { background: var(--surface-3); }
+    .nc-sidebar .nav-item.active { background: var(--primary-soft); color: var(--primary-strong); font-weight: 600; }
+    .nc-sidebar .nav-item .icon { width: 16px; height: 16px; }
+    .nc-sidebar .nav-count { margin-left: auto; font-size: 11px; font-weight: 400; color: var(--muted); font-variant-numeric: tabular-nums; }
+    .nc-main { flex: 1 1 auto; min-width: 0; min-height: 0; display: flex; overflow: hidden; }
+
+    /* ================= 数据库工作台布局（v28 基准） ================= */
+    .dbkit-root {
+      position: relative; flex: 1 1 auto; width: 100%; height: 100%; min-width: 0; min-height: 0;
+      display: flex; overflow: hidden; background: var(--db-app);
+      font-family: var(--font); font-size: 13px; color: var(--db-text);
+    }
+    .dbkit-root .shell {
+      position: relative; flex: 1 1 auto; min-width: 0; min-height: 0; width: 100%; height: 100%;
+      display: grid;
+      grid-template-columns: var(--w-tree) minmax(0, 1fr) auto;
+      grid-template-rows: var(--h-command) minmax(0, 1fr) var(--h-statusbar);
+      background: var(--db-app);
+      overflow: hidden;
+    }
+    .dbkit-root .workarea { display: contents; }
+
+    /* 命令条：v28 只占右侧工作区上方（列 2 起），左缘与工作区左缘对齐，顶线与数据源树顶线齐平。 */
+    .dbkit-root .ribbon {
+      grid-column: 2 / 4; grid-row: 1;
+      height: var(--h-command); min-width: 0; min-height: 0;
+      display: flex; align-items: stretch; gap: 1px;
+      background: var(--db-chrome); border-bottom: 1px solid var(--db-border);
+      padding: 0 8px; overflow-x: auto; overflow-y: hidden;
+      flex: 0 0 auto;
+    }
+    .dbkit-root .ribbon-btn {
+      border: 0; background: transparent; color: var(--db-text-3); font: inherit;
+      display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px;
+      flex: 0 0 auto; min-width: 58px; padding: 0 8px; border-radius: 6px; cursor: default; position: relative;
+    }
+    .dbkit-root .ribbon-btn:hover:not(.active) { background: var(--db-hover); }
+    .dbkit-root .ribbon-btn:hover .ribbon-label { color: var(--db-text); }
+    .dbkit-root .ribbon-btn.active { background: #e3edfd; }
+    html[data-theme="dark"] .dbkit-root .ribbon-btn.active { background: var(--db-selected); }
+    .dbkit-root .ribbon-btn.active .ribbon-label { color: var(--db-active-text); font-weight: 600; }
+    .dbkit-root .ribbon-icon { display: flex; align-items: center; justify-content: center; height: 20px; width: 20px; }
+    .dbkit-root .ribbon-icon .icon { width: 20px; height: 20px; stroke-width: 1.7; }
+    .dbkit-root .ribbon-icon.c-blue { color: #3574f0; }
+    .dbkit-root .ribbon-icon.c-teal { color: #1f9d8f; }
+    .dbkit-root .ribbon-icon.c-purple { color: #7b61d9; }
+    .dbkit-root .ribbon-icon.c-gray { color: #8a94a3; }
+    html[data-theme="dark"] .dbkit-root .ribbon-icon.c-blue { color: #6b9bff; }
+    html[data-theme="dark"] .dbkit-root .ribbon-icon.c-teal { color: #45c2b5; }
+    html[data-theme="dark"] .dbkit-root .ribbon-icon.c-purple { color: #a693ff; }
+    .dbkit-root .ribbon-label { font-size: 11px; line-height: 1; color: var(--db-text-2); white-space: nowrap; }
+    .dbkit-root .ribbon-btn.active .ribbon-label { color: var(--db-active-text); }
+    .dbkit-root .ribbon-drop { position: absolute; right: 5px; top: 5px; line-height: 0; color: var(--db-text-3); }
+    .dbkit-root .ribbon-drop .icon { width: 10px; height: 10px; stroke-width: 2.2; }
+    .dbkit-root .ribbon-sep { width: 1px; margin: 8px; background: var(--db-border); flex: 0 0 auto; }
+
+    /* 数据源树：通栏到顶，顶线与命令条顶线齐平，纵向延伸至状态栏上缘。 */
+    .dbkit-root .sidebar {
+      grid-column: 1; grid-row: 1 / 3;
+      width: auto; min-width: 0; max-width: none; min-height: 0;
+      display: flex; flex-direction: column;
+      background: var(--db-chrome); border-right: 1px solid var(--db-border);
+      overflow: hidden;
+    }
+    .dbkit-root .source-back-btn {
+      display: flex; align-items: center; gap: 6px; width: 100%; flex: 0 0 auto;
+      height: 31px; padding: 0 10px; color: var(--db-text-2); font-size: 12px; text-align: left;
+      background: var(--db-chrome); border: 0; border-bottom: 1px solid var(--db-border-subtle);
+    }
+    .dbkit-root .source-back-btn:hover { color: var(--db-text); background: var(--db-hover); }
+    .dbkit-root .tree-search { flex: 0 0 auto; padding: 8px; }
+    .dbkit-root .tree-search-box {
+      display: flex; align-items: center; gap: 6px; height: 28px; padding: 0 8px;
+      background: var(--db-surface); border: 1px solid var(--db-border); border-radius: 6px; color: var(--db-text-3);
+    }
+    .dbkit-root .tree-search-box:focus-within { border-color: var(--db-accent); box-shadow: 0 0 0 3px rgba(53,116,240,.16); }
+    .dbkit-root .tree-search-box .icon { width: 14px; height: 14px; }
+    .dbkit-root .tree-search-box input { flex: 1 1 auto; min-width: 0; height: 100%; padding: 0; border: 0; outline: 0; background: transparent; color: var(--db-text); font-size: 12px; }
+    .dbkit-root .tree-search-box input::placeholder { color: var(--db-text-3); }
+    .dbkit-root .tree-scroll { flex: 1 1 auto; min-height: 0; overflow: auto; padding: 0 6px 8px; }
+    .dbkit-root .tree-node {
+      height: 24px; display: flex; align-items: center; gap: 6px; padding: 0 6px; border-radius: 5px;
+      color: var(--db-text-2); font-size: 12px; white-space: nowrap; cursor: default; user-select: none;
+    }
+    .dbkit-root .tree-node:hover { background: var(--db-hover); }
+    .dbkit-root .tree-node.selected { background: var(--db-selected); color: var(--db-text); font-weight: 600; }
+    .dbkit-root .tree-node .chev { width: 14px; height: 14px; display: grid; place-items: center; color: var(--db-text-3); flex: 0 0 14px; }
+    .dbkit-root .tree-node .chev .icon { width: 11px; height: 11px; stroke-width: 2; }
+    .dbkit-root .tree-node .db-icon { width: 16px; height: 16px; display: grid; place-items: center; color: #8a94a3; flex: 0 0 16px; }
+    .dbkit-root .tree-node .db-icon .icon { width: 14px; height: 14px; stroke-width: 1.7; }
+    .dbkit-root .tree-node .label { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+    .dbkit-root .tree-child { padding-left: 28px; }
+    .dbkit-root .tree-badge {
+      margin-left: auto; padding-left: 8px; font-size: 11px; color: var(--db-text-3); font-variant-numeric: tabular-nums;
+    }
+    .mysql-badge {
+      width: 16px; height: 16px; flex: 0 0 16px; display: grid; place-items: center;
+      border-radius: 4px; background: #e6f4ee; color: #17835d; font-size: 10px; font-weight: 700; line-height: 1;
+    }
+    html[data-theme="dark"] .mysql-badge { background: #173327; color: #5fd0a4; }
+
+    /* 主区：v28 位于右侧工作区命令条下方，宽度只受右侧列约束。 */
+    .dbkit-root .main-panel {
+      grid-column: 2; grid-row: 2; min-width: 0; min-height: 0;
+      display: flex; flex-direction: column; background: var(--db-surface); position: relative;
+    }
+    .dbkit-root .tabstrip {
+      height: var(--h-tabstrip); min-height: var(--h-tabstrip); flex: 0 0 auto;
+      display: flex; align-items: stretch; gap: 1px; padding: 0 8px;
+      background: var(--db-chrome); border-bottom: 1px solid var(--db-border);
+      overflow-x: auto; overflow-y: hidden;
+      scrollbar-width: none;
+    }
+    .dbkit-root .tabstrip::-webkit-scrollbar { height: 0; }
+    .dbkit-root .tabstrip-empty { display: flex; align-items: center; padding: 0 8px; color: var(--db-text-3); font-size: 12px; white-space: nowrap; }
+    .dbkit-root .tab {
+      display: flex; align-items: center; gap: 8px; max-width: 220px; padding: 0 8px 0 12px; border: 0;
+      border-radius: 6px 6px 0 0; background: transparent; color: var(--db-text-3); font-size: 12px; white-space: nowrap; flex: 0 0 auto; position: relative;
+    }
+    .dbkit-root .tab:hover:not(.active) { background: var(--db-hover); color: var(--db-text-2); }
+    .dbkit-root .tab.active { background: var(--db-surface); box-shadow: inset 0 2px 0 var(--db-accent), 0 1px 0 var(--db-surface); color: var(--db-text); font-weight: 500; }
+    .dbkit-root .tab .tab-icon { width: 14px; height: 14px; display: grid; place-items: center; }
+    .dbkit-root .tab .tab-icon .icon { width: 14px; height: 14px; }
+    .dbkit-root .tab-close { width: 16px; height: 16px; display: grid; place-items: center; border: 0; background: transparent; color: var(--db-text-3); border-radius: 3px; padding: 0; }
+    .dbkit-root .tab-close .icon { width: 9px; height: 9px; stroke-width: 2.2; }
+    .dbkit-root .tabstrip-add { width: 26px; height: 24px; margin: auto 0; display: grid; place-items: center; border: 0; background: transparent; color: var(--db-text-3); border-radius: 5px; padding: 0; }
+    .dbkit-root .tabstrip-add:hover { background: var(--db-hover); color: var(--db-text); }
+    .dbkit-root .tabstrip-add .icon { width: 13px; height: 13px; }
+
+    .dbkit-root .content-host { flex: 1 1 auto; min-height: 0; min-width: 0; display: flex; background: var(--db-surface); overflow: hidden; }
+    .empty-state { margin: auto; display: flex; flex-direction: column; align-items: center; text-align: center; padding: 24px; }
+    .empty-state .empty-icon { width: 72px; height: 72px; border-radius: 16px; background: var(--db-hover); display: grid; place-items: center; color: var(--db-text-3); margin-bottom: 16px; }
+    .empty-state .empty-icon .icon { width: 32px; height: 32px; stroke-width: 1.6; }
+    .empty-state h2 { margin: 0 0 8px; font-size: 15px; font-weight: 600; color: var(--db-text); }
+    .empty-state p { margin: 0; font-size: 12px; color: var(--db-text-3); }
+
+    /* 查询工作区示意（合成样例，只用于验证布局与对齐） */
+    .query-demo { flex: 1 1 auto; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+    .query-toolbar { height: 32px; flex: 0 0 auto; display: flex; align-items: center; gap: 8px; padding: 0 12px; border-bottom: 1px solid var(--db-border-subtle); background: var(--db-surface); }
+    .qbtn { height: 24px; padding: 0 9px; border: 1px solid var(--db-border); border-radius: 5px; background: var(--db-surface); color: var(--db-text-2); font-size: 11.5px; display: inline-flex; align-items: center; gap: 4px; }
+    .qbtn.primary { background: var(--db-accent); border-color: var(--db-accent); color: #fff; }
+    .qmeta { color: var(--db-text-3); font-size: 11.5px; white-space: nowrap; }
+    .sql-area {
+      height: 164px; flex: 0 0 auto; padding: 12px 16px; overflow: auto;
+      background: var(--db-surface); border-bottom: 1px solid var(--db-border-subtle);
+      font: 12px/1.75 "Cascadia Mono", Consolas, "Courier New", monospace; color: var(--db-text); white-space: pre;
+    }
+    .sql-area .kw { color: #2b62d9; }
+    html[data-theme="dark"] .sql-area .kw { color: #8fb2ff; }
+    .sql-area .str { color: #17835d; }
+    html[data-theme="dark"] .sql-area .str { color: #6fd0a8; }
+    .result-bar { height: 32px; flex: 0 0 auto; display: flex; align-items: center; gap: 8px; padding: 0 12px; border-bottom: 1px solid var(--db-border); background: var(--db-chrome); }
+    .result-bar b { font-size: 12px; font-weight: 600; }
+    .result-area { flex: 1 1 auto; min-height: 0; overflow: auto; }
+    .result-grid { width: 100%; min-width: 520px; border-collapse: collapse; table-layout: fixed; }
+    .result-grid th { position: sticky; top: 0; z-index: 1; height: 28px; padding: 0 12px; text-align: left; background: var(--db-chrome); border-bottom: 1px solid var(--db-border); color: var(--db-text-2); font-size: 11.5px; font-weight: 500; }
+    .result-grid td { height: 26px; padding: 0 12px; border-bottom: 1px solid var(--db-border-subtle); color: var(--db-text); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .result-grid .num { color: var(--db-text-3); font: 11.5px "Cascadia Mono", Consolas, monospace; }
+    .result-grid .tag { color: var(--db-accent); }
+
+    /* 右侧信息栏：归属于右侧工作区，命令条仍在其上方通栏。 */
+    .dbkit-root .info-panel {
+      grid-column: 3; grid-row: 2; width: var(--w-info); min-width: 240px; max-width: 400px; min-height: 0;
+      display: flex; flex-direction: column; background: var(--db-chrome); border-left: 1px solid var(--db-border); overflow: hidden;
+    }
+    .info-head { height: 32px; flex: 0 0 auto; display: flex; align-items: center; gap: 6px; padding: 0 10px; color: var(--db-text-3); border-bottom: 1px solid var(--db-border-subtle); }
+    .info-head .icon { width: 14px; height: 14px; }
+    .info-body { flex: 1 1 auto; min-height: 0; overflow: auto; padding: 12px; }
+    .info-source { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; }
+    .info-source .mysql-badge { width: 30px; height: 30px; flex-basis: 30px; font-size: 15px; border-radius: 7px; }
+    .info-source b { display: block; font-size: 13px; }
+    .info-link { display: inline-block; margin-top: 2px; font-size: 11px; color: var(--db-accent); }
+    .info-note { margin: 0 0 14px; padding: 8px 10px; border-radius: 6px; background: var(--db-surface); border: 1px solid var(--db-border-subtle); color: var(--db-text-3); font-size: 11.5px; line-height: 1.65; }
+    .info-group { margin-top: 14px; }
+    .info-group h4 { margin: 0 0 8px; font-size: 11px; font-weight: 600; color: var(--db-text-3); }
+    .info-group dl { margin: 0; display: grid; grid-template-columns: 78px minmax(0, 1fr); row-gap: 7px; column-gap: 8px; font-size: 11.5px; }
+    .info-group dt { color: var(--db-text-3); }
+    .info-group dd { margin: 0; color: var(--db-text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+    /* 状态栏：通栏底部，不属于任何一列。 */
+    .dbkit-root .statusbar {
+      grid-column: 1 / 4; grid-row: 3;
+      height: var(--h-statusbar); min-height: var(--h-statusbar);
+      display: flex; align-items: center; justify-content: space-between; gap: 12px;
+      padding: 0 10px; background: var(--db-chrome); border-top: 1px solid var(--db-border);
+      color: var(--db-text-3); font-size: 11.5px; white-space: nowrap; flex: 0 0 auto;
+    }
+
+    /* 调整前对照：命令条横跨左树上方，树被压在下方（仅用于对照，不作为基准）。 */
+    .dbkit-root[data-layout="before"] .ribbon { grid-column: 1 / 4; grid-row: 1; }
+    .dbkit-root[data-layout="before"] .sidebar { grid-row: 2; }
+    .dbkit-root[data-layout="before"] .main-panel { grid-row: 2; }
+    .dbkit-root[data-layout="before"] .info-panel { grid-row: 2; }
+
+    /* 对齐参考线覆盖层（设计审阅辅助，不属于产品界面） */
+    .guides-layer { position: absolute; inset: 0; z-index: 50; pointer-events: none; display: none; }
+    .app.show-guides .guides-layer { display: block; }
+    .guide-v { position: absolute; top: 0; bottom: 0; width: 0; border-left: 1px dashed rgba(43,108,246,.9); }
+    .guide-h { position: absolute; left: 0; right: 0; height: 0; border-top: 1px dashed rgba(43,108,246,.9); }
+    .guide-tag { position: absolute; padding: 1px 6px; border-radius: 4px; background: #2b6cf6; color: #fff; font-size: 10.5px; line-height: 1.5; white-space: nowrap; box-shadow: 0 2px 6px rgba(16,24,40,.18); }
+
+    /* 设计预览控制条：原型审阅用，?bare=1 隐藏；不属于产品界面。 */
+    .design-dock {
+      position: fixed; right: 16px; bottom: 36px; z-index: 1000;
+      display: flex; align-items: center; gap: 4px; padding: 5px 8px; border-radius: 999px;
+      background: rgba(31,35,41,.94); color: #e6e8ea; font-size: 11.5px;
+      box-shadow: 0 8px 24px rgba(16,24,40,.26);
+    }
+    body.bare .design-dock { display: none; }
+    .design-dock .dock-label { padding: 0 6px; color: #9aa3ae; font-size: 10.5px; letter-spacing: .02em; }
+    .design-dock .dock-sep { width: 1px; height: 14px; background: rgba(255,255,255,.18); }
+    .design-dock .dock-btn { height: 24px; padding: 0 9px; border: 0; border-radius: 999px; background: transparent; color: #cbd2dc; font-size: 11.5px; white-space: nowrap; }
+    .design-dock .dock-btn:hover { background: rgba(255,255,255,.12); color: #fff; }
+    .design-dock .dock-btn.on { background: #3574f0; color: #fff; }
+  </style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <defs>
+    <symbol id="i-home" viewBox="0 0 24 24"><path d="M3 10.8 12 3l9 7.8V21h-6v-6H9v6H3z"/></symbol>
+    <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></symbol>
+    <symbol id="i-layout" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 10h18M9 10v10"/></symbol>
+    <symbol id="i-book" viewBox="0 0 24 24"><path d="M5 4h12a2 2 0 0 1 2 2v15H7a2 2 0 0 1-2-2z"/><path d="M5 19a2 2 0 0 1 2-2h12"/><path d="M9 8h6"/></symbol>
+    <symbol id="i-database" viewBox="0 0 24 24"><ellipse cx="12" cy="6" rx="7" ry="3"/><path d="M5 6v6c0 1.7 3.1 3 7 3s7-1.3 7-3V6"/><path d="M5 12v6c0 1.7 3.1 3 7 3s7-1.3 7-3v-6"/></symbol>
+    <symbol id="i-server" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="6" rx="2"/><rect x="4" y="14" width="16" height="6" rx="2"/><path d="M8 7h.01M8 17h.01M12 7h5M12 17h5"/></symbol>
+    <symbol id="i-chev-down" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></symbol>
+    <symbol id="i-chev-right" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></symbol>
+    <symbol id="i-close" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M16.5 16.5 21 21"/></symbol>
+    <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20 14.5A8.5 8.5 0 0 1 9.5 4a8.5 8.5 0 1 0 10.5 10.5z"/></symbol>
+    <symbol id="i-bell" viewBox="0 0 24 24"><path d="M18 16v-5a6 6 0 1 0-12 0v5l-2 2h16z"/><path d="M10 21h4"/></symbol>
+    <symbol id="i-min" viewBox="0 0 24 24"><path d="M5 12h14"/></symbol>
+    <symbol id="i-max" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="1"/></symbol>
+    <symbol id="i-plug" viewBox="0 0 24 24"><path d="M9 3v5M15 3v5M7 8h10v4a5 5 0 0 1-10 0zM12 17v4"/></symbol>
+    <symbol id="i-plus-doc" viewBox="0 0 24 24"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h6"/><path d="M8 8h5M8 12h4M17 13v8M13 17h8"/></symbol>
+    <symbol id="i-table" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 10h18M9 10v10M15 10v10"/></symbol>
+    <symbol id="i-view" viewBox="0 0 24 24"><path d="M2.5 12S6 6 12 6s9.5 6 9.5 6-3.5 6-9.5 6-9.5-6-9.5-6z"/><circle cx="12" cy="12" r="2.6"/></symbol>
+    <symbol id="i-fx" viewBox="0 0 24 24"><path d="M5 20c2 0 3-1 3.5-3l2-10C11 5 12 4 14 4M5 11h8M15 11l5 9M20 11l-5 9"/></symbol>
+    <symbol id="i-query" viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="14" rx="2"/><path d="M10 9l5 3-5 3z"/></symbol>
+    <symbol id="i-backup" viewBox="0 0 24 24"><path d="M4 7h16v13H4z"/><path d="M4 7V4h16v3M9 12h6"/></symbol>
+    <symbol id="i-user" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21c0-4 3.6-6 8-6s8 2 8 6"/></symbol>
+    <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.5 2"/></symbol>
+    <symbol id="i-nodes" viewBox="0 0 24 24"><circle cx="6" cy="6" r="2.5"/><circle cx="18" cy="8" r="2.5"/><circle cx="12" cy="18" r="2.5"/><path d="M8.4 6.6l7.2.9M7.4 8l3.4 7.7M15.8 10.2 13 15.8"/></symbol>
+    <symbol id="i-grid" viewBox="0 0 24 24"><rect x="4" y="4" width="6" height="6" rx="1"/><rect x="14" y="4" width="6" height="6" rx="1"/><rect x="4" y="14" width="6" height="6" rx="1"/><rect x="14" y="14" width="6" height="6" rx="1"/></symbol>
+    <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v.5"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="i-play" viewBox="0 0 24 24"><path d="M7 5l12 7-12 7z"/></symbol>
+    <symbol id="i-chevrons-down" viewBox="0 0 24 24"><path d="M6 7l6 5 6-5M6 13l6 5 6-5"/></symbol>
+  </defs>
+</svg>
+
+<div class="app" id="app">
+  <header class="nc-topbar">
+    <div class="nc-brand" aria-label="栖造 NestCraft">
+      <span class="brand-mark"><img src="../../brand-assets-v2/logo-sail.png" alt="栖造 Logo"></span>
+      <span class="brand-copy"><b>栖造</b><span>NESTCRAFT</span></span>
+    </div>
+    <span class="nc-top-sep"></span>
+    <nav class="nc-window-tabs" aria-label="首页与打开的对象">
+      <div class="nc-window-tab home-tab active" aria-current="page"><svg class="icon"><use href="#i-home"></use></svg><span class="label">首页</span></div>
+      <div class="nc-window-tab object-tab"><svg class="icon"><use href="#i-folder"></use></svg><span class="label">清算</span><button class="tab-close" type="button" aria-label="关闭 清算"><svg class="icon"><use href="#i-close"></use></svg></button></div>
+      <div class="nc-window-tab object-tab"><svg class="icon"><use href="#i-folder"></use></svg><span class="label">IPC正向基线-202612…</span><button class="tab-close" type="button" aria-label="关闭 IPC正向基线"><svg class="icon"><use href="#i-close"></use></svg></button></div>
+      <button class="tabs-more" type="button" aria-label="更多窗口标签"><svg class="icon" style="width:14px;height:14px"><use href="#i-chevrons-down"></use></svg></button>
+    </nav>
+    <div class="nc-window-drag" aria-hidden="true"></div>
+    <div class="nc-topbar-actions">
+      <button class="top-icon-btn" type="button" aria-label="全局搜索与命令"><svg class="icon" style="width:17px;height:17px"><use href="#i-search"></use></svg></button>
+      <button class="top-icon-btn" type="button" aria-label="切换主题" id="topThemeBtn"><svg class="icon" style="width:17px;height:17px"><use href="#i-moon"></use></svg></button>
+      <button class="top-icon-btn" type="button" aria-label="通知"><svg class="icon" style="width:17px;height:17px"><use href="#i-bell"></use></svg></button>
+      <span class="nc-window-sep"></span>
+      <div class="nc-window-controls" aria-label="窗口控制">
+        <button class="nc-window-control" type="button" aria-label="最小化"><svg class="icon" style="width:14px;height:14px"><use href="#i-min"></use></svg></button>
+        <button class="nc-window-control" type="button" aria-label="最大化"><svg class="icon" style="width:13px;height:13px"><use href="#i-max"></use></svg></button>
+        <button class="nc-window-control window-close" type="button" aria-label="关闭窗口"><svg class="icon" style="width:14px;height:14px"><use href="#i-close"></use></svg></button>
+      </div>
+    </div>
+  </header>
+
+  <div class="nc-body">
+    <aside class="nc-sidebar" aria-label="工作空间导航">
+      <div class="nav-label">工作空间</div>
+      <button class="nav-item" type="button"><svg class="icon"><use href="#i-layout"></use></svg><span>概览</span></button>
+      <button class="nav-item" type="button"><svg class="icon"><use href="#i-folder"></use></svg><span>项目管理</span><span class="nav-count">18</span></button>
+      <button class="nav-item" type="button"><svg class="icon"><use href="#i-book"></use></svg><span>知识库</span><span class="nav-count">3</span></button>
+      <button class="nav-item" type="button"><svg class="icon"><use href="#i-server"></use></svg><span>服务器管理</span><span class="nav-count">1</span></button>
+      <button class="nav-item active" type="button" aria-current="page"><svg class="icon"><use href="#i-database"></use></svg><span>数据库管理</span></button>
+    </aside>
+
+    <main class="nc-main">
+      <div class="dbkit-root" id="dbkitRoot" data-layout="after">
+        <div class="shell" id="dbShell">
+          <div class="ribbon" id="ribbon" role="toolbar" aria-label="数据库命令条">
+            <button class="ribbon-btn" type="button"><span class="ribbon-icon c-blue"><svg class="icon"><use href="#i-plus-doc"></use></svg></span><span class="ribbon-label">新建查询</span></button>
+            <span class="ribbon-sep" aria-hidden="true"></span>
+            <button class="ribbon-btn" type="button"><span class="ribbon-icon c-blue"><svg class="icon"><use href="#i-table"></use></svg></span><span class="ribbon-label">表</span></button>
+            <button class="ribbon-btn" type="button"><span class="ribbon-icon c-teal"><svg class="icon"><use href="#i-view"></use></svg></span><span class="ribbon-label">视图</span></button>
+            <button class="ribbon-btn" type="button"><span class="ribbon-icon c-purple"><svg class="icon"><use href="#i-fx"></use></svg></span><span class="ribbon-label">函数</span></button>
+            <button class="ribbon-btn" type="button"><span class="ribbon-icon c-blue"><svg class="icon"><use href="#i-query"></use></svg></span><span class="ribbon-label">查询</span></button>
+            <button class="ribbon-btn" type="button"><span class="ribbon-icon c-gray"><svg class="icon"><use href="#i-backup"></use></svg></span><span class="ribbon-label">备份</span></button>
+            <span class="ribbon-sep" aria-hidden="true"></span>
+            <button class="ribbon-btn" type="button"><span class="ribbon-icon c-gray"><svg class="icon"><use href="#i-user"></use></svg></span><span class="ribbon-label">用户</span></button>
+            <button class="ribbon-btn" type="button"><span class="ribbon-icon c-blue"><svg class="icon"><use href="#i-clock"></use></svg></span><span class="ribbon-label">自动任务</span></button>
+            <button class="ribbon-btn" type="button"><span class="ribbon-icon c-blue"><svg class="icon"><use href="#i-nodes"></use></svg></span><span class="ribbon-label">关系图</span></button>
+            <span class="ribbon-sep" aria-hidden="true"></span>
+            <button class="ribbon-btn" type="button" aria-haspopup="menu"><span class="ribbon-icon c-gray"><svg class="icon"><use href="#i-grid"></use></svg></span><span class="ribbon-label">工具</span><span class="ribbon-drop"><svg class="icon"><use href="#i-chev-down"></use></svg></span></button>
+            <span class="ribbon-sep" aria-hidden="true"></span>
+          </div>
+
+          <div class="workarea">
+            <aside class="sidebar" id="treePanel" aria-label="数据源对象树">
+              <button class="source-back-btn" type="button"><span aria-hidden="true">←</span><span>数据源管理</span></button>
+              <div class="tree-search">
+                <div class="tree-search-box">
+                  <svg class="icon"><use href="#i-search"></use></svg>
+                  <input type="text" id="treeSearch" placeholder="搜索对象、表或连接" aria-label="搜索对象、表或连接">
+                </div>
+              </div>
+              <div class="tree-scroll" id="treeScroll" role="tree" aria-label="MySQL 数据源">
+                <div class="tree-node selected" role="treeitem" aria-expanded="true" tabindex="0">
+                  <span class="chev"><svg class="icon"><use href="#i-chev-down"></use></svg></span>
+                  <span class="mysql-badge" aria-hidden="true">M</span>
+                  <span class="label">MySQL</span>
+                </div>
+                <div class="tree-node tree-child" role="treeitem" tabindex="0"><span class="db-icon"><svg class="icon"><use href="#i-database"></use></svg></span><span class="label">dbs switch</span></div>
+                <div class="tree-node tree-child" role="treeitem" tabindex="0"><span class="db-icon"><svg class="icon"><use href="#i-database"></use></svg></span><span class="label">information_schema</span></div>
+                <div class="tree-node tree-child" role="treeitem" tabindex="0"><span class="db-icon"><svg class="icon"><use href="#i-database"></use></svg></span><span class="label">mysql</span></div>
+                <div class="tree-node tree-child" role="treeitem" tabindex="0"><span class="db-icon"><svg class="icon"><use href="#i-database"></use></svg></span><span class="label">navkit_accept</span></div>
+                <div class="tree-node tree-child" role="treeitem" tabindex="0"><span class="db-icon"><svg class="icon"><use href="#i-database"></use></svg></span><span class="label">navkit_ftest</span></div>
+                <div class="tree-node tree-child" role="treeitem" tabindex="0"><span class="db-icon"><svg class="icon"><use href="#i-database"></use></svg></span><span class="label">navkit_fulltest</span></div>
+                <div class="tree-node tree-child" role="treeitem" tabindex="0"><span class="db-icon"><svg class="icon"><use href="#i-database"></use></svg></span><span class="label">navkit_p4</span></div>
+                <div class="tree-node tree-child" role="treeitem" tabindex="0"><span class="db-icon"><svg class="icon"><use href="#i-database"></use></svg></span><span class="label">navkit_p4_func</span></div>
+                <div class="tree-node tree-child" role="treeitem" tabindex="0"><span class="db-icon"><svg class="icon"><use href="#i-database"></use></svg></span><span class="label">navkit_p4_restore</span></div>
+                <div class="tree-node tree-child" role="treeitem" tabindex="0"><span class="db-icon"><svg class="icon"><use href="#i-database"></use></svg></span><span class="label">navkit_p4_sync_dst</span></div>
+                <div class="tree-node tree-child" role="treeitem" tabindex="0"><span class="db-icon"><svg class="icon"><use href="#i-database"></use></svg></span><span class="label">navkit_p4_ui</span></div>
+                <div class="tree-node tree-child" role="treeitem" tabindex="0"><span class="db-icon"><svg class="icon"><use href="#i-database"></use></svg></span><span class="label">navkit_perf_1a784d0b6e…</span></div>
+                <div class="tree-node tree-child" role="treeitem" tabindex="0"><span class="db-icon"><svg class="icon"><use href="#i-database"></use></svg></span><span class="label">navkit_perf_cf0398c730e…</span></div>
+                <div class="tree-node tree-child" role="treeitem" tabindex="0"><span class="db-icon"><svg class="icon"><use href="#i-database"></use></svg></span><span class="label">navkit_usertest</span></div>
+                <div class="tree-node tree-child" role="treeitem" tabindex="0"><span class="db-icon"><svg class="icon"><use href="#i-database"></use></svg></span><span class="label">password_manager</span></div>
+                <div class="tree-node tree-child" role="treeitem" tabindex="0"><span class="db-icon"><svg class="icon"><use href="#i-database"></use></svg></span><span class="label">performance_schema</span></div>
+                <div class="tree-node tree-child" role="treeitem" tabindex="0"><span class="db-icon"><svg class="icon"><use href="#i-database"></use></svg></span><span class="label">springbatch</span></div>
+                <div class="tree-node tree-child" role="treeitem" tabindex="0"><span class="db-icon"><svg class="icon"><use href="#i-database"></use></svg></span><span class="label">sys</span></div>
+                <div class="tree-node tree-child" role="treeitem" tabindex="0"><span class="db-icon"><svg class="icon"><use href="#i-database"></use></svg></span><span class="label">trustproduct</span></div>
+                <div class="tree-node tree-child" role="treeitem" tabindex="0"><span class="db-icon"><svg class="icon"><use href="#i-database"></use></svg></span><span class="label">warehouse_archive</span></div>
+                <div class="tree-node tree-child" role="treeitem" tabindex="0"><span class="db-icon"><svg class="icon"><use href="#i-database"></use></svg></span><span class="label">warehouse_audit</span></div>
+                <div class="tree-node tree-child" role="treeitem" tabindex="0"><span class="db-icon"><svg class="icon"><use href="#i-database"></use></svg></span><span class="label">warehouse_ledger</span></div>
+                <div class="tree-node tree-child" role="treeitem" tabindex="0"><span class="db-icon"><svg class="icon"><use href="#i-database"></use></svg></span><span class="label">warehouse_report</span></div>
+                <div class="tree-node tree-child" role="treeitem" tabindex="0"><span class="db-icon"><svg class="icon"><use href="#i-database"></use></svg></span><span class="label">warehouse_stage</span></div>
+                <div class="tree-node tree-child" role="treeitem" tabindex="0"><span class="db-icon"><svg class="icon"><use href="#i-database"></use></svg></span><span class="label">analytics_mart</span></div>
+                <div class="tree-node tree-child" role="treeitem" tabindex="0"><span class="db-icon"><svg class="icon"><use href="#i-database"></use></svg></span><span class="label">billing_center</span></div>
+                <div class="tree-node tree-child" role="treeitem" tabindex="0"><span class="db-icon"><svg class="icon"><use href="#i-database"></use></svg></span><span class="label">crm_staging</span></div>
+                <div class="tree-node tree-child" role="treeitem" tabindex="0"><span class="db-icon"><svg class="icon"><use href="#i-database"></use></svg></span><span class="label">data_catalog</span></div>
+                <div class="tree-node tree-child" role="treeitem" tabindex="0"><span class="db-icon"><svg class="icon"><use href="#i-database"></use></svg></span><span class="label">ops_monitor</span></div>
+                <div class="tree-node tree-child" role="treeitem" tabindex="0"><span class="db-icon"><svg class="icon"><use href="#i-database"></use></svg></span><span class="label">report_daily</span></div>
+                <div class="tree-node tree-child" role="treeitem" tabindex="0"><span class="db-icon"><svg class="icon"><use href="#i-database"></use></svg></span><span class="label">sandbox_demo</span></div>
+                <div class="tree-node tree-child" role="treeitem" tabindex="0"><span class="db-icon"><svg class="icon"><use href="#i-database"></use></svg></span><span class="label">search_index</span></div>
+                <div class="tree-node tree-child" role="treeitem" tabindex="0"><span class="db-icon"><svg class="icon"><use href="#i-database"></use></svg></span><span class="label">session_store</span></div>
+                <div class="tree-node tree-child" role="treeitem" tabindex="0"><span class="db-icon"><svg class="icon"><use href="#i-database"></use></svg></span><span class="label">task_history</span></div>
+                <div class="tree-node tree-child" role="treeitem" tabindex="0"><span class="db-icon"><svg class="icon"><use href="#i-database"></use></svg></span><span class="label">user_profile</span></div>
+                <div class="tree-node tree-child" role="treeitem" tabindex="0"><span class="db-icon"><svg class="icon"><use href="#i-database"></use></svg></span><span class="label">workbench_test</span></div>
+              </div>
+            </aside>
+
+            <section class="main-panel" id="mainPanel" aria-label="数据库工作区">
+              <div class="tabstrip" id="tabStrip" role="tablist" aria-label="已打开的工作页">
+                <span class="tabstrip-empty" id="tabStripEmpty">没有打开的标签页</span>
+                <div class="tab active" id="queryTab" role="tab" aria-selected="true" hidden>
+                  <span class="tab-icon" style="color:#3574f0"><svg class="icon"><use href="#i-query"></use></svg></span>
+                  <span class="tab-title">查询 1</span>
+                  <button class="tab-close" type="button" aria-label="关闭 查询 1"><svg class="icon"><use href="#i-close"></use></svg></button>
+                </div>
+                <div class="tab" id="tableTab" role="tab" aria-selected="false" hidden>
+                  <span class="tab-icon" style="color:#3574f0"><svg class="icon"><use href="#i-table"></use></svg></span>
+                  <span class="tab-title">表: projects</span>
+                  <button class="tab-close" type="button" aria-label="关闭 表: projects"><svg class="icon"><use href="#i-close"></use></svg></button>
+                </div>
+                <button class="tabstrip-add" id="tabAdd" type="button" aria-label="新建查询标签" hidden><svg class="icon"><use href="#i-plus"></use></svg></button>
+              </div>
+              <div class="content-host" id="contentHost">
+                <div class="empty-state" id="emptyState">
+                  <div class="empty-icon"><svg class="icon"><use href="#i-plug"></use></svg></div>
+                  <h2>尚未打开工作页</h2>
+                  <p>在左侧展开数据源，选择数据库或对象开始工作。</p>
+                </div>
+                <div class="query-demo hidden" id="queryDemo" aria-label="查询工作区布局示意">
+                  <div class="query-toolbar">
+                    <button class="qbtn primary" type="button"><svg class="icon" style="width:11px;height:11px;stroke-width:2.2"><use href="#i-play"></use></svg>执行</button>
+                    <button class="qbtn" type="button">格式化</button>
+                    <span class="qmeta">MySQL · dbs switch</span>
+                    <span class="grow"></span>
+                    <span class="qmeta">仅当前已加载数据</span>
+                  </div>
+                  <div class="sql-area" role="textbox" aria-readonly="true" aria-label="SQL 编辑器示意"><span class="kw">SELECT</span> id, name, kind, updated_at
+<span class="kw">FROM</span> projects
+<span class="kw">WHERE</span> kind = <span class="str">'code'</span>
+<span class="kw">ORDER BY</span> updated_at <span class="kw">DESC</span>
+<span class="kw">LIMIT</span> 100;</div>
+                  <div class="result-bar"><b>结果</b><span class="qmeta">查询 1 · 6 行</span><span class="grow"></span><span class="qmeta">视图 6/6 行</span></div>
+                  <div class="result-area" id="resultArea">
+                    <table class="result-grid">
+                      <colgroup><col style="width:18%"><col style="width:38%"><col style="width:17%"><col style="width:27%"></colgroup>
+                      <thead><tr><th>id</th><th>name</th><th>kind</th><th>updated_at</th></tr></thead>
+                      <tbody>
+                        <tr><td class="num">prj_01</td><td>工作台性能优化</td><td><span class="tag">code</span></td><td>2026-12-20 09:14</td></tr>
+                        <tr><td class="num">prj_02</td><td>数据库模型迁移</td><td><span class="tag">code</span></td><td>2026-12-21 15:02</td></tr>
+                        <tr><td class="num">prj_03</td><td>产品原型评审</td><td>work</td><td>2026-12-22 10:36</td></tr>
+                        <tr><td class="num">prj_04</td><td>需求导图折叠定位</td><td><span class="tag">code</span></td><td>2026-12-23 11:20</td></tr>
+                        <tr><td class="num">prj_05</td><td>知识库 PPT 预览</td><td>work</td><td>2026-12-23 16:45</td></tr>
+                        <tr><td class="num">prj_06</td><td>本地数据源连接管理</td><td><span class="tag">code</span></td><td>2026-12-24 09:08</td></tr>
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              </div>
+            </section>
+
+            <aside class="info-panel hidden" id="infoPanel" aria-label="数据源信息" hidden>
+              <div class="info-head"><svg class="icon"><use href="#i-info"></use></svg><span>信息</span></div>
+              <div class="info-body" id="infoBody">
+                <div class="info-source">
+                  <span class="mysql-badge" aria-hidden="true">M</span>
+                  <div><b>MySQL</b><span class="info-link">已连接（合成演示）</span></div>
+                </div>
+                <p class="info-note">当前为单数据源工作区：左侧对象树只显示当前数据源；命令条与标签页仅作用于右侧工作区。</p>
+                <div class="info-group"><h4>属性</h4><dl><dt>类型</dt><dd>MySQL</dd><dt>只读连接</dt><dd>否</dd></dl></div>
+                <div class="info-group"><h4>连接</h4><dl><dt>主机</dt><dd>localhost</dd><dt>端口</dt><dd>3306</dd><dt>用户名</dt><dd>root</dd></dl></div>
+              </div>
+            </aside>
+          </div>
+
+          <div class="statusbar" id="statusBar">
+            <span>就绪</span>
+            <span>管理导航</span>
+          </div>
+
+          <div class="guides-layer" id="guidesLayer" aria-hidden="true"></div>
+        </div>
+      </div>
+    </main>
+  </div>
+</div>
+
+<div class="design-dock" id="designDock" role="group" aria-label="设计预览控制">
+  <span class="dock-label">UI-CR184-v28</span>
+  <span class="dock-sep"></span>
+  <button class="dock-btn on" type="button" data-action="layout" data-value="after" aria-pressed="true">调整后</button>
+  <button class="dock-btn" type="button" data-action="layout" data-value="before" aria-pressed="false">调整前</button>
+  <span class="dock-sep"></span>
+  <button class="dock-btn on" type="button" data-action="scene" data-value="empty" aria-pressed="true">空工作区</button>
+  <button class="dock-btn" type="button" data-action="scene" data-value="query" aria-pressed="false">查询工作区</button>
+  <span class="dock-sep"></span>
+  <button class="dock-btn on" type="button" data-action="theme" data-value="light" aria-pressed="true">浅色</button>
+  <button class="dock-btn" type="button" data-action="theme" data-value="dark" aria-pressed="false">深色</button>
+  <span class="dock-sep"></span>
+  <button class="dock-btn" type="button" data-action="guides" aria-pressed="false">对齐参考线</button>
+</div>
+
+<script>
+/* __CR191_SCRIPT__ */
+(() => {
+  "use strict";
+  const html = document.documentElement;
+  const body = document.body;
+  const app = document.getElementById("app");
+  const dbkitRoot = document.getElementById("dbkitRoot");
+  const ribbon = document.getElementById("ribbon");
+  const treePanel = document.getElementById("treePanel");
+  const treeScroll = document.getElementById("treeScroll");
+  const mainPanel = document.getElementById("mainPanel");
+  const tabStrip = document.getElementById("tabStrip");
+  const tabStripEmpty = document.getElementById("tabStripEmpty");
+  const queryTab = document.getElementById("queryTab");
+  const tableTab = document.getElementById("tableTab");
+  const tabAdd = document.getElementById("tabAdd");
+  const emptyState = document.getElementById("emptyState");
+  const queryDemo = document.getElementById("queryDemo");
+  const infoPanel = document.getElementById("infoPanel");
+  const statusBar = document.getElementById("statusBar");
+  const guidesLayer = document.getElementById("guidesLayer");
+  const dock = document.getElementById("designDock");
+  const params = new URLSearchParams(location.search);
+
+  const state = {
+    layout: params.get("layout") === "before" ? "before" : "after",
+    scene: params.get("scene") === "query" ? "query" : "empty",
+    theme: params.get("theme") === "dark" ? "dark" : "light",
+    guides: params.get("guides") === "1",
+    bare: params.get("bare") === "1",
+  };
+
+  function updateDock() {
+    dock.querySelectorAll(".dock-btn").forEach((btn) => {
+      const action = btn.dataset.action;
+      const value = btn.dataset.value;
+      const on = action === "guides" ? state.guides : state[action] === value;
+      btn.classList.toggle("on", on);
+      btn.setAttribute("aria-pressed", String(on));
+    });
+  }
+
+  function relRect(el) {
+    const base = dbkitRoot.getBoundingClientRect();
+    const r = el.getBoundingClientRect();
+    return {
+      left: Math.round((r.left - base.left) * 100) / 100,
+      top: Math.round((r.top - base.top) * 100) / 100,
+      right: Math.round((r.right - base.left) * 100) / 100,
+      bottom: Math.round((r.bottom - base.top) * 100) / 100,
+      width: Math.round(r.width * 100) / 100,
+      height: Math.round(r.height * 100) / 100,
+    };
+  }
+
+  function addGuideLine(kind, position, label, labelStyle) {
+    const line = document.createElement("div");
+    line.className = kind === "v" ? "guide-v" : "guide-h";
+    if (kind === "v") line.style.left = `${position}px`;
+    else line.style.top = `${position}px`;
+    guidesLayer.appendChild(line);
+    if (label) {
+      const tag = document.createElement("span");
+      tag.className = "guide-tag";
+      tag.textContent = label;
+      Object.assign(tag.style, labelStyle || {});
+      guidesLayer.appendChild(tag);
+    }
+  }
+
+  function renderGuides() {
+    guidesLayer.replaceChildren();
+    if (!state.guides) return;
+    const tree = relRect(treePanel);
+    const rib = relRect(ribbon);
+    const main = relRect(mainPanel);
+    const tabs = relRect(tabStrip);
+    const status = relRect(statusBar);
+    const aligned = state.layout === "after";
+    addGuideLine("v", rib.left, aligned ? "左缘对齐：命令条 = 右侧工作区" : "调整前：命令条左缘回到根左缘，横跨数据源树", { left: `${rib.left + 8}px`, top: `${rib.top + 6}px` });
+    addGuideLine("h", rib.top, aligned ? "顶线对齐：数据源树 = 命令条" : "调整前：数据源树顶线被命令条压在下方", { left: `${tree.left + 10}px`, top: `${Math.max(rib.top - 22, 4)}px` });
+    addGuideLine("h", rib.bottom, aligned ? "命令条底 44px = 标签条顶线" : "调整前：标签条仍在命令条下方", { left: `${rib.left + 8}px`, top: `${rib.bottom + 4}px` });
+    addGuideLine("h", status.top, "状态栏通栏顶线（左侧树全高至此）", { left: `${tree.left + 10}px`, top: `${status.top - 22}px` });
+    void main;
+    void tabs;
+  }
+
+  function applyState() {
+    html.dataset.theme = state.theme;
+    dbkitRoot.dataset.layout = state.layout;
+    body.classList.toggle("bare", state.bare);
+    app.classList.toggle("show-guides", state.guides);
+    app.dataset.scene = state.scene;
+    app.dataset.layout = state.layout;
+
+    const query = state.scene === "query";
+    tabStripEmpty.hidden = query;
+    queryTab.hidden = !query;
+    tableTab.hidden = !query;
+    tabAdd.hidden = !query;
+    emptyState.classList.toggle("hidden", query);
+    queryDemo.classList.toggle("hidden", !query);
+    infoPanel.hidden = !query;
+    infoPanel.classList.toggle("hidden", !query);
+    updateDock();
+    renderGuides();
+  }
+
+  function metrics() {
+    const style = (el) => {
+      const s = getComputedStyle(el);
+      return { display: s.display, overflowX: s.overflowX, overflowY: s.overflowY };
+    };
+    return {
+      viewport: { width: innerWidth, height: innerHeight },
+      state: { layout: state.layout, scene: state.scene, theme: state.theme, guides: state.guides },
+      topbar: relRect(document.querySelector(".nc-topbar")),
+      appSidebar: relRect(document.querySelector(".nc-sidebar")),
+      root: relRect(dbkitRoot),
+      tree: relRect(treePanel),
+      ribbon: relRect(ribbon),
+      mainPanel: relRect(mainPanel),
+      tabStrip: relRect(tabStrip),
+      infoPanel: infoPanel.hidden ? null : relRect(infoPanel),
+      statusBar: relRect(statusBar),
+      emptyStateVisible: !emptyState.classList.contains("hidden"),
+      queryDemoVisible: !queryDemo.classList.contains("hidden"),
+      styles: { tree: style(treePanel), ribbon: style(ribbon), tabStrip: style(tabStrip) },
+      overflow: {
+        ribbon: {
+          scrollWidth: ribbon.scrollWidth,
+          clientWidth: ribbon.clientWidth,
+          scrollLeft: ribbon.scrollLeft,
+          active: ribbon.classList.contains("scrollbar-active"),
+        },
+        tree: {
+          scrollHeight: treeScroll.scrollHeight,
+          clientHeight: treeScroll.clientHeight,
+          scrollTop: treeScroll.scrollTop,
+          active: treeScroll.classList.contains("scrollbar-active"),
+        },
+        queryResults: queryDemo.classList.contains("hidden") ? null : {
+          scrollHeight: document.getElementById("resultArea").scrollHeight,
+          clientHeight: document.getElementById("resultArea").clientHeight,
+          active: document.getElementById("resultArea").classList.contains("scrollbar-active"),
+        },
+      },
+    };
+  }
+
+  /* UI-SCROLL-001：滚动条仅在目标容器实际滚动时显示，最后滚动 700ms 后隐藏；嵌套容器独立计时。 */
+  const scrollTimers = new WeakMap();
+  document.addEventListener("scroll", (event) => {
+    const el = event.target === document ? document.scrollingElement : event.target;
+    if (!(el instanceof Element)) return;
+    if (el.scrollHeight <= el.clientHeight && el.scrollWidth <= el.clientWidth) return;
+    el.classList.add("scrollbar-active");
+    clearTimeout(scrollTimers.get(el));
+    scrollTimers.set(el, setTimeout(() => {
+      el.classList.remove("scrollbar-active");
+      scrollTimers.delete(el);
+    }, 700));
+  }, { capture: true, passive: true });
+
+  dock.addEventListener("click", (event) => {
+    const btn = event.target.closest(".dock-btn");
+    if (!btn) return;
+    const action = btn.dataset.action;
+    if (action === "guides") state.guides = !state.guides;
+    else state[action] = btn.dataset.value;
+    applyState();
+  });
+  document.getElementById("topThemeBtn").addEventListener("click", () => {
+    state.theme = state.theme === "light" ? "dark" : "light";
+    applyState();
+  });
+
+  ribbon.querySelectorAll(".ribbon-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const wasActive = btn.classList.contains("active");
+      ribbon.querySelectorAll(".ribbon-btn").forEach((item) => item.classList.remove("active"));
+      if (!wasActive) btn.classList.add("active");
+    });
+  });
+
+  document.querySelectorAll(".tree-node").forEach((node) => {
+    const select = () => {
+      document.querySelectorAll(".tree-node").forEach((item) => item.classList.remove("selected"));
+      node.classList.add("selected");
+    };
+    node.addEventListener("click", select);
+    node.addEventListener("keydown", (event) => {
+      if (event.key === "Enter" || event.key === " ") {
+        event.preventDefault();
+        select();
+      }
+    });
+  });
+
+  window.addEventListener("resize", () => { if (state.guides) renderGuides(); });
+
+  window.__CR191 = {
+    state,
+    set(patch) {
+      Object.assign(state, patch || {});
+      applyState();
+    },
+    metrics,
+  };
+
+  applyState();
+})();
+</script>
+</body>
+</html>

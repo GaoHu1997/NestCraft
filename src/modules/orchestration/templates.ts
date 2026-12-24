@@ -62,7 +62,7 @@ export function newNode(kind: NodeKind, count: number, models: ModelCandidate[],
   return { id: crypto.randomUUID(), type: kind, title: nodeLabels[kind], x: 150 + count % 4 * 190, y: 150 + Math.floor(count / 4) * 130, config: defaultConfig(kind, models, clis, reviewClis, exactExecutors) };
 }
 
-export const reverseTemplateDescription = "按源码证据逆向生成史诗、特性与用户故事，并自动对账写入需求树；歧义和失败范围记录在运行结果中，其余可确定内容继续完成。无需人工确认，运行结束后可直接在需求页查看。";
+export const reverseTemplateDescription = "按源码逆向生成史诗、特性与用户故事并自动对账写入需求树，同时补齐 PRD、方案（LLD）、数据模型（DB）与适用的 UI 设计资料；无前端项目可省略 UI。歧义和失败范围记录在运行结果中，其余可确定内容继续完成。无需人工确认，运行结束后可直接在需求页查看。";
 
 function reverseTemplate(models: ModelCandidate[], clis: SdkState[], reviewClis: string[], version: 5 | 6 = 5, exactExecutors?: OrchestrationExecutor[]): FlowDefinition {
   const node = (id: string, type: NodeKind, title: string, row: number, config: Record<string, unknown> = {}, column = 0): FlowNode => ({
@@ -103,9 +103,9 @@ function reverseTemplate(models: ModelCandidate[], clis: SdkState[], reviewClis:
   };
   const documents = [
     ["prd", "PRD", "业务目标、范围、流程、规则、权限、例外与待确认项；引用 Story／AC，不重复编造验收依据。"],
-    ["lld", "LLD", "架构、模块、接口契约、调用关系、失败处理和限制；分别标注既有实现与建议。"],
-    ["db", "DB", "存储与迁移、实体字段、关系、约束和索引；无持久数据设计时说明不适用依据。"],
-    ["ui", "UI", "页面、导航、交互及适用的正常、空、错误、无权限状态；注明从源码恢复的范围、设计缺口与不可推断内容。可查看稿使用含 head 的独立 HTML，不引入外链或真实业务执行；继承 UI-SCROLL-001（700ms）。"],
+    ["lld", "LLD", "方案文档：架构、模块、接口契约、调用关系、失败处理和限制；分别标注既有实现与建议。"],
+    ["db", "DB", "数据模型与存储：实体字段、关系、约束、索引、持久化与迁移；无持久数据设计时说明不适用依据。"],
+    ["ui", "UI", "页面、导航、交互及适用的正常、空、错误、无权限状态；注明从源码恢复的范围、设计缺口与不可推断内容。可查看稿使用含 head 的独立 HTML，不引入外链或真实业务执行；继承 UI-SCROLL-001（700ms）。无前端项目可说明不适用。"],
   ] as const;
   const documentIds = documents.map(([id]) => id);
   const facets = [
@@ -175,7 +175,11 @@ function reverseTemplate(models: ModelCandidate[], clis: SdkState[], reviewClis:
       routes: Object.fromEntries(branches.map((branch, index) => [branch.id, { label: `${documents[index][1]}资料`, scope: documents[index][2] }])),
     }),
     ...documents.map(([id, label, details], index) => exec(id, `${label}资料`, 7,
-      "已通过需求评审的封存候选、代码证据、需求阶段遗留问题、本分类回补任务", `${label}资料与回读回执`, [
+      version >= 6 ? "已自动登记的需求树与回读回执、冻结源码证据、本分类回补任务" : "已通过需求评审的封存候选、代码证据、需求阶段遗留问题、本分类回补任务",
+      `${label}资料与回读回执`, version >= 6 ? [
+        `仅生成 ${label}：${details} 本资料是本次逆向运行的必需交付，不得跳过或留空。每项说明关联 Story／AC、来源版本、冲突与待补充项。`,
+        `最终仅输出纯 JSON：{"documents":[{"name":"文件名.${id === "ui" ? "html" : "md"}","content":"完整正文"}],"notApplicable":null}。PRD、LLD 必须产出正文；DB 仅在确认无持久数据设计时才可 documents 为空并填写非空依据；UI 仅在项目确认没有前端时才可为空并填写非空依据，存在前端时必须生成 UI 资料。缺失必交资料视为本次运行未完成。文件由宿主限定目录写入并回读；不直接写文件，不生成测试资料。`,
+      ].join("\n") : [
         `仅生成 ${label}：${details} 每项说明关联 Story／AC、来源版本、证据、冲突与待补充项。返工仅修本分类，不覆盖其它资料或改变需求确认状态。`,
         `最终仅输出纯 JSON：{"documents":[{"name":"文件名.${id === "ui" ? "html" : "md"}","content":"完整正文"}],"notApplicable":null}。不适用时 documents 为空并填写非空依据（仅 DB／UI）。文件由宿主限定目录写入并回读；不直接写文件，不生成测试资料。`,
       ].join("\n"), { branchId: forkId, parallelGroup: forkId, resultAction: "write-design-documents", documentKind: id }, index)),
@@ -199,16 +203,32 @@ function reverseTemplate(models: ModelCandidate[], clis: SdkState[], reviewClis:
   ];
   if (version < 6) return { schemaVersion: 1, direction: "reverse", origin: "manual", nodes, edges };
 
-  const retainedNodeIds = new Set(["start", "scan", ...evidenceIds, "extract", "end"]);
+  const retainedNodeIds = new Set(["start", "scan", ...evidenceIds, "extract", forkId, ...documentIds, joinId, "end"]);
   const retainedNodes = nodes.filter(item => retainedNodeIds.has(item.id));
   const extractNode = retainedNodes.find(item => item.id === "extract");
-  const endNode = retainedNodes.find(item => item.id === "end");
   if (extractNode) {
     extractNode.title = "② 自动对账并写入需求树";
     extractNode.config.outputLabel = "自动登记回执与待核差异";
     extractNode.y = 20 + 3 * 139;
   }
-  if (endNode) endNode.y = 20 + 4 * 139;
+  const forkNode = retainedNodes.find(item => item.id === forkId);
+  if (forkNode) {
+    forkNode.title = "③ 并行生成设计资料";
+    forkNode.config.strategy = "PRD / LLD / DB / UI · 并行生成设计资料";
+    forkNode.y = 20 + 4 * 139;
+  }
+  for (const id of documentIds) {
+    const documentNode = retainedNodes.find(item => item.id === id);
+    if (documentNode) documentNode.y = 20 + 5 * 139;
+  }
+  const joinNode = retainedNodes.find(item => item.id === joinId);
+  if (joinNode) {
+    joinNode.title = "设计资料汇聚";
+    joinNode.config.description = "等待 PRD／LLD／DB／UI 四类设计资料完成；除允许不适用的 DB／UI 外，缺少任一必交资料视为本次运行未完成。";
+    joinNode.y = 20 + 6 * 139;
+  }
+  const endNode = retainedNodes.find(item => item.id === "end");
+  if (endNode) endNode.y = 20 + 7 * 139;
   return {
     schemaVersion: 1,
     direction: "reverse",
@@ -217,7 +237,10 @@ function reverseTemplate(models: ModelCandidate[], clis: SdkState[], reviewClis:
     edges: [
       edge("start", "scan"),
       ...evidenceIds.flatMap(id => [edge("scan", id), edge(id, "extract")]),
-      edge("extract", "end"),
+      edge("extract", forkId),
+      ...documentIds.map(id => edge(forkId, id)),
+      ...documentIds.map(id => edge(id, joinId)),
+      edge(joinId, "end"),
     ],
   };
 }

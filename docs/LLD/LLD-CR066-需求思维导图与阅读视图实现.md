@@ -3,7 +3,7 @@
 - 关联需求：[CR-066](../PRD/CR-066-需求思维导图与阅读视图重构.md)；归属 [FEAT-003](../Plan/Feature/FEAT-003-需求维护与交付验收.md)／[STORY-010](../Plan/Story/STORY-010-需求树与详细文档预览.md#cr-066需求思维导图与阅读视图重构)；设计：[UI-CR066-v2](../UI/文档/UI-CR066-需求思维导图与阅读视图.md)。
 - 数据库：本轮**无数据结构变更**。需求正文、编号、父子关系沿用既有 Markdown 文件权威与 `requirement_index` 派生索引，DB 不适用。
 
-> **CR-187／CR-188 实现状态（2026-12-23，已授权编码，验证中）**：原 r2 的模型“Vision 子分支”、导图左侧目录和节点元数据详情已由 [CR-187](../PRD/CR-187-需求导图节点详情与模型特性关联.md)、[CR-188](../PRD/CR-188-需求导图折叠自动定位与去除目录.md)、[UI-CR066-v3.1 §7／§8](../UI/文档/UI-CR066-需求思维导图与阅读视图.md#7-cr-187节点正文与模型特性附属关联2026-12-22仅需求设计) 取代。用户 2026-12-23 明确“授权编码实现四项（推荐）”后，正式前端已按 §3.3、§3.4 实现并通过 `npm run build` 与隔离预览软件验证 29/29（见 [软件实现验证报告](../Test/REPORT-CR187-CR188-软件实现验证.md)）；真实 Tauri／WebView2、真实项目源与用户验收未执行。
+> **CR-187／CR-188／CR-189 实现状态（2026-12-24，已授权编码，验证中）**：原 r2 的模型“Vision 子分支”、导图左侧目录和节点元数据详情已由 [CR-187](../PRD/CR-187-需求导图节点详情与模型特性关联.md)、[CR-188](../PRD/CR-188-需求导图折叠自动定位与去除目录.md)、[CR-189](../PRD/CR-189-导图模型灯笼悬挂与未关联模型折叠.md)、[UI-CR066-v3.2 §7～§9](../UI/文档/UI-CR066-需求思维导图与阅读视图.md#9-cr-189模型灯笼纵向悬挂与未关联模型折叠展开2026-12-24) 取代。用户 2026-12-23 明确“授权编码实现四项（推荐）”后，正式前端先按 §3.3、§3.4 实现并通过 CR-187/188 隔离预览验证 29/29；2026-12-24 用户进一步要求模型像挂灯笼一样竖着挂在 Feature 下方、未关联模型改为顶部按钮展开底部整齐网格，已按 §3.5 同步原型（15/15）与正式前端（`npm run build` 通过，`verify-cr189-software` 36/36）。真实 Tauri／WebView2、真实项目源与用户验收未执行。
 
 ## 1. 当前实现与受影响模块
 
@@ -100,6 +100,20 @@
 - 数据库：不适用；无持久化结构、索引、迁移或协议变更。Feature—模型关系为只读投影（来源为 Feature Markdown 显式 DB 编号），模型正文来自现有 `docs/DB/` 文档。
 - 未决项：`declaredModelIds` 采用去掉代码围栏、Markdown 链接目标与 URL 后的显式 `DB-…` 编号匹配；真实项目文档中若有其他语义的 DB 编号提及也会形成待核对关联，需在真实项目读取后复核；本轮未实测真实项目解析。
 
+## 3.5 CR-189：灯笼悬挂与未关联模型折叠网格（2026-12-24）
+
+- 关联需求：[STORY-010 AC-47／48（修订 AC-42／43）](../Plan/Story/STORY-010-需求树与详细文档预览.md#cr-189模型灯笼纵向悬挂与未关联模型折叠展开2026-12-24)、[CR-189](../PRD/CR-189-导图模型灯笼悬挂与未关联模型折叠.md)、[UI-CR066-v3.2 §9](../UI/文档/UI-CR066-需求思维导图与阅读视图.md#9-cr-189模型灯笼纵向悬挂与未关联模型折叠展开2026-12-24)。
+- 状态：2026-12-24 用户反馈直接驱动，沿用 2026-12-23 同一 STORY-010 授权范围；先更新原型（`verify-cr189-design` **15/15**）再同步正式前端。`npm run build`（`tsc --noEmit` + Vite）通过，`node scripts/verify-cr189-software.mjs` **36/36**（含 CR-187/188 回归），报告见 [REPORT-CR189](../Test/REPORT-CR189-灯笼悬挂与未关联折叠验证.md)。真实 Tauri／WebView2、真实项目源异常态与用户验收未执行；未发布、未替换便携版。
+- **灯笼布局实现**（`src/modules/projects/requirementMindmap.ts`）：
+  - 新增 `MINDMAP_LANTERN_HEIGHT=34`、`MINDMAP_LANTERN_GAP=12`、`MINDMAP_LANTERN_START_GAP=22`、`MINDMAP_LANTERN_MAX_WIDTH=220` 与节点／边 `lantern` 标记。
+  - `MindmapChildIndex` 新增 `lanterns: Map<featureId, MindmapSourceNode[]>`；`buildMindmapChildIndex` 将有 `relationFeatureId` 的模型节点收进 `lanterns` 并跳过 `direct`／`orphans`，不再作为 Story 同级子项；`mindmapChildren` 的项目／Vision 根兜底跳过悬挂灯笼，避免被当作断链需求挂根；`mindmapFoldableIds` 将拥有灯笼的 Feature 标为可折叠。
+  - `layoutMindmap` 仍按需求子项布局 Story 列；在放置 Feature 后，若未折叠，则将其 `lanterns` 按 Feature 文档显式顺序放在 Feature 正下方：宽 `min(Feature宽,220)` 居中、高 34、首项距 Feature 底边 22、后续间距 12；每条关系生成 `MindmapEdge {dashed:true, lantern:true}`，路径由 `mindmapLanternEdgePath` 计算为 Feature 底边中心到灯笼顶边中心的竖线。若悬挂栈底 `+ MINDMAP_V_GAP` 超过全局 `cursor`，推进 `cursor`，为后续节点预留纵向空间并计入整图高度。折叠 Feature 时其 Story 子树与灯笼均不放置，展开恢复。
+- **未关联面板实现**（`RequirementMindmapPane.tsx`、`projects.css`）：
+  - 新增本地状态 `unlinkedOpen`（默认 `false`）与 `showUnlinked = featureModelIds !== undefined && unlinkedModels.length > 0`；工具栏在「全部展开」右侧渲染 `.req-map-unlinked-toggle` 按钮（数据库图标 + 「未关联模型」 + `.req-map-count` 数量徽标，`aria-expanded` 与 `.on` 展开态）。无未关联模型时按钮与面板均不渲染。
+  - 默认不渲染 `.req-map-unlinked`；展开时渲染 `#req-map-unlinked-panel` 与 `.req-map-unlinked-grid`，卡片为 `.req-map-unlinked-item`（`data-model-id`，点击 `onSelect(model.id)` 打开只读模型详情并在选中时 `.on`）。点击按钮收起时，若 `selectedUnlinked` 存在则调用 `onCloseDetail()` 清除选中并关闭详情。
+  - CSS：`.req-map-node.lantern` 圆角虚线卡片、`overflow:visible`、顶部 `::before` 8px 圆形挂环；`.req-map-edges path.lantern` 青绿 3-3 竖向虚线；工具栏按钮及数量徽标；底部 `.req-map-unlinked-grid` 使用 `display:grid; grid-template-columns:repeat(auto-fill,minmax(180px,1fr)); gap:8px; max-height:160px; overflow:auto;`，卡片 `width:100%; height:38px`，图标/编号/标题单行省略。
+- **夹具与验证**：`src/smoke/design-preview.ts` 与 `docs/UI/workbench-v4/data.js` 为 PRJ-1042 增加无关联的 `DB-004`／`DB-005` 合成模型（无表结构正文），使网格展示多卡片排列；原型脚本 `scripts/verify-cr189-design.mjs` 15/15；软件脚本 `scripts/verify-cr189-software.mjs` 36/36（灯笼几何、竖向虚线、零重叠、Feature 折叠联动、未关联默认隐藏/按钮/4 卡等宽等高网格/详情/收起清理、CR-187/188 详情与折叠定位、UI-SCROLL-001 三态、700px 窄屏、文档/预览目录、打开模型文档）。旧 `verify-cr187-cr188-*.mjs` 中“模型与 Story 同列／未关联始终显示”断言已被本轮取代，保留为历史证据。
+
 ## 3.2 r3：无真实 Vision 时项目根节点回退
 
 - 仅当需求源中没有真实 `kind=vision` 时，`RequirementsReading` 创建不写入业务源的 `displayRoot` 投影：标题取 `project.name`，正文由项目根目录文件清单查找 `README.md` 并读取；README 不存在时以空正文呈现，读取权限或 IO 错误仍展示为读取错误，不伪装成文件缺失。
@@ -131,4 +145,4 @@
 
 - **假设**：导图「适应窗口」按画布可用区等比缩放，下限 40%（低于 50% 会导致节点不可读，故下限取 40%、上限 100%）。
 - **未验证**：真实 Tauri 端到端（本次用 `?preview=design` 隔离夹具验证 React 组件行为）；深色主题下的导图配色；真实项目下 Epic 缺失 `parent` 时的归位显示。
-- **后续**：CR-187／CR-188 已于 2026-12-23 获授权后实现正式前端，隔离预览验证通过；真实 Tauri／WebView2、真实项目源解析、异常态与用户验收仍未完成，保持验证中／待验收。
+- **后续**：CR-187／CR-188／CR-189 已获授权并实现正式前端，原型与隔离预览验证通过；真实 Tauri／WebView2、真实项目源解析、异常态与用户验收仍未完成，保持验证中／待验收。

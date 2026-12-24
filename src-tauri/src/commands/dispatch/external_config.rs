@@ -153,6 +153,12 @@ pub(crate) fn prepare_subagent_platform_tools(
     cancel: &tokio::sync::watch::Receiver<bool>,
 ) -> Result<PlatformToolsConfig, String> {
     let mut rows = super::enabled_mcp_servers()?;
+    {
+        let token_of = |server: &super::McpRow| -> Result<Option<String>, String> {
+            crate::commands::capabilities::mcp_http_authorization(app, &server.id)
+        };
+        rows.retain(|server| super::subagent_mcp_server_usable(&run.cli, server, &token_of));
+    }
     if let Some((dir, project, feature)) = super::built_in_workbench_config(
         app,
         ctx.project_id.as_deref(),

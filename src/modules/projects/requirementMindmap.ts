@@ -24,9 +24,11 @@ export interface MindmapNode {
   modelId?: string;
   relationFeatureId?: string;
   missingModel?: boolean;
+  /** CR-189：模型节点像灯笼一样竖向悬挂在 Feature 下方。 */
+  lantern?: boolean;
 }
 
-export interface MindmapEdge { from: string; to: string; d: string; /** 模型关联是虚线，不是父子实线。 */ dashed?: boolean }
+export interface MindmapEdge { from: string; to: string; d: string; /** 模型关联是虚线，不是父子实线。 */ dashed?: boolean; /** CR-189：Feature 底边到灯笼顶边的竖向悬挂线。 */ lantern?: boolean }
 
 export interface MindmapLayout {
   nodes: MindmapNode[];
@@ -38,6 +40,11 @@ export interface MindmapLayout {
 export const MINDMAP_H_GAP = 58;
 export const MINDMAP_V_GAP = 16;
 export const MINDMAP_NODE_HEIGHT = 46;
+/* CR-189：Feature 下方灯笼式模型附属节点的紧凑尺寸与间距。 */
+export const MINDMAP_LANTERN_HEIGHT = 34;
+export const MINDMAP_LANTERN_GAP = 12;
+export const MINDMAP_LANTERN_START_GAP = 22;
+export const MINDMAP_LANTERN_MAX_WIDTH = 220;
 
 const KIND_ORDER: Record<string, number> = { project: 0, vision: 0, epic: 1, feature: 2, story: 3, bug: 4, model: 5 };
 
@@ -67,6 +74,8 @@ export interface MindmapChildIndex {
   direct: Map<string, MindmapSourceNode[]>;
   /** 无显式父项或父项不在集合内的条目；它们仍挂在 Vision/Project 下，但不伪造父项。 */
   orphans: MindmapSourceNode[];
+  /** CR-189：Feature 显式关联的模型附属节点（悬挂灯笼），不进入正常需求子项／Story 列。 */
+  lanterns: Map<string, MindmapSourceNode[]>;
   models: MindmapSourceNode[];
 }
 
@@ -74,10 +83,19 @@ export function buildMindmapChildIndex(nodes: MindmapSourceNode[]): MindmapChild
   const byId = new Map<string, MindmapSourceNode>();
   for (const node of nodes) if (!byId.has(node.id)) byId.set(node.id, node);
   const direct = new Map<string, MindmapSourceNode[]>();
+  const lanterns = new Map<string, MindmapSourceNode[]>();
   const orphans: MindmapSourceNode[] = [];
   const models: MindmapSourceNode[] = [];
   for (const node of nodes) {
-    if (node.kind === "model") models.push(node);
+    if (node.kind === "model") {
+      models.push(node);
+      if (node.relationFeatureId) {
+        const bucket = lanterns.get(node.relationFeatureId);
+        if (bucket) bucket.push(node);
+        else lanterns.set(node.relationFeatureId, [node]);
+        continue;
+      }
+    }
     const parent = node.parentId ? byId.get(node.parentId) : null;
     if (!parent) {
       if (node.kind !== "vision") orphans.push(node);
@@ -87,7 +105,7 @@ export function buildMindmapChildIndex(nodes: MindmapSourceNode[]): MindmapChild
     if (bucket) bucket.push(node);
     else direct.set(parent.id, [node]);
   }
-  return { nodes, byId, direct, orphans, models };
+  return { nodes, byId, direct, orphans, lanterns, models };
 }
 
 function sortChildren(list: MindmapSourceNode[]): MindmapSourceNode[] {
@@ -134,6 +152,8 @@ export function mindmapChildren(
     out.forEach(visit);
     for (const candidate of source.nodes) {
       if (reached.has(candidate.id)) continue;
+      // CR-189：悬挂灯笼由所属 Feature 渲染，不得当作断链需求兜底挂到根。
+      if (candidate.kind === "model" && candidate.relationFeatureId) continue;
       let representative = candidate;
       const ancestors = new Set<string>();
       while (!ancestors.has(representative.id)) {
@@ -154,6 +174,8 @@ export function mindmapChildren(
 export function mindmapFoldableIds(index: MindmapChildIndex, rootId: string, rootKind: string): Set<string> {
   const foldable = new Set<string>();
   for (const [parentId, children] of index.direct) if (children.length) foldable.add(parentId);
+  /* CR-189：仅悬挂模型、没有 Story 子项的 Feature 也可折叠（折叠同时隐藏其灯笼）。 */
+  for (const [featureId, lanterns] of index.lanterns) if (lanterns.length) foldable.add(featureId);
   if (mindmapChildren(index.nodes, { id: rootId, kind: rootKind }, index).length) foldable.add(rootId);
   return foldable;
 }
@@ -198,11 +220,35 @@ export function layoutMindmap(
       ...(sourceNode?.missingModel ? { missingModel: true } : {}),
     };
     placed.push(entry);
-    /* 模型与 Vision 之间是关联线（虚线），不是父子实线。 */
+    /* 需求父子连线：Feature→Story 仍为右侧实线贝塞尔；模型只通过下方灯笼悬挂（CR-189）。 */
     childNodes.forEach(child => edges.push({
       from: node.id, to: child.id, d: mindmapEdgePath(entry, child),
       dashed: child.kind === "model",
     }));
+    /* CR-189：Feature 的模型附属节点沿同一竖直轴线悬挂在下方，为悬挂栈预留纵向空间。 */
+    if (node.kind === "feature" && !collapsed.has(node.id)) {
+      const lanterns = childIndex.lanterns.get(node.id) ?? [];
+      if (lanterns.length) {
+        const lanternWidth = Math.min(width, MINDMAP_LANTERN_MAX_WIDTH);
+        const lanternX = x + (width - lanternWidth) / 2;
+        let lanternY = y + MINDMAP_NODE_HEIGHT + MINDMAP_LANTERN_START_GAP;
+        for (const lanternSource of lanterns) {
+          const lantern: MindmapNode = {
+            key: lanternSource.id, id: lanternSource.id, kind: "model", title: lanternSource.title || lanternSource.id,
+            x: lanternX, y: lanternY, width: lanternWidth, height: MINDMAP_LANTERN_HEIGHT, depth: depth + 1, broken: false,
+            ...(lanternSource.modelId ? { modelId: lanternSource.modelId } : {}),
+            ...(lanternSource.relationFeatureId ? { relationFeatureId: lanternSource.relationFeatureId } : {}),
+            ...(lanternSource.missingModel ? { missingModel: true } : {}),
+            lantern: true,
+          };
+          placed.push(lantern);
+          edges.push({ from: node.id, to: lantern.id, d: mindmapLanternEdgePath(entry, lantern), dashed: true, lantern: true });
+          lanternY += MINDMAP_LANTERN_HEIGHT + MINDMAP_LANTERN_GAP;
+        }
+        const tailBottom = lanternY - MINDMAP_LANTERN_GAP;
+        if (tailBottom + MINDMAP_V_GAP > cursor) cursor = tailBottom + MINDMAP_V_GAP;
+      }
+    }
     return entry;
   };
 
@@ -223,8 +269,14 @@ export function mindmapEdgePath(from: MindmapNode, to: MindmapNode): string {
   return `M ${x1} ${y1} C ${x1 + bend} ${y1}, ${x2 - bend} ${y2}, ${x2} ${y2}`;
 }
 
+/** CR-189：Feature 底边中心到模型灯笼顶边中心的竖向虚线。 */
+export function mindmapLanternEdgePath(from: MindmapNode, to: MindmapNode): string {
+  const x = from.x + from.width / 2;
+  return `M ${x} ${from.y + from.height} L ${to.x + to.width / 2} ${to.y}`;
+}
+
 /** 把需求源摊平为导图可用的集合（Vision 在前，其余按已解析的父子关系）；
- *  CR-187：模型按 Feature 源文档显式列出的 DB 编号生成附属关联投影，与 Story 并列，
+ *  CR-187／CR-189：模型按 Feature 源文档显式列出的 DB 编号生成附属投影，竖向悬挂在 Feature 下方，
  *  关系 id 与模型源身份分开，不是需求实体的父子项。 */
 export function mindmapSource(
   sources: ReadingSource[],

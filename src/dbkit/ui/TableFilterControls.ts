@@ -19,7 +19,7 @@ export function filterValueControl(state: FilterValueState, label: string, onCom
   const button = document.createElement("button"); button.type = "button";
   button.className = "fb-txt fb-val";
   button.textContent = state.val || (state.touched ? '""' : "<?>");
-  if (!state.val) button.classList.add("empty");
+  if (!state.val) button.classList.add("is-empty");
   if (/null/i.test(state.op)) button.style.display = "none";
   button.setAttribute("aria-label", label);
   const inList = /(^|\s)in$/i.test(state.op.trim());

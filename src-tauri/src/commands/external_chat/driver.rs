@@ -73,7 +73,10 @@ pub(crate) struct PreparedDriver {
     had_output: bool,
 }
 
-const CONFIG_WAIT: Duration = Duration::from_secs(45);
+// 初始化与 session/new 需要等待执行器启动、以及其在 session/new 内同步拉起已配置 MCP
+//（含 npx 首次下载/启动）。实测冷启动 session/new 可到 26s 且受安全软件重启影响显著变慢；
+// 45s 余量不足，改为 120s，仍是有界等待而非无限等待。
+const CONFIG_WAIT: Duration = Duration::from_secs(120);
 const TURN_WAIT: Duration = Duration::from_secs(1200);
 const STOP_WAIT: Duration = Duration::from_secs(12);
 
@@ -356,13 +359,39 @@ impl PreparedDriver {
         cancellable: bool,
     ) -> Result<Value, DriverFailure> {
         let id = self.id();
-        let deadline = Instant::now() + duration;
+        let started = Instant::now();
+        let deadline = started + duration;
         let method = call.method();
-        self.writer
+        let context = |message: String| {
+            DriverFailure::new(
+                format!(
+                    "{message}（{}，已等待 {:.1}s）",
+                    method,
+                    started.elapsed().as_secs_f32()
+                ),
+                self.written,
+            )
+        };
+        if let Err(error) = self
+            .writer
             .send(&call.request(WireProtocol::Acp, id), deadline)
             .await
-            .map_err(|e| DriverFailure::new(e.to_string(), self.written))?;
-        self.response(id, abort, deadline, cancellable, method).await
+        {
+            return Err(context(error.to_string()));
+        }
+        self.response(id, abort, deadline, cancellable, method)
+            .await
+            .map_err(|failure| {
+                DriverFailure::new(
+                    format!(
+                        "{}（{}，已等待 {:.1}s）",
+                        failure.message,
+                        method,
+                        started.elapsed().as_secs_f32()
+                    ),
+                    failure.prompt_written,
+                )
+            })
     }
 
     async fn response(

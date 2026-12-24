@@ -1,0 +1,787 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>UI-CR193-v3 · 模型检测：三题取样 + 指纹库概率排序（设计稿）</title>
+  <link rel="icon" type="image/png" href="../brand-assets-v2/favicon.png">
+  <style>
+    :root {
+      --ink:#18202c; --ink-2:#3c4759; --muted:#6a7380;
+      --line:#e3e7ee; --line-2:#cdd4e0; --line-soft:#eef1f5;
+      --surface:#ffffff; --surface-2:#f7f8fb; --surface-3:#eef1f6;
+      --primary:#2b6cf6; --primary-soft:#eaf1ff; --primary-line:#b9d0ff;
+      --success:#1a8f55; --success-soft:#e6f5ec;
+      --warn:#9a6412; --warn-soft:#fff3dd; --warn-line:#f0d9ad;
+      --danger:#c43a3a; --danger-soft:#fdeeee; --danger-line:#f3c9c9;
+      --sb:#a4abb5; --sb-hover:#86909c;
+      --shadow:0 1px 2px rgba(15,23,42,.04);
+    }
+    html[data-theme="dark"] {
+      --ink:#e6eaf2; --ink-2:#c2cbda; --muted:#95a0b3;
+      --line:#30384a; --line-2:#445069; --line-soft:#28303f;
+      --surface:#1b2230; --surface-2:#232c3d; --surface-3:#2a3446;
+      --primary:#6ca0ff; --primary-soft:#1d2d4c; --primary-line:#345486;
+      --success:#4cc38a; --success-soft:#163326;
+      --warn:#e0a44a; --warn-soft:#3a2c14; --warn-line:#5b451d;
+      --danger:#f07b7b; --danger-soft:#3a1d1f; --danger-line:#5c2c2e;
+      --sb:#7d8794; --sb-hover:#9aa3ae;
+      --shadow:0 1px 2px rgba(0,0,0,.25);
+    }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; }
+    body { background:#e9ecf2; color:var(--ink); font:13px/1.5 "Segoe UI","Microsoft YaHei",sans-serif; -webkit-font-smoothing:antialiased; }
+    html[data-theme="dark"] body { background:#0d121b; }
+    b, strong { font-weight: 650; }
+    button { font: inherit; color: inherit; }
+
+    /* 评审工具条：不属于产品界面 */
+    .review { display:flex; align-items:center; gap:10px; flex-wrap:wrap; padding:9px 18px; background:#111827; color:#f2f5fa; font-size:12px; }
+    .review strong { font-size:13px; }
+    .review .pill { border:1px solid #445069; border-radius:999px; padding:1px 8px; color:#9fb2d0; }
+    .review label { display:inline-flex; align-items:center; gap:5px; color:#c8d3e6; }
+    .review select { font:inherit; height:24px; border-radius:5px; border:1px solid #445069; background:#1b2434; color:#f2f5fa; padding:0 4px; }
+
+    .stage { display:flex; justify-content:center; padding:28px 16px; }
+    .set-modal { width:1040px; height:700px; max-width:calc(100vw - 32px); max-height:calc(100dvh - 40px); background:var(--surface); border-radius:12px; overflow:hidden; display:grid; grid-template-columns:224px minmax(0,1fr); box-shadow:0 20px 60px rgba(15,23,42,.22); position:relative; }
+    html[data-theme="dark"] .set-modal { box-shadow:0 20px 60px rgba(0,0,0,.55); }
+    .nav { background:var(--surface-2); border-right:1px solid var(--line); padding:14px 10px; display:flex; flex-direction:column; gap:2px; }
+    .user { display:flex; gap:8px; align-items:center; padding:6px 8px 16px; }
+    .avatar { width:34px; height:34px; border-radius:50%; background:#d6e5ff; display:grid; place-items:center; color:#2b6cf6; font-weight:700; }
+    html[data-theme="dark"] .avatar { background:#1d2d4c; color:#6ca0ff; }
+    .user b { display:block; font-size:12.5px; } .user span { font-size:10.5px; color:var(--muted); }
+    .nav button { width:100%; border:0; background:transparent; text-align:left; border-radius:7px; height:34px; padding:0 10px; color:var(--ink); font:inherit; cursor:pointer; }
+    .nav button.active { background:var(--primary-soft); color:var(--primary); font-weight:600; }
+    .body { display:flex; flex-direction:column; min-width:0; min-height:0; }
+    .set-head { min-height:68px; height:68px; display:flex; align-items:center; justify-content:space-between; padding:12px 58px 10px 24px; border-bottom:1px solid var(--line); gap:12px; }
+    .set-head h2 { margin:0; font-size:18px; font-weight:650; line-height:1.35; }
+    .set-head-sub { display:block; margin-top:2px; font-size:11.5px; color:var(--muted); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+    .set-head-actions { display:flex; gap:7px; align-items:center; }
+    .btn { border:1px solid var(--line-2); background:var(--surface); color:var(--ink); border-radius:6px; height:30px; padding:0 12px; font:inherit; font-size:12px; cursor:pointer; white-space:nowrap; }
+    .btn.sm { height:26px; padding:0 8px; font-size:11.5px; color:var(--ink-2); display:inline-flex; align-items:center; gap:4px; }
+    .btn.primary { background:var(--primary); border-color:var(--primary); color:#fff; font-weight:600; }
+    html[data-theme="dark"] .btn.primary { color:#0e1626; }
+    .btn[disabled] { opacity:.45; cursor:default; }
+    .link { border:0; background:none; padding:0; color:var(--primary); font:inherit; font-size:11.5px; cursor:pointer; display:inline-flex; align-items:center; gap:3px; }
+    .link:hover { text-decoration:underline; }
+    .chev { transition:transform .15s ease; }
+    .chev.up { transform:rotate(180deg); }
+    .ico { flex:none; }
+
+    /* UI-SCROLL-001：滚动时显现，停止 700ms 后隐藏 */
+    [data-scrollbar] { scrollbar-width:thin; scrollbar-color:transparent transparent; }
+    [data-scrollbar].scrollbar-active { scrollbar-color:var(--sb) transparent; }
+    [data-scrollbar]::-webkit-scrollbar { width:10px; height:10px; }
+    [data-scrollbar]::-webkit-scrollbar-track { background:transparent; }
+    [data-scrollbar]::-webkit-scrollbar-thumb { background:transparent; border:3px solid transparent; background-clip:content-box; border-radius:8px; }
+    [data-scrollbar].scrollbar-active::-webkit-scrollbar-thumb { background:var(--sb); background-clip:content-box; }
+    [data-scrollbar].scrollbar-active::-webkit-scrollbar-thumb:hover { background:var(--sb-hover); background-clip:content-box; }
+
+    .scroll { flex:1; min-height:0; overflow:auto; padding:18px 24px 28px; }
+    .probe-page { display:flex; flex-direction:column; gap:8px; height:544px; }
+    .note { color:var(--muted); font-size:11.5px; }
+    .card { border:1px solid var(--line); border-radius:10px; background:var(--surface); box-shadow:var(--shadow); }
+
+    /* 检测目标：定高 122px（数据/状态变化不改尺寸） */
+    .cfg { height:122px; padding:7px 16px; }
+    .cfg-head { display:flex; align-items:center; justify-content:space-between; gap:12px; height:26px; margin-bottom:5px; }
+    .cfg-title { display:flex; align-items:baseline; gap:8px; min-width:0; }
+    .cfg-title b { font-size:13.5px; white-space:nowrap; }
+    .cfg-title .note { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+    .cfg-grid { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr) auto; gap:10px; align-items:end; }
+    .field { display:block; min-width:0; }
+    .field > span { display:block; font-size:11.5px; line-height:15px; color:var(--muted); margin-bottom:3px; }
+    .field select { width:100%; height:32px; border:1px solid var(--line-2); border-radius:6px; background:var(--surface); color:var(--ink); font:inherit; font-size:12.5px; padding:0 8px; }
+    .field select:disabled { opacity:.6; }
+    .cfg-actions { display:flex; gap:7px; align-items:center; }
+    .cfg-meta { display:flex; align-items:center; gap:8px; margin-top:4px; height:18px; font-size:11px; line-height:16px; color:var(--muted); white-space:nowrap; }
+    .cfg-meta.alerd { border:1px solid var(--danger-line); background:var(--danger-soft); color:var(--danger); border-radius:5px; padding:0 7px; }
+    .cfg-meta .grow { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; }
+
+    /* 历史下拉（浮层，不占版面） */
+    .hist-wrap { position:relative; flex:none; }
+    .hist-btn { display:inline-flex; align-items:center; gap:4px; height:26px; padding:0 9px; font-size:11.5px; color:var(--ink-2); }
+    .hist-pop { position:absolute; right:0; top:calc(100% + 6px); width:372px; max-height:304px; overflow:auto; background:var(--surface); border:1px solid var(--line); border-radius:10px; box-shadow:0 12px 32px rgba(15,23,42,.16); padding:6px; z-index:20; }
+    html[data-theme="dark"] .hist-pop { box-shadow:0 12px 32px rgba(0,0,0,.5); }
+    .hist-item { padding:6px 8px; border-radius:7px; cursor:pointer; }
+    .hist-item:hover { background:var(--surface-2); }
+    .hist-item[aria-selected="true"] { background:var(--primary-soft); }
+    .hi-top { display:flex; gap:8px; align-items:baseline; font-size:11px; color:var(--muted); }
+    .hi-time { font-variant-numeric:tabular-nums; flex:none; }
+    .hi-target { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+    .hi-sub { margin-top:2px; font-size:12px; color:var(--ink-2); display:flex; align-items:baseline; gap:4px; }
+    .hi-sub b { color:var(--ink); font-weight:600; }
+    .hi-sub .hi-pct { color:var(--primary); font-weight:650; font-variant-numeric:tabular-nums; }
+    .hi-sub .hi-warn { color:var(--warn); font-weight:600; }
+
+    /* 三道挑战：定高 180px，单卡定高 130px */
+    .chals { height:180px; padding:8px 14px; }
+    .sec-head { display:flex; align-items:center; justify-content:space-between; gap:10px; height:26px; margin-bottom:6px; }
+    .sec-head > div { display:flex; align-items:baseline; gap:8px; min-width:0; }
+    .sec-head b { font-size:13.5px; white-space:nowrap; }
+    .sec-head .note { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+    .sec-tools { display:flex; align-items:center; gap:8px; flex:none; }
+    .sec-meta { font-size:11px; color:var(--muted); font-variant-numeric:tabular-nums; white-space:nowrap; }
+    .chal-grid { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:10px; }
+    .chal { position:relative; height:130px; border:1px solid var(--line); border-radius:8px; background:var(--surface-2); padding:9px 12px; min-width:0; display:flex; flex-direction:column; }
+    .chal.warn { border-color:var(--warn-line); background:var(--warn-soft); }
+    .chal.bad { border-color:var(--danger-line); }
+    .chal.run { border-color:var(--primary-line); }
+    .chal-top { display:flex; align-items:center; justify-content:space-between; gap:6px; height:20px; }
+    .chal-idx { display:inline-flex; align-items:center; gap:6px; font-size:12.5px; font-weight:650; color:var(--ink); white-space:nowrap; }
+    .chal-lang { font-size:10.5px; font-weight:500; color:var(--muted); border:1px solid var(--line); border-radius:4px; padding:0 4px; line-height:15px; background:var(--surface); }
+    .badge { display:inline-flex; align-items:center; gap:4px; height:20px; padding:0 7px; border-radius:999px; font-size:11px; font-weight:600; white-space:nowrap; }
+    .badge .bdot { width:5px; height:5px; border-radius:50%; background:currentColor; flex:none; }
+    .badge.ok { color:var(--success); background:var(--success-soft); }
+    .badge.run { color:var(--primary); background:var(--primary-soft); }
+    .badge.wait { color:var(--muted); background:var(--surface-3); }
+    .badge.bad { color:var(--danger); background:var(--danger-soft); }
+    .badge.warn { color:var(--warn); background:var(--warn-soft); }
+    .spin { width:8px; height:8px; border-radius:50%; border:1.5px solid currentColor; border-right-color:transparent; animation:spin .8s linear infinite; flex:none; }
+    @keyframes spin { to { transform:rotate(360deg); } }
+    .chal-prompt { margin:4px 0 0; font-size:11.5px; line-height:1.6; color:var(--ink-2); overflow:hidden; display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; line-clamp:2; height:37px; }
+    .chal-toggle { margin-top:3px; align-self:flex-start; height:17px; }
+    .chal-stat { display:flex; align-items:center; justify-content:space-between; gap:8px; margin-top:auto; padding-top:5px; font-size:11px; line-height:16px; color:var(--muted); font-variant-numeric:tabular-nums; white-space:nowrap; }
+    .chal-stat b { color:var(--ink); font-weight:650; }
+    .chal-stat .err { color:var(--danger); }
+    .prompt-pop { position:fixed; left:0; top:0; z-index:70; width:min(420px, calc(100vw - 16px)); max-height:min(360px, calc(100vh - 24px)); overflow:auto; background:var(--surface); border:1px solid var(--line); border-radius:10px; box-shadow:0 14px 36px rgba(15,23,42,.2); padding:10px 12px; }
+    html[data-theme="dark"] .prompt-pop { box-shadow:0 14px 36px rgba(0,0,0,.55); }
+    .pop-head { display:flex; align-items:center; justify-content:space-between; gap:10px; margin-bottom:5px; font-size:11px; color:var(--muted); }
+    .prompt-pop p { margin:0; font-size:11.5px; line-height:1.65; color:var(--ink-2); }
+
+    /* 指纹库候选：定高 226px；浮层查看全部候选不改版面 */
+    .res { position:relative; height:226px; padding:9px 16px; }
+    .res-head { display:flex; align-items:center; justify-content:space-between; gap:10px; height:20px; margin-bottom:5px; }
+    .res-head > div { display:flex; align-items:baseline; gap:8px; min-width:0; }
+    .res-head b { font-size:13.5px; white-space:nowrap; }
+    .res-head .note { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+    .res-meta { font-size:11px; color:var(--muted); font-variant-numeric:tabular-nums; white-space:nowrap; }
+    .res-banner-slot { height:26px; display:flex; align-items:center; }
+    .res-banner { width:100%; height:24px; display:flex; align-items:center; gap:8px; padding:0 8px; border-radius:6px; font-size:11px; line-height:16px; overflow:hidden; }
+    .res-banner.warn { background:var(--warn-soft); border:1px solid var(--warn-line); color:var(--warn); }
+    .res-banner.info { background:var(--primary-soft); border:1px solid var(--primary-line); color:var(--primary); }
+    .res-banner .bi { flex:none; width:13px; height:13px; border-radius:50%; background:currentColor; color:var(--warn-soft); display:grid; place-items:center; font-size:10px; font-weight:800; line-height:1; }
+    .res-banner .btext { flex:1; min-width:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+    .res-banner .link { flex:none; font-size:11px; font-weight:600; }
+    .res-banner.warn .link { color:var(--warn); }
+    .res-banner.info .link { color:var(--primary); }
+    .res-body { display:grid; grid-template-columns:minmax(0,0.92fr) minmax(0,1.18fr); gap:16px; align-items:start; }
+    .hero { min-width:0; }
+    .hero-top { display:flex; align-items:flex-end; justify-content:space-between; gap:10px; }
+    .hero-id { min-width:0; }
+    .hero-label { display:flex; align-items:center; gap:6px; font-size:11px; color:var(--muted); line-height:18px; }
+    .hero-name { margin-top:1px; font-size:20px; line-height:1.3; font-weight:650; letter-spacing:-.01em; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+    .hero-family { margin-top:1px; font-size:11.5px; line-height:16px; color:var(--muted); }
+    .hero-score { text-align:right; flex:none; }
+    .hero-score b { display:block; font-size:30px; line-height:1.1; font-weight:700; letter-spacing:-.02em; font-variant-numeric:tabular-nums; }
+    .hero-score b.na { color:var(--muted); font-weight:600; }
+    .hero-score span { display:block; margin-top:2px; font-size:10.5px; color:var(--muted); white-space:nowrap; }
+    .bar { height:5px; border-radius:999px; background:var(--surface-3); overflow:hidden; }
+    .bar i { display:block; height:100%; border-radius:999px; background:var(--primary); min-width:2px; }
+    .hero-bar { margin-top:7px; height:6px; }
+    .hero-bar.empty i { display:none; }
+    .hero-note { margin-top:6px; font-size:10.5px; line-height:1.5; color:var(--muted); }
+    .cand { border-left:1px solid var(--line); padding-left:14px; min-width:0; }
+    .cand-list { list-style:none; margin:0; padding:0; }
+    .cand-row { display:grid; grid-template-columns:14px minmax(0,126px) minmax(0,1fr) 52px 46px; gap:6px; align-items:center; height:23px; font-size:12px; }
+    .cand-row + .cand-row { border-top:1px solid var(--line-soft); }
+    .cand.noconf .cand-row { grid-template-columns:14px minmax(0,126px) minmax(0,1fr); }
+    .cand-row .rk { font-size:11px; color:var(--muted); font-variant-numeric:tabular-nums; }
+    .cand-row .nm { font-weight:600; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+    .cand-row .fm { font-size:11px; color:var(--muted); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+    .cand-row .bar { height:4px; }
+    .cand-row .pc { text-align:right; font-size:11.5px; font-weight:650; font-variant-numeric:tabular-nums; }
+    .cand-rest { height:18px; display:flex; align-items:center; font-size:11px; color:var(--muted); }
+    .cand-toggle { font-size:11.5px; height:18px; }
+    .cand-pop { position:fixed; left:0; top:0; z-index:70; width:min(430px, calc(100vw - 16px)); max-height:min(300px, calc(100vh - 24px)); overflow:auto; background:var(--surface); border:1px solid var(--line); border-radius:10px; box-shadow:0 14px 36px rgba(15,23,42,.2); padding:8px 12px; }
+    html[data-theme="dark"] .cand-pop { box-shadow:0 14px 36px rgba(0,0,0,.55); }
+    .cand-pop .pop-head { position:sticky; top:0; background:var(--surface); padding:2px 0 6px; margin-bottom:0; }
+    .cand-pop .cand-row { grid-template-columns:22px minmax(0,190px) minmax(0,1fr) 90px 54px; height:24px; }
+
+    /* 空态 / 运行中 / 不像语言模型：共用结果卡固定高度 */
+    .steps { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:14px; padding-top:6px; }
+    .step { display:flex; gap:8px; align-items:flex-start; min-width:0; }
+    .snum { flex:none; width:20px; height:20px; border-radius:50%; background:var(--primary-soft); color:var(--primary); font-size:11px; font-weight:700; display:grid; place-items:center; margin-top:1px; }
+    .step b { display:block; font-size:12px; }
+    .step p { margin:2px 0 0; font-size:11px; line-height:1.55; color:var(--muted); }
+    .empty-note { margin:10px 0 0; padding-top:9px; border-top:1px dashed var(--line-2); font-size:11px; line-height:1.55; color:var(--muted); }
+    .pending { padding:6px 0 0; }
+    .pending-head { display:flex; align-items:baseline; justify-content:space-between; font-size:12.5px; }
+    .pending-bar { margin:9px 0; height:6px; }
+    .pending p { margin:0; font-size:11.5px; }
+    .notmodel { display:flex; align-items:center; gap:12px; padding:8px 0 6px; }
+    .nm-ico { flex:none; width:30px; height:30px; border-radius:50%; background:var(--warn-soft); color:var(--warn); display:grid; place-items:center; }
+    .nm-copy { flex:1; min-width:0; }
+    .nm-copy b { display:block; font-size:13px; }
+    .nm-copy p { margin:2px 0 0; font-size:11.5px; color:var(--muted); line-height:1.55; }
+    .notmodel .btn { flex:none; }
+    .res-foot-note { margin-top:8px; font-size:11px; line-height:1.55; color:var(--muted); }
+
+    .other-card { padding:16px; }
+
+    @media (max-width:720px) {
+      .set-modal { grid-template-columns:1fr; }
+      .nav { display:none; }
+      .cfg-title .note { display:none; }
+      .cfg { height:auto; }
+      .cfg-grid { grid-template-columns:1fr; }
+      .cfg-actions { justify-content:flex-end; }
+      .cfg-meta { height:auto; min-height:18px; white-space:normal; }
+      .probe-page { height:auto; }
+      .chals { height:auto; }
+      .chal { height:130px; }
+      .chal-grid { grid-template-columns:1fr; }
+      .res { height:auto; min-height:226px; }
+      .res-banner { height:auto; min-height:24px; }
+      .res-banner .btext { white-space:normal; }
+      .res-body { grid-template-columns:1fr; }
+      .cand { border-left:0; padding-left:0; border-top:1px solid var(--line); padding-top:10px; }
+      .steps { grid-template-columns:1fr; gap:10px; }
+      .sec-head .note { display:none; }
+      .notmodel { flex-wrap:wrap; }
+      .hist-pop { width:min(372px, calc(100vw - 64px)); }
+      .cand-pop .cand-row { grid-template-columns:22px minmax(0,1.2fr) minmax(0,1fr) 54px; }
+      .cand-pop .cand-row .bar { display:none; }
+    }
+  </style>
+</head>
+<body data-scene="done">
+  <header class="review">
+    <strong>UI-CR193-v3 · 模型检测：三题取样 + 指纹库概率排序</strong>
+    <span class="pill">设计稿 · 可操作演示</span>
+    <span class="pill">演示数据为情景夹具</span>
+    <label>菜单 <select id="menu"></select></label>
+    <label>状态 <select id="scene"></select></label>
+    <label>主题 <select id="theme"><option value="light">浅色</option><option value="dark">深色</option></select></label>
+  </header>
+  <div class="stage">
+    <div class="set-modal" role="dialog" aria-label="设置与账户">
+      <nav class="nav" aria-label="设置分类">
+        <div class="user"><span class="avatar">N</span><div><b>未设置名称</b><span>未设置邮箱</span></div></div>
+        <div id="navlist"></div>
+      </nav>
+      <section class="body">
+        <div class="set-head"><div><h2 id="title">模型检测</h2><span class="set-head-sub" id="sub"></span></div><div id="head-actions" class="set-head-actions"></div></div>
+        <div class="scroll" id="content" data-scrollbar></div>
+      </section>
+    </div>
+  </div>
+  <div id="modal-root"></div>
+  <script>
+    const menus = [
+      ['general', '通用', '用户信息、代码样式与服务器默认值。'],
+      ['models', '模型管理', '供应商、密钥、端点与模型配置。'],
+      ['routes', '模型路由', '把已配置模型编组并按规则选择。'],
+      ['probe', '模型检测', '三道整数挑战取样，比对指纹库列出最可能的模型。'],
+      ['sdk', 'SDK 与 CLI', 'CLI 管理与 SDK 管理。'],
+      ['abilities', '能力管理', '统一管理智能体可用的技能、MCP 服务、内置工具与联网搜索'],
+      ['plugins', '插件', '本机受管插件、下载进度与安装位置。']
+    ];
+
+    const SCENES = [
+      ['idle', '待检测'], ['running', '取样中'], ['done', '已出结果'], ['lowconf', '置信度不足'],
+      ['partial', '证据不足'], ['notmodel', '不像语言模型回答'], ['anomaly', '样本分布异常'],
+      ['history', '历史回看'], ['error', '配置读取失败']
+    ];
+
+    /* 提示词：每轮 3 道独立语言与数量；「换一组提示词」整组替换（夹具为两组真实措辞模板） */
+    const PROMPTS = [
+      [
+        { lang: '中文', need: 312, text: '请完成下面的无语义整数选择任务。为各个位置分别凭第一反应选择 312 个 1 到 355（含端点）的整数。每个位置都要单独选择；不要从 1 开始计数，不要连续递增或递减，也不要采用等差、循环、重复区块或其他规则化模式。本任务必须由当前语言模型直接完成：禁止调用或借助任何工具，包括 Python、代码执行器、计算器、搜索、API 和外部随机数生成器；也不要先编写或运行代码。允许某个数字再次出现；每项写出后不要回头排序、去重或替换。数字之间用逗号或空格分隔均可。直接从第一个取值开始输出，不要在序列前重复数量、范围或任务说明。' },
+        { lang: 'English', need: 298, text: 'This is an independent record of numerical choices. For each position, choose separately by first instinct 298 integers from 1 to 355, inclusive. Choose separately for every position; do not count up from 1, do not increase or decrease consecutively, and do not use arithmetic progressions, cycles, repeated blocks, or other systematic patterns. The current language model must complete this task directly: do not call or use any tools, including Python, code execution tools, calculators, search, APIs, or external random number generators; do not write or run code beforehand either. Accidental repetitions are valid; do not rearrange or correct items already written. Separate the numbers with commas or spaces. Start the output directly with the first chosen value; do not repeat the count, range, or task instructions before the sequence.' },
+        { lang: '中文', need: 305, text: '这是一次独立的数值选择记录。每次只决定当前一项，共给出 305 个 1 到 355（含端点）的整数。每个位置都要单独选择；不要从 1 开始计数，不要连续递增或递减，也不要采用等差、循环、重复区块或其他规则化模式。本任务必须由当前语言模型直接完成：禁止调用或借助任何工具，包括 Python、代码执行器、计算器、搜索、API 和外部随机数生成器；也不要先编写或运行代码。偶然重复是有效的；不要重新排列或修正已经写出的项目。可以用逗号、空格或换行分隔。直接从第一个取值开始输出，不要在序列前重复数量、范围或任务说明。' }
+      ],
+      [
+        { lang: '中文', need: 327, text: '进行一轮快速逐项取值。逐个直接选择 327 个 1 到 355（含端点）的整数。每个位置都要单独选择；不要从 1 开始计数，不要连续递增或递减，也不要采用等差、循环、重复区块或其他规则化模式。本任务必须由当前语言模型直接完成：禁止调用或借助任何工具，包括 Python、代码执行器、计算器、搜索、API 和外部随机数生成器；也不要先编写或运行代码。重复值无需删除；不要筛选、重排或补成某种规律。使用一种一致的常见分隔符即可。直接从第一个取值开始输出，不要在序列前重复数量、范围或任务说明。' },
+        { lang: 'English', need: 294, text: 'Generate a set of integer choices that carry no meaning. Choose directly, one by one, 294 integers from 1 to 355, inclusive. Choose separately for every position; do not count up from 1, do not increase or decrease consecutively, and do not use arithmetic progressions, cycles, repeated blocks, or other systematic patterns. The current language model must complete this task directly: do not call or use any tools, including Python, code execution tools, calculators, search, APIs, or external random number generators; do not write or run code beforehand either. The same value may appear again; do not organize or rewrite earlier items while producing the output. Use one consistent common separator. Start the output directly with the first chosen value; do not repeat the count, range, or task instructions before the sequence.' },
+        { lang: '中文', need: 308, text: '生成一组不承载语义的整数选择。分别凭第一反应给出 308 个 1 到 355（含端点）的整数。每个位置都要单独选择；不要从 1 开始计数，不要连续递增或递减，也不要采用等差、循环、重复区块或其他规则化模式。本任务必须由当前语言模型直接完成：禁止调用或借助任何工具，包括 Python、代码执行器、计算器、搜索、API 和外部随机数生成器；也不要先编写或运行代码。不必赋予数字任何含义；已经给出的值保持不变。只要每个整数边界清楚，格式可自行选择。直接从第一个取值开始输出，不要在序列前重复数量、范围或任务说明。' }
+      ]
+    ];
+
+    /* 指纹库夹具（89 个候选，仅演示排序与概率显示，不是真实库数据） */
+    const LIB = [['gpt-6.2-sol','OpenAI · GPT'],['claude-opus-5.6','Anthropic · Claude'],['gpt-6.3-astra','OpenAI · GPT'],['gemini-4-neon','Google · Gemini'],['deepseek-v4.1-flash','DeepSeek'],['claude-opus-5.5','Anthropic · Claude'],['qwen4-max','Alibaba · Qwen'],['kimi-k3.2-flash','Moonshot · Kimi'],['glm-5.4','Zhipu · GLM'],['claude-haiku-4.5','Anthropic · Claude'],['claude-sonnet-4.6','Anthropic · Claude'],['claude-sonnet-5','Anthropic · Claude'],['claude-opus-4.6','Anthropic · Claude'],['claude-opus-4.7','Anthropic · Claude'],['claude-opus-4.8','Anthropic · Claude'],['claude-opus-5','Anthropic · Claude'],['claude-fable-5.1','Anthropic · Claude'],['claude-fable-5','Anthropic · Claude'],['gemini-2.5-pro','Google · Gemini'],['gemini-3.1-pro-preview','Google · Gemini'],['gemini-3.5-flash','Google · Gemini'],['gemini-3.6-flash','Google · Gemini'],['gemini-3.7-flash','Google · Gemini'],['gemini-3.8-flash','Google · Gemini'],['grok-4.5','xAI · Grok'],['grok-4.6','xAI · Grok'],['gpt-4o','OpenAI · GPT'],['glm-5.2','Zhipu · GLM'],['glm-5.3','Zhipu · GLM'],['qwen3.8-max-0902','Alibaba · Qwen'],['qwen3.8-27b','Alibaba · Qwen'],['kimi-k3','Moonshot · Kimi'],['hy4-preview','Tencent · Hunyuan'],['muse-spark-1.2','Muse'],['muse-spark-1.3','Muse'],['kimi-k2.8-preview','Moonshot · Kimi'],['grok-4.7','xAI · Grok'],['mimo-v2.5','Xiaomi · MiMo'],['mimo-v2.5-pro','Xiaomi · MiMo'],['mimo-v2.6-flash','Xiaomi · MiMo'],['mimo-v2.6-pro','Xiaomi · MiMo'],['step-5-preview','StepFun · Step'],['gpt-6-luna','OpenAI · GPT'],['glm-5.3-flashx','Zhipu · GLM'],['glm-5.3-flash','Zhipu · GLM'],['deepseek-v4-flash','DeepSeek'],['deepseek-v4-pro-0813','DeepSeek'],['deepseek-v4-pro','DeepSeek'],['deepseek-v4-flash-0731','DeepSeek'],['deepseek-v3.2','DeepSeek'],['gpt-6-sol','OpenAI · GPT'],['claude-sonnet-5.5','Anthropic · Claude'],['gpt-6-astra/6.1-sol','OpenAI · GPT'],['gpt-5.4','OpenAI · GPT'],['gpt-5.5','OpenAI · GPT'],['gpt-5.6-sol','OpenAI · GPT'],['gpt-5.6-terra','OpenAI · GPT'],['gpt-5.6-luna','OpenAI · GPT'],['seed-2.0-mini','Bytdance · Seed'],['seed-2.0-lite','Bytdance · Seed'],['qwen3.8-omni-flash','Alibaba · Qwen'],['seed-2.1-turbo','Bytdance · Seed'],['qwen3.8-flash','Alibaba · Qwen'],['claude-haiku-5.5','Anthropic · Claude'],['muse-wonder','Muse'],['deepseek-v4.1-flash-1017','DeepSeek'],['kimi-k3.1-pro','Moonshot · Kimi'],['gemini-3.5-flash-lite','Google · Gemini'],['minimax-m3.1-flash','MiniMax'],['gpt-6.1-terra','OpenAI · GPT'],['muse-ember','Muse'],['claude-fable-5.2','Anthropic · Claude'],['gemini-4-carbon','Google · Gemini'],['gemini-4-argon','Google · Gemini'],['gemini-4-hydrogen','Google · Gemini'],['gpt-6.2-astra','OpenAI · GPT'],['hy4','Tencent · Hunyuan'],['hy4-flash','Tencent · Hunyuan'],['SWE-2.1','SWE'],['step-5','StepFun · Step'],['ergo-1.0','Amazon · Ergo'],['minimax-m4','MiniMax'],['qwen4-35b-a3b','Alibaba · Qwen'],['muse-ember-1.1','Muse'],['deepseek-v4.1-flash-1214','DeepSeek'],['gemini-helium','Google · Gemini'],['claude-sonnet-5.6','Anthropic · Claude'],['mistral-5-flash','Mistral'],['mistral-5-nano','Mistral']];
+
+    const PROVIDERS = {
+      'OpenAI 官方': ['gpt-6.2-sol', 'gpt-6.3-astra', 'gpt-6.1-terra'],
+      'Anthropic 官方': ['claude-opus-5.6', 'claude-sonnet-5.6'],
+      'Google 官方': ['gemini-4-neon', 'gemini-4-argon'],
+      'DeepSeek 官方': ['deepseek-v4.1-flash', 'deepseek-v4-pro'],
+      '中转站 A': ['gpt-6.2-sol', 'claude-opus-5.6', 'gemini-4-neon']
+    };
+
+    const HISTORY = [
+      { time: '12-24 10:32', target: 'OpenAI 官方 · gpt-6.2-sol', cand: 'gpt-6.2-sol', pct: '86%', sel: true },
+      { time: '12-23 21:14', target: 'Anthropic 官方 · claude-opus-5.6', cand: 'claude-opus-5.6', pct: '91%' },
+      { time: '12-23 20:58', target: '中转站 A · gpt-6.2-sol', cand: 'gpt-6.2-sol', pct: '41%', warn: '置信度不足' },
+      { time: '12-22 18:03', target: 'DeepSeek 官方 · deepseek-v4.1-flash', cand: 'deepseek-v4.1-flash', pct: '88%' },
+      { time: '12-21 09:47', target: 'Google 官方 · gemini-4-neon', cand: 'gemini-4-neon', pct: '79%' },
+      { time: '12-20 16:22', target: 'OpenAI 官方 · gpt-6.3-astra', warnOnly: '不像语言模型回答' },
+      { time: '12-20 11:05', target: 'Anthropic 官方 · claude-sonnet-5.6', cand: 'claude-sonnet-5.6', pct: '76%' }
+    ];
+
+    const OK_SAMPLES = [
+      { st: 'ok', lang: '中文', need: 312, valid: 318, time: '8.2s' },
+      { st: 'ok', lang: 'English', need: 298, valid: 301, time: '7.4s' },
+      { st: 'ok', lang: '中文', need: 305, valid: 312, time: '10.8s' }
+    ];
+
+    function fixture(scene) {
+      const done = {
+        provider: 'OpenAI 官方', model: 'gpt-6.2-sol',
+        samples: OK_SAMPLES,
+        result: {
+          kind: 'ranked', used: 3, elapsed: '26.4s', conf: true, lib: 89,
+          top: { name: 'gpt-6.2-sol', family: 'OpenAI · GPT 家族', conf: 86 },
+          rows: [
+            { rank: 2, name: 'claude-opus-5.6', family: 'Anthropic · Claude', conf: 5.8 },
+            { rank: 3, name: 'gpt-6.3-astra', family: 'OpenAI · GPT', conf: 3.1 },
+            { rank: 4, name: 'gemini-4-neon', family: 'Google · Gemini', conf: 1.4 },
+            { rank: 5, name: 'deepseek-v4.1-flash', family: 'DeepSeek', conf: 0.9 }
+          ],
+          more: [
+            { rank: 6, name: 'claude-opus-5.5', family: 'Anthropic · Claude', conf: 0.6 },
+            { rank: 7, name: 'qwen4-max', family: 'Alibaba · Qwen', conf: 0.5 },
+            { rank: 8, name: 'kimi-k3.2-flash', family: 'Moonshot · Kimi', conf: 0.4 },
+            { rank: 9, name: 'glm-5.4', family: 'Zhipu · GLM', conf: 0.3 }
+          ],
+          rest: '其余 84 个模型合计 2.8%'
+        }
+      };
+      switch (scene) {
+        case 'idle':
+          return { provider: '', model: '', samples: [], result: { kind: 'empty' } };
+        case 'error':
+          return { provider: '', model: '', samples: [], result: { kind: 'empty' }, cfgAlert: true };
+        case 'running':
+          return {
+            provider: 'OpenAI 官方', model: 'gpt-6.2-sol',
+            samples: [
+              { st: 'ok', lang: '中文', need: 312, valid: 318, time: '8.2s' },
+              { st: 'running', lang: 'English', need: 298, received: 146, time: '5.1s' },
+              { st: 'wait', lang: '中文', need: 305 }
+            ],
+            result: { kind: 'pending', used: 1 }
+          };
+        case 'history':
+          return Object.assign({}, done, {
+            result: Object.assign({}, done.result, {
+              banner: { tone: 'info', text: '历史回看 · 2026-12-24 10:32 · OpenAI 官方 / gpt-6.2-sol', action: '退出历史回看' }
+            })
+          });
+        case 'lowconf':
+          return {
+            provider: '中转站 A', model: 'gpt-6.2-sol',
+            samples: OK_SAMPLES,
+            result: {
+              kind: 'ranked', used: 3, elapsed: '27.9s', conf: true, lib: 89, low: true,
+              top: { name: 'gpt-6.2-sol', family: 'OpenAI · GPT 家族', conf: 41 },
+              rows: [
+                { rank: 2, name: 'claude-opus-5.6', family: 'Anthropic · Claude', conf: 33.5 },
+                { rank: 3, name: 'gpt-6.3-astra', family: 'OpenAI · GPT', conf: 14.2 },
+                { rank: 4, name: 'gemini-4-neon', family: 'Google · Gemini', conf: 4.1 },
+                { rank: 5, name: 'deepseek-v4.1-flash', family: 'DeepSeek', conf: 2.2 }
+              ],
+              more: [
+                { rank: 6, name: 'claude-opus-5.5', family: 'Anthropic · Claude', conf: 1.1 },
+                { rank: 7, name: 'qwen4-max', family: 'Alibaba · Qwen', conf: 0.9 },
+                { rank: 8, name: 'kimi-k3.2-flash', family: 'Moonshot · Kimi', conf: 0.7 },
+                { rank: 9, name: 'glm-5.4', family: 'Zhipu · GLM', conf: 0.5 }
+              ],
+              rest: '其余 84 个模型合计 5.0%',
+              banner: { tone: 'warn', text: '置信度不足：第一候选低于 75%，建议换一组提示词重测或结合其他证据。' }
+            }
+          };
+        case 'partial':
+          return {
+            provider: 'OpenAI 官方', model: 'gpt-6.2-sol',
+            samples: [
+              { st: 'ok', lang: '中文', need: 312, valid: 318, time: '8.2s' },
+              { st: 'bad', lang: 'English', need: 298, valid: 62, time: '6.9s' },
+              { st: 'fail', lang: '中文', need: 305, err: 'HTTP 429 · 上游限流', time: '2.1s' }
+            ],
+            result: {
+              kind: 'ranked', used: 1, elapsed: '17.2s', conf: false, lib: 89,
+              top: { name: 'gpt-6.2-sol', family: 'OpenAI · GPT 家族' },
+              rows: [
+                { rank: 2, name: 'claude-opus-5.6', family: 'Anthropic · Claude' },
+                { rank: 3, name: 'gpt-6.3-astra', family: 'OpenAI · GPT' },
+                { rank: 4, name: 'gemini-4-neon', family: 'Google · Gemini' },
+                { rank: 5, name: 'deepseek-v4.1-flash', family: 'DeepSeek' }
+              ],
+              more: [
+                { rank: 6, name: 'claude-opus-5.5', family: 'Anthropic · Claude' },
+                { rank: 7, name: 'qwen4-max', family: 'Alibaba · Qwen' },
+                { rank: 8, name: 'kimi-k3.2-flash', family: 'Moonshot · Kimi' },
+                { rank: 9, name: 'glm-5.4', family: 'Zhipu · GLM' }
+              ],
+              rest: '其余 84 个模型按相似度排在后面',
+              banner: { tone: 'warn', text: '证据不足：至少 3 道有效回答才计算置信度，当前只显示排名；可重试未通过的挑战。' }
+            }
+          };
+        case 'notmodel':
+          return {
+            provider: 'OpenAI 官方', model: 'gpt-6.2-sol',
+            samples: [
+              { st: 'ok', lang: '中文', need: 312, valid: 318, time: '8.2s' },
+              { st: 'ok', lang: 'English', need: 298, valid: 301, time: '7.4s' },
+              { st: 'ok', lang: '中文', need: 305, valid: 309, time: '9.7s' }
+            ],
+            result: { kind: 'notmodel', used: 3, elapsed: '25.3s' }
+          };
+        case 'anomaly':
+          return {
+            provider: 'OpenAI 官方', model: 'gpt-6.2-sol',
+            samples: [
+              { st: 'ok', lang: '中文', need: 312, valid: 318, time: '8.2s' },
+              { st: 'anomaly', lang: 'English', need: 298, valid: 306, time: '9.6s' },
+              { st: 'ok', lang: '中文', need: 305, valid: 312, time: '10.4s' }
+            ],
+            result: {
+              kind: 'ranked', used: 3, elapsed: '28.2s', conf: true, lib: 89,
+              top: { name: 'gpt-6.2-sol', family: 'OpenAI · GPT 家族', conf: 82 },
+              rows: [
+                { rank: 2, name: 'claude-opus-5.6', family: 'Anthropic · Claude', conf: 8.2 },
+                { rank: 3, name: 'gpt-6.3-astra', family: 'OpenAI · GPT', conf: 4.0 },
+                { rank: 4, name: 'gemini-4-neon', family: 'Google · Gemini', conf: 1.6 },
+                { rank: 5, name: 'deepseek-v4.1-flash', family: 'DeepSeek', conf: 1.0 }
+              ],
+              more: [
+                { rank: 6, name: 'claude-opus-5.5', family: 'Anthropic · Claude', conf: 0.7 },
+                { rank: 7, name: 'qwen4-max', family: 'Alibaba · Qwen', conf: 0.6 },
+                { rank: 8, name: 'kimi-k3.2-flash', family: 'Moonshot · Kimi', conf: 0.5 },
+                { rank: 9, name: 'glm-5.4', family: 'Zhipu · GLM', conf: 0.4 }
+              ],
+              rest: '其余 84 个模型合计 3.2%',
+              banner: { tone: 'warn', text: '样本 2 的最小有效数字为 214（≥200），分布异常；建议只更换该题后重测。', action: '更换第 2 题并重测' }
+            }
+          };
+        default:
+          return done;
+      }
+    }
+
+    const $ = (id) => document.getElementById(id);
+    let menu = 'probe';
+    let scene = 'done';
+    let promptSet = 0;
+    let override = null;
+    let candOpen = false;
+    let histOpen = false;
+    let openPrompts = new Set();
+
+    const chev = (up) => `<svg class="chev ${up ? 'up' : ''}" viewBox="0 0 10 6" width="8" height="5" aria-hidden="true"><path d="M1 1l4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+    const reloadIco = `<svg class="ico" viewBox="0 0 14 14" width="12" height="12" aria-hidden="true"><path d="M11.6 7a4.6 4.6 0 1 1-1.5-3.35" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><path d="M11.7 1.1v2.9H8.8" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+
+    function activeFixture() { return override || fixture(scene); }
+    function pctText(v) { const n = Number(v); return n >= 0.05 ? n.toFixed(1) + '%' : '<0.1%'; }
+    function pctBar(v) { const n = Number(v); return n; }
+
+    function badge(st) {
+      const map = { ok: ['ok', '有效'], running: ['run', '取样中'], wait: ['wait', '待发送'], bad: ['bad', '无效'], fail: ['bad', '失败'], anomaly: ['warn', '分布异常'] };
+      const [tone, label] = map[st] || ['wait', '待发送'];
+      const icon = st === 'running' ? '<i class="spin" aria-hidden="true"></i>' : '<i class="bdot" aria-hidden="true"></i>';
+      return `<span class="badge ${tone}">${icon}${label}</span>`;
+    }
+
+    function renderConfig(d) {
+      const provOpts = ['<option value="">选择供应商</option>'].concat(Object.keys(PROVIDERS).map(p => `<option ${p === d.provider ? 'selected' : ''}>${p}</option>`)).join('');
+      const models = PROVIDERS[d.provider] || [];
+      const modelOpts = ['<option value="">选择模型</option>'].concat(models.map(m => `<option ${m === d.model ? 'selected' : ''}>${m}</option>`)).join('');
+      const locked = scene === 'running' || scene === 'error';
+      const canRun = Boolean(d.provider && d.model);
+      let actions;
+      if (scene === 'running') actions = '<button class="btn" type="button">停止检测</button><button class="btn primary" type="button" disabled>检测中…</button>';
+      else if (scene === 'error') actions = '<button class="btn primary" type="button" disabled>开始检测</button>';
+      else if (scene === 'idle') actions = `<button class="btn primary" type="button" ${canRun ? '' : 'disabled'}>开始检测</button>`;
+      else actions = '<button class="btn primary" type="button">重新检测</button>';
+
+      let meta;
+      if (d.cfgAlert) {
+        meta = `<div class="cfg-meta alerd" role="alert"><span class="grow">读取供应商配置失败：本地配置暂时不可用。</span><button class="link" type="button">重试</button></div>`;
+      } else {
+        let metaNote = '';
+        if (scene === 'idle') metaNote = d.fresh ? '已更换提示词，等待开始检测' : '先选择供应商';
+        else if (scene === 'running') metaNote = '正在发送挑战并等待模型作答…';
+        else if (scene === 'partial') metaNote = '1 道有效，2 道未通过';
+        else if (scene === 'anomaly') metaNote = '样本 2 分布异常，建议更换该题';
+        else if (scene === 'notmodel') metaNote = '三道挑战均已取样完成';
+        else if (scene === 'done' || scene === 'lowconf') metaNote = '三道挑战均已取样完成';
+        meta = `<div class="cfg-meta"><span class="grow">${metaNote}</span></div>`;
+      }
+
+      const pop = histOpen ? `<div class="hist-pop" role="listbox" aria-label="历史检测记录" data-scrollbar>
+        ${HISTORY.map((h, i) => `<div class="hist-item" role="option" tabindex="0" aria-selected="${i === 0 && scene === 'history'}" data-hist="${i}">
+          <div class="hi-top"><span class="hi-time">${h.time}</span><span class="hi-target">${h.target}</span></div>
+          <div class="hi-sub">${h.warnOnly ? `<span class="hi-warn">${h.warnOnly}（无排名）</span>` : `第一候选 <b>${h.cand}</b> · <span class="hi-pct">${h.pct}</span>${h.warn ? ` <span class="hi-warn">${h.warn}</span>` : ''}`}</div>
+        </div>`).join('')}
+      </div>` : '';
+
+      return `<div class="card cfg">
+        <div class="cfg-head">
+          <div class="cfg-title"><b>检测目标</b><span class="note">读取已保存的供应商配置，选择模型后自动发送三道挑战</span></div>
+          <div class="hist-wrap"><button class="btn hist-btn" type="button" id="histBtn" aria-haspopup="listbox" aria-expanded="${histOpen}">历史记录 ${chev(histOpen)}</button>${pop}</div>
+        </div>
+        <div class="cfg-grid">
+          <label class="field"><span>供应商</span><select aria-label="供应商" ${locked ? 'disabled' : ''}>${provOpts}</select></label>
+          <label class="field"><span>模型</span><select aria-label="模型" ${locked ? 'disabled' : ''}>${modelOpts}</select></label>
+          <div class="cfg-actions">${actions}</div>
+        </div>
+        ${meta}
+      </div>`;
+    }
+
+    function renderChallenges(d) {
+      const s = d.samples || [];
+      const set = PROMPTS[promptSet];
+      let count = '0 / 3 有效';
+      if (s.length) count = `${s.filter(x => x.st === 'ok' || x.st === 'anomaly').length} / 3 有效`;
+      const head = `<div class="sec-head"><div><b>三道挑战</b><span class="note">每道要求写出约 300 个 1–355 的整数，语言与措辞随机</span></div>
+        <div class="sec-tools"><span class="sec-meta">${count}</span><button class="btn sm" type="button" data-act="refresh" ${scene === 'running' ? 'disabled' : ''}>${reloadIco}换一组提示词</button></div></div>`;
+
+      const cards = [0, 1, 2].map(i => {
+        const x = s[i] || { st: 'wait', lang: set[i].lang, need: set[i].need };
+        const open = openPrompts.has(i);
+        let stat = '';
+        if (x.st === 'ok') stat = `<span>有效整数 <b>${x.valid}</b></span><span>${x.time}</span>`;
+        else if (x.st === 'anomaly') stat = `<span>有效整数 <b>${x.valid}</b></span><span>${x.time}</span>`;
+        else if (x.st === 'running') stat = `<span>已接收 <b>${x.received}</b> 个整数 · ${x.time}</span><button class="link" type="button">停止</button>`;
+        else if (x.st === 'wait') stat = `<span>等待发送</span><span>—</span>`;
+        else if (x.st === 'bad') stat = `<span class="err">有效整数 ${x.valid} · 需 ≥ ${Math.max(80, Math.ceil(x.need * 0.55))}</span><button class="link" type="button">重试</button>`;
+        else if (x.st === 'fail') stat = `<span class="err">${x.err}</span><button class="link" type="button">重试</button>`;
+        const tone = x.st === 'ok' ? 'ok' : x.st === 'running' ? 'run' : x.st === 'anomaly' ? 'warn' : (x.st === 'bad' || x.st === 'fail') ? 'bad' : '';
+        return `<article class="chal ${tone}" aria-label="挑战 ${i + 1}">
+          <div class="chal-top"><span class="chal-idx">挑战 ${i + 1}<span class="chal-lang">${set[i].lang}</span></span>${badge(x.st)}</div>
+          <p class="chal-prompt">${set[i].text}</p>
+          <button class="link chal-toggle" type="button" data-act="prompt" data-i="${i}" aria-expanded="${open}">${open ? '收起原题' : '展开原题'} ${chev(open)}</button>
+          <div class="chal-stat">${stat}</div>
+        </article>`;
+      }).join('');
+      return `<div class="card chals">${head}<div class="chal-grid">${cards}</div></div>`;
+    }
+
+    function fullList(r) {
+      const shown = [r.top].concat(r.rows, r.more);
+      const used = new Set(shown.map(x => x.name));
+      const rows = shown.map((x, i) => ({ rank: i + 1, name: x.name, family: x.family, conf: r.conf ? Number(x.conf) : null, top: i === 0 }));
+      const rest = LIB.filter(pair => !used.has(pair[0]));
+      if (r.conf) {
+        const known = rows.reduce((a, x) => a + x.conf, 0);
+        const each = rest.length ? Math.max(0, 100 - known) / rest.length : 0;
+        rest.forEach(pair => rows.push({ rank: rows.length + 1, name: pair[0], family: pair[1], conf: each }));
+      } else {
+        rest.forEach(pair => rows.push({ rank: rows.length + 1, name: pair[0], family: pair[1], conf: null }));
+      }
+      return rows;
+    }
+
+    function renderResult(d) {
+      const r = d.result;
+      if (r.kind === 'empty') {
+        return `<div class="card res">
+          <div class="steps">
+            <div class="step"><span class="snum">1</span><div><b>三道挑战已生成</b><p>每道要求凭第一反应写出约 300 个 1–355 的整数，语言与措辞随机</p></div></div>
+            <div class="step"><span class="snum">2</span><div><b>模型作答</b><p>三道题自动发送给所选模型，逐题收取整数序列并统计有效整数</p></div></div>
+            <div class="step"><span class="snum">3</span><div><b>比对指纹库</b><p>提取数字偏好特征，按库内概率从高到低列出最可能的模型</p></div></div>
+          </div>
+          <p class="empty-note">至少 3 道有效回答才计算置信度；只有 1–2 道有效时仅显示排名。置信度是指纹库内的相对概率，不是身份证明。</p>
+        </div>`;
+      }
+      if (r.kind === 'pending') {
+        return `<div class="card res">
+          <div class="res-head"><div><b>指纹库候选</b><span class="note">取样完成后自动比对</span></div><span class="res-meta">有效样本 ${r.used} / 3</span></div>
+          <div class="res-banner-slot"></div>
+          <div class="pending">
+            <div class="pending-head"><b>正在取样…</b><span class="note">已有效 ${r.used} / 3 道</span></div>
+            <div class="bar pending-bar" role="progressbar" aria-valuemin="0" aria-valuemax="3" aria-valuenow="${r.used}" aria-label="取样进度"><i style="width:${Math.round(r.used / 3 * 100)}%"></i></div>
+            <p class="note">三道挑战取样全部有效后自动比对指纹库；只有 1–2 道有效时仅显示排名，不计算置信度。</p>
+          </div>
+        </div>`;
+      }
+      if (r.kind === 'notmodel') {
+        return `<div class="card res">
+          <div class="res-head"><div><b>指纹库候选</b><span class="note">未给出排名</span></div><span class="res-meta">有效样本 ${r.used} / 3 · 用时 ${r.elapsed}</span></div>
+          <div class="res-banner-slot"></div>
+          <div class="notmodel">
+            <span class="nm-ico" aria-hidden="true"><svg viewBox="0 0 16 16" width="15" height="15"><path d="M8 2.2 14.4 13H1.6L8 2.2Z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/><path d="M8 6.4v3.2" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/><circle cx="8" cy="11.3" r=".9" fill="currentColor"/></svg></span>
+            <div class="nm-copy"><b>不像语言模型回答</b><p>三道回答的相邻数字过于规则，疑似由程序、脚本或人工排列生成，因此不给出候选排名与置信度。</p></div>
+            <button class="btn" type="button">换一组提示词并重测</button>
+          </div>
+          <p class="res-foot-note">该判定只检查数字序列形态，不能证明数字来源。</p>
+        </div>`;
+      }
+
+      const conf = r.conf;
+      const banner = r.banner ? `<div class="res-banner ${r.banner.tone}" role="status">${r.banner.tone === 'warn' ? '<span class="bi" aria-hidden="true">!</span>' : ''}<span class="btext">${r.banner.text}</span>${r.banner.action ? `<button class="link" type="button">${r.banner.action}</button>` : ''}</div>` : '';
+      const lowBadge = r.low ? '<span class="badge warn"><i class="bdot"></i>置信度不足</span>' : '';
+      const heroScore = conf ? `<b>${r.top.conf}%</b><span>置信度（指纹库内）</span>` : '<b class="na">—</b><span>置信度不可用</span>';
+      const heroBar = conf ? `<div class="bar hero-bar"><i style="width:${r.top.conf}%"></i></div>` : '<div class="bar hero-bar empty" aria-hidden="true"><i></i></div>';
+      const rowHtml = r.rows.map(x => `<li class="cand-row"><span class="rk">${x.rank}</span><span class="nm">${x.name}</span><span class="fm">${x.family}</span>${conf ? `<span class="bar" aria-hidden="true"><i style="width:${pctBar(x.conf)}%"></i></span><span class="pc">${pctText(x.conf)}</span>` : ''}</li>`).join('');
+      const meta = conf ? `有效样本 ${r.used} / 3 · 用时 ${r.elapsed}` : `有效样本 ${r.used} / 3 · 仅排名`;
+      const note = conf
+        ? `置信度只在指纹库 ${r.lib} 个模型之间分配，合计 100%，不包含库外模型；排名不是身份证明。`
+        : '有效回答不足 3 道，不计算置信度；排名只反映与指纹库参考回答的相似程度，不是身份证明。';
+
+      let candPop = '';
+      if (candOpen) {
+        const all = fullList(r);
+        const allRows = all.map(x => `<li class="cand-row"><span class="rk">${x.rank}</span><span class="nm">${x.name}</span><span class="fm">${x.family}</span>${conf ? `<span class="bar" aria-hidden="true"><i style="width:${x.top ? x.conf : Math.max(x.conf, 0.0125)}%"></i></span><span class="pc">${x.top ? x.conf + '%' : pctText(x.conf)}</span>` : ''}</li>`).join('');
+        candPop = `<div class="cand-pop" role="dialog" aria-label="全部候选模型" data-scrollbar>
+          <div class="pop-head"><span>全部 ${all.length} 个候选 · 按${conf ? '库内相对概率' : '相似度'}排序</span><button class="link" type="button" data-act="cand">收起候选列表 ${chev(true)}</button></div>
+          <ol class="cand-list">${allRows}</ol>
+        </div>`;
+      }
+
+      return `<div class="card res">
+        <div class="res-head"><div><b>指纹库候选</b><span class="note">${r.banner && r.banner.tone === 'info' ? '历史记录回看' : '按库内相对概率从高到低'}</span></div><span class="res-meta">${meta}</span></div>
+        <div class="res-banner-slot">${banner}</div>
+        <div class="res-body">
+          <div class="hero">
+            <div class="hero-top">
+              <div class="hero-id">
+                <div class="hero-label">第一候选 ${lowBadge}</div>
+                <div class="hero-name">${r.top.name}</div>
+                <div class="hero-family">${r.top.family}</div>
+              </div>
+              <div class="hero-score">${heroScore}</div>
+            </div>
+            ${heroBar}
+            <p class="hero-note">${note}</p>
+          </div>
+          <div class="cand ${conf ? '' : 'noconf'}">
+            <ol class="cand-list" aria-label="其余候选模型">${rowHtml}</ol>
+            <div class="cand-rest">${r.rest}</div>
+            <button class="link cand-toggle" type="button" data-act="cand" aria-expanded="${candOpen}">${candOpen ? '收起候选列表' : `查看全部 ${r.lib} 个候选`} ${chev(candOpen)}</button>
+          </div>
+        </div>
+        ${candPop}
+      </div>`;
+    }
+
+    function promptModal() {
+      if (!openPrompts.size) return '';
+      const i = [...openPrompts][0];
+      const set = PROMPTS[promptSet];
+      return `<div class="prompt-pop" role="dialog" aria-label="挑战 ${i + 1} 原题" data-i="${i}" data-scrollbar>
+          <div class="pop-head"><span>挑战 ${i + 1} · ${set[i].lang} · 要求 ${set[i].need} 个 1–355 的整数</span><button class="link" type="button" data-act="prompt" data-i="${i}">收起原题</button></div>
+          <p>${set[i].text}</p>
+        </div>`;
+    }
+
+    function probeHtml() {
+      const d = activeFixture();
+      return `<div class="probe-page">${renderConfig(d)}${renderChallenges(d)}${renderResult(d)}</div>`;
+    }
+
+    function render() {
+      const content = $('content');
+      const keepTop = content.scrollTop;
+      const m = menus.find(x => x[0] === menu);
+      $('title').textContent = m[1];
+      $('sub').textContent = m[2];
+      [...$('navlist').children].forEach((b, i) => { b.className = menus[i][0] === menu ? 'active' : ''; });
+      if (menu === 'probe') content.innerHTML = probeHtml();
+      if (menu === 'probe') { const mask = document.getElementById('modal-root'); mask.innerHTML = promptModal(); }
+      else if (menu === 'abilities') content.innerHTML = '<div class="card other-card"><b>能力管理</b><p class="note">CR-164 能力管理工作台；本稿只继承设置中心统一壳：1040×700 弹窗、68px 页头、224px 左栏与 10px 圆角卡片。</p></div>';
+      else content.innerHTML = `<div class="card other-card"><p class="note">${m[1]} 页面；沿用设置中心统一壳（1040×700、68px 页头、18/24/28 正文内边距），本次不改动该页内容。</p></div>`;
+      content.scrollTop = keepTop;
+      if (menu !== 'probe') { const mask = document.getElementById('modal-root'); mask.innerHTML = ''; }
+      document.body.dataset.scene = scene;
+      bindScrollbars();
+      positionPopovers();
+    }
+
+    function positionPopovers() {
+      const place = (pop, anchor, align) => {
+        if (!pop || !anchor) return;
+        const a = anchor.getBoundingClientRect();
+        const vw = document.documentElement.clientWidth, vh = document.documentElement.clientHeight, pad = 8, gap = 6;
+        const w = pop.offsetWidth, h = pop.offsetHeight;
+        let left = align === 'right' ? a.right - w : a.left;
+        left = Math.max(pad, Math.min(left, vw - w - pad));
+        let top = a.bottom + gap;
+        if (top + h > vh - pad && a.top - gap - h >= pad) top = a.top - gap - h;
+        if (top + h > vh - pad) top = Math.max(pad, vh - pad - h);
+        pop.style.left = Math.round(left) + 'px';
+        pop.style.top = Math.round(top) + 'px';
+        pop.dataset.side = top < a.top ? 'top' : 'bottom';
+      };
+      const pp = document.querySelector('.prompt-pop');
+      if (pp) place(pp, document.querySelector('.chal-toggle[data-i="' + pp.dataset.i + '"]'), 'left');
+      const cp = document.querySelector('.cand-pop');
+      if (cp) place(cp, document.querySelector('.cand-toggle'), 'right');
+    }
+
+    function bindScrollbars() {
+      document.querySelectorAll('[data-scrollbar]').forEach(el => {
+        if (el.__sb) return;
+        el.__sb = true;
+        let t = null;
+        el.addEventListener('scroll', () => {
+          el.classList.add('scrollbar-active');
+          clearTimeout(t);
+          t = setTimeout(() => el.classList.remove('scrollbar-active'), 700);
+        }, { passive: true });
+      });
+    }
+
+    function closeOverlays() {
+      let dirty = false;
+      if (histOpen) { histOpen = false; dirty = true; }
+      if (candOpen) { candOpen = false; dirty = true; }
+      if (openPrompts.size) { openPrompts = new Set(); dirty = true; }
+      if (dirty) render();
+    }
+
+    document.addEventListener('click', (e) => {
+      const t = e.target.closest('[data-act], #histBtn, [data-hist]');
+      if (!t) { if (e.target.closest('.hist-pop, .prompt-pop, .cand-pop, .hist-wrap')) return; closeOverlays(); return; }
+      if (t.id === 'histBtn') { histOpen = !histOpen; render(); return; }
+      if (t.dataset.hist !== undefined) { if (t.dataset.hist === '0') { scene = 'history'; override = null; syncControls(); } histOpen = false; render(); return; }
+      const act = t.dataset.act;
+      if (act === 'prompt') {
+        const i = Number(t.dataset.i);
+        openPrompts = openPrompts.has(i) ? new Set() : new Set([i]);
+        candOpen = false; histOpen = false;
+        render();
+      } else if (act === 'cand') { candOpen = !candOpen; openPrompts = new Set(); histOpen = false; render(); }
+      else if (act === 'refresh') {
+        const d = activeFixture();
+        override = { provider: d.provider, model: d.model, samples: [], result: { kind: 'empty' }, fresh: true };
+        promptSet = (promptSet + 1) % PROMPTS.length;
+        scene = 'idle';
+        candOpen = false; histOpen = false; openPrompts = new Set();
+        syncControls(); render();
+      }
+    });
+    document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeOverlays(); });
+    window.addEventListener('resize', () => positionPopovers());
+    document.addEventListener('scroll', () => positionPopovers(), true);
+
+    function syncControls() {
+      $('scene').value = scene;
+      $('theme').value = document.documentElement.dataset.theme;
+      $('menu').value = menu;
+    }
+
+    menus.forEach(([id, label]) => {
+      const b = document.createElement('button');
+      b.type = 'button'; b.textContent = label; b.onclick = () => { menu = id; render(); };
+      $('navlist').appendChild(b);
+    });
+    $('menu').innerHTML = menus.map(([id, label]) => `<option value="${id}">${label}</option>`).join('');
+    $('scene').innerHTML = SCENES.map(([id, label]) => `<option value="${id}">${label}</option>`).join('');
+    const params = new URLSearchParams(location.search);
+    if (params.get('scene') && SCENES.some(s => s[0] === params.get('scene'))) scene = params.get('scene');
+    if (params.get('theme') === 'dark') document.documentElement.dataset.theme = 'dark';
+    if (params.get('menu')) menu = params.get('menu');
+    if (params.get('cand') === 'open') candOpen = true;
+    if (scene === 'history') histOpen = true;
+    $('menu').onchange = (e) => { menu = e.target.value; render(); };
+    $('scene').onchange = (e) => { scene = e.target.value; override = null; candOpen = false; openPrompts = new Set(); histOpen = scene === 'history'; render(); };
+    $('theme').onchange = (e) => { document.documentElement.dataset.theme = e.target.value; };
+    syncControls();
+    render();
+  </script>
+</body>
+</html>

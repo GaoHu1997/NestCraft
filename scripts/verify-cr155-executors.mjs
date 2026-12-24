@@ -32,12 +32,13 @@ check("stale selections are preserved", () => {
   const state = api.selectionState(executors, { cli: "missing", providerId: "p", model: "old", effort: "xhigh", permission: "full" });
   assert.equal(state.staleCli, true); assert.equal(state.staleModel, true); assert.equal(state.staleEffort, true); assert.equal(state.stalePermission, true);
 });
-check("reverse@6 remains six-node auto-register template", () => {
+check("reverse@6 auto-registers requirements and generates four design documents", () => {
   const flow = api.flowTemplate("reverse", [], [], [], executors);
   assert.equal(flow.direction, "reverse");
-  assert.equal(flow.nodes.length, 7);
+  assert.equal(flow.nodes.length, 13);
   assert.equal(flow.nodes.find(node => node.id === "start").config.templateVersion, 6);
   assert.equal(flow.nodes.find(node => node.id === "extract").config.resultAction, "register-requirements");
+  assert.deepEqual(flow.nodes.filter(node => node.config.documentKind).map(node => node.config.documentKind), ["prd", "lld", "db", "ui"]);
   assert.equal(flow.nodes.filter(node => node.type === "review").length, 0);
 });
 check("new review template uses same executor source", () => {

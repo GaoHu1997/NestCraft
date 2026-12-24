@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ComponentType, 
 import { listen } from "@tauri-apps/api/event";
 import type { Project } from "@/api";
 import { Icon } from "@/components/icons";
-import { Modal, useToast } from "@/components/ui";
+import { LoadingCaption, Modal, useDelayedFlag, useToast } from "@/components/ui";
 import { useApp } from "@/store/app";
 import { FlowCanvas, type FlowCanvasHandle, type FlowViewport } from "./FlowCanvas";
 import { NodeConfigDrawer } from "./NodeConfigDrawer";
@@ -57,6 +57,9 @@ export function OrchestrationPanel({ project, active = true, runFocus, entry, re
   const projectEpoch = useRef(0), selectionEpoch = useRef(0), focusedFlow = useRef<string | null>(null);
   const listRequest = useRef(0), detailRequest = useRef(0), capabilityRequest = useRef(0), handledEntry = useRef<number | null>(null);
   const [detailRetry, setDetailRetry] = useState(0);
+  /* CR-190：骨架延迟约 150ms 显示，缓存/快速返回时不闪现。 */
+  const showListLoading = useDelayedFlag(loading);
+  const showDetailLoading = useDelayedFlag(loading || detailLoading);
   const pendingSaves = useRef(new Map<string, Promise<FlowDetail>>());
   const runRequests = useRef(new Map<string, string>()), createRequest = useRef<string | null>(null);
   const patchDrafts = useCallback((update: (current: Record<string, FlowDraft>) => Record<string, FlowDraft>) => {
@@ -104,7 +107,8 @@ export function OrchestrationPanel({ project, active = true, runFocus, entry, re
     patchDrafts(() => ({})); setSelected(null); setLegacySelected(null); setNodeId(null); setView("edit"); setCap(null); setCapError(""); capabilityRequest.current++;
     setRunId(null); setCurrentRun(null); setSessionOpen(false); setSearch(""); setIssues([]);
     pendingSaves.current.clear(); runRequests.current.clear(); editorViewport.current = null;
-    void load(); void loadCapabilities();
+    /* CR-190：执行能力统一由 active effect 触发，避免挂载时重复请求。 */
+    void load();
     return () => { listRequest.current++; detailRequest.current++; };
   }, [load, loadCapabilities, patchDrafts]);
   useEffect(() => {
@@ -332,6 +336,7 @@ export function OrchestrationPanel({ project, active = true, runFocus, entry, re
       <div className="orch143-sidebar-head"><h2>编排</h2><button className="orch-btn primary" onClick={openNew} disabled={busy}>＋ 新建</button></div>
       <div className="orch143-search"><input aria-label="搜索任务" placeholder="搜索任务" value={search} onChange={event => setSearch(event.target.value)} /></div>
       <div className="orch143-list">
+        {loading && showListLoading && !visibleList.length && !visibleLegacy.length && <OrchListSkeleton />}
         {visibleList.map(flow => <button key={flow.id} className={`orch143-task${flow.id === selected && !legacySelected ? " on" : ""}`} title={flow.name} onClick={() => choose(flow.id)}><i className={`orch143-dot ${flow.lastStatus ?? ""}`} /><span>{flow.name || "未命名任务"}</span>{flow.trigger === "cron" && <Icon name="clock" size={12} />}</button>)}
         {visibleLegacy.map(item => <button key={`legacy-${item.id}`} className={`orch143-task${legacySelected === item.id ? " on" : ""}`} title={item.name} onClick={() => choose(item.id, true)}><i className={`orch143-dot ${item.status ?? ""}`} /><span>{item.name}</span></button>)}
         {!loading && !visibleList.length && !visibleLegacy.length && <p className="orch143-list-empty">{search ? "没有匹配的任务" : "暂无任务"}</p>}
@@ -347,7 +352,7 @@ export function OrchestrationPanel({ project, active = true, runFocus, entry, re
         </header>}
         {error && <div className="orch143-alert error" role="alert"><span>{error}</span><button className="orch143-icon" aria-label="关闭错误提示" onClick={() => setError("")}><Icon name="x" size={14} /></button></div>}
         {current?.status === "error" && <div className="orch143-alert error" role="alert">{current.error}。当前输入已保留，保存成功后才能执行。</div>}
-        {loading || detailLoading ? <div className="orch-empty" role="status"><Icon name="loader" size={23} /><p>正在读取任务…</p></div> : !current ? <div className="orch-empty">{error ? <><b>暂时无法读取任务</b><p>已有草稿已保留，请重试。</p><button className="orch-btn" onClick={() => { setDetailRetry(value => value + 1); void load(); }}>重试</button></> : <><span className="orch143-empty-mark"><Icon name="workflow" size={26} /></span><h2>把目标变成一条流程</h2><p>点击左上方「新建」，从正向、逆向或空白模板开始。</p></>}</div> : view === "run" ? <RunView projectId={project.id} flows={list} initialFlowId={current.detail.id} initialRunId={runId} authorized active={active} onSessionChange={setSessionOpen} onRunChange={setCurrentRun} onRerun={rerun} /> : definition && <section className="orch143-canvas-shell">
+        {loading || detailLoading ? (showDetailLoading ? <OrchDetailSkeleton /> : null) : !current ? <div className="orch-empty">{error ? <><b>暂时无法读取任务</b><p>已有草稿已保留，请重试。</p><button className="orch-btn" onClick={() => { setDetailRetry(value => value + 1); void load(); }}>重试</button></> : <><span className="orch143-empty-mark"><Icon name="workflow" size={26} /></span><h2>把目标变成一条流程</h2><p>点击左上方「新建」，从正向、逆向或空白模板开始。</p></>}</div> : view === "run" ? <RunView projectId={project.id} flows={list} initialFlowId={current.detail.id} initialRunId={runId} authorized active={active} onSessionChange={setSessionOpen} onRunChange={setCurrentRun} onRerun={rerun} /> : definition && <section className="orch143-canvas-shell">
           {(!!capError || !!cap?.reasons.length) && <div className="orch143-alert"><span>{capError || cap?.reasons.join("；")}</span><button className="orch-btn" onClick={() => setSettingsOpen(true)}>设置</button><button className="orch143-icon" title="重新读取执行能力" aria-label="重新读取执行能力" onClick={() => void loadCapabilities()}><Icon name="refresh" size={14} /></button></div>}
           {hasRequirementBlockers && <div className="orch143-alert error" id="orch143-requirement-blocked" role="alert"><span>关联需求暂未满足执行条件，草稿可继续修改。</span><button className="orch-btn" onClick={() => setNodeId(start?.id ?? null)}>查看开始节点</button></div>}
           {!!issues.length && <div className="orch-validation" role="alert">{issues.map((issue, index) => <button key={`${issue.code}:${index}`} onClick={() => { if (issue.focus) { setNodeId(issue.focus); canvas.current?.focus(issue.focus); } }}>{issue.message}</button>)}</div>}
@@ -365,5 +370,34 @@ export function OrchestrationPanel({ project, active = true, runFocus, entry, re
         <p className="orch-note">模板只是起点。节点、提示词和输入输出都可以修改；CLI 与模型在节点中选择。</p><p className="orch143-create-error orch-error" role={createError ? "alert" : undefined}>{createError}</p>
       </div>
     </Modal>}
+  </div>;
+}
+
+/* ---------- CR-190 / UI-CR190-v1：任务页加载骨架（TASK-LOAD-01／02） ---------- */
+
+const ORCH_LIST_SKELETON_WIDTHS = [76, 58, 68, 50, 64, 44];
+const ORCH_DETAIL_SKELETON_CARDS: string[][] = [["60%", "80%", "40%"], ["40%", "80%", "60%"], ["60%", "40%"]];
+
+function OrchListSkeleton() {
+  return <div className="orch-sk-list">
+    <LoadingCaption text="正在读取任务…" />
+    <div className="orch-sk-rows" aria-hidden="true">
+      {ORCH_LIST_SKELETON_WIDTHS.map((width, index) => <div key={index} className="orch-sk-row">
+        <span className="ui-skel orch-sk-dot" /><span className="ui-skel orch-sk-title" style={{ width: `${width}%` }} />
+      </div>)}
+    </div>
+  </div>;
+}
+
+function OrchDetailSkeleton() {
+  return <div className="orch-sk-detail">
+    <LoadingCaption text="正在读取任务…" />
+    <div className="orch-sk-body" aria-hidden="true">
+      <span className="ui-skel orch-sk-h1" />
+      <span className="ui-skel orch-sk-desc" />
+      {ORCH_DETAIL_SKELETON_CARDS.map((bars, index) => <div key={index} className="orch-sk-card">
+        {bars.map((width, i) => <span key={i} className="ui-skel" style={{ width }} />)}
+      </div>)}
+    </div>
   </div>;
 }

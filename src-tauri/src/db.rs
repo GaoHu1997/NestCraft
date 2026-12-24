@@ -476,6 +476,8 @@ fn migrate(conn: &Connection) -> Result<(), String> {
     crate::commands::kb_index::migrate_cr030_knowledge_index(conn)?;
     // CR-058：模型检测历史（DB-CR058）。
     migrate_cr058_model_probe(conn)?;
+    // CR-193：三题整数指纹检测历史（独立表；旧 20 针历史保留不删、不混读）。
+    migrate_cr193_model_detect(conn)?;
     // CR-059：密钥协议与模型范围、模型排序、生图配置（DB-CR059）。
     migrate_cr059_model_config(conn)?;
     migrate_cr085_provider_metadata(conn)?;
@@ -743,6 +745,33 @@ fn migrate_cr058_model_probe(conn: &Connection) -> Result<(), String> {
         CREATE INDEX IF NOT EXISTS idx_model_probe_history_created ON model_probe_history(createdAt DESC);
         "#,
     ).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// CR-193：模型检测（三题整数挑战 + 指纹库候选概率）历史。独立于 CR-058 的 20 针历史表，
+/// 旧表与旧记录不删除、不改写；本表仅保存新格式报告 JSON 与列表所需摘要。
+fn migrate_cr193_model_detect(conn: &Connection) -> Result<(), String> {
+    conn.execute_batch(
+        r#"
+        CREATE TABLE IF NOT EXISTS model_detect_history (
+            id                TEXT PRIMARY KEY,
+            providerId        TEXT NOT NULL,
+            providerName      TEXT NOT NULL,
+            modelId           TEXT NOT NULL,
+            modelDisplayName  TEXT NOT NULL,
+            protocol          TEXT NOT NULL,
+            state             TEXT NOT NULL,
+            topName           TEXT NOT NULL,
+            topProbability    REAL,
+            validSamples      INTEGER NOT NULL,
+            durationMs        INTEGER NOT NULL,
+            resultJson        TEXT NOT NULL,
+            createdAt         INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_model_detect_history_created ON model_detect_history(createdAt DESC);
+        "#,
+    )
+    .map_err(|e| e.to_string())?;
     Ok(())
 }
 

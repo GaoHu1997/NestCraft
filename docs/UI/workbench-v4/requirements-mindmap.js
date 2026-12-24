@@ -10,6 +10,8 @@
   /* 导图内新增只允许一级下级：Vision→Epic→Feature→Story。 */
   const CHILD_KIND = { vision: "epic", epic: "feature", feature: "story" };
   const H_GAP = 58, V_GAP = 16, NODE_H = 46;
+  /* UI-CR189：模型附属节点像灯笼一样竖向悬挂在 Feature 下方，不占 Story 列。 */
+  const LANTERN_H = 34, LANTERN_GAP = 12, LANTERN_START_GAP = 22, LANTERN_MAX_W = 220;
 
   /** UI-CR073：当前渲染工作区的项目 id（store.projectId 在切换窗口时不更新）。 */
   function activeProjectId() {
@@ -19,7 +21,7 @@
   function activeState() { return stateOf(activeProjectId()); }
   const states = new Map();
   function stateOf(projectId) {
-    if (!states.has(projectId)) states.set(projectId, { selected: null, collapsed: new Set(), locate: null, draft: null });
+    if (!states.has(projectId)) states.set(projectId, { selected: null, collapsed: new Set(), locate: null, draft: null, unlinkedOpen: false });
     return states.get(projectId);
   }
 
@@ -30,17 +32,20 @@
     return Math.round(Math.min(320, Math.max(200, width + 66 + 72)));
   }
 
+  /** UI-CR189：Feature 显式关联的模型作为竖向悬挂附属节点，不作为 Story 同级树子项。 */
+  function attachedModelsOf(data, node) {
+    if (node.kind !== "feature") return [];
+    return (data.models || []).filter(model => (model.featureIds || []).includes(node.id)).map(model => ({
+      ...model, id: `MODEL-LINK:${node.id}:${model.id}`, modelId: model.id, kind: "model", relationFeatureId: node.id,
+    }));
+  }
+
   function rawChildrenOf(data, node) {
     const out = [];
     data.all.forEach(candidate => {
       if (candidate.id === node.id) return;
       if (candidate.parent === node.id) out.push(candidate);
     });
-    if (node.kind === "feature") {
-      (data.models || []).filter(model => (model.featureIds || []).includes(node.id)).forEach(model => {
-        out.push({ ...model, id: `MODEL-LINK:${node.id}:${model.id}`, modelId: model.id, kind: "model", relationFeatureId: node.id });
-      });
-    }
     if (node.kind === "vision" || node.displayRoot) {
       data.all.forEach(candidate => {
         if (candidate.id === node.id || candidate.kind === "vision") return;
@@ -79,8 +84,9 @@
       .sort((a, b) => (KIND_ORDER[a.kind] ?? 9) - (KIND_ORDER[b.kind] ?? 9) || String(a.id).localeCompare(String(b.id)));
   }
 
-  /** 层级布局：父在左、子在右；子节点纵向排开，父节点垂直居中于其子树。 */
-  function layout(root, kidsOf) {
+  /** 层级布局：父在左、子在右；子节点纵向排开，父节点垂直居中于其子树。
+   *  UI-CR189：Feature 的关联模型沿同一竖直轴线悬挂在 Feature 下方，并为悬挂栈预留纵向空间。 */
+  function layout(root, kidsOf, lanternsOf) {
     const nodes = [], edges = [];
     let cursor = 0;
     const seen = new Set();
@@ -101,6 +107,22 @@
       }
       nodes.push(node);
       placed.forEach(child => edges.push({ from: node, to: child }));
+      const lanterns = lanternsOf ? lanternsOf(node) : [];
+      if (lanterns.length) {
+        const lanternWidth = Math.min(node._w, LANTERN_MAX_W);
+        const lanternX = node._x + (node._w - lanternWidth) / 2;
+        let lanternY = node._y + node._h + LANTERN_START_GAP;
+        lanterns.forEach(model => {
+          const lantern = {
+            ...model, _w: lanternWidth, _h: LANTERN_H, _x: lanternX, _y: lanternY, _depth: depth + 1, _lantern: true,
+          };
+          nodes.push(lantern);
+          edges.push({ from: node, to: lantern, lantern: true });
+          lanternY += LANTERN_H + LANTERN_GAP;
+        });
+        const tailBottom = lanternY - LANTERN_GAP;
+        if (tailBottom + V_GAP > cursor) cursor = tailBottom + V_GAP;
+      }
       return node;
     }
     place(root, 0, 24);
@@ -118,12 +140,18 @@
     return `M ${x1} ${y1} C ${x1 + bend} ${y1}, ${x2 - bend} ${y2}, ${x2} ${y2}`;
   }
 
+  /** UI-CR189：Feature 底边中心到灯笼顶边中心的竖向悬挂虚线。 */
+  function lanternPath(from, to) {
+    const x = from._x + from._w / 2;
+    return `M ${x} ${from._y + from._h} L ${to._x + to._w / 2} ${to._y}`;
+  }
+
   function nodeHtml(node, data, st) {
     const childKind = CHILD_KIND[node.kind];
     const on = st.selected === node.id;
     const displayId = node.modelId || node.id;
     const broken = node.relationshipBroken || (node.kind !== "vision" && !!node.parent && !data.all.some(candidate => candidate.id === node.parent));
-    return `<div class="req-map-node ${esc(node.kind)}${node.relationFeatureId ? " relation" : ""}${on ? " on" : ""}${broken ? " broken" : ""}" data-node-id="${esc(node.id)}"
+    return `<div class="req-map-node ${esc(node.kind)}${node.relationFeatureId ? " relation" : ""}${node._lantern ? " lantern" : ""}${on ? " on" : ""}${broken ? " broken" : ""}" data-node-id="${esc(node.id)}"
         style="left:${node._x}px;top:${node._y}px;width:${node._w}px;height:${node._h}px" tabindex="0" role="treeitem" aria-selected="${on}"
          aria-label="${esc(node.relationFeatureId ? "模型关联" : KIND_LABEL[node.kind] || node.kind)} ${node.displayRoot ? "" : esc(displayId)} ${esc(node.title || "")}">
         <button class="req-map-node-hit" data-act="${node.displayRoot ? "req-map-open-doc" : "req-map-select"}" data-id="${esc(node.id)}" data-kind="${esc(node.kind)}">
@@ -140,7 +168,7 @@
   /* UI-CR066 r2：折叠控件放在父子连线的连接处（父节点右边缘），悬浮连线或控件时才显示，
      不再与节点内的「新增下级」图标挤在一起。 */
   function foldHtml(node, data, st) {
-    const hasKids = rawChildrenOf(data, node).length > 0;
+    const hasKids = rawChildrenOf(data, node).length > 0 || attachedModelsOf(data, node).length > 0;
     if (!hasKids) return "";
     const shut = st.collapsed.has(node.id);
     return `<button class="req-map-foldpoint" data-act="req-map-fold" data-id="${esc(node.id)}" data-for="${esc(node.id)}" aria-expanded="${!shut}"
@@ -256,13 +284,18 @@
   function mapHtml(p, s, data) {
     const st = stateOf(p.id);
     const zoom = s.mapZoom || 1;
-    const graph = layout(data.vision, node => childrenOf(data, node, st.collapsed));
-    /* UI-CR188：无显式 Feature 关联的模型收纳在独立区域，不画进需求树；选中后仍显示只读模型详情。 */
+    const graph = layout(
+      data.vision,
+      node => childrenOf(data, node, st.collapsed),
+      node => (st.collapsed.has(node.id) ? [] : attachedModelsOf(data, node)),
+    );
+    /* UI-CR188／CR-189：未关联模型默认收起，只在上方按钮展开后以底部整齐网格展示。 */
     const unlinked = (data.models || []).filter(model => !(model.featureIds || []).length);
+    const unlinkedOpen = Boolean(st.unlinkedOpen);
     const selectedVisible = graph.nodes.find(node => node.id === st.selected && !node.displayRoot)
       ?? unlinked.find(model => model.id === st.selected)
       ?? null;
-    const paths = graph.edges.map(edge => `<path class="req-map-edge${edge.to.kind === "model" ? " dashed" : ""}" d="${edgePath(edge.from, edge.to)}"/>`).join("");
+    const paths = graph.edges.map(edge => `<path class="req-map-edge${edge.lantern ? " dashed lantern" : edge.to.kind === "model" ? " dashed" : ""}" d="${edge.lantern ? lanternPath(edge.from, edge.to) : edgePath(edge.from, edge.to)}"/>`).join("");
     const folds = graph.nodes.map(node => foldHtml(node, data, st)).join("");
     const draft = st.draft || null;
     return `<section class="req-map-area" data-mode="map" data-zoom="${zoom}">
@@ -275,6 +308,7 @@
         <button class="btn sm" data-act="req-map-fit">适应窗口</button>
         <button class="btn sm" data-act="req-map-all" data-collapse="false">全部展开</button>
         <button class="btn sm" data-act="req-map-all" data-collapse="true">折叠分支</button>
+        ${unlinked.length ? `<button class="btn sm req-map-unlinked-toggle${unlinkedOpen ? " on" : ""}" data-act="req-map-toggle-unlinked" aria-expanded="${unlinkedOpen}" aria-controls="req-map-unlinked-panel">${icon("database", "ico-14")}未关联模型 <b class="req-map-count">${unlinked.length}</b></button>` : ""}
         <span class="spacer"></span>
         <span class="caption">空白处拖动平移 · Ctrl+滚轮缩放</span>
         ${data.vision.displayRoot ? "" : `<button class="btn sm" data-act="req-map-add" data-id="${esc(data.vision.id)}" data-kind="epic">${icon("plus", "ico-14")}新增 Epic</button>`}
@@ -290,23 +324,25 @@
         </div></div>
         ${draft ? draftPanelHtml(draft) : selectedVisible ? detailHtml(selectedVisible) : ""}
       </div>
-      ${unlinked.length ? `<div class="req-map-unlinked" role="group" aria-label="未关联模型">
-        <span class="caption">未关联模型</span>
-        ${unlinked.map(model => `<button class="req-map-unlinked-item${st.selected === model.id ? " on" : ""}" data-act="req-map-select-unlinked" data-id="${esc(model.id)}" title="${esc(model.relPath || model.id)}">
-          ${icon("database", "ico-14")}<span class="req-kind model">模型</span><b>${esc(model.modelId || model.id)}</b><span class="ellipsis">${esc(model.title || "")}</span>
-        </button>`).join("")}
+      ${unlinked.length && unlinkedOpen ? `<div class="req-map-unlinked" id="req-map-unlinked-panel" role="region" aria-label="未关联模型列表">
+        <div class="req-map-unlinked-grid">
+          ${unlinked.map(model => `<button class="req-map-unlinked-item${st.selected === model.id ? " on" : ""}" data-act="req-map-select-unlinked" data-id="${esc(model.id)}" title="${esc(model.relPath || model.id)}">
+            ${icon("database", "ico-14")}<b>${esc(model.modelId || model.id)}</b><span class="ellipsis">${esc(model.title || "")}</span>
+          </button>`).join("")}
+        </div>
       </div>` : ""}
-      <div class="req-map-help">需求实线：${data.vision.displayRoot ? "项目名称" : "Vision"} → Epic → Feature → Story；模型虚线：Feature 附属关联（与 Story 并列）。点击节点查看源正文；点击「编辑」后修改需求。</div>
+      <div class="req-map-help">需求实线：${data.vision.displayRoot ? "项目名称" : "Vision"} → Epic → Feature → Story；模型虚线：Feature 下方灯笼式附属悬挂（不是需求子级）。点击节点查看源正文；点击「编辑」后修改需求。</div>
     </section>`;
   }
 
-  /** 当前折叠状态下从根可达（可见）的节点 id 集合。 */
+  /** 当前折叠状态下从根可达（可见）的节点 id 集合（含悬挂模型）。 */
   function visibleNodeIds(data, collapsed) {
     const ids = new Set();
     const walk = node => {
       if (ids.has(node.id)) return;
       ids.add(node.id);
       childrenOf(data, node, collapsed).forEach(walk);
+      if (!collapsed.has(node.id)) attachedModelsOf(data, node).forEach(lantern => ids.add(lantern.id));
     };
     walk(data.vision);
     return ids;
@@ -319,7 +355,11 @@
     const canvas = document.querySelector(".req-map-scroll");
     if (!data || !canvas) return;
     const st = stateOf(projectId);
-    const graph = layout(data.vision, node => childrenOf(data, node, st.collapsed));
+    const graph = layout(
+      data.vision,
+      node => childrenOf(data, node, st.collapsed),
+      node => (st.collapsed.has(node.id) ? [] : attachedModelsOf(data, node)),
+    );
     const available = canvas.clientWidth - 48, availableH = canvas.clientHeight - 48;
     if (!graph.width || !graph.height) return;
     const ratio = Math.min(1, Math.min(available / graph.width, availableH / graph.height));
@@ -342,6 +382,18 @@
     st.selected = el.dataset.id;
     st.editingId = null;
     st.locate = null;
+    UI.render();
+  };
+  actions["req-map-toggle-unlinked"] = () => {
+    const st = activeState();
+    const p = D.projects.find(project => project.id === activeProjectId());
+    const data = p && window.RequirementsWorkspace.inventoryById(p.id);
+    const next = !st.unlinkedOpen;
+    st.unlinkedOpen = next;
+    if (!next && data && st.selected) {
+      const unlinkedSelected = (data.models || []).some(model => model.id === st.selected && !(model.featureIds || []).length);
+      if (unlinkedSelected) { st.selected = null; st.editingId = null; }
+    }
     UI.render();
   };
   actions["req-map-edit"] = el => { activeState().editingId = el.dataset.id; UI.render(); };

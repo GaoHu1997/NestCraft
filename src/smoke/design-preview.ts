@@ -607,6 +607,8 @@ let avatarImage: { path: string; hash: string } | null = null;
         ["DB-001", "预约与容量模型", `## 范围\nbooking、slot 与容量扣减的表结构与约束；取消回补在同一事务内提交。\n\n## 表与字段\n\n### booking（预约主记录）\n\n| 字段 | 类型 | 约束／说明 |\n| --- | --- | --- |\n| id | UUID | 主键 |\n| slot_id | UUID | 外键 → slot.id；非空 |\n| user_id | UUID | 外键 → user.id；非空 |\n| status | TEXT | CHECK: pending / confirmed / cancelled |\n| idempotency_key | TEXT | 唯一；按用户与保留期作用 |\n| created_at | TIMESTAMP | 非空 |\n\n### slot（活动时段及剩余容量）\n\n| 字段 | 类型 | 约束／说明 |\n| --- | --- | --- |\n| id | UUID | 主键 |\n| activity_id | UUID | 外键 → activity.id |\n| capacity | INTEGER | CHECK capacity >= 0 |\n| reserved_count | INTEGER | CHECK 0 <= reserved_count <= capacity |\n| starts_at | TIMESTAMP | 按活动时区解释 |`],
         ["DB-002", "用户与角色权限模型", `## 范围\nuser、role 与只读运营角色的授权关系；操作审计留痕。\n\n## 表与字段\n\n### user_role（用户与角色的多对多关系）\n\n| 字段 | 类型 | 约束／说明 |\n| --- | --- | --- |\n| user_id | UUID | 复合主键之一；外键 → user.id |\n| role_id | UUID | 复合主键之一；外键 → role.id |\n| granted_at | TIMESTAMP | 非空 |`],
         ["DB-003", "通知与消息模型", "## 范围\n站内消息与回执的读写路径；当前受消息通道配置阻塞。\n\n本合成模型源文档未提供表结构。\n"],
+        ["DB-004", "预约统计模型", "## 范围\n预约占用与取消回补的日汇总维度；只读聚合，不参与预约事务。\n\n本合成模型源文档未提供表结构。\n"],
+        ["DB-005", "审计留痕模型", "## 范围\n关键操作与权限变更的审计记录；不保存凭据或密钥明文。\n\n本合成模型源文档未提供表结构。\n"],
       ] : [["DB-011", "主机与巡检模型", "## 范围\nhost、group 与巡检指标的存储；高风险命令逐次审批留档。\n\n本合成模型源文档未提供表结构。\n"]];
       for (const [id, title, body] of modelSeeds) {
         put(d, `docs/DB/${id}-${title}.md`, `# ${id}：${title}\n\n> ${LABEL}\n\n${body}\n`);
@@ -1959,10 +1961,25 @@ let avatarImage: { path: string; hash: string } | null = null;
   on("server_exec_approved", a => { const id = str(a, "requestId"), approval = approvals.get(id); if (!approval) fail("审批不存在或已消费"); approvals.delete(id); if (Date.now() > approval.expires || !host(approval.hostId).connected) fail("审批过期或合成连接已断开"); return { needsApproval: false, exitCode: 0, output: `${LABEL}\n审批已在内存消费，命令仍未执行。` } satisfies ExecResult; });
   on("server_exec_reject", a => { const id = str(a, "requestId"); if (!approvals.delete(id)) fail("审批不存在或已消费"); return null; });
 
+  /* CR-190：任务页加载态隔离预览所需的最小只读夹具（空流程列表 + 能力快照 + 无逆向记录）；不代表真实运行。 */
+  on("orchestration_flow_list", () => []);
+  on("orchestration_flow_get", () => fail("合成预览没有流程详情；请从流程列表进入"));
+  on("orchestration_capabilities", a => {
+    const p = projectById(str(a, "projectId"));
+    return { authorized: false, root: p.rootUri, scope: p.kind, reasons: [], note: "合成设计夹具：仅用于观察加载态，不代表真实执行能力", executors: [], reviewClis: [] };
+  });
+  on("reverse_analysis_runs", () => []);
+
+  /* CR-190：?slow=<ms> 仅让指定只读命令延迟返回，用于隔离预览中观察加载骨架；默认 0，不影响既有预览行为。 */
+  const slowParam = new URLSearchParams(window.location.search).get("slow");
+  const slowMs = slowParam ? Math.max(0, Math.min(20000, Number(slowParam) || 0)) : 0;
+  const CR190_SLOW_COMMANDS = new Set(["read_requirements", "read_requirement_sources", "read_doc", "fs_read_file", "orchestration_flow_list", "orchestration_flow_get", "orchestration_capabilities", "execution_forward_task_list", "reverse_analysis_runs", "execution_plan_task_status", "execution_worker_status", "execution_approval_pending"]);
+
   return {
     async dispatch(command: string, raw?: InvokeArgs): Promise<unknown> {
       const handler = handlers[command]; if (!handler) fail(`未知命令 ${command}；已拒绝，无真实 IPC/API 回退`);
       const a = raw === undefined ? {} : object(raw);
+      if (slowMs > 0 && CR190_SLOW_COMMANDS.has(command)) await new Promise(resolve => setTimeout(resolve, slowMs));
       const result = await handler(a);
       if (result === undefined) fail(`命令 ${command} 返回 undefined；拒绝模糊成功与回退`);
       return result;

@@ -746,20 +746,30 @@ export async function runUiSuite(): Promise<void> {
     return `详情框宽 ${Math.round(dr.width)}、同源正文 ${bodyText.trim().slice(0, 20)}…、元信息 ${meta} 项、可关闭`;
   });
 
-  await ui("CR-066 思维导图", "模型不挂成项目级树分支，未关联模型在独立区域", async () => {
-    const modelNodes = qa<HTMLElement>(".req-map-node.model");
-    if (modelNodes.length) throw new Error(`模型仍作为导图树节点出现（${modelNodes.length} 个）`);
-    const unlinked = await waitFor(() => q<HTMLElement>(".req-map-unlinked"), 4000, "未关联模型区域");
-    if (!(unlinked.textContent ?? "").includes("数据模型")) throw new Error("未关联模型区域缺夹具模型");
+  await ui("CR-066 思维导图", "模型以灯笼式悬挂，未关联模型默认收起、按钮展开", async () => {
+    const modelNodes = qa<HTMLElement>(".req-map-node.model.lantern");
+    const feature = q<HTMLElement>(".req-map-node.feature");
+    for (const lantern of modelNodes) {
+      const lr = lantern.getBoundingClientRect();
+      if (!feature || lr.top <= feature.getBoundingClientRect().bottom) throw new Error("悬挂模型未位于 Feature 下方");
+    }
+    if (q(".req-map-unlinked")) throw new Error("未关联模型不应默认直接显示");
+    const toggle = q<HTMLElement>(".req-map-unlinked-toggle");
+    if (!toggle) throw new Error("缺顶部未关联模型按钮");
+    click(toggle, "未关联模型按钮");
+    const panel = await waitFor(() => q<HTMLElement>(".req-map-unlinked"), 4000, "未关联模型面板");
+    const grid = q<HTMLElement>(".req-map-unlinked-grid");
+    if (!grid || getComputedStyle(grid).display !== "grid") throw new Error("未关联模型底部未使用网格排列");
     const item = q<HTMLElement>(".req-map-unlinked-item[data-model-id]");
-    click(item, "未关联模型");
+    const itemCount = qa<HTMLElement>(".req-map-unlinked-item").length;
+    click(item, "未关联模型卡片");
     const detail = await waitFor(() => q<HTMLElement>(".req-map-detail"), 4000, "模型详情");
     await waitFor(() => qa<HTMLElement>(".req-map-detail footer button").some((b) => /打开模型文档/.test(b.textContent ?? "")), 4000, "打开模型文档按钮");
-    const detailText = detail.textContent ?? "";
-    if (!detailText.includes("项目级未关联模型")) throw new Error("模型详情未标明未关联归属");
-    click(q<HTMLElement>(".req-map-detail .icon-btn"), "关闭模型详情");
-    await sleep(200);
-    return `树内无模型节点；未关联模型区域含夹具模型，详情只读并保留打开模型文档`;
+    if (!(detail.textContent ?? "").includes("项目级未关联模型")) throw new Error("模型详情未标明未关联归属");
+    click(q<HTMLElement>(".req-map-unlinked-toggle"), "收起未关联模型");
+    await sleep(220);
+    if (q(".req-map-unlinked") || q(".req-map-detail")) throw new Error("收起未关联模型面板后仍残留面板或详情");
+    return `Feature 下方 ${modelNodes.length} 个灯笼模型；未关联按钮展开 ${itemCount} 个网格卡片并清理`;
   });
 
   await ui("CR-066 预览", "预览为四级需求菜单且不含左侧需求树", async () => {

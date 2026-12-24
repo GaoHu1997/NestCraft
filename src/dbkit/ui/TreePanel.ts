@@ -122,7 +122,7 @@ export class TreePanel {
       }
       const arrow = row.querySelector<HTMLElement>(".tree-arrow");
       if (arrow) {
-        arrow.classList.toggle("empty", !node.expandable);
+        arrow.classList.toggle("is-empty", !node.expandable);
         arrow.classList.toggle("collapsed", !node.expanded);
         if (node.expandable && !arrow.firstChild) arrow.innerHTML = svg(ICON_TREE_ARROW);
       }
@@ -249,7 +249,7 @@ export class TreePanel {
         this.cb.onToggle?.(node);
       });
     } else {
-      arrow.classList.add("empty");
+      arrow.classList.add("is-empty");
     }
     row.appendChild(arrow);
 

@@ -799,7 +799,7 @@ try {
   const includedNodes = new Set(["start", "scan", "evidence-interaction", "evidence-service", "evidence-integration", "extract", "end"]);
   definition.nodes = definition.nodes.filter((node) => includedNodes.has(node.id));
   definition.edges = definition.edges.filter((edge) => includedNodes.has(edge.from) && includedNodes.has(edge.to));
-  if (flowVersion < 6) definition.edges.push({ id: "cr151-extract-end", from: "extract", to: "end", condition: null });
+  if (!definition.edges.some((edge) => edge.from === "extract")) definition.edges.push({ id: "cr151-extract-end", from: "extract", to: "end", condition: null });
   if (sourceMode === "workspace-code-only") {
     const start = definition.nodes.find((node) => node.id === "start");
     start.config.reverseMode = "source-only";

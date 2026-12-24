@@ -121,6 +121,32 @@ export function Empty({ title, desc, action }: { title: string; desc?: string; a
   );
 }
 
+/* ---------- 加载态（CR-190 / UI-CR190-v1） ---------- */
+
+/** 加载持续超过 delay 毫秒才显示骨架，避免毫秒级读取时闪烁。 */
+export function useDelayedFlag(flag: boolean, delay = 150) {
+  const [shown, setShown] = useState(false);
+  useEffect(() => {
+    if (!flag) { setShown(false); return; }
+    const timer = window.setTimeout(() => setShown(true), delay);
+    return () => window.clearTimeout(timer);
+  }, [flag, delay]);
+  return shown;
+}
+
+/** 旋转指示 + 可读状态文本；骨架装饰部分由调用方标记 aria-hidden。外层已有 role="status" 时传 live={false}。 */
+export function LoadingCaption({ text, live = true }: { text: string; live?: boolean }) {
+  return <div className="ui-loading-caption" {...(live ? { role: "status", "aria-live": "polite" as const } : {})}><span className="ui-spinner" aria-hidden="true" /><span>{text}</span></div>;
+}
+
+/** 懒加载面板回退骨架：左侧列表骨架 + 右侧主区骨架（TASK-LOAD-03）。 */
+export function PanelSkeleton({ title = "加载中…" }: { title?: string }) {
+  return <div className="ui-panel-skeleton" role="status" aria-live="polite">
+    <aside className="ui-panel-skeleton-side" aria-hidden="true"><span className="ui-skel head" />{[76, 58, 68, 50, 64, 44].map((width, index) => <span key={index} className="ui-skel" style={{ width: `${width}%` }} />)}</aside>
+    <div className="ui-panel-skeleton-main"><LoadingCaption text={title} live={false} /><span className="ui-skel title" aria-hidden="true" /><span className="ui-skel desc" aria-hidden="true" /><span className="ui-skel card" aria-hidden="true" /><span className="ui-skel card" aria-hidden="true" /></div>
+  </div>;
+}
+
 /* ---------- 确认弹框 ---------- */
 
 export function Confirm({

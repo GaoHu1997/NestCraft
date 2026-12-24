@@ -476,6 +476,11 @@ pub fn run() {
             commands::model_probe::model_probe_run,
             commands::model_probe::model_probe_cancel_fingerprint,
             commands::model_probe::model_probe_history_list,
+            // CR-193：模型检测＝三题整数挑战取样 + 指纹库候选概率排序
+            commands::model_probe::detect::model_detect_challenges,
+            commands::model_probe::detect::model_detect_run,
+            commands::model_probe::detect::model_detect_cancel,
+            commands::model_probe::detect::model_detect_history_list,
             // SDK
             commands::sdk::sdk_list,
             // CR-059 D5/E4：缓存先行 + 逐项并发检测
@@ -770,7 +775,7 @@ pub fn run() {
             commands::execution::execution_task_claim,
             commands::execution::execution_task_list,
             commands::execution::execution_forward_task_list,
-            commands::execution::execution_event_list,
+            commands::execution::execution_event_list_ipc,
             commands::execution::execution_task_transition,
             commands::execution::execution_checkpoint_save,
             commands::execution::execution_checkpoint_latest,

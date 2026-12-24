@@ -72,6 +72,50 @@ pub(super) fn plan_scope(root: &Path) -> Result<Option<guard::RootedPath>, Strin
     }
     Ok(Some(pinned))
 }
+/// CR-190：目录级句柄钉扎。扫描时对每个目录建立一次祖先句柄并保持打开
+/// （目录句柄不带删除共享，读取期间无法被改名/替换），目录内多篇文件复用该钉扎，
+/// 文件本身仍以 `guard::read_file`（拒绝重解析点 + 普通文件校验）打开。
+/// 打开后与读取结束后各 `verify()` 一次，等价于原来每篇文件的父目录身份校验。
+pub(super) struct PinnedDir {
+    pin: guard::RootedPath,
+}
+impl PinnedDir {
+    pub(super) fn open(root: &Path, dir: &Path) -> Result<Self, String> {
+        let relative = dir.strip_prefix(root).map_err(|_| "PATH_ESCAPE")?;
+        let pin = guard::RootedPath::new(
+            root.to_str().ok_or("ROOT_INVALID")?,
+            &relative.to_string_lossy(),
+            false,
+        )?;
+        Ok(Self { pin })
+    }
+    pub(super) fn read(&self, file: &Path) -> Result<String, String> {
+        let relative = file.strip_prefix(&self.pin.path).map_err(|_| "PATH_ESCAPE")?;
+        let mut components = relative.components();
+        if !matches!(components.next(), Some(std::path::Component::Normal(_)))
+            || components.next().is_some()
+        {
+            return Err("PATH_ESCAPE".into());
+        }
+        let mut file = guard::read_file(file)?;
+        if file.metadata().map_err(|e| e.to_string())?.len() > 1024 * 1024 {
+            return Err("REQUIREMENT_FILE_LIMIT: 需求源超过1MiB".into());
+        }
+        let mut text = String::new();
+        (&mut file)
+            .take(1024 * 1024 + 1)
+            .read_to_string(&mut text)
+            .map_err(|e| format!("REQUIREMENT_UNREADABLE: {e}"))?;
+        if text.len() > 1024 * 1024 {
+            return Err("REQUIREMENT_FILE_LIMIT: 需求源超过1MiB".into());
+        }
+        Ok(text)
+    }
+    pub(super) fn verify(&self) -> Result<(), String> {
+        self.pin.verify()
+    }
+}
+
 pub(super) fn read_source(root: &Path, path: &Path) -> Result<String, String> {
     let relative = path.strip_prefix(root).map_err(|_| "PATH_ESCAPE")?;
     let pin = guard::RootedPath::new(
@@ -135,7 +179,7 @@ fn index_hash(text: &str) -> String {
 }
 /// 一次扫描的文件指纹：相对路径 + 修改时间（纳秒）+ 字节数。
 /// 采集成本仅为 `symlink_metadata`，与全文读取/解析相比可忽略。
-type Fingerprint = Vec<(String, u64, u64)>;
+pub(super) type Fingerprint = Vec<(String, u64, u64)>;
 
 /// CR-163：需求扫描结果缓存。原实现每次打开需求页都全量读 300+ 篇 Markdown、重算哈希、
 /// 重解析 front-matter，并无条件 `DELETE + INSERT` 重写 `requirement_index`。现在先用指纹
@@ -146,7 +190,7 @@ struct ScanCache {
 }
 static SCAN_CACHE: OnceLock<Mutex<HashMap<String, ScanCache>>> = OnceLock::new();
 
-fn file_stats(meta: &std::fs::Metadata) -> (u64, u64) {
+pub(super) fn file_stats(meta: &std::fs::Metadata) -> (u64, u64) {
     let mtime = meta
         .modified()
         .ok()
@@ -218,9 +262,21 @@ fn read_entries(root: &Path, fingerprint: &Fingerprint) -> Result<Vec<Entry>, St
     };
     let mut entries = Vec::with_capacity(fingerprint.len());
     let mut response_bytes_used = 2usize;
+    // CR-190：按目录复用句柄钉扎，不再为每篇文件重开全部祖先目录。
+    let mut pinned_dir: Option<(std::path::PathBuf, PinnedDir)> = None;
     for (path, _, _) in fingerprint {
         let path = Path::new(path);
-        let text = read_source(&plan.root, path)?;
+        let parent = path
+            .parent()
+            .ok_or("REQUIREMENTS_PATH_INVALID")?
+            .to_path_buf();
+        if pinned_dir.as_ref().map(|(dir, _)| dir != &parent).unwrap_or(true) {
+            if let Some((_, previous)) = pinned_dir.take() {
+                previous.verify()?;
+            }
+            pinned_dir = Some((parent.clone(), PinnedDir::open(&plan.root, &parent)?));
+        }
+        let text = pinned_dir.as_ref().unwrap().1.read(path)?;
         let fm = parse_front_matter(&text);
         let Some(id) = fm.get("id").filter(|id| !id.is_empty()) else {
             continue;
@@ -252,6 +308,9 @@ fn read_entries(root: &Path, fingerprint: &Fingerprint) -> Result<Vec<Entry>, St
         if response_bytes_used > MAX_RESPONSE {
             return Err("REQUIREMENTS_RESPONSE_LIMIT: 需求索引响应过大".into());
         }
+    }
+    if let Some((_, previous)) = pinned_dir.take() {
+        previous.verify()?;
     }
     plan.verify()?;
     Ok(entries)

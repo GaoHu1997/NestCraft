@@ -2826,38 +2826,59 @@ pub fn execution_task_list(
     with_conn(|conn| list_tasks(conn, &project_id, batch_id.as_deref()))
 }
 
+/// CR-190：只读列表查询改为异步，避免占用 WebView 主线程等待数据库。
 #[tauri::command]
-pub fn execution_forward_task_list(project_id: String) -> Result<Vec<TaskView>, String> {
-    with_conn(|conn| {
-        let mut statement = conn.prepare(&format!(
-            "{TASK_SELECT} WHERE projectId=?1 AND id NOT IN (
-                SELECT taskId FROM execution_plan WHERE projectId=?1 AND hashRuleVersion='orchestration-v1'
-            ) ORDER BY queuedAt DESC,id"
-        )).map_err(|error| error.to_string())?;
-        let rows = statement
-            .query_map([&project_id], row_to_task)
-            .map_err(|error| error.to_string())?;
-        rows.collect::<Result<_, _>>()
-            .map_err(|error| error.to_string())
+pub async fn execution_forward_task_list(project_id: String) -> Result<Vec<TaskView>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        with_conn(|conn| {
+            let mut statement = conn.prepare(&format!(
+                "{TASK_SELECT} WHERE projectId=?1 AND id NOT IN (
+                    SELECT taskId FROM execution_plan WHERE projectId=?1 AND hashRuleVersion='orchestration-v1'
+                ) ORDER BY queuedAt DESC,id"
+            )).map_err(|error| error.to_string())?;
+            let rows = statement
+                .query_map([&project_id], row_to_task)
+                .map_err(|error| error.to_string())?;
+            rows.collect::<Result<_, _>>()
+                .map_err(|error| error.to_string())
+        })
     })
+    .await
+    .map_err(|error| format!("TASK_LIST_WORKER_FAILED: {error}"))?
 }
 
+/// CR-190：任务工作包预览会校验源清单，移到后台线程执行，不阻塞主线程。
 #[tauri::command]
-pub fn execution_task_package_preview(
+pub async fn execution_task_package_preview(
     project_id: String,
     task_id: String,
     revision: Option<i64>,
 ) -> Result<TaskPackagePreview, String> {
-    with_conn(|conn| task_package_preview(conn, &project_id, &task_id, revision))
+    tauri::async_runtime::spawn_blocking(move || {
+        with_conn(|conn| task_package_preview(conn, &project_id, &task_id, revision))
+    })
+    .await
+    .map_err(|error| format!("TASK_PACKAGE_WORKER_FAILED: {error}"))?
 }
 
-#[tauri::command]
 pub fn execution_event_list(
     project_id: String,
     task_id: Option<String>,
     limit: Option<i64>,
 ) -> Result<Vec<EventView>, String> {
     with_conn(|conn| list_events(conn, &project_id, task_id.as_deref(), limit.unwrap_or(100)))
+}
+
+/// CR-190：IPC 侧异步执行任务事件查询；同步内核保留给 AI 工具直接调用。
+#[tauri::command(rename = "execution_event_list")]
+pub async fn execution_event_list_ipc(
+    project_id: String,
+    task_id: Option<String>,
+    limit: Option<i64>,
+) -> Result<Vec<EventView>, String> {
+    tauri::async_runtime::spawn_blocking(move || execution_event_list(project_id, task_id, limit))
+        .await
+        .map_err(|error| format!("TASK_EVENT_WORKER_FAILED: {error}"))?
 }
 
 // ---------------- 执行计划与授权（G-PLAN） ----------------
@@ -4567,12 +4588,17 @@ pub fn execution_plan_check(project_id: String, plan_id: String) -> Result<PlanC
     with_conn(|conn| check_plan(conn, &project_id, &plan_id, now_ms()))
 }
 
+/// CR-190：只读计划状态查询异步执行，避免阻塞 WebView 主线程。
 #[tauri::command]
-pub fn execution_plan_task_status(
+pub async fn execution_plan_task_status(
     project_id: String,
     task_id: String,
 ) -> Result<Option<TaskPlanCheckView>, String> {
-    with_conn(|conn| task_plan_status(conn, &project_id, &task_id))
+    tauri::async_runtime::spawn_blocking(move || {
+        with_conn(|conn| task_plan_status(conn, &project_id, &task_id))
+    })
+    .await
+    .map_err(|error| format!("TASK_PLAN_WORKER_FAILED: {error}"))?
 }
 
 fn task_plan_status(
@@ -4642,9 +4668,14 @@ pub fn execution_approval_decide(
     })
 }
 
+/// CR-190：待审批查询异步执行，避免阻塞 WebView 主线程。
 #[tauri::command]
-pub fn execution_approval_pending(project_id: String) -> Result<Vec<ApprovalView>, String> {
-    with_conn(|conn| list_pending_approvals(conn, &project_id, now_ms()))
+pub async fn execution_approval_pending(project_id: String) -> Result<Vec<ApprovalView>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        with_conn(|conn| list_pending_approvals(conn, &project_id, now_ms()))
+    })
+    .await
+    .map_err(|error| format!("APPROVAL_LIST_WORKER_FAILED: {error}"))?
 }
 
 #[tauri::command]

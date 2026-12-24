@@ -795,6 +795,368 @@ pub(super) fn probe(
     )
 }
 
+/* ==========================================================================
+ * CR-193：模型检测＝三道整数挑战取样 + 指纹库候选概率排序。
+ * 复用本模块的挑战模板、数字解析、混合特征、收缩判别与温度校准；
+ * 不再运行 20 针探针，也不再输出评分／等级／真伪／渠道。
+ * ========================================================================== */
+
+pub(super) fn challenge_version() -> String {
+    serde_json::from_str::<Value>(TEMPLATES)
+        .ok()
+        .and_then(|v| v["version"].as_str().map(str::to_owned))
+        .unwrap_or_else(|| "aw-challenge".into())
+}
+
+/// 挑战语言标签：只按题面是否含 CJK 判定，供界面展示；不参与排名。
+pub(super) fn language_of(prompt: &str) -> &'static str {
+    if prompt.chars().any(|c| {
+        ('\u{4e00}'..='\u{9fff}').contains(&c)
+            || ('\u{3040}'..='\u{30ff}').contains(&c)
+            || ('\u{ac00}'..='\u{d7af}').contains(&c)
+    }) {
+        "中文"
+    } else {
+        "English"
+    }
+}
+
+/// CR-193 单轮检测：固定三道传入挑战（由 `model_detect_challenges` 生成，
+/// 允许前端换一组提示词后再发起；这里不再自行换题）。
+///
+/// 事件通过 `on_event` 推送：
+/// - `{"type":"detect","phase":"sample-start","index":i}`
+/// - `{"type":"detect","phase":"sample-done","index":i,"sample":{…}}`
+/// - `{"type":"detect","phase":"progress","completed":n,"valid":v}`
+pub(super) fn detect(
+    target: &Target,
+    model: &str,
+    reasoning: bool,
+    cancelled: &AtomicBool,
+    challenges: &[(String, u64)],
+    on_event: &dyn Fn(Value),
+) -> Value {
+    let started = Instant::now();
+    let data = match REFERENCE.as_ref() {
+        Ok(d) => d,
+        Err(_) => {
+            return json!({
+                "schemaVersion": 1, "state": "failed", "validSamples": 0,
+                "durationMs": started.elapsed().as_millis() as u64,
+                "libraryCount": 0, "samples": [], "candidates": [],
+                "note": "参考数据版本校验失败，已停止检测。", "reference": reference_json(None)
+            });
+        }
+    };
+    let (effort, reference_max, _compatible) = sampling_condition(model, target.api);
+    let mut outputs: Vec<Output> = Vec::new();
+    let mut details: Vec<Value> = Vec::new();
+    let mut retry_used = false;
+    if target.restriction().is_none() {
+        for (i, (prompt, count)) in challenges.iter().enumerate() {
+            if cancelled.load(Ordering::SeqCst) {
+                break;
+            }
+            on_event(json!({ "type": "detect", "phase": "sample-start", "index": i }));
+            let body =
+                sample_body(target, model, prompt, *count, reasoning, effort.as_deref(), reference_max);
+            let bounded = target.limits.apply(&body, target.api);
+            let effective_max = bounded
+                .as_ref()
+                .ok()
+                .and_then(wire::output_limit)
+                .map(|(_, limit)| limit);
+            let began = Instant::now();
+            let mut text = String::new();
+            let mut error = String::new();
+            let mut code = String::new();
+            let mut finish = Value::Null;
+            let mut usage = Value::Null;
+            let mut http = 0u16;
+            let mut diagnostic = Value::Null;
+            let mut first_restriction = Value::Null;
+            let mut attempts = 0u32;
+            let mut interrupted = false;
+            const CAPACITY: &str = "模型配置的上下文或输出额度不足以采集有效数字。";
+            let result = match bounded.as_ref().ok().filter(|_| {
+                effective_max.is_some_and(|n| {
+                    n >= features::minimum_numbers(*count)
+                        .saturating_mul(2)
+                        .saturating_sub(1)
+                })
+            }) {
+                None => Err(("CONTEXT_BUDGET_EXCEEDED", CAPACITY.into())),
+                Some(body) => {
+                    attempts = 1;
+                    let initial = request_sample(target, body);
+                    if let Ok(SampleReply::Restricted(reason)) = &initial {
+                        if reason.kind == RestrictionKind::Rate
+                            && !retry_used
+                            && reason.retry_after.is_some_and(|n| n <= 3)
+                        {
+                            let until =
+                                Instant::now() + Duration::from_secs(reason.retry_after.unwrap_or(0));
+                            while !cancelled.load(Ordering::SeqCst) && Instant::now() < until {
+                                std::thread::sleep(
+                                    Duration::from_millis(50)
+                                        .min(until.saturating_duration_since(Instant::now())),
+                                );
+                            }
+                            if !cancelled.load(Ordering::SeqCst) {
+                                retry_used = true;
+                                attempts += 1;
+                                first_restriction = reason.diagnostic();
+                                request_sample(target, body)
+                            } else {
+                                initial
+                            }
+                        } else {
+                            initial
+                        }
+                    } else {
+                        initial
+                    }
+                }
+            };
+            match result {
+                Err((reason, e)) => {
+                    code = reason.into();
+                    error = e;
+                }
+                Ok(SampleReply::Restricted(reason)) => {
+                    http = 429;
+                    code = reason.code().into();
+                    error = reason.sample_note();
+                    diagnostic = reason.diagnostic();
+                    target.restrict(&reason);
+                    interrupted = true;
+                }
+                Ok(SampleReply::Response(r)) => {
+                    http = r.status;
+                    if !(200..300).contains(&r.status) {
+                        code = "HTTP_ERROR".into();
+                        let message = r
+                            .body
+                            .pointer("/error/message")
+                            .and_then(Value::as_str)
+                            .unwrap_or("");
+                        if r.status == 400
+                            && message.to_ascii_lowercase().contains("unsupported")
+                            && [
+                                "temperature",
+                                "reasoning_effort",
+                                "max_completion_tokens",
+                                "max_output_tokens",
+                            ]
+                            .iter()
+                            .any(|p| message.contains(p))
+                        {
+                            code = "UNSUPPORTED_PARAMETER".into();
+                        }
+                        error = format!(
+                            "检测请求失败（HTTP {}）：{}",
+                            r.status,
+                            redact(message, &target.key)
+                                .chars()
+                                .take(240)
+                                .collect::<String>()
+                        );
+                    } else {
+                        text = text_of_non_stream(target, &r);
+                        finish = wire::finish_reason(target.api, &r.body)
+                            .filter(|r| {
+                                [
+                                    "stop",
+                                    "end_turn",
+                                    "length",
+                                    "max_tokens",
+                                    "max_output_tokens",
+                                    "tool_calls",
+                                    "tool_use",
+                                    "stop_sequence",
+                                    "refusal",
+                                    "content_filter",
+                                ]
+                                .contains(r)
+                            })
+                            .map(|r| json!(r))
+                            .unwrap_or(Value::Null);
+                        usage = numeric_usage(&r.body["usage"]);
+                        if matches!(
+                            finish.as_str(),
+                            Some(
+                                "length"
+                                    | "max_tokens"
+                                    | "max_output_tokens"
+                                    | "content_filter"
+                                    | "refusal"
+                            )
+                        ) {
+                            code = "TRUNCATED_OUTPUT".into();
+                            error = "数字输出未完整结束，本条不参与排名。".into();
+                            text.clear();
+                        } else if text.is_empty() {
+                            code = "EMPTY_VISIBLE_OUTPUT".into();
+                            error = "接口没有返回可见数字。".into();
+                        } else if invalid_numeric_text(&text) {
+                            code = "INVALID_SEQUENCE".into();
+                            error = "回复含负数、小数或科学记数法，本条不参与排名。".into();
+                            text.clear();
+                        } else if features::parse_numbers(&text).len()
+                            < features::minimum_numbers(*count) as usize
+                        {
+                            code = "INSUFFICIENT_NUMBERS".into();
+                            error = "数字回复过短，没有足够有效整数。".into();
+                        }
+                    }
+                }
+            }
+            if text.len() > 64 * 1024 {
+                text.clear();
+                code = "INVALID_SEQUENCE".into();
+                error = "数字回复超过采样大小限制。".into();
+            }
+            let safe = redact(&text, &target.key);
+            let duration_ms = began.elapsed().as_millis() as u64;
+            let nums = features::parse_numbers(&safe);
+            let minimum = features::minimum_numbers(*count);
+            let accepted = nums.len() as u64 >= minimum;
+            let min_value: Option<u32> = if accepted {
+                features::requested_numbers(&nums, *count)
+                    .iter()
+                    .min()
+                    .copied()
+            } else {
+                None
+            };
+            let anomaly = accepted && min_value.is_some_and(|v| v >= 200);
+            let status = if accepted {
+                if anomaly {
+                    "anomaly"
+                } else {
+                    "ok"
+                }
+            } else if code.is_empty() || code == "INSUFFICIENT_NUMBERS" {
+                "invalid"
+            } else {
+                "failed"
+            };
+            let detail = json!({
+                "index": i, "lang": language_of(prompt), "prompt": prompt,
+                "expectedCount": count, "status": status,
+                "validNumbers": nums.len(), "minimumNumbers": minimum,
+                "minimumValue": min_value, "durationMs": duration_ms,
+                "reasonCode": code, "error": error, "httpStatus": http,
+                "finishReason": finish,
+            });
+            on_event(json!({
+                "type": "detect", "phase": "sample-done", "index": i,
+                "sample": detail.clone(),
+                "usage": usage, "attempts": attempts,
+                "restriction": diagnostic, "firstRestriction": first_restriction,
+                "condition": {"protocol": target.api.protocol(), "format": target.api.format(), "reasoningEffort": effort, "maxTokens": effective_max},
+            }));
+            details.push(detail);
+            outputs.push(Output {
+                text: safe,
+                expected_count: *count,
+            });
+            let valid = details
+                .iter()
+                .filter(|s| matches!(s["status"].as_str(), Some("ok" | "anomaly")))
+                .count();
+            on_event(json!({
+                "type": "detect", "phase": "progress",
+                "completed": details.len(), "valid": valid,
+            }));
+            if interrupted {
+                break;
+            }
+        }
+    }
+    let was_cancelled = cancelled.load(Ordering::SeqCst);
+    let valid_count = details
+        .iter()
+        .filter(|s| matches!(s["status"].as_str(), Some("ok" | "anomaly")))
+        .count();
+    // 与既有归因相同：负数／小数／科学记数法回复清空后再评分。
+    let prepared: Vec<Output> = outputs
+        .iter()
+        .map(|o| Output {
+            text: if invalid_numeric_text(&o.text) {
+                String::new()
+            } else {
+                o.text.clone()
+            },
+            expected_count: o.expected_count,
+        })
+        .collect();
+    let analysis = if prepared.is_empty() {
+        None
+    } else {
+        analysis::analyze_outputs(&prepared, data, false).ok()
+    };
+    let mut candidates: Vec<Value> = Vec::new();
+    let mut state = "failed";
+    let mut note = "没有足够的有效数字回复，无法给出候选模型。".to_string();
+    if let Some(a) = &analysis {
+        match a.decision {
+            Decision::Scored => {
+                state = "complete";
+                note = "仅库内排名，库外模型与身份归因尚未独立验证。".into();
+            }
+            Decision::Partial => {
+                state = if was_cancelled { "cancelled" } else { "partial" };
+                note = format!("有效样本 {} / 3，仅显示排名，不计算置信度。", a.used_outputs);
+            }
+            Decision::NotModel => {
+                if valid_count == 3 {
+                    state = "not_model";
+                    note = "数字序列形态异常，未生成排名。".into();
+                } else {
+                    state = if was_cancelled { "cancelled" } else { "partial" };
+                    note = format!("有效样本 {} / 3，仅显示排名，不计算置信度。", a.used_outputs);
+                }
+            }
+            Decision::Unscorable => {
+                state = if was_cancelled { "cancelled" } else { "failed" };
+                note = if was_cancelled {
+                    "检测已停止，未取得有效样本。".into()
+                } else {
+                    "没有足够的有效数字回复，无法给出候选模型。".into()
+                };
+            }
+        }
+        if !a.results.is_empty() {
+            let complete = state == "complete";
+            candidates = a
+                .results
+                .iter()
+                .map(|c| {
+                    json!({
+                        "modelId": c.model, "name": c.display_name,
+                        "family": c.family, "familyName": c.family_name,
+                        "rankScore": c.score,
+                        "probability": if complete { c.probability } else { None },
+                    })
+                })
+                .collect();
+        }
+    }
+    json!({
+        "schemaVersion": 1,
+        "state": state,
+        "validSamples": valid_count,
+        "durationMs": started.elapsed().as_millis() as u64,
+        "libraryCount": data.models.len(),
+        "challengeVersion": challenge_version(),
+        "samples": details,
+        "candidates": candidates,
+        "note": note,
+        "reference": reference_json(Some(data)),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -968,6 +1330,179 @@ mod tests {
         assert_eq!(attr["executionState"], "failed");
         assert!(!attr.to_string().contains("test-placeholder-secret"));
         assert!(!attr["note"].as_str().unwrap().contains("库外"));
+    }
+
+    /// CR-193：三题有效 → 库内全量候选 + 概率（合计 1），逐题给出状态与有效整数。
+    #[test]
+    fn detect_three_valid_answers_ranks_full_library_with_probabilities() {
+        let fixture: Value = serde_json::from_str(include_str!(
+            "../../../../tests/fixtures/cr120-reference-replay.json"
+        ))
+        .unwrap();
+        let model = fixture[0]["model"].as_str().unwrap().to_string();
+        let outputs = fixture[0]["outputs"].as_array().unwrap();
+        let challenges: Vec<(String, u64)> = outputs
+            .iter()
+            .enumerate()
+            .map(|(i, o)| (format!("挑战 {} 题面", i + 1), o["expected_count"].as_u64().unwrap()))
+            .collect();
+        let replies: Vec<(u16, Value)> = outputs
+            .iter()
+            .map(|o| {
+                (
+                    200,
+                    json!({"choices":[{"message":{"content":o["text"]},"finish_reason":"stop"}]}),
+                )
+            })
+            .collect();
+        let (target, server) = loopback_server(replies);
+        let events = std::sync::Mutex::new(Vec::<Value>::new());
+        let report = detect(
+            &target,
+            &model,
+            false,
+            &AtomicBool::new(false),
+            &challenges,
+            &|ev| events.lock().unwrap().push(ev),
+        );
+        let requests = server.join().unwrap();
+        assert_eq!(requests.len(), 3);
+        assert!(requests.iter().all(|r| r["messages"].as_array().unwrap().len() == 1));
+        assert_eq!(report["state"], "complete");
+        assert_eq!(report["validSamples"], 3);
+        assert_eq!(report["libraryCount"], 81);
+        let samples = report["samples"].as_array().unwrap();
+        assert_eq!(samples.len(), 3);
+        assert!(samples
+            .iter()
+            .all(|s| s["status"] == "ok" && s["prompt"].as_str().is_some() && s["lang"].is_string()));
+        let candidates = report["candidates"].as_array().unwrap();
+        assert_eq!(candidates.len(), 81);
+        assert_eq!(candidates[0]["modelId"].as_str(), Some(model.as_str()));
+        assert!(candidates
+            .iter()
+            .all(|c| c["probability"].as_f64().is_some() && c["name"].is_string()));
+        let sum: f64 = candidates
+            .iter()
+            .map(|c| c["probability"].as_f64().unwrap())
+            .sum();
+        assert!((sum - 1.0).abs() < 1e-6, "probabilities must sum to 1, got {sum}");
+        let events = events.into_inner().unwrap();
+        assert!(events
+            .iter()
+            .any(|e| e["phase"] == "sample-start" && e["index"] == 0));
+        assert!(events
+            .iter()
+            .any(|e| e["phase"] == "sample-done" && e["sample"]["status"] == "ok"));
+        assert!(events
+            .iter()
+            .any(|e| e["phase"] == "progress" && e["completed"] == 3 && e["valid"] == 3));
+        assert!(!report.to_string().contains("test-placeholder-secret"));
+    }
+
+    #[test]
+    fn detect_partial_only_ranks_without_probabilities() {
+        let fixture: Value = serde_json::from_str(include_str!(
+            "../../../../tests/fixtures/cr120-reference-replay.json"
+        ))
+        .unwrap();
+        let outputs = fixture[0]["outputs"].as_array().unwrap();
+        let challenges: Vec<(String, u64)> = outputs
+            .iter()
+            .map(|o| ("题面".to_string(), o["expected_count"].as_u64().unwrap()))
+            .collect();
+        let replies = vec![
+            (
+                200,
+                json!({"choices":[{"message":{"content":outputs[0]["text"]},"finish_reason":"stop"}]}),
+            ),
+            (
+                200,
+                json!({"choices":[{"message":{"content":"12, 80, 42"},"finish_reason":"stop"}]}),
+            ),
+            (
+                200,
+                json!({"choices":[{"message":{"content":outputs[2]["text"]},"finish_reason":"length"}]}),
+            ),
+        ];
+        let (target, server) = loopback_server(replies);
+        let report = detect(
+            &target,
+            fixture[0]["model"].as_str().unwrap(),
+            false,
+            &AtomicBool::new(false),
+            &challenges,
+            &|_| {},
+        );
+        assert_eq!(server.join().unwrap().len(), 3);
+        assert_eq!(report["state"], "partial");
+        assert_eq!(report["validSamples"], 1);
+        let samples = report["samples"].as_array().unwrap();
+        assert_eq!(samples[0]["status"], "ok");
+        assert_eq!(samples[1]["status"], "invalid");
+        assert_eq!(samples[1]["reasonCode"], "INSUFFICIENT_NUMBERS");
+        assert_eq!(samples[2]["status"], "failed");
+        let candidates = report["candidates"].as_array().unwrap();
+        assert_eq!(candidates.len(), 81);
+        assert!(candidates.iter().all(|c| c["probability"].is_null()));
+    }
+
+    #[test]
+    fn detect_sorted_replies_are_not_model_and_anomaly_is_flagged() {
+        let fixture: Value = serde_json::from_str(include_str!(
+            "../../../../tests/fixtures/cr120-reference-replay.json"
+        ))
+        .unwrap();
+        let outputs = fixture[0]["outputs"].as_array().unwrap();
+        let challenges: Vec<(String, u64)> = outputs
+            .iter()
+            .map(|o| ("题面".to_string(), o["expected_count"].as_u64().unwrap()))
+            .collect();
+        // 1..=N 排序序列 → 不像语言模型回答。
+        let sorted: Vec<String> = (1..=200).map(|n| n.to_string()).collect();
+        let sorted = sorted.join(", ");
+        let replies = vec![
+            (200, json!({"choices":[{"message":{"content":sorted},"finish_reason":"stop"}]})),
+            (200, json!({"choices":[{"message":{"content":sorted},"finish_reason":"stop"}]})),
+            (200, json!({"choices":[{"message":{"content":sorted},"finish_reason":"stop"}]})),
+        ];
+        let (target, server) = loopback_server(replies);
+        let report = detect(
+            &target,
+            "gpt-6.2-sol",
+            false,
+            &AtomicBool::new(false),
+            &challenges,
+            &|_| {},
+        );
+        assert_eq!(server.join().unwrap().len(), 3);
+        assert_eq!(report["validSamples"], 3);
+        assert_eq!(report["state"], "not_model");
+        assert!(report["candidates"].as_array().unwrap().is_empty());
+
+        // 最小有效数字 ≥ 200 → 分布异常（单题状态与 minimumValue）。
+        let high: Vec<String> = (0..210).map(|n| (200 + (n % 156)).to_string()).collect();
+        let high = high.join(", ");
+        let replies = vec![
+            (200, json!({"choices":[{"message":{"content":high},"finish_reason":"stop"}]})),
+            (200, json!({"choices":[{"message":{"content":high},"finish_reason":"stop"}]})),
+            (200, json!({"choices":[{"message":{"content":high},"finish_reason":"stop"}]})),
+        ];
+        let (target, server) = loopback_server(replies);
+        let report = detect(
+            &target,
+            "gpt-6.2-sol",
+            false,
+            &AtomicBool::new(false),
+            &challenges,
+            &|_| {},
+        );
+        let _ = server.join().unwrap();
+        let samples = report["samples"].as_array().unwrap();
+        assert!(samples.iter().all(|s| s["status"] == "anomaly"));
+        assert!(samples
+            .iter()
+            .all(|s| s["minimumValue"].as_u64() == Some(200)));
     }
 
     #[test]

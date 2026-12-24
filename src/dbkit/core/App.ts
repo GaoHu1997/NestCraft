@@ -370,12 +370,12 @@ export class App {
     this.sidebar = document.createElement("div");
     this.sidebar.className = "sidebar";
     this.splitter = document.createElement("div");
-    this.splitter.className = "splitter";
+    this.splitter.className = "splitter splitter-tree";
     this.mainPanel = document.createElement("div");
     this.mainPanel.className = "main-panel";
 
     this.infoSplitter = document.createElement("div");
-    this.infoSplitter.className = "splitter";
+    this.infoSplitter.className = "splitter splitter-info";
 
     work.appendChild(this.sidebar);
     work.appendChild(this.splitter);

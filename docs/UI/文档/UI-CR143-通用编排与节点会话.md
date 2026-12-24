@@ -394,3 +394,12 @@ UI-SCROLL-001采用 UI-CR049-v1／700ms，规范hash见方案。图、列表、�
 ## 8. 2026-12-08 软件对照结论
 
 最后组合UI37／37、状态14／14、历史10／10通过；六组表单/结果弹窗及同源状态有实际图审，浅深七类滚动、输出弹窗和历史轨道有动态证据。原390返回4.8px、结果卡内部路径/卡内展开、窄头部、端点标识及同文横幅缺陷已按稿关闭。[最后组合验证](../../Test/REPORT-CR143-最后组合验证.md)记录源版本、普通/隔离候选、实际范围和限制；不将本范围结果外推为全软件或用户验收。
+
+<a id="cr-192-reverse6-补全设计资料2026-12-24ui-cr151-v4"></a>
+## CR-192 reverse@6 补全设计资料（2026-12-24，UI-CR151-v4）
+
+- 关联：[CR-192](../../PRD/CR-192-逆向模板补全设计资料与去除源码证据.md)、[STORY-170 AC-57～59](../../Plan/Story/STORY-170-统一正逆向编排与AI草稿.md#cr192)、[STORY-142 AC-35](../../Plan/Story/STORY-142-纯源码语义需求候选生成.md#cr192)。用户明确要求「没有生成模型数据，设计中的 PRD、UI、方案也没有，没有前端的可以没有 UI」，澄清为补齐生成 PRD、方案（LLD）、数据模型（DB）与适用的 UI 资料，缺失视为未完成；只调整编排面板逆向模板 v6。用户已授权直接修改正式代码并同步需求、设计及验证。
+- 设计增量（仅 `docs/UI/orchestration-cr143/reverse-v6.js`，沿用 `reverse-v6.css`、`orchestration-cr143/index.html` 及其它既有资源）：在自动处理弹窗左栏「自动对账规则」下方新增「同时生成的追踪资料」卡，展示 PRD、方案（LLD）、数据模型（DB）、UI 四类输出，并在 DB 行标明无持久化可说明不适用、UI 行标明无前端项目可省略 UI；创建态说明与完成态提示、页脚补充设计资料生成／查看文案；标题副标增加「设计资料补齐」。不新增节点图或视觉样式，仅表达与现行 v6 自动处理一致的资料产出预期。
+- 覆盖场景：`scene=reverse-v6&state=create`、`running`、`retrying`、`partial`、`completed`、`authError`、`sourceChanged` 七态均复用新增卡片；不读取真实项目或持久化运行，全部为合成演示。无前端可没有 UI 仅为设计说明，正式行为由宿主 UI 适用性校验结算。
+- 资源 SHA-256（2026-12-24）：`reverse-v6.js` `7517685AD3F450E518E8FC0CACE0737BD60BDC73B694A23321F03E7D0CE53FA7`；`reverse-v6.css` `4E187D75F93CABE67C9DB0D52F6C4C8AE1495EDF7087D994983E5B61D67BB64F`；`index.html` `AAD5FCEE0D230ECF31FA50AEA041BF49152BBBBEE7844774A90D09867787C89F`。旧 UI-CR151-v3 的 hash 与证据保留为历史，不再作为当前 reverse@6 设计资源。
+- 验证边界：本次仅执行 `node --check docs/UI/orchestration-cr143/reverse-v6.js` 语法通过并登记设计说明；浏览器实际展示、视觉判读、UI-SCROLL-001 动态滚动与软件成对对照未执行，不能签视觉一致或用户验收。

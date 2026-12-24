@@ -1,0 +1,187 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>UI-CR190-v1 需求与任务加载态设计原型</title>
+<style>
+  :root {
+    --paper: #f6f5f1; --surface: #fffdf9; --surface-3: #ecebe5; --line: #dedcd4; --line-soft: #eceae3;
+    --ink: #24221d; --ink-2: #4a473f; --muted: #7b776c; --accent: #2f6f6a; --accent-soft: #e3efed; --hover-bg: #f0efe9;
+    --shadow: 0 1px 2px rgba(36,34,29,.06);
+  }
+  [data-theme="dark"] {
+    --paper: #1b1c1a; --surface: #242622; --surface-3: #30332e; --line: #3d403a; --line-soft: #33362f;
+    --ink: #ecebe4; --ink-2: #c9c7bd; --muted: #928f84; --accent: #6fb7ae; --accent-soft: #233733; --hover-bg: #2b2e29;
+    --shadow: 0 1px 2px rgba(0,0,0,.3);
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 13px/1.5 "Microsoft YaHei UI", "PingFang SC", system-ui, sans-serif; background: var(--paper); color: var(--ink); }
+  header.proto-bar { display: flex; align-items: center; gap: 12px; padding: 10px 16px; border-bottom: 1px solid var(--line); background: var(--surface); position: sticky; top: 0; z-index: 5; }
+  header.proto-bar b { font-size: 13px; }
+  header.proto-bar .sp { flex: 1; }
+  .proto-btn { border: 1px solid var(--line); background: var(--surface); color: var(--ink-2); border-radius: 6px; padding: 4px 10px; font: inherit; cursor: pointer; }
+  .proto-btn.on { border-color: var(--accent); color: var(--accent); background: var(--accent-soft); }
+  main { padding: 18px clamp(12px, 3vw, 28px) 40px; display: grid; gap: 20px; }
+  .case { display: none; }
+  .case.on { display: grid; gap: 14px; }
+  .case h3 { margin: 0; font-size: 13px; color: var(--ink-2); font-weight: 600; }
+  .stage { border: 1px solid var(--line); border-radius: 12px; background: var(--surface); overflow: hidden; box-shadow: var(--shadow); min-height: 420px; display: flex; }
+
+  /* ---------- 共享骨架与旋转指示（与 base.css 一致） ---------- */
+  .ui-skel { display: block; border-radius: 6px; background: linear-gradient(100deg, var(--surface-3) 25%, var(--line-soft) 48%, var(--surface-3) 72%); background-size: 220% 100%; animation: ui-skel-shimmer 1.3s ease-in-out infinite; }
+  @keyframes ui-skel-shimmer { from { background-position: 100% 0; } to { background-position: -100% 0; } }
+  .ui-spinner { width: 14px; height: 14px; border-radius: 50%; border: 2px solid var(--line); border-top-color: var(--accent); animation: ui-spinner-spin .7s linear infinite; flex: 0 0 auto; }
+  @keyframes ui-spinner-spin { to { transform: rotate(360deg); } }
+  .ui-loading-caption { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 12px; padding: 10px 12px; }
+  @media (prefers-reduced-motion: reduce) { .ui-skel { animation: none; background-position: 0 0; } .ui-spinner { animation: none; } }
+
+  /* ---------- 需求页骨架 ---------- */
+  .req-stage { display: flex; height: 460px; }
+  .ui-req-rail { width: 56px; background: var(--surface); border-right: 1px solid var(--line); }
+  .ui-req-tree { width: 300px; border-right: 1px solid var(--line); display: flex; flex-direction: column; min-height: 0; }
+  .ui-req-tree-head { height: 40px; display: flex; align-items: center; gap: 8px; padding: 0 12px; border-bottom: 1px solid var(--line-soft); font-weight: 600; font-size: 12px; }
+  .ui-req-tree-head .ui-skel { height: 12px; width: 64px; }
+  .ui-req-search { margin: 8px 10px; height: 28px; border-radius: 6px; border: 1px solid var(--line); background: var(--surface); }
+  .ui-req-tree-rows { padding: 4px 6px; display: grid; gap: 2px; overflow: hidden; }
+  .ui-req-row { height: 30px; display: flex; align-items: center; gap: 8px; padding: 0 8px; border-radius: 6px; }
+  .ui-req-row .kind { width: 26px; height: 14px; border-radius: 4px; }
+  .ui-req-row .title { height: 10px; border-radius: 5px; }
+  .ui-req-main { flex: 1; display: flex; flex-direction: column; min-width: 0; background: var(--paper); }
+  .ui-req-topbar { height: 44px; border-bottom: 1px solid var(--line-soft); display: flex; align-items: center; padding: 0 14px; gap: 8px; }
+  .ui-req-topbar .tab { width: 120px; height: 26px; border-radius: 6px 6px 0 0; }
+  .ui-req-body { flex: 1; display: flex; min-height: 0; }
+  .ui-req-reader { flex: 1; padding: 28px clamp(16px, 3vw, 44px); display: grid; gap: 12px; align-content: start; }
+  .ui-req-reader .meta { display: flex; gap: 8px; }
+  .ui-req-reader .meta .ui-skel { height: 18px; width: 74px; border-radius: 9px; }
+  .ui-req-reader .h1 { height: 26px; width: 58%; }
+  .ui-req-reader .src { height: 10px; width: 30%; }
+  .ui-req-reader .para { display: grid; gap: 8px; margin-top: 6px; }
+  .ui-req-reader .para .ui-skel { height: 11px; }
+  .ui-req-toc { width: 220px; border-left: 1px solid var(--line-soft); padding: 12px; display: grid; gap: 8px; align-content: start; }
+  .ui-req-toc .ui-skel { height: 10px; }
+
+  /* ---------- 任务页骨架 ---------- */
+  .ui-orch-skeleton { display: flex; width: 100%; height: 460px; }
+  .ui-orch-side { width: 230px; border-right: 1px solid var(--line); display: flex; flex-direction: column; }
+  .ui-orch-side-head { height: 60px; display: flex; align-items: center; gap: 8px; padding: 0 14px; }
+  .ui-orch-side-head .ui-skel { height: 14px; width: 54px; }
+  .ui-orch-side-rows { padding: 6px 8px; display: grid; gap: 4px; }
+  .ui-orch-task-row { height: 40px; border-radius: 6px; display: flex; align-items: center; gap: 9px; padding: 0 10px; }
+  .ui-orch-task-row .dot { width: 7px; height: 7px; border-radius: 50%; }
+  .ui-orch-task-row .title { height: 10px; border-radius: 5px; flex: 1; }
+  .ui-orch-main { flex: 1; padding: 20px clamp(14px, 3vw, 30px); display: grid; gap: 14px; align-content: start; min-width: 0; }
+  .ui-orch-main .title { height: 22px; width: 34%; }
+  .ui-orch-main .desc { height: 11px; width: 48%; }
+  .ui-orch-card { border: 1px solid var(--line-soft); border-radius: 10px; padding: 14px; display: grid; gap: 9px; }
+  .ui-orch-card .ui-skel { height: 11px; }
+  .ui-orch-card .w80 { width: 80%; } .ui-orch-card .w60 { width: 60%; } .ui-orch-card .w40 { width: 40%; }
+
+  @media (max-width: 720px) {
+    .ui-req-toc { display: none; }
+    .ui-req-tree { width: 190px; }
+    .ui-orch-side { width: 150px; }
+  }
+</style>
+</head>
+<body>
+<header class="proto-bar">
+  <b>UI-CR190-v1 · 加载态设计原型</b>
+  <span class="sp"></span>
+  <button class="proto-btn on" id="case-req" onclick="pick('req', this)">需求页骨架</button>
+  <button class="proto-btn" id="case-tasks" onclick="pick('tasks', this)">任务页骨架</button>
+  <button class="proto-btn" onclick="toggleTheme(this)">切换深色</button>
+  <button class="proto-btn" onclick="toggleMotion(this)">模拟减少动态</button>
+</header>
+<main>
+  <section class="case on" id="case-req-panel">
+    <h3>需求页 · 源清单与文档读取中（骨架行 + 旋转指示 + 可读状态文本 role=status）</h3>
+    <div class="stage">
+      <div class="ui-req-rail"></div>
+      <aside class="ui-req-tree" role="tree" aria-label="需求树">
+        <div class="ui-req-tree-head"><span class="ui-skel" aria-hidden="true"></span><span style="color:var(--muted);font-weight:400">需求文档</span></div>
+        <div class="ui-req-search"></div>
+        <div class="req-loading-state" role="status" aria-live="polite">
+          <div class="ui-loading-caption"><span class="ui-spinner" aria-hidden="true"></span><span>正在读取需求源…</span></div>
+          <div class="ui-req-tree-rows" aria-hidden="true">
+            <div class="ui-req-row"><span class="ui-skel kind"></span><span class="ui-skel title" style="width:72%"></span></div>
+            <div class="ui-req-row" style="padding-left:22px"><span class="ui-skel kind"></span><span class="ui-skel title" style="width:64%"></span></div>
+            <div class="ui-req-row" style="padding-left:22px"><span class="ui-skel kind"></span><span class="ui-skel title" style="width:78%"></span></div>
+            <div class="ui-req-row" style="padding-left:36px"><span class="ui-skel kind"></span><span class="ui-skel title" style="width:58%"></span></div>
+            <div class="ui-req-row" style="padding-left:36px"><span class="ui-skel kind"></span><span class="ui-skel title" style="width:70%"></span></div>
+            <div class="ui-req-row" style="padding-left:36px"><span class="ui-skel kind"></span><span class="ui-skel title" style="width:62%"></span></div>
+            <div class="ui-req-row" style="padding-left:22px"><span class="ui-skel kind"></span><span class="ui-skel title" style="width:66%"></span></div>
+            <div class="ui-req-row" style="padding-left:36px"><span class="ui-skel kind"></span><span class="ui-skel title" style="width:54%"></span></div>
+          </div>
+        </div>
+      </aside>
+      <div class="ui-req-main">
+        <div class="ui-req-topbar"><span class="ui-skel tab" aria-hidden="true"></span></div>
+        <div class="ui-req-body">
+          <section class="ui-req-reader" role="status" aria-live="polite">
+            <div class="ui-loading-caption" style="padding:0 0 4px"><span class="ui-spinner" aria-hidden="true"></span><span>正在读取文档…</span></div>
+            <div class="meta" aria-hidden="true"><span class="ui-skel"></span><span class="ui-skel" style="width:56px"></span></div>
+            <div class="ui-skel h1" aria-hidden="true"></div>
+            <div class="ui-skel src" aria-hidden="true"></div>
+            <div class="para" aria-hidden="true"><span class="ui-skel" style="width:100%"></span><span class="ui-skel" style="width:94%"></span><span class="ui-skel" style="width:62%"></span></div>
+            <div class="para" aria-hidden="true"><span class="ui-skel" style="width:100%"></span><span class="ui-skel" style="width:88%"></span><span class="ui-skel" style="width:74%"></span><span class="ui-skel" style="width:46%"></span></div>
+            <div class="para" aria-hidden="true"><span class="ui-skel" style="width:96%"></span><span class="ui-skel" style="width:58%"></span></div>
+          </section>
+          <aside class="ui-req-toc" aria-hidden="true">
+            <span class="ui-skel" style="width:52%"></span><span class="ui-skel" style="width:76%"></span><span class="ui-skel" style="width:64%"></span><span class="ui-skel" style="width:70%"></span><span class="ui-skel" style="width:48%"></span>
+          </aside>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="case" id="case-tasks-panel">
+    <h3>任务页 · 列表与详情读取中（列表骨架行 + 详情骨架块 + 旋转指示 + role=status）</h3>
+    <div class="stage">
+      <div class="ui-orch-skeleton" role="status" aria-live="polite">
+        <aside class="ui-orch-side" aria-label="任务列表">
+          <div class="ui-orch-side-head"><span class="ui-skel" aria-hidden="true"></span><span style="font-weight:600;font-size:13px">编排</span></div>
+          <div class="ui-orch-side-rows" aria-hidden="true">
+            <div class="ui-orch-task-row"><span class="ui-skel dot"></span><span class="ui-skel title" style="width:76%"></span></div>
+            <div class="ui-orch-task-row"><span class="ui-skel dot"></span><span class="ui-skel title" style="width:58%"></span></div>
+            <div class="ui-orch-task-row"><span class="ui-skel dot"></span><span class="ui-skel title" style="width:68%"></span></div>
+            <div class="ui-orch-task-row"><span class="ui-skel dot"></span><span class="ui-skel title" style="width:50%"></span></div>
+            <div class="ui-orch-task-row"><span class="ui-skel dot"></span><span class="ui-skel title" style="width:64%"></span></div>
+            <div class="ui-orch-task-row"><span class="ui-skel dot"></span><span class="ui-skel title" style="width:44%"></span></div>
+          </div>
+        </aside>
+        <div class="ui-orch-main">
+          <div class="ui-loading-caption" style="padding:0"><span class="ui-spinner" aria-hidden="true"></span><span>正在读取任务…</span></div>
+          <div class="ui-skel title" aria-hidden="true"></div>
+          <div class="ui-skel desc" aria-hidden="true"></div>
+          <div class="ui-orch-card" aria-hidden="true"><span class="ui-skel w60"></span><span class="ui-skel w80"></span><span class="ui-skel w40"></span></div>
+          <div class="ui-orch-card" aria-hidden="true"><span class="ui-skel w40"></span><span class="ui-skel w80"></span><span class="ui-skel w60"></span></div>
+          <div class="ui-orch-card" aria-hidden="true"><span class="ui-skel w60"></span><span class="ui-skel w40"></span></div>
+        </div>
+      </div>
+    </div>
+  </section>
+</main>
+<script>
+  function pick(name, btn) {
+    document.querySelectorAll('.case').forEach(el => el.classList.remove('on'));
+    document.getElementById('case-' + name + '-panel').classList.add('on');
+    document.querySelectorAll('.proto-btn[id^="case-"]').forEach(el => el.classList.remove('on'));
+    btn.classList.add('on');
+  }
+  function toggleTheme(btn) {
+    const root = document.documentElement;
+    const dark = root.dataset.theme === 'dark';
+    root.dataset.theme = dark ? 'light' : 'dark';
+    btn.textContent = dark ? '切换深色' : '切换浅色';
+  }
+  function toggleMotion(btn) {
+    const on = document.body.classList.toggle('reduce-motion');
+    document.querySelectorAll('.ui-skel').forEach(el => el.style.animation = on ? 'none' : '');
+    document.querySelectorAll('.ui-spinner').forEach(el => el.style.animation = on ? 'none' : '');
+    btn.classList.toggle('on', on);
+    btn.textContent = on ? '已模拟减少动态' : '模拟减少动态';
+  }
+</script>
+</body>
+</html>

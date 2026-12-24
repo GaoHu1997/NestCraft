@@ -799,6 +799,87 @@ export const modelProbeRun = (providerId: string, modelId: string, onEvent: (ev:
 export const modelProbeHistoryList = () => invoke<ProbeHistoryItem[]>("model_probe_history_list");
 export const modelProbeCancelFingerprint = (runId: string) => invoke<boolean>("model_probe_cancel_fingerprint", { runId });
 
+// ---------- CR-193 模型检测：三题整数挑战取样 + 指纹库候选概率排序 ----------
+
+export type DetectSampleStatus = "ok" | "invalid" | "failed" | "anomaly";
+export interface DetectChallenge { index: number; lang: string; prompt: string; count: number }
+export interface DetectChallenges { version: string; challenges: DetectChallenge[] }
+export interface DetectSample {
+  index: number;
+  lang: string;
+  prompt: string;
+  expectedCount: number;
+  status: DetectSampleStatus;
+  validNumbers: number;
+  minimumNumbers: number;
+  minimumValue?: number | null;
+  durationMs: number;
+  reasonCode?: string;
+  error?: string;
+  httpStatus?: number;
+}
+export interface DetectCandidate {
+  modelId: string;
+  name: string;
+  family: string;
+  familyName: string;
+  rankScore: number;
+  probability: number | null;
+}
+export type DetectState = "complete" | "partial" | "not_model" | "failed" | "cancelled";
+export interface DetectReport {
+  type: "report";
+  schemaVersion: number;
+  historyId: string;
+  providerId: string;
+  providerName: string;
+  modelId: string;
+  modelDisplayName: string;
+  protocol: string;
+  state: DetectState;
+  validSamples: number;
+  durationMs: number;
+  libraryCount: number;
+  samples: DetectSample[];
+  candidates: DetectCandidate[];
+  note: string;
+  challengeVersion?: string;
+  reference?: { version?: string; modelCount?: number } | null;
+  createdAt: number;
+}
+export type DetectEvent =
+  | { type: "detect"; phase: "start" }
+  | { type: "detect"; phase: "sample-start"; index: number }
+  | { type: "detect"; phase: "sample-done"; index: number; sample: DetectSample }
+  | { type: "detect"; phase: "progress"; completed: number; valid: number };
+export interface DetectHistoryItem {
+  id: string;
+  providerName: string;
+  modelId: string;
+  modelDisplayName: string;
+  state: DetectState;
+  topName: string;
+  topProbability: number | null;
+  validSamples: number;
+  createdAt: number;
+  report: DetectReport;
+}
+export const modelDetectChallenges = () => invoke<DetectChallenges>("model_detect_challenges");
+export const modelDetectRun = (
+  providerId: string,
+  modelId: string,
+  challenges: { prompt: string; count: number }[],
+  onEvent: (ev: DetectEvent) => void,
+  runId?: string,
+) =>
+  import("@tauri-apps/api/core").then(({ invoke: inv, Channel }) => {
+    const ch = new Channel<DetectEvent>();
+    ch.onmessage = onEvent;
+    return inv<DetectReport>("model_detect_run", { providerId, modelId, runId, challenges, channel: ch });
+  });
+export const modelDetectCancel = (runId: string) => invoke<boolean>("model_detect_cancel", { runId });
+export const modelDetectHistoryList = () => invoke<DetectHistoryItem[]>("model_detect_history_list");
+
 // ---------- SDK ----------
 
 export interface SdkState {

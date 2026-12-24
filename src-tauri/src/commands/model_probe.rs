@@ -2720,6 +2720,8 @@ fn probe_cache_hit(target: &Target, model: &str, reasoning: bool) -> ProbeOutcom
 // ---------------------------------------------------------------------------
 // CR-120：固定公开参考、本地排名、三样本与执行原因分离。
 mod fingerprint;
+// CR-193：模型检测＝三题整数挑战取样 + 指纹库概率排序（独立命令，不再走 20 针）。
+pub mod detect;
 
 #[tauri::command]
 pub fn model_probe_cancel_fingerprint(run_id: String) -> bool {

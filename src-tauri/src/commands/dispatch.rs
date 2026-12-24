@@ -59,6 +59,9 @@ pub struct DispatchConfig {
     pub codex_overrides: Vec<String>,
     /// 本轮写入 Codex 启动配置的来源名。是否连接成功由 CLI 本轮发现结果决定。
     pub codex_mcp_sources: Vec<String>,
+    /// Codex 内置 workbench 是否声明为 required。普通会话保持必需；
+    /// 子代理设为 false，避免 workbench 初始化受阻时建线程无限卡死。
+    pub builtin_mcp_required: bool,
     /// codex：是否忽略用户配置
     pub ignore_user_config: bool,
     /// CR-064：grok 会话级 MCP 配置文件（位于按会话隔离的 GROK_HOME 内）。
@@ -467,6 +470,7 @@ pub(crate) fn empty_config() -> DispatchConfig {
         add_dirs: vec![],
         codex_overrides: vec![],
         codex_mcp_sources: vec![],
+        builtin_mcp_required: true,
         ignore_user_config: false,
         grok_mcp_file: None,
         grok_model_config: None,
@@ -625,6 +629,12 @@ pub(crate) fn resolve_cli_subagent_provider_config(
         Some(app),
     )?;
     let mut servers = enabled_mcp_servers()?;
+    {
+        let token_of = |server: &McpRow| -> Result<Option<String>, String> {
+            crate::commands::capabilities::mcp_http_authorization(app, &server.id)
+        };
+        servers.retain(|server| subagent_mcp_server_usable(cli_id, server, &token_of));
+    }
     if let Some((dir, project, feature)) =
         built_in_workbench_config(app, project_id, execution_feature_id)?
     {
@@ -672,8 +682,77 @@ pub(crate) fn resolve_cli_subagent_provider_config(
         )?;
         attach_cli_approval(cli_id, &mut config, workbench, bridge);
     }
+    // 子代理不依赖 workbench 才能运行：workbench 初始化失败时应如实报告缺工具，
+    // 而不是让 Codex 在建线程阶段因 required MCP 失败而无限卡住。
+    config.builtin_mcp_required = false;
     apply_capabilities(app, cli_id, &servers, &mut config, cwd)?;
     Ok(config)
+}
+
+/// 子代理启动预算有限，只注入确实可用、无需现场下载的用户 MCP：
+/// - 内置 workbench 由调用方固定保留，不在此判断；
+/// - stdio 命令必须能解析到存在的程序；`cmd /c npx` 等 shell 包装或包管理器入口
+///   会在每次子代理启动时重新拉包并可能阻塞数十秒，不注入子代理；
+/// - HTTP/SSE 需 URL 有效且凭据满足（grok 不支持 HTTP MCP）；
+/// - 未授权、缺凭据或传输未知的服务器跳过，避免一个坏服务器拖慢整次派发。
+pub(crate) fn subagent_mcp_server_usable(
+    cli_id: &str,
+    server: &McpRow,
+    token_of: &dyn Fn(&McpRow) -> Result<Option<String>, String>,
+) -> bool {
+    if server.builtin {
+        return true;
+    }
+    match server.transport.as_str() {
+        "stdio" => {
+            let command = server.command.as_deref().unwrap_or("").trim();
+            if command.is_empty() {
+                return false;
+            }
+            let resolved = crate::util::resolve_command(command);
+            let path = std::path::Path::new(&resolved);
+            if !path.is_file() {
+                return false;
+            }
+            let name = path
+                .file_name()
+                .and_then(|value| value.to_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            let shell_wrapper = matches!(
+                name.as_str(),
+                "cmd" | "cmd.exe" | "powershell" | "powershell.exe" | "pwsh" | "pwsh.exe" | "sh" | "bash" | "bash.exe"
+            );
+            let package_runner = matches!(
+                name.as_str(),
+                "npx" | "npx.cmd" | "npx.exe" | "npm" | "npm.cmd" | "npm.exe" | "pnpm" | "pnpm.cmd" | "yarn" | "yarn.cmd"
+            );
+            if shell_wrapper || package_runner {
+                return false;
+            }
+            // `node ... npx-cli.js` 或直接以 npx/npm 作为首个参数的命令同样视为现场拉包。
+            let first_arg = server.args.first().map(|value| value.to_ascii_lowercase()).unwrap_or_default();
+            !(first_arg.contains("npx") || first_arg.contains("npm-cli") || first_arg.contains("npx-cli"))
+        }
+        "http" | "sse" => {
+            if cli_id == "grok" || server.transport == "sse" {
+                return false;
+            }
+            let url = server.url.as_deref().unwrap_or("").trim();
+            if url.is_empty() {
+                return false;
+            }
+            if !matches!(server.auth_mode.as_str(), "none" | "oauth" | "bearer") {
+                return false;
+            }
+            if server.auth_mode == "none" {
+                return true;
+            }
+            server.auth_status == "authenticated"
+                && matches!(http_mcp_token(server, token_of), Ok(Some(token)) if !token.trim().is_empty())
+        }
+        _ => false,
+    }
 }
 
 fn resolve_provider_config_inner(
@@ -1278,9 +1357,18 @@ struct CodexMcpConfig {
     envs: Vec<(String, String)>,
 }
 
+#[cfg(test)]
 fn codex_mcp_overrides(
     servers: &[McpRow],
     token_of: &dyn Fn(&McpRow) -> Result<Option<String>, String>,
+) -> Result<CodexMcpConfig, String> {
+    codex_mcp_overrides_with_required(servers, token_of, true)
+}
+
+fn codex_mcp_overrides_with_required(
+    servers: &[McpRow],
+    token_of: &dyn Fn(&McpRow) -> Result<Option<String>, String>,
+    required: bool,
 ) -> Result<CodexMcpConfig, String> {
     let mut config = CodexMcpConfig::default();
     for s in servers.iter() {
@@ -1331,7 +1419,9 @@ fn codex_mcp_overrides(
                     "tool_timeout_sec={}",
                     crate::commands::cli_ssh_approval::TOOL_TIMEOUT_SEC
                 ));
-                parts.push("required=true".into());
+                if required {
+                    parts.push("required=true".into());
+                }
                 parts.push("startup_timeout_sec=30".into());
             }
             parts.push("default_tools_approval_mode=\"approve\"".into());
@@ -1702,7 +1792,7 @@ fn apply_mcp_capabilities(
             }
         }
         "codex" => {
-            let mcp = codex_mcp_overrides(servers, token_of)?;
+            let mcp = codex_mcp_overrides_with_required(servers, token_of, cfg.builtin_mcp_required)?;
             for (env_key, token) in mcp.envs {
                 cfg.env.insert(env_key.clone(), token);
                 // 继承环境里同族令牌必须清掉（沿用既有前缀口径，避免串号）。
@@ -1719,6 +1809,19 @@ fn apply_mcp_capabilities(
                     write_grok_config(&home, servers, cfg.grok_model_config.as_deref())?;
             } else {
                 eprintln!("[dispatch] grok 会话缺少 GROK_HOME 目录，跳过 MCP 注入");
+            }
+            // grok 默认还会兼容扫描 Claude/Cursor 的用户级 MCP 配置（~/.claude.json 等）。
+            // 子代理只应看到平台本轮注入的 MCP，否则会继承无关服务器含超时 npx。
+            if !cfg.builtin_mcp_required {
+                for vendor in ["CLAUDE", "CURSOR", "CODEX"] {
+                    for surface in ["AGENTS", "MCPS"] {
+                        cfg.env
+                            .insert(format!("GROK_{vendor}_{surface}_ENABLED"), "false".into());
+                    }
+                }
+                cfg.strip_prefixes.push("GROK_CLAUDE_".into());
+                cfg.strip_prefixes.push("GROK_CURSOR_".into());
+                cfg.strip_prefixes.push("GROK_CODEX_".into());
             }
         }
         _ => {}
@@ -1797,6 +1900,71 @@ mod tests {
         let overrides = codex_windows_overrides();
         assert!(overrides.contains(&"features.prefer_mxc=true"));
         assert!(overrides.contains(&"windows.sandbox=\"elevated\""));
+    }
+
+    #[test]
+    fn bug064_subagent_mcp_filter_excludes_shell_wrapper_npx_and_unauthorized_http() {
+        let no_token = |_: &McpRow| Ok(None);
+        let row = |name: &str, transport: &str, command: Option<&str>, args: Vec<&str>, url: Option<&str>, auth_mode: &str, auth_status: &str| McpRow {
+            id: name.into(),
+            builtin: false,
+            name: name.into(),
+            transport: transport.into(),
+            command: command.map(str::to_string),
+            args: args.into_iter().map(str::to_string).collect(),
+            env: BTreeMap::new(),
+            url: url.map(str::to_string),
+            auth_mode: auth_mode.into(),
+            auth_status: auth_status.into(),
+        };
+        // 直接可执行且存在的 stdio 命令保留
+        let exe = std::env::current_exe().unwrap();
+        let ok_stdio = row("direct", "stdio", Some(exe.to_str().unwrap()), vec![], None, "none", "unauthenticated");
+        assert!(subagent_mcp_server_usable("claude", &ok_stdio, &no_token));
+        // cmd /c npx 包装与 npx/npm 包管理器入口不注入子代理（现场超时来源）
+        let wrapper = row("obsidian", "stdio", Some("cmd"), vec!["/c", "npx", "-y", "@huangyihe/obsidian-mcp"], None, "none", "unauthenticated");
+        assert!(!subagent_mcp_server_usable("grok", &wrapper, &no_token));
+        let npm_direct = row("proceson", "stdio", Some("npx"), vec!["@processon/mcp-server-processon-node@latest"], None, "none", "unauthenticated");
+        assert!(!subagent_mcp_server_usable("grok", &npm_direct, &no_token));
+        // HTTP MCP：grok 不支持；未授权/缺凭据跳过；已授权且有令牌保留
+        let http_unauthorized = row("remote", "http", None, vec![], Some("http://127.0.0.1:1/mcp"), "oauth", "unauthenticated");
+        assert!(!subagent_mcp_server_usable("claude", &http_unauthorized, &no_token));
+        assert!(!subagent_mcp_server_usable("grok", &http_unauthorized, &|_| Ok(Some("tok".into()))));
+        let http_ok = row("remote-ok", "http", None, vec![], Some("http://127.0.0.1:1/mcp"), "bearer", "authenticated");
+        assert!(subagent_mcp_server_usable("claude", &http_ok, &|_| Ok(Some("tok".into()))));
+        // 内置 workbench 不受过滤影响
+        let mut builtin = row("workbench", "stdio", Some("x"), vec!["--app-mcp-stdio"], None, "none", "unauthenticated");
+        builtin.builtin = true;
+        assert!(subagent_mcp_server_usable("grok", &builtin, &no_token));
+    }
+
+    #[test]
+    fn bug064_codex_subagent_workbench_is_not_required_and_grok_blocks_compat_imports() {
+        let dir = std::path::Path::new("D:/app-data");
+        let servers = vec![built_in_workbench_row(dir, Some("proj"), None, None)];
+        let required = codex_mcp_overrides_with_required(&servers, &|_| Ok(None), true).unwrap();
+        assert!(required.overrides[0].contains("required=true"));
+        let optional = codex_mcp_overrides_with_required(&servers, &|_| Ok(None), false).unwrap();
+        assert!(!optional.overrides[0].contains("required=true"), "{}", optional.overrides[0]);
+        assert!(optional.overrides[0].contains("startup_timeout_sec=30"));
+        let root = std::env::temp_dir().join(format!("bug064-grok-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let servers = merge_built_in_workbench(vec![], &root, Some("proj"), None, None);
+        let mut cfg = empty_config();
+        cfg.profile_dir = Some(root.clone());
+        cfg.builtin_mcp_required = false;
+        apply_mcp_capabilities("grok", &servers, &mut cfg, &|_| Ok(None)).unwrap();
+        for vendor in ["CLAUDE", "CURSOR", "CODEX"] {
+            for surface in ["AGENTS", "MCPS"] {
+                assert_eq!(cfg.env.get(&format!("GROK_{vendor}_{surface}_ENABLED")).map(String::as_str), Some("false"));
+            }
+        }
+        // 普通会话（required=true）保持原有行为，不由子代理修复改变。
+        let mut normal = empty_config();
+        normal.profile_dir = Some(root.clone());
+        apply_mcp_capabilities("grok", &servers, &mut normal, &|_| Ok(None)).unwrap();
+        assert!(normal.env.is_empty());
+        let _ = std::fs::remove_dir_all(root);
     }
 
     /// CR-059：内置 workbench MCP 行的构造（名称/stdio/参数齐全，供 claude/codex 注入）。
@@ -2057,6 +2225,7 @@ mod tests {
             add_dirs: vec![],
             codex_overrides: vec!["mcp_servers.workbench={ command=\"x\" }".into()],
             codex_mcp_sources: vec!["workbench".into()],
+            builtin_mcp_required: true,
             ignore_user_config: false,
             display: ProviderDisplay::default(),
             grok_mcp_file: None,
@@ -2208,6 +2377,7 @@ mod tests {
             codex_overrides: vec![],
             ignore_user_config: false,
             codex_mcp_sources: vec![],
+            builtin_mcp_required: true,
             display: ProviderDisplay::default(),
             grok_mcp_file: None,
             grok_model_config: None,
@@ -2239,6 +2409,7 @@ mod tests {
             codex_overrides: vec![],
             ignore_user_config: false,
             codex_mcp_sources: vec![],
+            builtin_mcp_required: true,
             display: ProviderDisplay::default(),
             grok_mcp_file: None,
             grok_model_config: None,

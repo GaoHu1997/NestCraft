@@ -73,9 +73,12 @@ fn capabilities(conn: &Connection, pid: &str) -> Result<Value, String> {
     Ok(json!({"root":root,"scope":scope,"reasons":reasons,"executors":executors,"reviewClis":review_clis,
         "note":"仅在应用运行期间触发；执行器与模型沿用 AI 会话配置，评审只读取本次指定资料；原生Office导出未接入"}))
 }
+/// CR-190：执行能力/流程列表/流程详情等只读查询移到后台线程，避免阻塞 WebView 主线程。
 #[tauri::command]
-pub fn orchestration_capabilities(project_id: String) -> Result<Value, String> {
-    with_conn(|c| capabilities(c, &project_id))
+pub async fn orchestration_capabilities(project_id: String) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || with_conn(|c| capabilities(c, &project_id)))
+        .await
+        .map_err(|error| format!("ORCHESTRATION_CAPABILITIES_WORKER_FAILED: {error}"))?
 }
 
 #[tauri::command]
@@ -142,15 +145,26 @@ pub fn orchestration_authorize(
     Ok(result)
 }
 #[tauri::command]
-pub fn orchestration_flow_list(
+pub async fn orchestration_flow_list(
     project_id: String,
     scope: String,
 ) -> Result<Vec<FlowSummary>, String> {
-    with_conn(|c| flow::list(c, &project_id, &scope))
+    tauri::async_runtime::spawn_blocking(move || {
+        with_conn(|c| flow::list(c, &project_id, &scope))
+    })
+    .await
+    .map_err(|error| format!("ORCHESTRATION_FLOW_LIST_WORKER_FAILED: {error}"))?
 }
 #[tauri::command]
-pub fn orchestration_flow_get(project_id: String, flow_id: String) -> Result<FlowDetail, String> {
-    with_conn(|c| flow::get(c, &project_id, &flow_id))
+pub async fn orchestration_flow_get(
+    project_id: String,
+    flow_id: String,
+) -> Result<FlowDetail, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        with_conn(|c| flow::get(c, &project_id, &flow_id))
+    })
+    .await
+    .map_err(|error| format!("ORCHESTRATION_FLOW_GET_WORKER_FAILED: {error}"))?
 }
 #[tauri::command]
 pub fn orchestration_flow_validate(definition: FlowDefinition) -> Vec<ValidationIssue> {

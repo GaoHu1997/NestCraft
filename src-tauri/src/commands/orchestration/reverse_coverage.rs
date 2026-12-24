@@ -1671,6 +1671,7 @@ fn render(
     validation: &Value,
     local_gaps: &[Value],
     candidate_hash: &str,
+    include_evidence: bool,
 ) -> String {
     let mut out = format!(
         "# {}\n\n> 源码逆向候选；待确认，未验证，不代表用户验收。\n\n",
@@ -1711,12 +1712,20 @@ fn render(
         .filter_map(Value::as_str)
     {
         if let Some(ac) = acs.get(id) {
-            out.push_str(&format!("## {id}\n\n- Given：{}\n- When：{}\n- Then：{}\n- 验证状态：unverified\n- 证据：{}\n\n",ac["given"].as_str().unwrap_or(""),ac["when"].as_str().unwrap_or(""),ac["then"].as_str().unwrap_or(""),ac["evidenceRefs"]));
+            if include_evidence {
+                out.push_str(&format!("## {id}\n\n- Given：{}\n- When：{}\n- Then：{}\n- 验证状态：unverified\n- 证据：{}\n\n",ac["given"].as_str().unwrap_or(""),ac["when"].as_str().unwrap_or(""),ac["then"].as_str().unwrap_or(""),ac["evidenceRefs"]));
+            } else {
+                out.push_str(&format!("## {id}\n\n- Given：{}\n- When：{}\n- Then：{}\n- 验证状态：unverified\n\n",ac["given"].as_str().unwrap_or(""),ac["when"].as_str().unwrap_or(""),ac["then"].as_str().unwrap_or("")));
+            }
         }
     }
+    out.push_str("## 来源与完整性\n\n");
+    if include_evidence {
+        out.push_str(&format!("- 证据：{}\n", row["evidenceRefs"]));
+    }
     out.push_str(&format!(
-        "## 来源与完整性\n\n- 证据：{}\n- 结构／覆盖状态：{}\n- 本实体／子树相关缺口：{}\n- 全局未解决项：{}条；完整受管候选引用：requirements_candidate:v1@{}#/validation/gaps（须由宿主封存回读；不表示问题已解决）。\n",
-        row["evidenceRefs"], validation["status"], json!(local_gaps),
+        "- 结构／覆盖状态：{}\n- 本实体／子树相关缺口：{}\n- 全局未解决项：{}条；完整受管候选引用：requirements_candidate:v1@{}#/validation/gaps（须由宿主封存回读；不表示问题已解决）。\n",
+        validation["status"], json!(local_gaps),
         validation["gaps"].as_array().map_or(0,Vec::len), candidate_hash
     ));
     out
@@ -1734,7 +1743,7 @@ pub(super) fn registration_batch(
     shards: &[Value],
     snapshots: &Value,
 ) -> Result<Value, String> {
-    registration_batch_with_policy(candidate, inventory, shards, snapshots, false)
+    registration_batch_with_policy(candidate, inventory, shards, snapshots, false, true)
 }
 
 pub(super) fn registration_batch_v6(
@@ -1743,7 +1752,7 @@ pub(super) fn registration_batch_v6(
     shards: &[Value],
     snapshots: &Value,
 ) -> Result<Value, String> {
-    registration_batch_with_policy(candidate, inventory, shards, snapshots, true)
+    registration_batch_with_policy(candidate, inventory, shards, snapshots, true, false)
 }
 
 fn registration_batch_with_policy(
@@ -1752,6 +1761,7 @@ fn registration_batch_with_policy(
     shards: &[Value],
     snapshots: &Value,
     allow_unresolved_empty_facet: bool,
+    include_evidence: bool,
 ) -> Result<Value, String> {
     let value = validate_requirements_with_policy(
         candidate,
@@ -1802,21 +1812,24 @@ fn registration_batch_with_policy(
                 &value["validation"],
                 &local_gaps,
                 &candidate_hash,
+                include_evidence,
             );
-            content.push_str(&format!(
-                "\n- 快照：{}\n- 清单版本：{}\n\n### 冻结源码证据\n\n",
-                value["snapshotId"], value["manifestHash"]
-            ));
-            for id in &ids {
-                if let Some(proof) = evidence_table.get(id) {
-                    content.push_str(&format!(
-                        "- {id}：{}:{}–{}；sourceHash={}；snapshotId={}\n",
-                        proof["path"].as_str().unwrap_or(""),
-                        proof["startLine"],
-                        proof["endLine"],
-                        proof["sourceHash"].as_str().unwrap_or(""),
-                        proof["snapshotId"].as_str().unwrap_or("")
-                    ));
+            if include_evidence {
+                content.push_str(&format!(
+                    "\n- 快照：{}\n- 清单版本：{}\n\n### 冻结源码证据\n\n",
+                    value["snapshotId"], value["manifestHash"]
+                ));
+                for id in &ids {
+                    if let Some(proof) = evidence_table.get(id) {
+                        content.push_str(&format!(
+                            "- {id}：{}:{}–{}；sourceHash={}；snapshotId={}\n",
+                            proof["path"].as_str().unwrap_or(""),
+                            proof["startLine"],
+                            proof["endLine"],
+                            proof["sourceHash"].as_str().unwrap_or(""),
+                            proof["snapshotId"].as_str().unwrap_or("")
+                        ));
+                    }
                 }
             }
             if content.contains("nestcraft-reverse:") {
@@ -1884,6 +1897,26 @@ mod tests {
         ] {
             assert!(story["content"].as_str().unwrap().contains(text));
         }
+    }
+    #[test]
+    fn reverse_v6_content_omits_source_evidence_but_keeps_internal_binding() {
+        let (s, i, shards, c) = fixture();
+        let batch = registration_batch_v6(&c, &i, &shards, &s).unwrap();
+        for row in batch["requirements"].as_array().unwrap() {
+            let content = row["content"].as_str().unwrap();
+            for forbidden in ["- 证据：", "冻结源码证据", "sourceHash=", "snapshotId="] {
+                assert!(!content.contains(forbidden), "{forbidden}: {content}");
+            }
+            assert!(content.contains("## 来源与完整性"));
+            assert!(content.contains("结构／覆盖状态"));
+        }
+        let story = &batch["requirements"][2];
+        assert_eq!(story["evidenceIds"], json!(["V1"]));
+        assert_eq!(batch["evidenceRefs"].as_array().unwrap().len(), 1);
+        let legacy = registration_batch(&c, &i, &shards, &s).unwrap();
+        let legacy_content = legacy["requirements"][2]["content"].as_str().unwrap();
+        assert!(legacy_content.contains("- 证据："));
+        assert!(legacy_content.contains("### 冻结源码证据"));
     }
     #[test]
     fn inventory_requires_every_frozen_path() {

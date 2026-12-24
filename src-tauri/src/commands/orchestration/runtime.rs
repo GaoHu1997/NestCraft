@@ -4603,8 +4603,11 @@ async fn execute_node(
                             Ok(())
                         })?;
                     }
+                    let v6_frontend = is_reverse_v6(&detail.definition)
+                        .then(|| reverse_default::frontend_present(&snapshots));
                     let materialized = super::reverse_template::materialize_checked(
                         pid, rid, node, &project_root, &registration_input, &mut before_write,
+                        v6_frontend,
                     ).map_err(|error| if candidate.is_some() {format!("registration_incomplete：登记可能已产生副作用，未自动重发；{error}")} else {error})?;
                     if let Some(candidate) = &candidate {
                         let mut receipt: Value = serde_json::from_str(&materialized)

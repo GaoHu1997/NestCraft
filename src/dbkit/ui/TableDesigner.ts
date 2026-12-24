@@ -354,8 +354,8 @@ export class TableDesigner {
   private fillExtensionSummary(text: HTMLElement, column: DesignerColumn): void {
     text.textContent = "";
     const active = [column.auto_increment ? "自增" : "", column.unsigned ? "无符号" : "", column.zerofill ? "填充零" : ""].filter(Boolean);
-    if (!active.length) { text.classList.add("empty"); text.textContent = "—"; return; }
-    text.classList.remove("empty");
+    if (!active.length) { text.classList.add("is-empty"); text.textContent = "—"; return; }
+    text.classList.remove("is-empty");
     for (const name of active) { const tag = document.createElement("span"); tag.className = "designer-ext-tag"; tag.textContent = name; text.appendChild(tag); }
   }
   /** 只有复选框、没有可见文字（表头已说明语义），用 aria-label 保留可访问名。 */
@@ -366,7 +366,7 @@ export class TableDesigner {
   }
   /** 主键钥匙：只有已在主键中的字段才显示图标；空白格同样可点，点一下即加入主键并显示图标。 */
   private keyToggle(active: boolean, ariaLabel: string, action: () => void, disabled = false): HTMLButtonElement {
-    const el = document.createElement("button"); el.type = "button"; el.className = "designer-key" + (active ? " active" : " empty");
+    const el = document.createElement("button"); el.type = "button"; el.className = "designer-key" + (active ? " active" : " is-empty");
     if (active) el.innerHTML = '<svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><circle cx="4.6" cy="8" r="2.4"/><path d="M7 8h6.4M11 8v3.2"/></svg>';
     el.setAttribute("aria-label", ariaLabel); el.setAttribute("aria-pressed", String(active));
     el.title = active ? "已在主键中，点击移出" : "点击加入主键"; el.disabled = disabled || !!this.editReason();
@@ -521,7 +521,7 @@ export class TableDesigner {
     const summary = columns.length ? columns.map(name => `${name} ${descending.includes(name) ? "DESC" : "ASC"}`).join("，") : "选择字段…";
     const wrap = document.createElement("div"); wrap.className = "designer-picker";
     const text = document.createElement("span"); text.className = "designer-picker-text"; text.textContent = summary;
-    if (!columns.length) text.classList.add("empty");
+    if (!columns.length) text.classList.add("is-empty");
     const more = document.createElement("button"); more.type = "button"; more.className = "designer-picker-more";
     more.setAttribute("aria-label", label + " 字段选择"); more.title = "编辑索引字段与排序";
     more.innerHTML = '<svg viewBox="0 0 14 14" width="14" height="14" fill="currentColor" aria-hidden="true"><circle cx="3" cy="7" r="1.25"/><circle cx="7" cy="7" r="1.25"/><circle cx="11" cy="7" r="1.25"/></svg>';

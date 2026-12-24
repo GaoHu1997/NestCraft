@@ -139,6 +139,24 @@ html[data-theme='dark'] .tag.good { background: #1e2f24; }
 .empty { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; color: var(--muted); padding: 40px 16px; text-align: center; }
 .empty .big { font-size: 15px; color: var(--ink); font-weight: 500; }
 
+/* CR-190 / UI-CR190-v1：统一加载骨架与旋转指示 */
+.ui-skel { display: block; border-radius: 6px; background: linear-gradient(100deg, var(--surface-3) 25%, var(--line-soft) 48%, var(--surface-3) 72%); background-size: 220% 100%; animation: ui-skel-shimmer 1.3s ease-in-out infinite; }
+@keyframes ui-skel-shimmer { from { background-position: 100% 0; } to { background-position: -100% 0; } }
+.ui-spinner { width: 14px; height: 14px; border-radius: 50%; border: 2px solid var(--line); border-top-color: var(--accent); animation: ui-spinner-spin .7s linear infinite; flex: 0 0 auto; }
+@keyframes ui-spinner-spin { to { transform: rotate(360deg); } }
+.ui-loading-caption { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 12px; padding: 10px 12px; }
+@media (prefers-reduced-motion: reduce) { .ui-skel { animation: none; background-position: 0 0; } .ui-spinner { animation: none; } }
+/* TASK-LOAD-03：编排画布懒加载回退骨架（全局样式，不依赖懒加载 chunk 的 CSS） */
+.ui-panel-skeleton { display: flex; height: 100%; min-height: 0; width: 100%; background: var(--surface); }
+.ui-panel-skeleton-side { width: 230px; flex: 0 0 auto; border-right: 1px solid var(--line); padding: 16px 10px; display: grid; gap: 6px; align-content: start; }
+.ui-panel-skeleton-side .ui-skel { height: 32px; border-radius: 6px; }
+.ui-panel-skeleton-side .ui-skel.head { height: 16px; width: 56px; margin: 4px 4px 10px; }
+.ui-panel-skeleton-main { flex: 1; min-width: 0; padding: 20px clamp(14px, 3vw, 30px); display: grid; gap: 12px; align-content: start; }
+.ui-panel-skeleton-main .ui-skel.title { height: 22px; width: 34%; }
+.ui-panel-skeleton-main .ui-skel.desc { height: 11px; width: 48%; }
+.ui-panel-skeleton-main .ui-skel.card { height: 86px; border-radius: 10px; }
+@media (max-width: 720px) { .ui-panel-skeleton-side { width: 150px; } }
+
 /* ---------- 工具类 ---------- */
 .row { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .row.wrap { flex-wrap: wrap; }

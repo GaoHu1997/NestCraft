@@ -578,6 +578,8 @@
   max-width: 420px;
   display: flex;
   flex-direction: column;
+  padding: 0;
+  gap: 0;
   background: var(--bg-chrome);
   border-right: 1px solid var(--border);
   overflow: hidden;
@@ -782,7 +784,7 @@
 .dbkit-root .tree-arrow.collapsed svg {
   transform: rotate(-90deg);
 }
-.dbkit-root .tree-arrow.empty {
+.dbkit-root .tree-arrow.is-empty {
   visibility: hidden;
 }
 
@@ -4033,7 +4035,7 @@
   display: inline-block;
   min-width: 26px;
 }
-.dbkit-root .fb-val.empty {
+.dbkit-root .fb-val.is-empty {
   border-bottom: 1px dotted var(--border-strong);
   color: var(--text-tertiary);
 }
