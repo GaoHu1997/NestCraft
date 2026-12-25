@@ -10,7 +10,9 @@
 - 验证边界：完整本地 Rust 单测未运行，以同提交 GitHub CI 结果补记；既有真实桌面／供应商／数据库／视觉和用户验收未完成项仍保留，CI／构建通过不替代逐功能验收。
 - 首次提交：`47da33f1e02ac35427754e7adf1976f2167c3d18` 已普通推送 main，214 文件。CI `51790745519` failure：npm 安装、前端构建、Rust 全目标检查通过；Rust 单测 **4193 passed／1 failed／102 ignored／33 filtered out**（1889.72s）。失败为 `commands::projects::tests::cr201_list_projects_excludes_default_project` 的故事总数断言，实际 0、预期 1；尚未推送标签或触发构建。
 - 失败根因与修复：`default_project_db()` 的 `requirement_index` 测试表只有 projectId/entityId，缺少 `attach_project_stats` 必需的 type/status，导致聚合查询失败并保持默认 0。仅在测试夹具补两字段，并为该测试两条索引显式设 type=story/status=待验收；原列表过滤及故事总数断言保留，不改业务查询、不降级断言、不增加 skip。当前本地定向模块编译 900 秒超时，未执行断言；后续以修复提交同 SHA 的完整 CI 补验。
-- 当前状态：首轮 CI 失败原因已修复，准备新提交及重新 CI；标签、构建与资产核验尚未执行。
+- 修复提交：`6d80457f91a8fbef7c692e35d8ea4e46f72075c5` 已普通推送 main；CI `51811659651` success，完整 Rust 单测 **4194 passed／0 failed／102 ignored／33 filtered out**（2807.19s），前端构建与 Rust 全目标检查均通过。
+- 标签与构建：`v0.0.17` 已普通推送并触发 Release Windows Portable `51820926626`，同一提交 `6d80457`，success；版本校验、前端构建、Tauri Windows x64 免安装构建、资产打包上传和 GitHub Release 发布均通过。Release `v0.0.17` 非草稿、非预发布，四项资产齐全：exe 165,268,480 字节，zip 61,187,202 字节，`.sha256` 与 `nestcraft-win64.json`。GitHub 资产 digest：exe `sha256:853bc75bc0efaa41770ee73c15b19a72935bc90ce2d7e3e5e9240975b2cb6f00`，zip `sha256:916fa6b3466cf63a8a42837229efac40157e9e41aec720d0e036a95264230240`。
+- 当前状态：v0.0.17 CI 与 Windows 免安装构建均成功，Release 已发布；未替换本机便携程序，既有真实桌面／供应商／数据库／视觉和用户验收边界保持不变。
 
 ## v0.0.16发布集成（2026-12-24）
 

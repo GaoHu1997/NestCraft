@@ -1,6 +1,6 @@
 # 项目文档导航
 
-> **2026-12-25 · v0.0.17 发布集成（本地检查通过，远端 CI／构建待执行）**：按用户指令「版本号+1，提交代码到 github,需要通过 ci 检测，并触发构建」，五处版本从 0.0.16 同步至 0.0.17，收录当前正式成果及其需求／设计／方案／验证脚本，排除本地临时文件、参考资料与忽略证据。本地 `npm run build`、`cargo check --offline --locked --all-targets` 通过；先推 main 并确认同 SHA 的 CI 通过，再推新标签触发既有 Windows x64 免安装构建。未替换本机便携程序，不改变既有功能待验收结论。见 [发布集成记录](LLD/LLD-CR046-右上角软件更新入口实现.md#v0017-发布集成2026-12-25)。
+> **2026-12-25 · v0.0.17 发布集成（CI 与 Windows 免安装构建均通过）**：按用户指令「版本号+1，提交代码到 github,需要通过 ci 检测，并触发构建」，五处版本从 0.0.16 同步至 0.0.17，收录当前正式成果及其需求／设计／方案／验证脚本，排除本地临时文件、参考资料与忽略证据。本地 `npm run build`、`cargo check --offline --locked --all-targets` 通过；修复 CR-201 测试夹具后 GitHub CI `51811659651` success（4194 passed／0 failed／102 ignored／33 filtered out），标签 `v0.0.17` 触发的 Windows Release `51820926626` success，四项免安装资产已发布。未替换本机便携程序，不改变既有功能待验收结论。见 [发布集成记录](LLD/LLD-CR046-右上角软件更新入口实现.md#v0017-发布集成2026-12-25)。
 
 > **2026-12-25 · CR-205 AI 侧栏与工作区图标重绘（已授权编码并替换三处引用 · `tsc` 通过 · 未打包）**：图 1 → `aiSidebar`（项目页顶栏 AI 侧栏开关），图 2 → `workspace`（主菜单工作区与工作区页头）。sprite 与 `ICON_NAMES` 已增加这两枚符号；`aiBot`／`briefcase` 其它用途保留。设计入口 [仿真原型UI.html?design=icons-cr205](UI/仿真原型UI.html?design=icons-cr205)。详见 [CR-205](PRD/CR-205-AI侧栏与工作区图标重绘.md)。重启应用后可见；未重建便携版。
 
