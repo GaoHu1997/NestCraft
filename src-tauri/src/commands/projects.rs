@@ -952,7 +952,7 @@ mod tests {
                 icon TEXT, iconColor TEXT, createdAt INTEGER NOT NULL, updatedAt INTEGER NOT NULL,
                 owner TEXT NOT NULL DEFAULT '', description TEXT NOT NULL DEFAULT '', tagsJson TEXT NOT NULL DEFAULT '[]');
              CREATE TABLE session(id TEXT PRIMARY KEY, projectId TEXT);
-             CREATE TABLE requirement_index(projectId TEXT, entityId TEXT);
+             CREATE TABLE requirement_index(projectId TEXT, entityId TEXT, type TEXT, status TEXT);
              CREATE TABLE project_library_grant(projectId TEXT, libraryId TEXT);",
         )
         .unwrap();
@@ -1109,7 +1109,7 @@ mod tests {
         );
         // 普通项目统计仍按既有逻辑聚合（不会因新增默认项目而受影响）。
         conn.execute(
-            "INSERT INTO requirement_index(projectId, entityId) VALUES ('p1','S1'),('default','T1')",
+            "INSERT INTO requirement_index(projectId, entityId, type, status) VALUES ('p1','S1','story','待验收'),('default','T1','story','待验收')",
             [],
         )
         .unwrap();

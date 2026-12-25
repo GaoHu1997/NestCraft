@@ -8,7 +8,9 @@
 - 本地检查：`npm run build`（TypeScript + Vite）通过；`cargo check --manifest-path src-tauri/Cargo.toml --offline --locked --all-targets` 首次 240 秒超时，随后重试成功（3 分 17 秒）。仅清理 `lib.rs` 一处新增行尾空白，不改变业务行为。既有 Rust／分包警告保留。
 - 发布顺序：检查暂存范围与敏感内容 → 新提交并普通推送 main → 核验同一 SHA 的 CI 成功 → 新建并普通推送 `v0.0.17` 标签 → 核验 Windows x64 免安装构建与资产。不跳过检查、不移动旧标签、不强推。
 - 验证边界：完整本地 Rust 单测未运行，以同提交 GitHub CI 结果补记；既有真实桌面／供应商／数据库／视觉和用户验收未完成项仍保留，CI／构建通过不替代逐功能验收。
-- 当前状态：本地发布检查通过；远端 CI、标签、构建与资产核验尚未执行，后续按实际结果回填。
+- 首次提交：`47da33f1e02ac35427754e7adf1976f2167c3d18` 已普通推送 main，214 文件。CI `51790745519` failure：npm 安装、前端构建、Rust 全目标检查通过；Rust 单测 **4193 passed／1 failed／102 ignored／33 filtered out**（1889.72s）。失败为 `commands::projects::tests::cr201_list_projects_excludes_default_project` 的故事总数断言，实际 0、预期 1；尚未推送标签或触发构建。
+- 失败根因与修复：`default_project_db()` 的 `requirement_index` 测试表只有 projectId/entityId，缺少 `attach_project_stats` 必需的 type/status，导致聚合查询失败并保持默认 0。仅在测试夹具补两字段，并为该测试两条索引显式设 type=story/status=待验收；原列表过滤及故事总数断言保留，不改业务查询、不降级断言、不增加 skip。当前本地定向模块编译 900 秒超时，未执行断言；后续以修复提交同 SHA 的完整 CI 补验。
+- 当前状态：首轮 CI 失败原因已修复，准备新提交及重新 CI；标签、构建与资产核验尚未执行。
 
 ## v0.0.16发布集成（2026-12-24）
 
