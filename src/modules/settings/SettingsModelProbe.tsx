@@ -1,15 +1,16 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import * as api from "@/api";
-import type { DetectChallenge, DetectEvent, DetectHistoryItem, DetectReport, DetectSample, Provider } from "@/api";
+import type { DetectChallenge, DetectEvent, DetectReport, DetectSample, Provider } from "@/api";
 import { useToast } from "@/components/ui";
-import { SettingsIcon } from "./SettingsDialog";
 import { errMsg } from "./shared";
 import "./cr085-models.css";
 import "./cr193-probe.css";
 
-/* CR-193（UI-CR193-v2）：模型检测＝三道整数挑战取样 → 指纹库候选概率排序。
-   固定高度三段卡片（检测目标 122px / 三道挑战 180px·单卡 130px / 指纹库候选 226px），
-   数据、状态、换词与浮层（原题对话框、全部候选、历史下拉）都不改变版面尺寸。
+/* CR-193（UI-CR193-v5）：模型检测＝三道整数挑战取样 → 指纹库候选概率排序。
+   固定高度三段卡片（检测目标 100px·配置读取失败 122px / 三道挑战 180px·单卡 130px / 指纹库候选 226px；
+   页面正常 522px·错误 544px），数据、状态、换词与浮层（原题、全部候选）都不改变版面尺寸。
+   移除检测目标卡底部常规状态提示行，仅保留配置读取失败告警；失败/无效挑战「重试」只重发该题，
+   不换题、不清空或重跑其他两题；分布异常「更换第 N 题并重测」只替换该题题面并只重试该题。
    不带客户端身份、20 针、评分/等级/真伪/渠道。 */
 
 type CardStatus = "wait" | "running" | "ok" | "invalid" | "failed" | "anomaly" | "stopped";
@@ -56,8 +57,6 @@ const topPctText = (p: number | null | undefined) => {
 /** 候选行的概率：一位小数，低于 0.05% 记作 <0.1%。 */
 const rowPctText = (p: number) => (p * 100 >= 0.05 ? `${(p * 100).toFixed(1)}%` : "<0.1%");
 const fmtDuration = (ms: number) => (ms >= 1000 ? `${(ms / 1000).toFixed(1)}s` : `${Math.round(ms)}ms`);
-const fmtTime = (createdAt: number) =>
-  new Date(createdAt).toLocaleString("zh-CN", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" });
 
 const Chevron = ({ open }: { open?: boolean }) => (
   <svg className={`cr193-chev${open ? " up" : ""}`} viewBox="0 0 10 6" width="8" height="5" aria-hidden="true">
@@ -141,22 +140,18 @@ export function SettingsModelProbe() {
   const [providers, setProviders] = useState<Provider[]>([]);
   const [providerState, setProviderState] = useState<"loading" | "ready" | "error">("loading");
   const [providerError, setProviderError] = useState("");
-  const [providerNotice, setProviderNotice] = useState("");
   const [providerId, setProviderId] = useState("");
   const [modelId, setModelId] = useState("");
   const [challenges, setChallenges] = useState<DetectChallenge[]>([]);
   const [challengeState, setChallengeState] = useState<"loading" | "ready" | "error">("loading");
   const [running, setRunning] = useState(false);
   const [stopping, setStopping] = useState(false);
+  /** CR-201：单题重试下标；非空期间仅该题取样中，其他两题沿用原报告样本。 */
+  const [retryingIndex, setRetryingIndex] = useState<number | null>(null);
   const [runtimeSamples, setRuntimeSamples] = useState<(DetectSample | null)[]>(EMPTY_SAMPLES);
   const [runningIndex, setRunningIndex] = useState<number | null>(null);
   const [completedCount, setCompletedCount] = useState(0);
   const [report, setReport] = useState<DetectReport | null>(null);
-  const [historyOpen, setHistoryOpen] = useState(false);
-  const [history, setHistory] = useState<DetectHistoryItem[]>([]);
-  const [historyState, setHistoryState] = useState<"loading" | "ready" | "error">("loading");
-  const [historyError, setHistoryError] = useState("");
-  const [viewing, setViewing] = useState<DetectHistoryItem | null>(null);
   const [promptOpen, setPromptOpen] = useState<number | null>(null);
   const [candOpen, setCandOpen] = useState(false);
 
@@ -166,7 +161,6 @@ export function SettingsModelProbe() {
   const modelIdRef = useRef(modelId); modelIdRef.current = modelId;
   const runningIndexRef = useRef<number | null>(null); runningIndexRef.current = runningIndex;
   const rootRef = useRef<HTMLDivElement>(null);
-  const historyRef = useRef<HTMLDivElement>(null);
   const resRef = useRef<HTMLDivElement>(null);
   const reloadTimer = useRef<number | undefined>(undefined);
 
@@ -183,8 +177,8 @@ export function SettingsModelProbe() {
       const pid = providerIdRef.current;
       if (pid && !enabled.some(p => p.id === pid)) {
         setProviderId(""); setModelId("");
-        setProviderNotice("原选择的供应商已停用或删除，候选已清理，请重新选择。");
-        setReport(null); setViewing(null); setRuntimeSamples(EMPTY_SAMPLES);
+        toast("原选择的供应商已停用或删除，候选已清理，请重新选择。", "warn");
+        setReport(null); setRuntimeSamples(EMPTY_SAMPLES);
         return;
       }
       const mid = modelIdRef.current;
@@ -192,27 +186,15 @@ export function SettingsModelProbe() {
         const p = enabled.find(x => x.id === pid);
         if (!(p?.models || []).some(m => m.modelId === mid && !m.imageGen)) {
           setModelId("");
-          setProviderNotice("原选择的模型已删除或停用，已清理该选择，请重新选择。");
-          setReport(null); setViewing(null); setRuntimeSamples(EMPTY_SAMPLES);
+          toast("原选择的模型已删除或停用，已清理该选择，请重新选择。", "warn");
+          setReport(null); setRuntimeSamples(EMPTY_SAMPLES);
         }
       }
     } catch (e) {
       setProviderState("error");
       setProviderError(errMsg(e));
     }
-  }, []);
-
-  const loadHistory = useCallback(async () => {
-    setHistoryState(prev => (prev === "ready" ? "ready" : "loading"));
-    setHistoryError("");
-    try {
-      setHistory(await api.modelDetectHistoryList());
-      setHistoryState("ready");
-    } catch (e) {
-      setHistoryState("error");
-      setHistoryError(errMsg(e));
-    }
-  }, []);
+  }, [toast]);
 
   const loadChallenges = useCallback(async (showError: boolean): Promise<DetectChallenge[] | null> => {
     setChallengeState(prev => (prev === "ready" ? "ready" : "loading"));
@@ -232,7 +214,6 @@ export function SettingsModelProbe() {
 
   useEffect(() => {
     void loadProviders();
-    void loadHistory();
     void loadChallenges(false);
     const onChanged = (event: Event) => {
       const detail = (event as CustomEvent<{ keys?: string[]; command?: string }>).detail;
@@ -246,25 +227,24 @@ export function SettingsModelProbe() {
       window.removeEventListener("app:settings-changed", onChanged);
       if (reloadTimer.current) window.clearTimeout(reloadTimer.current);
     };
-  }, [loadProviders, loadHistory, loadChallenges]);
+  }, [loadProviders, loadChallenges]);
 
   /* 浮层关闭：点击外部或 Esc（历史下拉 / 全部候选 / 原题对话框）。 */
   useEffect(() => {
-    if (!historyOpen && !candOpen && promptOpen === null) return;
+    if (!candOpen && promptOpen === null) return;
     const onDown = (e: MouseEvent) => {
       const target = e.target as Node;
-      if (historyOpen && historyRef.current && !historyRef.current.contains(target)) setHistoryOpen(false);
       if (candOpen && resRef.current && !resRef.current.contains(target)) setCandOpen(false);
       if (promptOpen !== null && !(target instanceof Element && (target.closest(".cr193-prompt-pop") || target.closest("[data-cr193-prompt]")))) setPromptOpen(null);
     };
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
-      setHistoryOpen(false); setCandOpen(false); setPromptOpen(null);
+      setCandOpen(false); setPromptOpen(null);
     };
     document.addEventListener("mousedown", onDown);
     document.addEventListener("keydown", onKey);
     return () => { document.removeEventListener("mousedown", onDown); document.removeEventListener("keydown", onKey); };
-  }, [historyOpen, candOpen, promptOpen]);
+  }, [candOpen, promptOpen]);
 
   /* 浮层锚定触发按钮附近：优先按钮下方，放不下翻到上方，并夹在视口内；不改卡片尺寸。 */
   useEffect(() => {
@@ -302,30 +282,16 @@ export function SettingsModelProbe() {
     window.addEventListener("resize", position);
     document.addEventListener("scroll", position, true);
     return () => { window.removeEventListener("resize", position); document.removeEventListener("scroll", position, true); };
-  }, [promptOpen, candOpen, viewing, report, running]);
+  }, [promptOpen, candOpen, report, running]);
 
   const provider = providers.find(p => p.id === providerId);
   const models = (provider?.models || []).filter(m => !m.imageGen);
   const challengesReady = challengeState === "ready" && challenges.length === 3;
-  const blockReason = providerState === "error"
-    ? ""
-    : providerState === "loading" && !providers.length
-      ? "正在读取供应商配置…"
-      : !providerId
-        ? "先选择供应商"
-        : !provider
-          ? "该供应商不可用（已停用或已删除）"
-          : models.length === 0
-            ? "该供应商没有可检测的模型（生图模型不参与检测）"
-            : !modelId
-              ? "再选择要检测的模型"
-              : !challengesReady
-                ? (challengeState === "error" ? "题目生成失败，请点击「换一组提示词」重试" : "正在生成题目…")
-                : "";
 
   const clearResult = () => {
-    setReport(null); setViewing(null);
+    setReport(null);
     setRuntimeSamples(EMPTY_SAMPLES); setRunningIndex(null); setCompletedCount(0);
+    setRetryingIndex(null);
     setPromptOpen(null); setCandOpen(false);
   };
 
@@ -351,10 +317,10 @@ export function SettingsModelProbe() {
     setRunning(true);
     setStopping(false);
     setRunningIndex(null);
+    setRetryingIndex(null);
     setRuntimeSamples(EMPTY_SAMPLES);
     setCompletedCount(0);
     setReport(null);
-    setViewing(null);
     setPromptOpen(null);
     setCandOpen(false);
     runId.current = crypto.randomUUID();
@@ -373,7 +339,6 @@ export function SettingsModelProbe() {
       } else {
         toast("检测结束：未取得有效结果", "warn");
       }
-      void loadHistory();
     } catch (e) {
       toast(errMsg(e) || "检测失败", "err");
     } finally {
@@ -406,21 +371,58 @@ export function SettingsModelProbe() {
     clearResult();
   };
 
-  /** 只更换指定题目的题面并立即重测（样本分布异常 / 单题重试）。 */
-  const rerollQuestionAndRetry = async (index: number) => {
-    if (running) return;
+  /**
+   * CR-201 单题重试：只重新请求指定下标的那一道挑战（沿用同题面同数量，或传入 override 替换后的题面），
+   * 不清空、不重跑其他两题；结果卡显示「正在重试第 N 题…」等待态，完成后自动更新结果。
+   */
+  const retrySingleChallenge = async (index: number, override?: DetectChallenge) => {
+    if (!providerId || !modelId || running) return;
+    const challenge = override || challenges.find(c => c.index === index) || challenges[index];
+    if (!challenge || challenges.length !== 3) return;
+    if (!runId.current) runId.current = crypto.randomUUID();
+    setRunning(true);
+    setStopping(false);
+    setRetryingIndex(index);
+    setRunningIndex(index);
+    setPromptOpen(null);
+    setCandOpen(false);
+    try {
+      const nextReport = await api.modelDetectRetry(
+        providerId,
+        modelId,
+        runId.current,
+        index,
+        { prompt: challenge.prompt, count: challenge.count },
+        onDetectEvent,
+      );
+      setReport(nextReport);
+    } catch (e) {
+      toast(errMsg(e) || "单题重试失败", "err");
+    } finally {
+      setRunning(false);
+      setStopping(false);
+      setRetryingIndex(null);
+      setRunningIndex(null);
+    }
+  };
+
+  /**
+   * CR-201 分布异常「更换第 N 题并重测」：只取一组新题中的第 N 题替换本地该题题面，
+   * 随后只重试该题；另外两题题面、状态与统计保持不变。
+   */
+  const rerollSingleAndRetry = async (index: number) => {
+    if (!providerId || !modelId || running) return;
     try {
       const res = await api.modelDetectChallenges();
       if (!Array.isArray(res?.challenges) || res.challenges.length !== 3) throw new Error("题目生成异常");
+      const replacement = res.challenges.find(c => c.index === index) || res.challenges[index];
+      if (!replacement) throw new Error("题目生成异常");
       const next = challenges.slice();
       while (next.length < 3) next.push(res.challenges[next.length]);
-      next[index] = { ...res.challenges[index], index };
+      const prev = next[index] || next.find(c => c.index === index);
+      next[index] = { ...(prev || {}), ...replacement, index } as DetectChallenge;
       setChallenges(next);
-      if (providerId && modelId) {
-        await run(next);
-      } else {
-        clearResult();
-      }
+      await retrySingleChallenge(index, next[index]);
     } catch (e) {
       toast(errMsg(e) || "更换题目失败", "err");
     }
@@ -435,19 +437,19 @@ export function SettingsModelProbe() {
     if (providerId && modelId) await run(list);
   };
 
-  const pickHistory = (h: DetectHistoryItem) => {
-    setHistoryOpen(false);
-    setViewing(h);
-    setPromptOpen(null);
-    setCandOpen(false);
-  };
-
-  const shownReport = viewing ? viewing.report : report;
-  const showingHistory = Boolean(viewing);
+  const shownReport = report;
+  const retrying = retryingIndex !== null;
 
   /* ---------- 三道挑战卡片视图（来自报告 / 取样中 / 待发送） ---------- */
   const cards: ChalCard[] = [0, 1, 2].map(i => {
     const fallback = challenges.find(c => c.index === i) || challenges[i];
+    // CR-201：单题重试期间仅该题显示取样中，其他两题沿用原报告样本（题面、徽章、有效整数与耗时不变）。
+    if (retrying && i === retryingIndex) {
+      return {
+        index: i, lang: fallback?.lang ?? "—", prompt: fallback?.prompt ?? "正在发送题目…",
+        count: fallback?.count ?? 0, status: "running",
+      };
+    }
     if (shownReport) {
       const sample = (shownReport.samples || []).find(s => s.index === i);
       if (sample) return { index: i, lang: sample.lang, prompt: sample.prompt, count: sample.expectedCount, status: sample.status, sample };
@@ -469,6 +471,10 @@ export function SettingsModelProbe() {
   });
   const validCards = cards.filter(c => c.status === "ok" || c.status === "anomaly").length;
   const runtimeValid = runtimeSamples.filter(s => s && (s.status === "ok" || s.status === "anomaly")).length;
+  /** 单题重试期间结果卡/进度条使用的有效题数（不含正在重试的那一题）。 */
+  const retryValid = retrying
+    ? (shownReport?.samples || []).filter(s => s.index !== retryingIndex && (s.status === "ok" || s.status === "anomaly")).length
+    : 0;
 
   /* ---------- 结果卡数据 ---------- */
   const candidates = shownReport?.candidates || [];
@@ -485,22 +491,14 @@ export function SettingsModelProbe() {
     : `其余 ${hiddenRest} 个模型按相似度排在后面`;
 
   const banner = (() => {
-    if (showingHistory && viewing) {
-      return {
-        tone: "info" as const,
-        text: `历史回看 · ${fmtTime(viewing.createdAt)} · ${viewing.providerName} / ${viewing.modelDisplayName || viewing.modelId}`,
-        action: "退出历史回看",
-        onAction: () => setViewing(null),
-      };
-    }
-    if (!shownReport) return null;
+    if (!shownReport || retrying) return null;
     if (anomalySample) {
       const idx = anomalySample.index;
       return {
         tone: "warn" as const,
         text: `样本 ${idx + 1} 的最小有效数字为 ${anomalySample.minimumValue ?? "—"}（≥200），分布异常；建议只更换该题后重测。`,
         action: `更换第 ${idx + 1} 题并重测`,
-        onAction: () => void rerollQuestionAndRetry(idx),
+        onAction: () => void rerollSingleAndRetry(idx),
       };
     }
     if (lowConfidence) {
@@ -517,74 +515,26 @@ export function SettingsModelProbe() {
 
   const canRetryQuestion = Boolean(providerId && modelId) && !running;
 
-  /* ---------- 配置卡状态文案 ---------- */
-  let metaText = "";
-  if (running) metaText = "正在发送挑战并等待模型作答…";
-  else if (showingHistory) metaText = "正在回看历史记录";
-  else if (shownReport) {
-    if (shownReport.state === "complete" || shownReport.state === "not_model") metaText = "三道挑战均已取样完成";
-    else if (shownReport.state === "cancelled") metaText = "检测已停止";
-    else if (shownReport.state === "partial") metaText = `${shownReport.validSamples} 道有效，${3 - shownReport.validSamples} 道未通过`;
-    else metaText = shownReport.validSamples > 0 ? `${shownReport.validSamples} 道有效，${3 - shownReport.validSamples} 道未通过` : "未取得有效回答";
-  } else if (providerNotice) metaText = providerNotice;
-  else if (blockReason) metaText = blockReason;
-  else if (providerId && modelId) metaText = "三道挑战待发送，点击开始检测";
-
+  /* ---------- 配置卡与结果卡数据（不输出常规状态提示行） ---------- */
   const runDisabled = running || !providerId || !modelId || providerState === "error" || !challengesReady;
-  const metaLine = shownReport ? `有效样本 ${shownReport.validSamples} / 3 · ${(shownReport.state === "complete" || shownReport.state === "not_model") ? `用时 ${fmtDuration(shownReport.durationMs)}` : "仅排名"}` : running ? `有效样本 ${runtimeValid} / 3` : "";
-  const resNoteTitle = showingHistory ? "历史记录回看" : (shownReport && !hasCandidates ? "未给出排名" : "按库内相对概率从高到低");
-
-  const historyRowSub = (h: DetectHistoryItem) => {
-    if (h.state === "not_model") return <span className="cr193-hi-warn">不像语言模型回答（无排名）</span>;
-    if (h.state === "complete" && h.topName) {
-      const low = h.topProbability != null && h.topProbability < 0.75;
-      return <>第一候选 <b>{h.topName}</b> · <span className="cr193-hi-pct">{topPctText(h.topProbability)}</span>{low && <> <span className="cr193-hi-warn">置信度不足</span></>}</>;
-    }
-    if (h.state === "partial" || h.state === "cancelled") return <span className="cr193-hi-warn">证据不足（仅排名）</span>;
-    return <span className="cr193-hi-warn">未取得有效结果</span>;
-  };
+  const metaLine = retrying
+    ? `有效样本 ${retryValid} / 3`
+    : shownReport
+      ? `有效样本 ${shownReport.validSamples} / 3 · ${(shownReport.state === "complete" || shownReport.state === "not_model") ? `用时 ${fmtDuration(shownReport.durationMs)}` : "仅排名"}`
+      : running ? `有效样本 ${runtimeValid} / 3` : "";
+  const resNoteTitle = retrying
+    ? `正在重试第 ${(retryingIndex ?? 0) + 1} 题，完成后自动比对`
+    : shownReport && !hasCandidates ? "未给出排名" : "按库内相对概率从高到低";
 
   return (
     <div className="set-section cr193-probe" role="region" aria-label="模型检测" ref={rootRef}>
-      <div className="cr193-page">
-        {/* 检测目标：定高 122px */}
-        <div className="cr193-card cr193-cfg">
+      <div className={`cr193-page${providerState === "error" ? " has-alert" : ""}`}>
+        {/* 检测目标：定高 100px（配置读取失败告警态 122px；无常规状态提示行） */}
+        <div className={`cr193-card cr193-cfg${providerState === "error" ? " has-alert" : ""}`}>
           <div className="cr193-cfg-head">
             <div className="cr193-cfg-title">
               <b>检测目标</b>
               <span className="set-caption">读取已保存的供应商配置，选择模型后自动发送三道挑战</span>
-            </div>
-            <div className="cr193-hist-wrap" ref={historyRef}>
-              <button type="button" className="btn sm cr193-hist-btn" aria-haspopup="listbox" aria-expanded={historyOpen} onClick={() => { setHistoryOpen(v => !v); if (!historyOpen) void loadHistory(); }}>
-                <SettingsIcon name="history" />历史记录<Chevron open={historyOpen} />
-              </button>
-              {historyOpen && (
-                <div className="cr193-hist-pop" role="listbox" aria-label="历史检测记录">
-                  {history.length ? history.map(h => (
-                    <button
-                      key={h.id}
-                      type="button"
-                      role="option"
-                      aria-selected={viewing?.id === h.id}
-                      className={`cr193-hist-item${viewing?.id === h.id ? " on" : ""}`}
-                      onClick={() => pickHistory(h)}
-                    >
-                      <span className="cr193-hi-top">
-                        <span className="cr193-hi-time">{fmtTime(h.createdAt)}</span>
-                        <span className="cr193-hi-target">{h.providerName} · {h.modelDisplayName || h.modelId}</span>
-                      </span>
-                      <span className="cr193-hi-sub">{historyRowSub(h)}</span>
-                    </button>
-                  )) : historyState === "error" ? (
-                    <div className="cr193-hist-state" role="alert">
-                      <p className="set-caption">历史记录读取失败：{historyError}</p>
-                      <button type="button" className="btn sm" onClick={() => void loadHistory()}>重试</button>
-                    </div>
-                  ) : (
-                    <p className="set-caption cr193-hist-empty">{historyState === "loading" ? "正在读取历史…" : "暂无历史检测记录"}</p>
-                  )}
-                </div>
-              )}
             </div>
           </div>
           <div className="cr193-cfg-grid">
@@ -596,7 +546,6 @@ export function SettingsModelProbe() {
                 value={providerId}
                 disabled={running || (providerState === "loading" && !providers.length)}
                 onChange={e => {
-                  setProviderNotice("");
                   setProviderId(e.target.value);
                   setModelId("");
                   clearResult();
@@ -614,7 +563,6 @@ export function SettingsModelProbe() {
                 value={modelId}
                 disabled={!provider || running || providerState === "error"}
                 onChange={e => {
-                  setProviderNotice("");
                   setModelId(e.target.value);
                   clearResult();
                 }}
@@ -636,13 +584,11 @@ export function SettingsModelProbe() {
               )}
             </div>
           </div>
-          {providerState === "error" ? (
-            <div className="cr193-cfg-meta cr193-cfg-meta--alert" role="alert">
-              <span className="cr193-grow">供应商配置读取失败：{providerError || "请重试"}</span>
+          {providerState === "error" && (
+            <div className="cr193-cfg-alert" role="alert">
+              <span className="cr193-grow">读取供应商配置失败：{providerError || "请重试"}</span>
               <button type="button" className="cr193-link" disabled={running} onClick={() => void loadProviders()}>重试</button>
             </div>
-          ) : (
-            <div className="cr193-cfg-meta"><span className="cr193-grow">{metaText}</span></div>
           )}
         </div>
 
@@ -685,7 +631,7 @@ export function SettingsModelProbe() {
                     stopping={stopping}
                     canAct={canRetryQuestion}
                     onStop={() => void stopDetection()}
-                    onRetry={() => void rerollQuestionAndRetry(card.index)}
+                    onRetry={() => void retrySingleChallenge(card.index)}
                   />
                 </article>
               );
@@ -719,13 +665,20 @@ export function SettingsModelProbe() {
                   </div>
                 )}
               </div>
-              {running && !shownReport ? (
+              {running && (!shownReport || retrying) ? (
                 <div className="cr193-pending">
-                  <div className="cr193-pending-head"><b>正在取样…</b><span className="set-caption">已有效 {runtimeValid} / 3 道</span></div>
-                  <div className="cr193-bar cr193-pending-bar" role="progressbar" aria-valuemin={0} aria-valuemax={3} aria-valuenow={Math.min(3, completedCount)} aria-label="取样进度">
-                    <i style={{ width: `${(Math.min(3, completedCount) / 3) * 100}%` }} />
+                  <div className="cr193-pending-head">
+                    <b>{retrying ? `正在重试第 ${(retryingIndex ?? 0) + 1} 题…` : "正在取样…"}</b>
+                    <span className="set-caption">已有效 {retrying ? retryValid : runtimeValid} / 3 道</span>
                   </div>
-                  <p className="set-caption">三道挑战取样全部有效后自动比对指纹库；只有 1–2 道有效时仅显示排名，不计算置信度。</p>
+                  <div className="cr193-bar cr193-pending-bar" role="progressbar" aria-valuemin={0} aria-valuemax={3} aria-valuenow={retrying ? retryValid : Math.min(3, completedCount)} aria-label="取样进度">
+                    <i style={{ width: `${((retrying ? retryValid : Math.min(3, completedCount)) / 3) * 100}%` }} />
+                  </div>
+                  <p className="set-caption">
+                    {retrying
+                      ? "只重新请求该题，其他挑战的题目与结果保持不变；完成后自动更新结果。"
+                      : "三道挑战取样全部有效后自动比对指纹库；只有 1–2 道有效时仅显示排名，不计算置信度。"}
+                  </p>
                 </div>
               ) : shownReport && hasCandidates && top ? (
                 <div className={`cr193-res-body${withConfidence ? "" : " cr193-res-body--noconf"}`}>

@@ -821,260 +821,249 @@ pub(super) fn language_of(prompt: &str) -> &'static str {
     }
 }
 
-/// CR-193 单轮检测：固定三道传入挑战（由 `model_detect_challenges` 生成，
-/// 允许前端换一组提示词后再发起；这里不再自行换题）。
-///
-/// 事件通过 `on_event` 推送：
-/// - `{"type":"detect","phase":"sample-start","index":i}`
-/// - `{"type":"detect","phase":"sample-done","index":i,"sample":{…}}`
-/// - `{"type":"detect","phase":"progress","completed":n,"valid":v}`
-pub(super) fn detect(
+/// CR-193 单题取样结果：请求、解析、校验与序列形态统计（全量检测与单题重试共用）。
+struct SampledChallenge {
+    output: Output,
+    detail: Value,
+    meta: Value,
+    interrupted: bool,
+}
+
+/// 单道挑战取样：沿用既有非流式请求、429 等待重试（一轮只重试一次）、超时、
+/// 截断、空输出、负数/小数/科学记数法拒绝与 64KB 上限；不修改其他题目状态。
+#[allow(clippy::too_many_arguments)]
+fn sample_challenge(
     target: &Target,
     model: &str,
     reasoning: bool,
     cancelled: &AtomicBool,
-    challenges: &[(String, u64)],
-    on_event: &dyn Fn(Value),
-) -> Value {
-    let started = Instant::now();
-    let data = match REFERENCE.as_ref() {
-        Ok(d) => d,
-        Err(_) => {
-            return json!({
-                "schemaVersion": 1, "state": "failed", "validSamples": 0,
-                "durationMs": started.elapsed().as_millis() as u64,
-                "libraryCount": 0, "samples": [], "candidates": [],
-                "note": "参考数据版本校验失败，已停止检测。", "reference": reference_json(None)
-            });
-        }
-    };
-    let (effort, reference_max, _compatible) = sampling_condition(model, target.api);
-    let mut outputs: Vec<Output> = Vec::new();
-    let mut details: Vec<Value> = Vec::new();
-    let mut retry_used = false;
-    if target.restriction().is_none() {
-        for (i, (prompt, count)) in challenges.iter().enumerate() {
-            if cancelled.load(Ordering::SeqCst) {
-                break;
-            }
-            on_event(json!({ "type": "detect", "phase": "sample-start", "index": i }));
-            let body =
-                sample_body(target, model, prompt, *count, reasoning, effort.as_deref(), reference_max);
-            let bounded = target.limits.apply(&body, target.api);
-            let effective_max = bounded
-                .as_ref()
-                .ok()
-                .and_then(wire::output_limit)
-                .map(|(_, limit)| limit);
-            let began = Instant::now();
-            let mut text = String::new();
-            let mut error = String::new();
-            let mut code = String::new();
-            let mut finish = Value::Null;
-            let mut usage = Value::Null;
-            let mut http = 0u16;
-            let mut diagnostic = Value::Null;
-            let mut first_restriction = Value::Null;
-            let mut attempts = 0u32;
-            let mut interrupted = false;
-            const CAPACITY: &str = "模型配置的上下文或输出额度不足以采集有效数字。";
-            let result = match bounded.as_ref().ok().filter(|_| {
-                effective_max.is_some_and(|n| {
-                    n >= features::minimum_numbers(*count)
-                        .saturating_mul(2)
-                        .saturating_sub(1)
-                })
-            }) {
-                None => Err(("CONTEXT_BUDGET_EXCEEDED", CAPACITY.into())),
-                Some(body) => {
-                    attempts = 1;
-                    let initial = request_sample(target, body);
-                    if let Ok(SampleReply::Restricted(reason)) = &initial {
-                        if reason.kind == RestrictionKind::Rate
-                            && !retry_used
-                            && reason.retry_after.is_some_and(|n| n <= 3)
-                        {
-                            let until =
-                                Instant::now() + Duration::from_secs(reason.retry_after.unwrap_or(0));
-                            while !cancelled.load(Ordering::SeqCst) && Instant::now() < until {
-                                std::thread::sleep(
-                                    Duration::from_millis(50)
-                                        .min(until.saturating_duration_since(Instant::now())),
-                                );
-                            }
-                            if !cancelled.load(Ordering::SeqCst) {
-                                retry_used = true;
-                                attempts += 1;
-                                first_restriction = reason.diagnostic();
-                                request_sample(target, body)
-                            } else {
-                                initial
-                            }
-                        } else {
-                            initial
-                        }
+    retry_used: &mut bool,
+    index: usize,
+    prompt: &str,
+    count: u64,
+    effort: Option<&str>,
+    reference_max: Option<u64>,
+) -> SampledChallenge {
+    let body = sample_body(target, model, prompt, count, reasoning, effort, reference_max);
+    let bounded = target.limits.apply(&body, target.api);
+    let effective_max = bounded
+        .as_ref()
+        .ok()
+        .and_then(wire::output_limit)
+        .map(|(_, limit)| limit);
+    let began = Instant::now();
+    let mut text = String::new();
+    let mut error = String::new();
+    let mut code = String::new();
+    let mut finish = Value::Null;
+    let mut usage = Value::Null;
+    let mut http = 0u16;
+    let mut diagnostic = Value::Null;
+    let mut first_restriction = Value::Null;
+    let mut attempts = 0u32;
+    let mut interrupted = false;
+    const CAPACITY: &str = "模型配置的上下文或输出额度不足以采集有效数字。";
+    let result = match bounded.as_ref().ok().filter(|_| {
+        effective_max.is_some_and(|n| {
+            n >= features::minimum_numbers(count)
+                .saturating_mul(2)
+                .saturating_sub(1)
+        })
+    }) {
+        None => Err(("CONTEXT_BUDGET_EXCEEDED", CAPACITY.into())),
+        Some(body) => {
+            attempts = 1;
+            let initial = request_sample(target, body);
+            if let Ok(SampleReply::Restricted(reason)) = &initial {
+                if reason.kind == RestrictionKind::Rate
+                    && !*retry_used
+                    && reason.retry_after.is_some_and(|n| n <= 3)
+                {
+                    let until =
+                        Instant::now() + Duration::from_secs(reason.retry_after.unwrap_or(0));
+                    while !cancelled.load(Ordering::SeqCst) && Instant::now() < until {
+                        std::thread::sleep(
+                            Duration::from_millis(50)
+                                .min(until.saturating_duration_since(Instant::now())),
+                        );
+                    }
+                    if !cancelled.load(Ordering::SeqCst) {
+                        *retry_used = true;
+                        attempts += 1;
+                        first_restriction = reason.diagnostic();
+                        request_sample(target, body)
                     } else {
                         initial
                     }
-                }
-            };
-            match result {
-                Err((reason, e)) => {
-                    code = reason.into();
-                    error = e;
-                }
-                Ok(SampleReply::Restricted(reason)) => {
-                    http = 429;
-                    code = reason.code().into();
-                    error = reason.sample_note();
-                    diagnostic = reason.diagnostic();
-                    target.restrict(&reason);
-                    interrupted = true;
-                }
-                Ok(SampleReply::Response(r)) => {
-                    http = r.status;
-                    if !(200..300).contains(&r.status) {
-                        code = "HTTP_ERROR".into();
-                        let message = r
-                            .body
-                            .pointer("/error/message")
-                            .and_then(Value::as_str)
-                            .unwrap_or("");
-                        if r.status == 400
-                            && message.to_ascii_lowercase().contains("unsupported")
-                            && [
-                                "temperature",
-                                "reasoning_effort",
-                                "max_completion_tokens",
-                                "max_output_tokens",
-                            ]
-                            .iter()
-                            .any(|p| message.contains(p))
-                        {
-                            code = "UNSUPPORTED_PARAMETER".into();
-                        }
-                        error = format!(
-                            "检测请求失败（HTTP {}）：{}",
-                            r.status,
-                            redact(message, &target.key)
-                                .chars()
-                                .take(240)
-                                .collect::<String>()
-                        );
-                    } else {
-                        text = text_of_non_stream(target, &r);
-                        finish = wire::finish_reason(target.api, &r.body)
-                            .filter(|r| {
-                                [
-                                    "stop",
-                                    "end_turn",
-                                    "length",
-                                    "max_tokens",
-                                    "max_output_tokens",
-                                    "tool_calls",
-                                    "tool_use",
-                                    "stop_sequence",
-                                    "refusal",
-                                    "content_filter",
-                                ]
-                                .contains(r)
-                            })
-                            .map(|r| json!(r))
-                            .unwrap_or(Value::Null);
-                        usage = numeric_usage(&r.body["usage"]);
-                        if matches!(
-                            finish.as_str(),
-                            Some(
-                                "length"
-                                    | "max_tokens"
-                                    | "max_output_tokens"
-                                    | "content_filter"
-                                    | "refusal"
-                            )
-                        ) {
-                            code = "TRUNCATED_OUTPUT".into();
-                            error = "数字输出未完整结束，本条不参与排名。".into();
-                            text.clear();
-                        } else if text.is_empty() {
-                            code = "EMPTY_VISIBLE_OUTPUT".into();
-                            error = "接口没有返回可见数字。".into();
-                        } else if invalid_numeric_text(&text) {
-                            code = "INVALID_SEQUENCE".into();
-                            error = "回复含负数、小数或科学记数法，本条不参与排名。".into();
-                            text.clear();
-                        } else if features::parse_numbers(&text).len()
-                            < features::minimum_numbers(*count) as usize
-                        {
-                            code = "INSUFFICIENT_NUMBERS".into();
-                            error = "数字回复过短，没有足够有效整数。".into();
-                        }
-                    }
-                }
-            }
-            if text.len() > 64 * 1024 {
-                text.clear();
-                code = "INVALID_SEQUENCE".into();
-                error = "数字回复超过采样大小限制。".into();
-            }
-            let safe = redact(&text, &target.key);
-            let duration_ms = began.elapsed().as_millis() as u64;
-            let nums = features::parse_numbers(&safe);
-            let minimum = features::minimum_numbers(*count);
-            let accepted = nums.len() as u64 >= minimum;
-            let min_value: Option<u32> = if accepted {
-                features::requested_numbers(&nums, *count)
-                    .iter()
-                    .min()
-                    .copied()
-            } else {
-                None
-            };
-            let anomaly = accepted && min_value.is_some_and(|v| v >= 200);
-            let status = if accepted {
-                if anomaly {
-                    "anomaly"
                 } else {
-                    "ok"
+                    initial
                 }
-            } else if code.is_empty() || code == "INSUFFICIENT_NUMBERS" {
-                "invalid"
             } else {
-                "failed"
-            };
-            let detail = json!({
-                "index": i, "lang": language_of(prompt), "prompt": prompt,
-                "expectedCount": count, "status": status,
-                "validNumbers": nums.len(), "minimumNumbers": minimum,
-                "minimumValue": min_value, "durationMs": duration_ms,
-                "reasonCode": code, "error": error, "httpStatus": http,
-                "finishReason": finish,
-            });
-            on_event(json!({
-                "type": "detect", "phase": "sample-done", "index": i,
-                "sample": detail.clone(),
-                "usage": usage, "attempts": attempts,
-                "restriction": diagnostic, "firstRestriction": first_restriction,
-                "condition": {"protocol": target.api.protocol(), "format": target.api.format(), "reasoningEffort": effort, "maxTokens": effective_max},
-            }));
-            details.push(detail);
-            outputs.push(Output {
-                text: safe,
-                expected_count: *count,
-            });
-            let valid = details
-                .iter()
-                .filter(|s| matches!(s["status"].as_str(), Some("ok" | "anomaly")))
-                .count();
-            on_event(json!({
-                "type": "detect", "phase": "progress",
-                "completed": details.len(), "valid": valid,
-            }));
-            if interrupted {
-                break;
+                initial
+            }
+        }
+    };
+    match result {
+        Err((reason, e)) => {
+            code = reason.into();
+            error = e;
+        }
+        Ok(SampleReply::Restricted(reason)) => {
+            http = 429;
+            code = reason.code().into();
+            error = reason.sample_note();
+            diagnostic = reason.diagnostic();
+            target.restrict(&reason);
+            interrupted = true;
+        }
+        Ok(SampleReply::Response(r)) => {
+            http = r.status;
+            if !(200..300).contains(&r.status) {
+                code = "HTTP_ERROR".into();
+                let message = r
+                    .body
+                    .pointer("/error/message")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                if r.status == 400
+                    && message.to_ascii_lowercase().contains("unsupported")
+                    && [
+                        "temperature",
+                        "reasoning_effort",
+                        "max_completion_tokens",
+                        "max_output_tokens",
+                    ]
+                    .iter()
+                    .any(|p| message.contains(p))
+                {
+                    code = "UNSUPPORTED_PARAMETER".into();
+                }
+                error = format!(
+                    "检测请求失败（HTTP {}）：{}",
+                    r.status,
+                    redact(message, &target.key)
+                        .chars()
+                        .take(240)
+                        .collect::<String>()
+                );
+            } else {
+                text = text_of_non_stream(target, &r);
+                finish = wire::finish_reason(target.api, &r.body)
+                    .filter(|r| {
+                        [
+                            "stop",
+                            "end_turn",
+                            "length",
+                            "max_tokens",
+                            "max_output_tokens",
+                            "tool_calls",
+                            "tool_use",
+                            "stop_sequence",
+                            "refusal",
+                            "content_filter",
+                        ]
+                        .contains(r)
+                    })
+                    .map(|r| json!(r))
+                    .unwrap_or(Value::Null);
+                usage = numeric_usage(&r.body["usage"]);
+                if matches!(
+                    finish.as_str(),
+                    Some(
+                        "length"
+                            | "max_tokens"
+                            | "max_output_tokens"
+                            | "content_filter"
+                            | "refusal"
+                    )
+                ) {
+                    code = "TRUNCATED_OUTPUT".into();
+                    error = "数字输出未完整结束，本条不参与排名。".into();
+                    text.clear();
+                } else if text.is_empty() {
+                    code = "EMPTY_VISIBLE_OUTPUT".into();
+                    error = "接口没有返回可见数字。".into();
+                } else if invalid_numeric_text(&text) {
+                    code = "INVALID_SEQUENCE".into();
+                    error = "回复含负数、小数或科学记数法，本条不参与排名。".into();
+                    text.clear();
+                } else if features::parse_numbers(&text).len()
+                    < features::minimum_numbers(count) as usize
+                {
+                    code = "INSUFFICIENT_NUMBERS".into();
+                    error = "数字回复过短，没有足够有效整数。".into();
+                }
             }
         }
     }
-    let was_cancelled = cancelled.load(Ordering::SeqCst);
+    if text.len() > 64 * 1024 {
+        text.clear();
+        code = "INVALID_SEQUENCE".into();
+        error = "数字回复超过采样大小限制。".into();
+    }
+    let safe = redact(&text, &target.key);
+    let duration_ms = began.elapsed().as_millis() as u64;
+    let nums = features::parse_numbers(&safe);
+    let minimum = features::minimum_numbers(count);
+    let accepted = nums.len() as u64 >= minimum;
+    let min_value: Option<u32> = if accepted {
+        features::requested_numbers(&nums, count)
+            .iter()
+            .min()
+            .copied()
+    } else {
+        None
+    };
+    let anomaly = accepted && min_value.is_some_and(|v| v >= 200);
+    let status = if accepted {
+        if anomaly {
+            "anomaly"
+        } else {
+            "ok"
+        }
+    } else if code.is_empty() || code == "INSUFFICIENT_NUMBERS" {
+        "invalid"
+    } else {
+        "failed"
+    };
+    let detail = json!({
+        "index": index, "lang": language_of(prompt), "prompt": prompt,
+        "expectedCount": count, "status": status,
+        "validNumbers": nums.len(), "minimumNumbers": minimum,
+        "minimumValue": min_value, "durationMs": duration_ms,
+        "reasonCode": code, "error": error, "httpStatus": http,
+        "finishReason": finish,
+    });
+    let meta = json!({
+        "usage": usage, "attempts": attempts,
+        "restriction": diagnostic, "firstRestriction": first_restriction,
+        "condition": {"protocol": target.api.protocol(), "format": target.api.format(), "reasoningEffort": effort, "maxTokens": effective_max},
+    });
+    SampledChallenge {
+        output: Output {
+            text: safe,
+            expected_count: count,
+        },
+        detail,
+        meta,
+        interrupted,
+    }
+}
+
+/// 三题输出（含缺失题）→ 状态 / 有效题数 / 候选 / 说明；与既有检测报告口径逐字段一致。
+struct RankedOutputs {
+    state: &'static str,
+    valid_count: usize,
+    candidates: Vec<Value>,
+    note: String,
+}
+
+fn rank_outputs(
+    data: &data::ReferenceData,
+    outputs: &[Output],
+    details: &[Value],
+    was_cancelled: bool,
+) -> RankedOutputs {
     let valid_count = details
         .iter()
         .filter(|s| matches!(s["status"].as_str(), Some("ok" | "anomaly")))
@@ -1143,18 +1132,320 @@ pub(super) fn detect(
                 .collect();
         }
     }
-    json!({
+    RankedOutputs {
+        state,
+        valid_count,
+        candidates,
+        note,
+    }
+}
+
+/// 全量检测的原始产出（供 `model_detect_run` 缓存到单题重试会话）。
+pub(super) struct DetectPieces {
+    pub report: Value,
+    pub outputs: Vec<Output>,
+    pub samples: Vec<Value>,
+    pub duration_ms: u64,
+}
+
+/// CR-193 单轮检测：固定三道传入挑战（由 `model_detect_challenges` 生成，
+/// 允许前端换一组提示词后再发起；这里不再自行换题）。
+///
+/// 事件通过 `on_event` 推送：
+/// - `{"type":"detect","phase":"sample-start","index":i}`
+/// - `{"type":"detect","phase":"sample-done","index":i,"sample":{…}}`
+/// - `{"type":"detect","phase":"progress","completed":n,"valid":v}`
+#[cfg(test)]
+pub(super) fn detect(
+    target: &Target,
+    model: &str,
+    reasoning: bool,
+    cancelled: &AtomicBool,
+    challenges: &[(String, u64)],
+    on_event: &dyn Fn(Value),
+) -> Value {
+    detect_capture(target, model, reasoning, cancelled, challenges, on_event).report
+}
+
+/// 与 [`detect`] 完全相同的全量三题流程，同时返回逐题输出与样本，供单题重试缓存。
+pub(super) fn detect_capture(
+    target: &Target,
+    model: &str,
+    reasoning: bool,
+    cancelled: &AtomicBool,
+    challenges: &[(String, u64)],
+    on_event: &dyn Fn(Value),
+) -> DetectPieces {
+    let started = Instant::now();
+    let data = match REFERENCE.as_ref() {
+        Ok(d) => d,
+        Err(_) => {
+            let duration_ms = started.elapsed().as_millis() as u64;
+            let report = json!({
+                "schemaVersion": 1, "state": "failed", "validSamples": 0,
+                "durationMs": duration_ms,
+                "libraryCount": 0, "samples": [], "candidates": [],
+                "note": "参考数据版本校验失败，已停止检测。", "reference": reference_json(None)
+            });
+            return DetectPieces {
+                report,
+                outputs: vec![],
+                samples: vec![],
+                duration_ms,
+            };
+        }
+    };
+    let (effort, reference_max, _compatible) = sampling_condition(model, target.api);
+    let mut outputs: Vec<Output> = Vec::new();
+    let mut details: Vec<Value> = Vec::new();
+    let mut retry_used = false;
+    if target.restriction().is_none() {
+        for (i, (prompt, count)) in challenges.iter().enumerate() {
+            if cancelled.load(Ordering::SeqCst) {
+                break;
+            }
+            on_event(json!({ "type": "detect", "phase": "sample-start", "index": i }));
+            let sampled = sample_challenge(
+                target,
+                model,
+                reasoning,
+                cancelled,
+                &mut retry_used,
+                i,
+                prompt,
+                *count,
+                effort.as_deref(),
+                reference_max,
+            );
+            on_event(json!({
+                "type": "detect", "phase": "sample-done", "index": i,
+                "sample": sampled.detail.clone(),
+                "usage": sampled.meta["usage"].clone(),
+                "attempts": sampled.meta["attempts"].clone(),
+                "restriction": sampled.meta["restriction"].clone(),
+                "firstRestriction": sampled.meta["firstRestriction"].clone(),
+                "condition": sampled.meta["condition"].clone(),
+            }));
+            details.push(sampled.detail);
+            outputs.push(sampled.output);
+            let valid = details
+                .iter()
+                .filter(|s| matches!(s["status"].as_str(), Some("ok" | "anomaly")))
+                .count();
+            on_event(json!({
+                "type": "detect", "phase": "progress",
+                "completed": details.len(), "valid": valid,
+            }));
+            if sampled.interrupted {
+                break;
+            }
+        }
+    }
+    let was_cancelled = cancelled.load(Ordering::SeqCst);
+    let ranked = rank_outputs(data, &outputs, &details, was_cancelled);
+    let duration_ms = started.elapsed().as_millis() as u64;
+    let report = json!({
         "schemaVersion": 1,
-        "state": state,
-        "validSamples": valid_count,
-        "durationMs": started.elapsed().as_millis() as u64,
+        "state": ranked.state,
+        "validSamples": ranked.valid_count,
+        "durationMs": duration_ms,
         "libraryCount": data.models.len(),
         "challengeVersion": challenge_version(),
-        "samples": details,
-        "candidates": candidates,
-        "note": note,
+        "samples": details.clone(),
+        "candidates": ranked.candidates,
+        "note": ranked.note,
         "reference": reference_json(Some(data)),
-    })
+    });
+    DetectPieces {
+        report,
+        outputs,
+        samples: details,
+        duration_ms,
+    }
+}
+
+/* ---------- CR-201：单题重试的有界内存会话缓存（不落库；最多保留最近 8 个 run_id） ---------- */
+
+const MAX_DETECT_CARRY: usize = 8;
+
+#[derive(Clone)]
+struct DetectCarry {
+    seq: u64,
+    provider_id: String,
+    model_id: String,
+    challenges: Vec<(String, u64)>,
+    outputs: Vec<Option<Output>>,
+    samples: Vec<Option<Value>>,
+    duration_ms: u64,
+}
+
+static DETECT_CARRY: LazyLock<Mutex<HashMap<String, DetectCarry>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+static DETECT_CARRY_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn store_carry_locked(map: &mut HashMap<String, DetectCarry>, run_id: &str, mut carry: DetectCarry) {
+    if let Some(existing) = map.get(run_id) {
+        carry.seq = existing.seq;
+        map.insert(run_id.to_string(), carry);
+        return;
+    }
+    while map.len() >= MAX_DETECT_CARRY {
+        let Some(oldest) = map
+            .iter()
+            .min_by_key(|(_, value)| value.seq)
+            .map(|(key, _)| key.clone())
+        else {
+            break;
+        };
+        map.remove(&oldest);
+    }
+    carry.seq = DETECT_CARRY_SEQ.fetch_add(1, Ordering::Relaxed) + 1;
+    map.insert(run_id.to_string(), carry);
+}
+
+/// `model_detect_run` 完成后记住本次 run 的三题挑战、原始输出与逐题样本（仅内存）。
+pub(super) fn remember_detect(
+    run_id: &str,
+    provider_id: &str,
+    model_id: &str,
+    challenges: &[(String, u64)],
+    outputs: Vec<Output>,
+    samples: Vec<Value>,
+    duration_ms: u64,
+) {
+    let carry = DetectCarry {
+        seq: 0,
+        provider_id: provider_id.to_string(),
+        model_id: model_id.to_string(),
+        challenges: challenges.to_vec(),
+        outputs: (0..3).map(|i| outputs.get(i).cloned()).collect(),
+        samples: (0..3).map(|i| samples.get(i).cloned()).collect(),
+        duration_ms,
+    };
+    if let Ok(mut map) = DETECT_CARRY.lock() {
+        store_carry_locked(&mut map, run_id, carry);
+    }
+}
+
+/// CR-201 单题重试：只重新取样指定下标的挑战，另外两题的样本与原始输出保持原样，
+/// 重新计算并返回完整报告（schema 与 `detect` 相同）。缓存缺失或目标不匹配返回明确错误。
+#[allow(clippy::too_many_arguments)]
+pub(super) fn retry_detect(
+    run_id: &str,
+    provider_id: &str,
+    model_id: &str,
+    index: usize,
+    prompt: &str,
+    count: u64,
+    target: &Target,
+    reasoning: bool,
+    cancelled: &AtomicBool,
+    on_event: &dyn Fn(Value),
+) -> Result<Value, String> {
+    const EXPIRED: &str = "检测会话已过期，请重新开始检测。";
+    let data = REFERENCE
+        .as_ref()
+        .map_err(|_| "参考数据版本校验失败，已停止检测。".to_string())?;
+    let mut carry = {
+        let map = DETECT_CARRY
+            .lock()
+            .map_err(|_| "检测缓存状态不可用".to_string())?;
+        let entry = map.get(run_id).ok_or(EXPIRED)?;
+        if entry.provider_id != provider_id
+            || entry.model_id != model_id
+            || entry.challenges.len() != 3
+            || index >= 3
+        {
+            return Err(EXPIRED.to_string());
+        }
+        entry.clone()
+    };
+    let started = Instant::now();
+    let (effort, reference_max, _compatible) = sampling_condition(model_id, target.api);
+    on_event(json!({ "type": "detect", "phase": "sample-start", "index": index }));
+    let mut retry_used = false;
+    if !cancelled.load(Ordering::SeqCst) {
+        let sampled = sample_challenge(
+            target,
+            model_id,
+            reasoning,
+            cancelled,
+            &mut retry_used,
+            index,
+            prompt,
+            count,
+            effort.as_deref(),
+            reference_max,
+        );
+        on_event(json!({
+            "type": "detect", "phase": "sample-done", "index": index,
+            "sample": sampled.detail.clone(),
+            "usage": sampled.meta["usage"].clone(),
+            "attempts": sampled.meta["attempts"].clone(),
+            "restriction": sampled.meta["restriction"].clone(),
+            "firstRestriction": sampled.meta["firstRestriction"].clone(),
+            "condition": sampled.meta["condition"].clone(),
+        }));
+        carry.outputs[index] = Some(sampled.output);
+        carry.samples[index] = Some(sampled.detail);
+        carry.challenges[index] = (prompt.to_string(), count);
+    }
+    let completed = carry.samples.iter().flatten().count();
+    let present_outputs: Vec<Output> = carry.outputs.iter().flatten().cloned().collect();
+    let present_samples: Vec<Value> = carry.samples.iter().flatten().cloned().collect();
+    let valid = present_samples
+        .iter()
+        .filter(|s| matches!(s["status"].as_str(), Some("ok" | "anomaly")))
+        .count();
+    on_event(json!({
+        "type": "detect", "phase": "progress",
+        "completed": completed, "valid": valid,
+    }));
+    let was_cancelled = cancelled.load(Ordering::SeqCst);
+    let ranked = rank_outputs(data, &present_outputs, &present_samples, was_cancelled);
+    let elapsed = started.elapsed().as_millis() as u64;
+    carry.duration_ms = carry.duration_ms.saturating_add(elapsed);
+    let report_duration = carry.duration_ms;
+    if let Ok(mut map) = DETECT_CARRY.lock() {
+        let same_session = map
+            .get(run_id)
+            .is_some_and(|slot| slot.provider_id == provider_id && slot.model_id == model_id);
+        if same_session || !map.contains_key(run_id) {
+            store_carry_locked(&mut map, run_id, carry);
+        }
+    }
+    Ok(json!({
+        "schemaVersion": 1,
+        "state": ranked.state,
+        "validSamples": ranked.valid_count,
+        "durationMs": report_duration,
+        "libraryCount": data.models.len(),
+        "challengeVersion": challenge_version(),
+        "samples": present_samples,
+        "candidates": ranked.candidates,
+        "note": ranked.note,
+        "reference": reference_json(Some(data)),
+    }))
+}
+
+#[cfg(test)]
+pub(super) fn clear_detect_carry() {
+    if let Ok(mut map) = DETECT_CARRY.lock() {
+        map.clear();
+    }
+}
+
+#[cfg(test)]
+pub(super) fn detect_carry_len() -> usize {
+    DETECT_CARRY.lock().map(|map| map.len()).unwrap_or(0)
+}
+
+#[cfg(test)]
+pub(super) fn detect_carry_contains(run_id: &str) -> bool {
+    DETECT_CARRY
+        .lock()
+        .map(|map| map.contains_key(run_id))
+        .unwrap_or(false)
 }
 
 #[cfg(test)]
@@ -1561,5 +1852,359 @@ mod tests {
             .unwrap()
             .iter()
             .all(|s| s["usage"]["private"].is_null() && s["finishReason"] == "end_turn"));
+    }
+
+    /* ---------- CR-201：单题重试（仅重发指定题、复用其他题结果、有界会话缓存） ---------- */
+
+    static CARRY_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn fixture_model_and_outputs() -> (String, Vec<Output>) {
+        let fixture: Value = serde_json::from_str(include_str!(
+            "../../../../tests/fixtures/cr120-reference-replay.json"
+        ))
+        .unwrap();
+        let model = fixture[0]["model"].as_str().unwrap().to_string();
+        let outputs: Vec<Output> = serde_json::from_value(fixture[0]["outputs"].clone()).unwrap();
+        (model, outputs)
+    }
+
+    fn ok_reply(text: &str) -> (u16, Value) {
+        (
+            200,
+            json!({"choices":[{"message":{"content":text},"finish_reason":"stop"}]}),
+        )
+    }
+
+    fn fixture_challenges(outputs: &[Output]) -> Vec<(String, u64)> {
+        outputs
+            .iter()
+            .enumerate()
+            .map(|(i, o)| (format!("挑战 {} 题面", i + 1), o.expected_count))
+            .collect()
+    }
+
+    #[test]
+    fn detect_capture_matches_full_detect_report_and_exposes_outputs() {
+        let (model, outputs) = fixture_model_and_outputs();
+        let challenges = fixture_challenges(&outputs);
+
+        // 1. detect() 包装回归：全量三题报告字段与既有口径一致
+        let (target, server) = loopback_server(outputs.iter().map(|o| ok_reply(&o.text)).collect());
+        let events = std::sync::Mutex::new(Vec::<Value>::new());
+        let report = detect(
+            &target,
+            &model,
+            false,
+            &AtomicBool::new(false),
+            &challenges,
+            &|ev| events.lock().unwrap().push(ev),
+        );
+        assert_eq!(server.join().unwrap().len(), 3);
+        assert_eq!(report["schemaVersion"], 1);
+        assert_eq!(report["state"], "complete");
+        assert_eq!(report["validSamples"], 3);
+        assert_eq!(report["libraryCount"], 81);
+        assert_eq!(report["samples"].as_array().unwrap().len(), 3);
+        assert_eq!(report["candidates"].as_array().unwrap().len(), 81);
+        assert!(report["candidates"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|c| c["probability"].as_f64().is_some()));
+        assert!(report["durationMs"].as_u64().is_some());
+        assert!(report["note"].as_str().is_some());
+        assert!(report["reference"].is_object());
+        let events = events.into_inner().unwrap();
+        assert_eq!(events.iter().filter(|e| e["phase"] == "sample-start").count(), 3);
+        assert_eq!(events.iter().filter(|e| e["phase"] == "sample-done").count(), 3);
+        assert!(events
+            .iter()
+            .any(|e| e["phase"] == "progress" && e["completed"] == 3 && e["valid"] == 3));
+
+        // 2. detect_capture 暴露的原始输出/样本与全量报告一致
+        let (target2, server2) = loopback_server(outputs.iter().map(|o| ok_reply(&o.text)).collect());
+        let pieces = detect_capture(&target2, &model, false, &AtomicBool::new(false), &challenges, &|_| {});
+        assert_eq!(server2.join().unwrap().len(), 3);
+        assert_eq!(pieces.outputs, outputs);
+        assert_eq!(pieces.samples.len(), 3);
+        assert_eq!(pieces.report["samples"], Value::Array(pieces.samples.clone()));
+        assert_eq!(pieces.report["state"], "complete");
+        assert_eq!(pieces.report["durationMs"].as_u64(), Some(pieces.duration_ms));
+    }
+
+    #[test]
+    fn retry_only_requests_target_challenge_and_preserves_other_samples() {
+        let _guard = CARRY_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        clear_detect_carry();
+        let (model, outputs) = fixture_model_and_outputs();
+        let challenges = fixture_challenges(&outputs);
+        let run_id = "cr201-retry-test-a";
+
+        // 初次全量：第 2 题过短无效，第 1、3 题有效 → partial
+        let mut replies: Vec<(u16, Value)> = outputs
+            .iter()
+            .enumerate()
+            .map(|(i, o)| {
+                if i == 1 {
+                    ok_reply("12, 80, 42")
+                } else {
+                    ok_reply(&o.text)
+                }
+            })
+            .collect();
+        // 第 1 次重试（原题面，成功）与第 2 次重试（更换题面，成功）各只产生一次请求
+        replies.push(ok_reply(&outputs[1].text));
+        replies.push(ok_reply(&outputs[1].text));
+        let (target, server) = loopback_server(replies);
+
+        let first = detect_capture(&target, &model, false, &AtomicBool::new(false), &challenges, &|_| {});
+        assert_eq!(first.report["state"], "partial");
+        assert_eq!(first.report["validSamples"], 2);
+        assert!(first.report["candidates"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|c| c["probability"].is_null()));
+        let first_samples = first.report["samples"].as_array().unwrap().clone();
+        assert_eq!(first_samples.len(), 3);
+        assert_eq!(first_samples[0]["status"], "ok");
+        assert_eq!(first_samples[1]["status"], "invalid");
+        assert_eq!(first_samples[2]["status"], "ok");
+        let original_0 = first_samples[0].clone();
+        let original_2 = first_samples[2].clone();
+        remember_detect(
+            run_id,
+            "p1",
+            &model,
+            &challenges,
+            first.outputs.clone(),
+            first_samples.clone(),
+            first.duration_ms,
+        );
+
+        // 第 1 次单题重试：仅第 2 题进入取样，只新增 1 次 HTTP 请求
+        let events = std::sync::Mutex::new(Vec::<Value>::new());
+        let retried = retry_detect(
+            run_id,
+            "p1",
+            &model,
+            1,
+            &challenges[1].0,
+            challenges[1].1,
+            &target,
+            false,
+            &AtomicBool::new(false),
+            &|ev| events.lock().unwrap().push(ev),
+        )
+        .unwrap();
+        let events1 = events.into_inner().unwrap();
+        assert!(events1
+            .iter()
+            .any(|e| e["phase"] == "sample-start" && e["index"] == 1));
+        assert!(events1.iter().all(|e| e["index"].is_null() || e["index"] == 1));
+        assert!(events1.iter().any(|e| e["phase"] == "sample-done"
+            && e["index"] == 1
+            && e["sample"]["status"] == "ok"));
+        assert!(events1
+            .iter()
+            .any(|e| e["phase"] == "progress" && e["valid"] == 3));
+        assert_eq!(retried["state"], "complete");
+        assert_eq!(retried["validSamples"], 3);
+        let after = retried["samples"].as_array().unwrap();
+        assert_eq!(after.len(), 3);
+        assert_eq!(after[0], original_0, "第 1 题样本在重试期间与完成后保持不变");
+        assert_eq!(after[2], original_2, "第 3 题样本在重试期间与完成后保持不变");
+        assert_eq!(after[1]["status"], "ok");
+        assert_eq!(after[1]["prompt"], challenges[1].0);
+        let candidates = retried["candidates"].as_array().unwrap();
+        assert_eq!(candidates.len(), 81);
+        assert!(candidates
+            .iter()
+            .all(|c| c["probability"].as_f64().is_some()));
+        let sum: f64 = candidates
+            .iter()
+            .map(|c| c["probability"].as_f64().unwrap())
+            .sum();
+        assert!((sum - 1.0).abs() < 1e-6);
+        assert!(retried["durationMs"].as_u64().unwrap() >= first.duration_ms);
+
+        // 第 2 次：分布异常场景的「更换第 N 题并重测」——只替换该题题面并只重试该题
+        let new_prompt = "更换后的第 2 题：请重新写出相同数量的整数。";
+        let retried_again = retry_detect(
+            run_id,
+            "p1",
+            &model,
+            1,
+            new_prompt,
+            challenges[1].1,
+            &target,
+            false,
+            &AtomicBool::new(false),
+            &|_| {},
+        )
+        .unwrap();
+        let requests = server.join().unwrap();
+        assert_eq!(requests.len(), 5, "初次 3 次 + 单题重试 2 次，每次重试仅 1 个请求");
+        assert_eq!(
+            requests[3]["messages"][0]["content"].as_str(),
+            Some(challenges[1].0.as_str())
+        );
+        assert_eq!(
+            requests[4]["messages"][0]["content"].as_str(),
+            Some(new_prompt)
+        );
+        let again = retried_again["samples"].as_array().unwrap();
+        assert_eq!(again[0], original_0);
+        assert_eq!(again[2], original_2);
+        assert_eq!(again[1]["prompt"], new_prompt);
+        assert_eq!(retried_again["state"], "complete");
+        clear_detect_carry();
+    }
+
+    #[test]
+    fn retry_keeps_partial_ranking_when_other_samples_still_fail() {
+        let _guard = CARRY_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        clear_detect_carry();
+        let (model, outputs) = fixture_model_and_outputs();
+        let challenges = fixture_challenges(&outputs);
+        let run_id = "cr201-retry-test-partial";
+        // 第 1 题有效；第 2 题过短无效；第 3 题空回答失败
+        let replies = vec![
+            ok_reply(&outputs[0].text),
+            ok_reply("12, 80, 42"),
+            ok_reply(""),
+            ok_reply("12, 80, 42"),
+        ];
+        let (target, server) = loopback_server(replies);
+        let first = detect_capture(&target, &model, false, &AtomicBool::new(false), &challenges, &|_| {});
+        assert_eq!(first.report["state"], "partial");
+        assert_eq!(first.report["validSamples"], 1);
+        let before = first.report["samples"].as_array().unwrap().clone();
+        assert_eq!(before[2]["status"], "failed");
+        remember_detect(
+            run_id,
+            "p1",
+            &model,
+            &challenges,
+            first.outputs.clone(),
+            before.clone(),
+            first.duration_ms,
+        );
+        let retried = retry_detect(
+            run_id,
+            "p1",
+            &model,
+            1,
+            &challenges[1].0,
+            challenges[1].1,
+            &target,
+            false,
+            &AtomicBool::new(false),
+            &|_| {},
+        )
+        .unwrap();
+        assert_eq!(server.join().unwrap().len(), 4);
+        assert_eq!(retried["state"], "partial");
+        assert_eq!(retried["validSamples"], 1);
+        assert!(retried["candidates"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|c| c["probability"].is_null()));
+        let after = retried["samples"].as_array().unwrap();
+        assert_eq!(after[0], before[0], "第 1 题样本保持不变");
+        assert_eq!(after[2], before[2], "第 3 题失败样本保持不变");
+        assert_eq!(after[1]["status"], "invalid");
+        clear_detect_carry();
+    }
+
+    #[test]
+    fn retry_rejects_missing_or_mismatched_session() {
+        let _guard = CARRY_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        clear_detect_carry();
+        let (model, outputs) = fixture_model_and_outputs();
+        let challenges = fixture_challenges(&outputs);
+        let (target, server) = loopback_server(vec![]);
+        let cancelled = AtomicBool::new(false);
+        let err = retry_detect(
+            "cr201-missing-run",
+            "p1",
+            &model,
+            0,
+            &challenges[0].0,
+            challenges[0].1,
+            &target,
+            false,
+            &cancelled,
+            &|_| {},
+        )
+        .unwrap_err();
+        assert!(err.contains("检测会话已过期"), "{err}");
+
+        let run_id = "cr201-retry-mismatch";
+        remember_detect(
+            run_id,
+            "p1",
+            &model,
+            &challenges,
+            outputs.clone(),
+            vec![
+                json!({"index": 0}),
+                json!({"index": 1}),
+                json!({"index": 2}),
+            ],
+            100,
+        );
+        for (provider, model_id, index) in [
+            ("p2", model.as_str(), 0usize),
+            ("p1", "other-model", 0usize),
+            ("p1", model.as_str(), 3usize),
+        ] {
+            let err = retry_detect(
+                run_id,
+                provider,
+                model_id,
+                index,
+                &challenges[0].0,
+                challenges[0].1,
+                &target,
+                false,
+                &cancelled,
+                &|_| {},
+            )
+            .unwrap_err();
+            assert!(err.contains("检测会话已过期"), "{err}");
+        }
+        assert!(server.join().unwrap().is_empty(), "校验失败不发出任何请求");
+        clear_detect_carry();
+    }
+
+    #[test]
+    fn detect_carry_keeps_at_most_eight_latest_runs() {
+        let _guard = CARRY_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        clear_detect_carry();
+        let (model, outputs) = fixture_model_and_outputs();
+        let challenges = fixture_challenges(&outputs);
+        let samples = vec![
+            json!({"index": 0}),
+            json!({"index": 1}),
+            json!({"index": 2}),
+        ];
+        for i in 0..9 {
+            remember_detect(
+                &format!("cr201-carry-bound-{i}"),
+                "p1",
+                &model,
+                &challenges,
+                outputs.clone(),
+                samples.clone(),
+                i,
+            );
+        }
+        assert_eq!(detect_carry_len(), 8);
+        assert!(!detect_carry_contains("cr201-carry-bound-0"), "最早的 run 被淘汰");
+        assert!(detect_carry_contains("cr201-carry-bound-8"));
+        clear_detect_carry();
+        assert_eq!(detect_carry_len(), 0);
     }
 }

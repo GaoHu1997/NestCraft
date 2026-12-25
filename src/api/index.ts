@@ -165,6 +165,8 @@ export interface RequirementNode {
 }
 
 export const listProjects = () => invoke<Project[]>("list_projects");
+/** CR-201：工作区系统默认项目（固定 id='default'，文件存于数据根 default-project/；不在项目管理中显示）。 */
+export const workspaceDefaultProject = () => invoke<Project>("workspace_default_project");
 
 /* ===== CR-078：概览页日程 / 待办 / 用量 / 天气 ===== */
 
@@ -366,6 +368,29 @@ export interface SearchHit {
 }
 export const fsSearch = (rootUri: string, query: string, limit?: number) =>
   invoke<SearchHit[]>("fs_search", { rootUri, query, limit });
+
+// CR-195：AI 工作台侧栏文件管理（只读目录列举与预览，独立于编码区 fs_* 命令）。
+export interface WorkbenchDirEntry {
+  name: string;
+  /** 相对项目根目录的 POSIX 风格路径。 */
+  path: string;
+  isDir: boolean;
+  size: number | null;
+}
+export interface WorkbenchDirListing {
+  entries: WorkbenchDirEntry[];
+  truncated: boolean;
+}
+export type WorkbenchPreview =
+  | { kind: "text"; text: string; bytes: number }
+  | { kind: "image"; dataUrl: string; mime: string; bytes: number }
+  | { kind: "empty"; bytes: number }
+  | { kind: "tooLarge"; bytes: number; limit: number }
+  | { kind: "unsupported"; bytes: number };
+export const workbenchListFiles = (rootUri: string, relPath: string) =>
+  invoke<WorkbenchDirListing>("workbench_list_files", { rootUri, relPath });
+export const workbenchReadFile = (rootUri: string, path: string) =>
+  invoke<WorkbenchPreview>("workbench_read_file", { rootUri, path });
 
 // ---------- Git ----------
 
@@ -631,6 +656,9 @@ export interface ModelRouteGroup {
 }
 export interface ModelRouteConfig { version: number; autoGroup: AutoRouteGroup; groups: ModelRouteGroup[] }
 export const modelRoutingList = () => invoke<ModelRouteConfig>("model_routing_list");
+/** CR-201：默认路由 Auto 的只读可用性（启用、有效成员、覆盖协议）；配置损坏时后端返回安全默认。 */
+export interface AutoRouteStatus { enabled: boolean; hasValidMembers: boolean; protocols: string[] }
+export const modelRoutingAutoStatus = () => invoke<AutoRouteStatus>("model_routing_auto_status");
 export const modelRoutingSaveAuto = (autoGroup: AutoRouteGroup) => invoke<ModelRouteConfig>("model_routing_save_auto", { autoGroup });
 export const modelRoutingSave = (group: ModelRouteGroup) => invoke<ModelRouteConfig>("model_routing_save", { routeGroup: group });
 export const modelRoutingDelete = (id: string) => invoke<ModelRouteConfig>("model_routing_delete", { id });
@@ -830,7 +858,6 @@ export type DetectState = "complete" | "partial" | "not_model" | "failed" | "can
 export interface DetectReport {
   type: "report";
   schemaVersion: number;
-  historyId: string;
   providerId: string;
   providerName: string;
   modelId: string;
@@ -852,18 +879,6 @@ export type DetectEvent =
   | { type: "detect"; phase: "sample-start"; index: number }
   | { type: "detect"; phase: "sample-done"; index: number; sample: DetectSample }
   | { type: "detect"; phase: "progress"; completed: number; valid: number };
-export interface DetectHistoryItem {
-  id: string;
-  providerName: string;
-  modelId: string;
-  modelDisplayName: string;
-  state: DetectState;
-  topName: string;
-  topProbability: number | null;
-  validSamples: number;
-  createdAt: number;
-  report: DetectReport;
-}
 export const modelDetectChallenges = () => invoke<DetectChallenges>("model_detect_challenges");
 export const modelDetectRun = (
   providerId: string,
@@ -878,7 +893,20 @@ export const modelDetectRun = (
     return inv<DetectReport>("model_detect_run", { providerId, modelId, runId, challenges, channel: ch });
   });
 export const modelDetectCancel = (runId: string) => invoke<boolean>("model_detect_cancel", { runId });
-export const modelDetectHistoryList = () => invoke<DetectHistoryItem[]>("model_detect_history_list");
+/** CR-201：单题重试——只重发该题（可带替换后的题面），其余两题由后端复用原结果并重算报告。 */
+export const modelDetectRetry = (
+  providerId: string,
+  modelId: string,
+  runId: string,
+  index: number,
+  challenge: { prompt: string; count: number },
+  onEvent: (ev: DetectEvent) => void,
+) =>
+  import("@tauri-apps/api/core").then(({ invoke: inv, Channel }) => {
+    const ch = new Channel<DetectEvent>();
+    ch.onmessage = onEvent;
+    return inv<DetectReport>("model_detect_retry", { providerId, modelId, runId, index, challenge, channel: ch });
+  });
 
 // ---------- SDK ----------
 
@@ -1120,6 +1148,8 @@ export interface SearchConfig {
   webFetch: boolean;
   tavilyBase: string;
   hasTavilyKey: boolean;
+  keenableBase: string;
+  hasKeenableKey: boolean;
   allEngines: string[];
   platforms: { id: string; name: string }[];
 }
@@ -1127,6 +1157,7 @@ export interface EngineTestResult { engine: string; ok: boolean; count?: number;
 export const searchConfigGet = () => invoke<SearchConfig>("search_config_get");
 export const searchConfigSet = (input: {
   engines?: string[]; tavilyBaseUrl?: string; tavilyKey?: string;
+  keenableBaseUrl?: string; keenableKey?: string;
   timeoutSec?: number; maxResults?: number; cacheTtlMin?: number;
   safeSearch?: string; bingMarket?: string; webFetchEnabled?: boolean;
 }) =>
@@ -1134,6 +1165,8 @@ export const searchConfigSet = (input: {
     engines: input.engines ?? null,
     tavilyBaseUrl: input.tavilyBaseUrl ?? null,
     tavilyKey: input.tavilyKey ?? null,
+    keenableBaseUrl: input.keenableBaseUrl ?? null,
+    keenableKey: input.keenableKey ?? null,
     timeoutSec: input.timeoutSec ?? null,
     maxResults: input.maxResults ?? null,
     cacheTtlMin: input.cacheTtlMin ?? null,
@@ -1345,6 +1378,51 @@ export const chatSessionCreate = (args: {
 
 }) => invoke<SessionMeta>("chat_session_create", args);
 
+/** CR-200：普通项目未发送新会话草稿（独立于 session 表，按项目单例持久化）。 */
+export interface NewSessionDraft {
+  text: string;
+  refs: ContextRef[];
+  atts: AttachmentMeta[];
+  runner?: "cli" | "platform" | null;
+  cliId?: string | null;
+  providerId?: string | null;
+  modelId?: string | null;
+  effort?: string | null;
+  permissionId?: string | null;
+  revision: number;
+}
+
+/** CR-200：项目草稿只按 projectId 隔离，不读取/写入 Feature 执行、主机绑定或服务器作用域。 */
+export const chatNewDraftGet = (projectId: string) =>
+  invoke<NewSessionDraft | null>("chat_new_draft_get", { projectId });
+
+export const chatNewDraftSave = (projectId: string, draft: NewSessionDraft, expectedRevision?: number | null) =>
+  invoke<NewSessionDraft | null>("chat_new_draft_save", { projectId, draft, expectedRevision: expectedRevision ?? null });
+
+export const chatNewDraftClear = (projectId: string) =>
+  invoke<void>("chat_new_draft_clear", { projectId });
+
+/** CR-200：首条消息发送前消费项目草稿并创建正式普通会话（事务/CAS）。 */
+export const chatSessionPromoteDraft = (args: {
+  projectId: string;
+  expectedRevision?: number | null;
+  runner?: "cli" | "platform";
+  cliId?: string | null;
+  providerId?: string | null;
+  modelId?: string | null;
+  effort?: string | null;
+  permissionId?: string | null;
+}) => invoke<SessionMeta>("chat_session_promote_draft", {
+  projectId: args.projectId,
+  expectedRevision: args.expectedRevision ?? null,
+  runner: args.runner ?? null,
+  cliId: args.cliId ?? null,
+  providerId: args.providerId ?? null,
+  modelId: args.modelId ?? null,
+  effort: args.effort ?? null,
+  permissionId: args.permissionId ?? null,
+});
+
 /** CR-130：原子配置普通会话并返回数据库快照；模型的显式配置同时更新全局偏好。 */
 export const chatSessionConfigure = (args: {
   id: string;
@@ -1385,6 +1463,34 @@ export const chatSessionUpdate = (args: {
 }) => invoke<void>("chat_session_update", args);
 export const chatSessionGenerateTitle = (id: string) => invoke<SessionMeta>("chat_session_generate_title", { id });
 export const chatSessionDelete = (id: string) => invoke<void>("chat_session_delete", { id });
+/** CR-196：归档会话条目（会话元信息 + 归档时刻毫秒）。 */
+export type ArchivedSession = SessionMeta & { archivedAt: number };
+/** CR-196 v1.2：归档会话按项目汇总计数（projectId=null 表示未归属项目）。 */
+export interface ArchivedProjectCount { projectId: string | null; count: number; }
+/** CR-196 v1.2：归档会话分页结果（按归档时刻倒序）。 */
+export interface ArchivedSessionPage { items: ArchivedSession[]; total: number; hasMore: boolean; }
+/** CR-196：归档会话（从工作区与项目历史隐藏，不删除消息）；运行中会话由后端拒绝。 */
+export const chatSessionArchive = (id: string) => invoke<void>("chat_session_archive", { id });
+/** CR-196：恢复已归档会话回到原项目历史。 */
+export const chatSessionRestore = (id: string) => invoke<void>("chat_session_restore", { id });
+/** CR-196 v1.2：按项目汇总归档会话数量（可选标题关键字），供设置徽标与归档页筛选。 */
+export const chatArchivedProjects = (keyword?: string) =>
+  invoke<ArchivedProjectCount[]>("chat_archived_projects", { keyword: keyword?.trim() || null });
+/** CR-196 v1.2：归档会话分页查询（默认每批 20 条；可按项目 / 未归属 / 标题关键字过滤）。 */
+export const chatArchivedSessions = (args: {
+  projectId?: string;
+  unassignedOnly?: boolean;
+  keyword?: string;
+  offset?: number;
+  limit?: number;
+} = {}) =>
+  invoke<ArchivedSessionPage>("chat_archived_sessions", {
+    projectId: args.projectId || null,
+    unassignedOnly: args.unassignedOnly ?? false,
+    keyword: args.keyword?.trim() || null,
+    offset: args.offset ?? 0,
+    limit: args.limit ?? 20,
+  });
 export const chatMessages = (sessionId: string) => invoke<ChatMessage[]>("chat_messages", { sessionId });
 /** CR-037 AC-06：fresh 重建确认；CAS 失配（已有新轮）会抛错，前端刷新后重试。 */
 export const chatSessionConfirmFresh = (sessionId: string, expectedBindingRevision: number, reasonCode?: string | null) =>

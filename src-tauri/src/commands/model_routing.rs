@@ -170,6 +170,58 @@ impl Default for RouteConfig {
     }
 }
 
+/// CR-201：默认路由 Auto 的只读可用性投影（供模型选择器在未配置/停用/不兼容时仍能显示 Auto）。
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AutoRouteStatus {
+    pub enabled: bool,
+    pub has_valid_members: bool,
+    pub protocols: Vec<String>,
+}
+
+impl AutoRouteStatus {
+    /// 配置缺失或损坏时的安全默认：不报错、无有效成员，避免拖垮模型选择器。
+    fn unavailable_default() -> Self {
+        Self {
+            enabled: true,
+            has_valid_members: false,
+            protocols: Vec::new(),
+        }
+    }
+}
+
+/// 由当前 Auto 配置与真实已配置候选计算启用态、是否存在有效成员及有效成员覆盖协议（去重、保持候选顺序）。
+fn auto_status_for(auto: &AutoRouteGroup, real: &[ModelCandidate]) -> AutoRouteStatus {
+    let mut protocols: Vec<String> = Vec::new();
+    let mut has_valid_members = false;
+    for member in auto.all_members() {
+        for candidate in real.iter().filter(|m| {
+            m.provider_id == member.provider_id && m.model_id == member.model_id
+        }) {
+            has_valid_members = true;
+            if !protocols.contains(&candidate.protocol) {
+                protocols.push(candidate.protocol.clone());
+            }
+        }
+    }
+    AutoRouteStatus {
+        enabled: auto.enabled,
+        has_valid_members,
+        protocols,
+    }
+}
+
+/// 容错读取：配置缺失/损坏或供应商读取失败时返回安全默认，不向模型选择器抛错。
+fn auto_status_from_conn(conn: &rusqlite::Connection) -> AutoRouteStatus {
+    let Ok(config) = read_config(conn) else {
+        return AutoRouteStatus::unavailable_default();
+    };
+    let real = crate::commands::providers::load_providers_inner(conn)
+        .map(|providers| crate::commands::model_route::model_candidates_from(&providers))
+        .unwrap_or_default();
+    auto_status_for(&config.auto_group, &real)
+}
+
 /// 供网关、候选校验、CLI 能力与编排规划统一消费的路由组视图（涵盖内置 Auto 组与自定义路由组）。
 #[derive(Debug, Clone, Serialize)]
 pub(crate) enum ResolvedRouteGroup {
@@ -670,6 +722,14 @@ fn write_config_tx(tx: &rusqlite::Transaction<'_>, config: &RouteConfig) -> Resu
 pub fn model_routing_list() -> Result<RouteConfig, String> {
     let guard = db::conn()?;
     read_config(guard.as_ref().ok_or("db not initialized")?)
+}
+
+/// CR-201：只读返回默认 Auto 组的启用态、是否存在有效成员及覆盖协议；不修改配置、无数据库迁移。
+#[tauri::command]
+pub fn model_routing_auto_status() -> Result<AutoRouteStatus, String> {
+    let guard = db::conn()?;
+    let conn = guard.as_ref().ok_or("db not initialized")?;
+    Ok(auto_status_from_conn(conn))
 }
 
 #[tauri::command]
@@ -1331,6 +1391,166 @@ mod persistence_tests {
         config.groups[0].enabled = false;
         write_config(&config);
         assert!(candidates(&conn, &real).unwrap().is_empty());
+    }
+
+    fn real_model(provider_id: &str, model_id: &str, protocol: &str) -> ModelCandidate {
+        ModelCandidate {
+            provider_id: provider_id.into(),
+            provider_name: "提供者".into(),
+            protocol: protocol.into(),
+            model_row_id: format!("{provider_id}:{model_id}:{protocol}"),
+            model_id: model_id.into(),
+            display_name: format!("{model_id}（{protocol}）"),
+            vision: false,
+            default_effort: None,
+            efforts: Default::default(),
+            context_window: Some(128000),
+            max_tokens: None,
+        }
+    }
+
+    #[test]
+    fn cr201_auto_status_covers_unconfigured_configured_disabled_and_invalid_members() {
+        let conn = fixture();
+        let real = vec![
+            real_model("deleted-provider", "removed-model", "openai"),
+            real_model("deleted-provider", "removed-model", "anthropic"),
+            real_model("other", "other-model", "openai"),
+        ];
+        // 1. 配置未包含任何成员 → 启用但无有效成员
+        let unconfigured = auto_status_from_conn(&conn);
+        assert_eq!(
+            unconfigured,
+            AutoRouteStatus {
+                enabled: true,
+                has_valid_members: false,
+                protocols: vec![],
+            }
+        );
+        let by_default = auto_status_for(&AutoRouteGroup::default(), &real);
+        assert!(by_default.enabled && !by_default.has_valid_members && by_default.protocols.is_empty());
+
+        // 2. 有有效成员（同一成员可覆盖多协议）→ hasValidMembers + 协议去重保持顺序
+        let mut auto = AutoRouteGroup::default();
+        auto.tiers
+            .low
+            .push(RouteMember::simple("deleted-provider", "removed-model"));
+        let configured = auto_status_for(&auto, &real);
+        assert_eq!(
+            configured,
+            AutoRouteStatus {
+                enabled: true,
+                has_valid_members: true,
+                protocols: vec!["openai".into(), "anthropic".into()],
+            }
+        );
+
+        // 3. Auto 停用 → enabled=false，但仍报告有效成员与协议
+        auto.enabled = false;
+        let disabled = auto_status_for(&auto, &real);
+        assert_eq!(
+            disabled,
+            AutoRouteStatus {
+                enabled: false,
+                has_valid_members: true,
+                protocols: vec!["openai".into(), "anthropic".into()],
+            }
+        );
+
+        // 4. 仅配置失效成员（供应商停用/模型删除后不在真实候选中）→ 无有效成员、无协议
+        let mut invalid_only = AutoRouteGroup::default();
+        invalid_only
+            .tiers
+            .high
+            .push(RouteMember::simple("gone-provider", "gone-model"));
+        assert_eq!(
+            auto_status_for(&invalid_only, &real),
+            AutoRouteStatus {
+                enabled: true,
+                has_valid_members: false,
+                protocols: vec![],
+            }
+        );
+        // 混入一个有效成员后只统计能解析到的成员
+        invalid_only
+            .tiers
+            .high
+            .push(RouteMember::simple("other", "other-model"));
+        let mixed = auto_status_for(&invalid_only, &real);
+        assert!(mixed.has_valid_members);
+        assert_eq!(mixed.protocols, vec!["openai".to_string()]);
+
+        // 5. 配置损坏 → 安全默认，不返回错误
+        conn.execute("UPDATE setting_default SET value='broken'", [])
+            .unwrap();
+        assert_eq!(
+            auto_status_from_conn(&conn),
+            AutoRouteStatus {
+                enabled: true,
+                has_valid_members: false,
+                protocols: vec![],
+            }
+        );
+    }
+
+    #[test]
+    fn cr201_candidates_expose_auto_when_enabled_and_configured() {
+        let conn = fixture();
+        let real = vec![
+            real_model("deleted-provider", "removed-model", "openai"),
+            real_model("deleted-provider", "removed-model", "anthropic"),
+        ];
+        let read = |conn: &rusqlite::Connection| read_config(conn).unwrap();
+        let write = |conn: &rusqlite::Connection, config: &RouteConfig| {
+            conn.execute(
+                "UPDATE setting_default SET value=?1",
+                [serde_json::to_string(config).unwrap()],
+            )
+            .unwrap();
+        };
+        let mut config = read(&conn);
+        let status = auto_status_for(&config.auto_group, &real);
+        assert!(!status.has_valid_members);
+        assert!(candidates(&conn, &real)
+            .unwrap()
+            .iter()
+            .all(|c| !c.model_id.starts_with("route-auto::") && c.display_name != "Auto"));
+
+        // 启用且配置有效成员后，候选输出 route-auto::<protocol>，协议与 auto status 一致
+        config
+            .auto_group
+            .tiers
+            .low
+            .push(RouteMember::simple("deleted-provider", "removed-model"));
+        write(&conn, &config);
+        let status = auto_status_for(&config.auto_group, &real);
+        assert!(status.enabled && status.has_valid_members);
+        let rows = candidates(&conn, &real).unwrap();
+        let auto_models: Vec<&str> = rows
+            .iter()
+            .filter(|c| c.model_id.starts_with("route-auto::"))
+            .map(|c| c.model_id.as_str())
+            .collect();
+        assert_eq!(auto_models, vec!["route-auto::openai", "route-auto::anthropic"]);
+        assert_eq!(rows[0].display_name, "Auto");
+        assert!(rows[0..2]
+            .iter()
+            .all(|c| c.provider_id == ROUTE_PROVIDER_ID && c.provider_name == "路由组"));
+        let candidate_protocols: Vec<String> = rows
+            .iter()
+            .filter(|c| c.model_id.starts_with("route-auto::"))
+            .map(|c| c.protocol.clone())
+            .collect();
+        assert_eq!(candidate_protocols, status.protocols);
+
+        // 停用 Auto 后候选不再输出 route-auto（状态仍可读出停用），自定义组保持原有行为
+        config.auto_group.enabled = false;
+        write(&conn, &config);
+        let status = auto_status_for(&config.auto_group, &real);
+        assert!(!status.enabled && status.has_valid_members);
+        let rows = candidates(&conn, &real).unwrap();
+        assert!(rows.iter().all(|c| !c.model_id.starts_with("route-auto::")));
+        assert!(rows.iter().any(|c| c.model_id.starts_with("route-test::")));
     }
 
     #[test]

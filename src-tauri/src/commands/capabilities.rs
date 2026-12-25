@@ -610,7 +610,7 @@ pub(crate) const BUILTIN_TOOLS: [(&str, &str, &str, &str); 89] = [
     ),
     (
         "web.search",
-        "AI 联网搜索（默认免 key 抓取，可配 Tavily）",
+        "AI 联网搜索（默认免 Key 抓取，可配 Tavily / Keenable）",
         "low",
         "read",
     ),

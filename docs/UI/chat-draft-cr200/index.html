@@ -1,0 +1,136 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>栖造 · 未发送新会话草稿与列表排序（UI-CR200-v1）</title>
+  <link rel="stylesheet" href="../workbench-v4/tokens.css">
+  <link rel="stylesheet" href="cr200.css">
+</head>
+<body data-view="project" data-scene="draft-empty" data-draft="active" data-selected="">
+  <div class="design-bar" role="region" aria-label="设计预览控制条">
+    <strong>UI-CR200-v1</strong>
+    <span class="design-tag">合成样例 · 仅需求与设计</span>
+    <div class="design-group" role="group" aria-label="视图切换">
+      <button type="button" data-view-btn="project" aria-pressed="true">项目 AI 工作台</button>
+      <button type="button" data-view-btn="workspace" aria-pressed="false">工作区</button>
+    </div>
+    <div class="design-group" role="group" aria-label="场景切换">
+      <button type="button" data-scene-btn="draft-empty">草稿态</button>
+      <button type="button" data-scene-btn="restored">恢复草稿</button>
+      <button type="button" data-scene-btn="promoted">发送提升</button>
+      <button type="button" data-scene-btn="pinned">置顶共存</button>
+      <button type="button" data-scene-btn="migrated">旧空白清理后</button>
+    </div>
+    <button type="button" id="restartBtn">模拟重启</button>
+    <button type="button" id="themeBtn">浅色 / 深色</button>
+    <output class="review-state" id="evidence" aria-live="polite"></output>
+  </div>
+
+  <div class="app-shell">
+    <header class="winbar">
+      <div class="win-tab active">首页</div>
+      <div class="win-tab" id="projectTab">预约服务</div>
+      <span class="push"></span>
+      <span class="win-note" id="sceneNote">未发送新会话不写入历史；置顶仍在前，新会话排非置顶第一。</span>
+    </header>
+
+    <div class="main-layout">
+      <aside class="sidebar" id="sidebar" aria-label="会话侧栏">
+        <!-- 项目 AI 工作台：会话历史 -->
+        <section class="side-section" id="projectSidebar">
+          <div class="side-head">
+            <span class="side-icon" aria-hidden="true">≡</span>
+            <b>会话历史</b>
+            <span class="count-pill" id="historyCount" title="未归档会话数（草稿不计入）">4 / 4</span>
+            <span class="push"></span>
+            <button type="button" class="icon-btn" id="newSessionBtn" title="新会话" aria-label="新会话">＋</button>
+          </div>
+          <div class="search-box">
+            <span aria-hidden="true">⌕</span>
+            <input id="searchInput" type="search" placeholder="搜索本项目会话标题" aria-label="搜索本项目会话标题">
+          </div>
+          <div class="scroll-list" id="historyList" data-scrollbar role="list" aria-label="会话历史列表"></div>
+          <div class="side-foot">当前项目 · 预约服务 · 草稿不落历史</div>
+        </section>
+
+        <!-- 工作区：项目 → 会话树 -->
+        <section class="side-section" id="workspaceSidebar" hidden>
+          <div class="side-head">
+            <span class="side-icon" aria-hidden="true">▣</span>
+            <b>工作区</b>
+            <span class="count-pill" id="projectCount" title="项目数与会话数">2 个项目</span>
+            <span class="push"></span>
+            <button type="button" class="icon-btn" title="添加项目" aria-label="添加项目">＋</button>
+          </div>
+          <div class="search-box">
+            <span aria-hidden="true">⌕</span>
+            <input id="wsSearchInput" type="search" placeholder="搜索项目或会话" aria-label="搜索项目或会话">
+          </div>
+          <div class="scroll-list ws-tree-scroll" id="wsTree" data-scrollbar role="tree" aria-label="工作区项目与会话"></div>
+          <div class="side-foot">与项目 AI 工作台共享同一份会话数据</div>
+        </section>
+      </aside>
+
+      <main class="conv" id="conv">
+        <div class="conv-head">
+          <button type="button" class="icon-btn mobile-only" id="mobileListBtn" aria-label="打开会话列表" title="会话列表">←</button>
+          <div class="conv-title-wrap">
+            <div class="conv-title-row">
+              <b id="convTitle">新会话</b>
+              <span class="badge" id="convBadge">草稿</span>
+            </div>
+            <div class="conv-sub" id="convSub">预约服务 · 草稿</div>
+          </div>
+          <span class="push"></span>
+          <button type="button" class="icon-btn" id="convNewBtn" title="新会话" aria-label="新会话">＋</button>
+        </div>
+
+        <div class="message-area" id="messageArea" data-scrollbar>
+          <div class="draft-welcome" id="draftWelcome">
+            <div class="welcome-icon" aria-hidden="true">✦</div>
+            <h2>开始一个新会话</h2>
+            <p>未发送的消息不会出现在历史中；离开后空白草稿丢弃，输入过的内容按项目保留，再次新建时回到输入框。</p>
+            <div class="welcome-hint">首条消息发送后才会生成正式会话，并排在非置顶会话第一位（置顶会话仍在前）。</div>
+          </div>
+          <div class="messages" id="messages" hidden></div>
+          <div class="select-empty" id="selectEmpty" hidden>
+            <h2>从左侧选择一个会话</h2>
+            <p>或点击项目右侧 + 新建会话。</p>
+          </div>
+        </div>
+
+        <div class="composer-wrap">
+          <div class="composer">
+            <div class="draft-chips" id="draftChips" aria-label="草稿引用与附件"></div>
+            <textarea class="chat-ta" id="chatInput" rows="2" placeholder="描述你想构建的内容，/ 调用指令，@ 文件或对话" aria-label="消息输入"></textarea>
+            <div class="composer-tools">
+              <div class="leading">
+                <button type="button" class="mini" id="addRef">@ 引用</button>
+                <button type="button" class="mini" id="addAtt">＋ 附件</button>
+              </div>
+              <select class="runtime-select" id="runtimeSel" aria-label="选择运行时">
+                <option value="platform">栖造 NestCraft</option>
+                <option value="cli">Codex</option>
+              </select>
+              <select class="model-select" id="modelSel" aria-label="选择模型">
+                <option value="mimo-v2.5-pro">MiMo V2.5 Pro</option>
+                <option value="claude-sonnet">Claude Sonnet</option>
+              </select>
+              <span class="push"></span>
+              <button type="button" class="send" id="sendBtn" title="发送" aria-label="发送">↑</button>
+            </div>
+          </div>
+          <div class="stats-row">
+            <span id="draftNote">空白草稿：离开后自动丢弃；未发送新会话不进入会话历史。</span>
+          </div>
+        </div>
+      </main>
+    </div>
+  </div>
+
+  <script src="../workbench-v4/scrollbar.js"></script>
+  <script src="cr200.js"></script>
+</body>
+</html>

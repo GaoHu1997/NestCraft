@@ -14,6 +14,7 @@ import { SettingsMcp } from "./SettingsMcp";
 import { SettingsTool } from "./SettingsTool";
 import { SettingsSearch } from "./SettingsSearch";
 import { SettingsPlugins } from "./SettingsPlugins";
+import { SettingsArchive } from "./SettingsArchive";
 import { SettingsConfirm, SettingsIcon } from "./SettingsDialog";
 import { AbilityChromeContext, type AbilityChromeApi, type AbilityKind } from "./abilityChrome";
 import {
@@ -28,6 +29,8 @@ import "./cr168-unified.css";
 
 const TABS = [
   { id: "general", label: "通用", icon: "settings", sub: "用户信息、代码样式与服务器默认值。" },
+  // CR-196：归档会话（位于通用之后，可搜索查看/恢复/永久删除已归档会话）。
+  { id: "archive", label: "归档会话", icon: "inbox", sub: "已归档的会话不会出现在项目与工作区的历史记录中；可在此按项目搜索、查看、恢复或永久删除。" },
   { id: "models", label: "模型管理", icon: "cpu", sub: "供应商、密钥、端点与模型配置。" },
   { id: "routes", label: "模型路由", icon: "layers", sub: "默认 Auto 按任务难度自动分发；自定义分组按顺序、流速等规则选模并依次故障切换" },
   { id: "probe", label: "模型检测", icon: "shield", sub: "三道整数挑战取样，比对指纹库列出最可能的模型。" },
@@ -111,7 +114,7 @@ export function SettingsCenter(props: { initialTab: string; initialPlugin?: Plug
     else props.onClose();
   };
   const [profile, setProfile] = useState({ name: "", email: "" });
-  // CR-051 r6：设置左栏头像与通用页/弹窗同源（自定义照片优先，默认品牌 Logo）。
+  // 设置左栏头像与通用页/弹窗同源（自定义照片优先，默认品牌 Logo）。
   const settingsPhoto = useAvatarPhoto();
   const dialogRef = useRef<HTMLDialogElement>(null);
   const layoutRef = useRef<HTMLDivElement>(null);
@@ -180,7 +183,7 @@ export function SettingsCenter(props: { initialTab: string; initialPlugin?: Plug
     <div className="set-shell pane-container" ref={layoutRef}>
       <nav {...navigation.paneProps} className={`${navigation.paneProps.className} set-nav`} style={navigation.style} aria-label="设置分类">
         <div className="set-user"><UserAvatar size={34} photo={settingsPhoto} /><div><b>{profile.name || "未设置名称"}</b><span>{profile.email || "未设置邮箱"}</span></div></div>
-        <div className="set-nav-list">{TABS.map(t => <button key={t.id} className={`set-nav-btn ${tab === t.id ? "active" : ""}`} aria-current={tab === t.id ? "page" : undefined} onClick={() => open(t.id)}><SettingsIcon name={t.icon} />{t.label}{t.id === "plugins" && pluginTasks > 0 && <span className="set-nav-badge" aria-label={`${pluginTasks} 个下载任务`}>{pluginTasks}</span>}</button>)}</div>
+        <div className="set-nav-list">{TABS.map(t => <button key={t.id} data-tab={t.id} className={`set-nav-btn ${tab === t.id ? "active" : ""}`} aria-current={tab === t.id ? "page" : undefined} onClick={() => open(t.id)}><SettingsIcon name={t.icon} />{t.label}{t.id === "plugins" && pluginTasks > 0 && <span className="set-nav-badge" aria-label={`${pluginTasks} 个下载任务`}>{pluginTasks}</span>}</button>)}</div>
         <ResizeHandle pane={navigation} label="设置分类" />
       </nav>
       <section className="set-body">
@@ -195,7 +198,7 @@ export function SettingsCenter(props: { initialTab: string; initialPlugin?: Plug
           {tab === "plugins" && <div className="set-head-actions"><button type="button" className="btn sm" onClick={() => void refreshAllPlugins()}>刷新状态</button></div>}
           {tab === "abilities" && <div className="set-head-actions cr164-head-actions">{abilityActions[abilityTab]}</div>}
         </div>
-        <div className={`set-scroll${tab === "plugins" ? " set-plugins-scroll" : ""}`} hidden={tab === "abilities"}>
+        <div className={`set-scroll${tab === "plugins" ? " set-plugins-scroll" : ""}`} hidden={tab === "abilities" || tab === "archive"}>
           {(tab === "general" || visitedTabs.has("general")) && <div hidden={tab !== "general"}><SettingsGeneral /></div>}
           {(tab === "models" || visitedTabs.has("models")) && <div hidden={tab !== "models"}><SettingsModels /></div>}
           {(tab === "routes" || visitedTabs.has("routes")) && <div hidden={tab !== "routes"}><SettingsModelRouting /></div>}
@@ -205,6 +208,8 @@ export function SettingsCenter(props: { initialTab: string; initialPlugin?: Plug
           {/* CR-157：应用级插件统一管理，常驻挂载保持下载/详情状态。 */}
           {(tab === "plugins" || visitedTabs.has("plugins") || pluginTarget !== null) && <div hidden={tab !== "plugins"}><SettingsPlugins initialKind={pluginTarget} initialOpenConfig={pluginOpenConfig} onConsumeInitialKind={() => { setPluginTarget(null); setPluginOpenConfig(false); }} /></div>}
         </div>
+        {/* CR-196：归档会话（默认归档记录列表 + 按需只读查看对话框）。 */}
+        {(tab === "archive" || visitedTabs.has("archive")) && <div className="arch-workspace" hidden={tab !== "archive"}><SettingsArchive active={tab === "archive"} /></div>}
         {/* CR-164 / CR-175：能力管理统一工作台——标题区、独立页签行、操作行、主滚动区、内嵌抽屉挂载点。
             UI-CR164-v4：页签行只放四页签，搜索/筛选操作行独立置于页签下方（右对齐）。
             进入「能力管理」后四子页常驻挂载，保证四页签实时计数完整，切换只切显隐。 */}

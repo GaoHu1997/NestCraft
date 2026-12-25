@@ -78,5 +78,28 @@
   font: 11px/1.75 var(--font); color: var(--danger);
 }
 .chat-model-pop .chat-model-empty { margin: 1em 0; line-height: inherit; color: var(--muted); }
+/* UI-CR201-v1：默认路由 Auto 行（默认标签/不可用标签/禁用态）与列表顶部提示 */
+.chat-model-pop .mr-main { flex: 1 1 auto; min-width: 0; display: flex; align-items: center; gap: 5px; }
+.chat-model-pop .mr-tag {
+  flex: none; height: 16px; line-height: 16px; padding: 0 5px; border-radius: 4px;
+  font-size: 10px; font-weight: 600; white-space: nowrap;
+  background: var(--surface-3); color: var(--muted);
+}
+.chat-model-pop .mr-tag.default { background: var(--primary-soft); color: var(--primary); }
+.chat-model-pop .mr-tag.warn { background: var(--warning-soft); color: var(--warning); }
+.chat-model-pop .chat-model-row.is-unavailable,
+.chat-model-pop .chat-model-row[aria-disabled="true"] {
+  cursor: not-allowed; opacity: .72; color: var(--muted);
+}
+.chat-model-pop .chat-model-row.is-unavailable:hover,
+.chat-model-pop .chat-model-row[aria-disabled="true"]:hover { background: transparent; }
+.chat-model-pop .picker-hint {
+  margin: 6px 8px 0; padding: 6px 8px; border-radius: 6px;
+  background: var(--warning-soft); color: var(--warning);
+  font-size: 11px; line-height: 1.6;
+}
+.chat-model-pop .chat-model-feedback--info { color: var(--muted); }
+.chat-model-pop .chat-level-labels button:disabled { opacity: .45; cursor: default; }
+.chat-model-pop .chat-level-labels button:disabled:hover { background: transparent; }
 .chat-model-pop, .chat-model-pop .chat-model-providers, .chat-model-pop .chat-model-list { overscroll-behavior: contain; }
 @media (max-width: 720px) { .chat-model-pop .mr-caps { gap: 5px; } }

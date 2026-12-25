@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>栖造 NestCraft · 用量统计与日程双入口 · 主菜单分组设计 UI-CR196-v1.5（默认项目与工作区）</title>
+<!-- UI-CR196-v1 可操作设计稿（仅设计演示，不代表正式软件已实现）：
+     1) 主菜单 普通(224px) ↔ 极窄(64px) 双形态与折叠/展开图标；
+     2) 主菜单新增「工作区」：左侧 项目 → 会话记录 二级树，右侧会话区与辅助栏沿用 AI 工作台；
+     3) 会话归档/删除与 设置 → 归档会话（按项目分组查看/恢复）；
+     4) CR-198（v1.4，仅需求/设计）：默认首页为「工作区」——不带 scene 参数首次进入 page=workspace，
+        主菜单唯一活动项为「工作区」；日程/用量统计仍为可独立进入的显式入口（scene=schedule|usage）。
+     5) CR-201（v1.5，仅需求/设计）：工作区固定置顶「默认项目」（临时任务、文件存放在 data/default-project），
+        不在项目管理中显示、不可从工作区移除，并与普通项目列表保留 12px 间距；scene=workspace-empty|workspace-default-only 仅保留默认项目 + 添加项目提示。
+     画面与数据均为合成业务情景夹具，不连接真实项目、数据库、会话或文件系统。 -->
+<link rel="stylesheet" href="cr196.css">
+</head>
+<body>
+<div class="app" id="app"></div>
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+<script src="cr196.js"></script>
+</body>
+</html>

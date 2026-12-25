@@ -7,6 +7,21 @@ parent: FEAT-014
 
 # STORY-128：模型路由组与上下文保持
 
+<a id="cr-201模型路由默认折叠与默认路由进入选择器2026-12-25仅需求设计"></a>
+
+## CR-201：模型路由默认折叠与默认路由进入模型选择列表（2026-12-25，已授权编码并实现 · 隔离验证 86/86 · 待验收）
+
+- 来源：用户 2026-12-25 原文「3. 模型路由，现在是卡片式的，我需要默认都是折叠的，跟供应商一样，且默认的路由没有在模型选择列表中出现」。复用 FEAT-014／STORY-128，不新建业务层级。
+- 本次包含：
+  1. 模型路由页（UI-CR174-v4）：`Auto` 与所有自定义路由组默认全部折叠；折叠行对齐「模型管理 → 供应商」行：圆角白底描边卡、内边距 12px 14px、组间 12px、名称 13px/650 + 系统默认/策略徽标 + 「已启用/已停用」状态 + 摘要行 + 右侧箭头按钮与开关；左侧主区整块可点击切换该组展开/收起，折叠态隐藏完整回退链/配置/编辑/删除；展开后保留原 v2 全部详情与操作。折叠为页面视图状态，不持久化、无数据/接口变化。
+  2. 模型选择浮层（UI-CR201-v1）：左侧供应商列始终包含「路由组」，第一项为默认路由 `Auto`（带「默认」标签）；启用且配置有效模型、协议兼容时可选，选中显示「路由组 · Auto」，思考等级区显示「跟随分发档位模型」说明；未配置/已停用/与当前 CLI 协议不兼容时仍在列表显示为禁用行（标签「待配置模型」/「已停用」/「不适用当前 CLI」，能力位「—」），并显示对应说明；不静默切换已失效选择。自定义路由组与其它供应商行为不变。
+- 设计：[UI-CR174-v4](../../UI/文档/UI-CR174-模型路由精简与Auto默认组设计.md)、[UI-CR201-v1](../../UI/文档/UI-CR201-模型选择器默认路由设计.md)；原型入口 `仿真原型UI.html?design=model-routing-cr174` 与 `?design=model-picker-cr201`。
+- 方案：[LLD-CR201 §2／§3](../../LLD/LLD-CR201-默认项目与模型交互实现方案.md)（并见 LLD-CR174 增量：候选投影补充 Auto 可用性状态，建议 `model_candidates` 增加不可用态描述或新只读命令）；无数据库结构/迁移变更（路由配置复用现有 `route_config`）。
+- 验收标准（单源）：[AC-CR201-13～18](../../PRD/CR-201-工作区默认项目与模型交互调整.md#43-验收标准部分-c)。
+- 状态：**已授权编码并实现 · 隔离验证 86/86 · 待验收**（2026-12-25 用户回复「授权编码」）。实现位置：`src/modules/settings/SettingsModelRouting.tsx`（页面内 `expanded: Set<string>` 初始空集、进入页面重置、Auto 与自定义组头部改 `<button class="card-head-main card-fold-btn" aria-expanded aria-controls>` + 状态徽标 + 摘要行 + `.route-expand`，`route-details` `hidden` 保留原 v2 详情）、`src/modules/settings/cr118-routing.css`（12px 14px 内边距、组间距 12px、13px/650 名称、11px 摘要、圆角 10px、折叠 66px、`badge.state.on/off` 与 success 语义令牌、`.route-expand`）、`src-tauri/src/commands/model_routing.rs`（只读 `model_routing_auto_status` + `AutoRouteStatus{enabled,hasValidMembers,protocols}`、`auto_status_for`、容错 `auto_status_from_conn`、安全默认；`candidates` 已输出 `route-auto::<protocol>` 的回归测试）、`src-tauri/src/lib.rs`（注册 `model_routing_auto_status`）、`src/api/index.ts`（`AutoRouteStatus`/`modelRoutingAutoStatus`）、`src/modules/chat/ModelPicker.tsx` + `model-picker.css`（read 状态、四态计算、始终含「路由组」与首行 Auto、默认标签、不可用禁用行与 `.picker-hint[role=status]`、Auto 选中触发条/跟随说明/禁用滑块、搜索/切组/失效不静默切换）。无 DB/迁移/接口字段破坏性变更。
+- 验证结果（本包）：`node scripts/verify-cr201-model-software.mjs` **86/86 checks、0 页面脚本异常、41 截图**（`docs/Test/cr201-model-software-results.json`、`docs/Test/screenshots/cr201-model-software/`）：路由默认全折叠（5 卡、66px、12px 14px/12px/圆角 10px）、点击主区/箭头仅切该卡、开关不展开、搜索不重置折叠、展开后原详情/编辑/删除/确认保留、重新进入重置、深色与 390 无溢出、路由主滚动区 `UI-SCROLL-001` 动态三态；选择器 ready/unconfigured/disabled/incompatible（含 Codex CLI 非写死）/状态接口失败降级/已选 Auto 失效不静默切换四态、标签/提示/计数/搜索/触发条/思考区/自定义组与其它供应商回归、模型列表 `UI-SCROLL-001` 动态三态、深色与 390。`npx tsc --noEmit` exit 0；`cargo check --lib --offline` exit 0；`cargo test --lib --offline --no-run` 编译通过（含新增 `cr201_auto_status_*`、`cr201_candidates_expose_auto_*` 单测，Executable 已生成）。详见 [REPORT-CR201-模型软件实现验证](../../Test/REPORT-CR201-模型软件实现验证.md)。
+- 未验证边界：Rust 新增单测未实际运行（用户 2026-12-25 收口指示停止长测试等待；本机历史 `0xC0000139` 风险）；`npm run build` 未执行；真实 Tauri/WebView2、真实 SQLite 路由配置、真实模型选择保存与 CLI 协议兼容、真实路由网关联调、逐像素视觉对照与用户验收均未执行。设计对照差异：Auto 选中头部沿用既有「Auto · 跟随分发档位模型」（原型仅 `Auto`）；能力上下文格式沿用软件小写 `128k`（原型 `128K`）；路由 Auto 未配置徽标沿用原型文案「待配置模型（暂不在选择器显示）」，与「Auto 始终显示禁用行」新语义存在文案滞后（遗留建议后续修正）；未做逐像素/图像 diff。**待验收**，不代表用户已验收；未 commit/push/打包/替换便携版。
+
 ## CR-174：模型路由精简与默认 Auto 分组重构（2026-12-20，待验收）
 
 <a id="cr-174-模型路由精简与默认-auto-分组重构2026-12-20待确认"></a>

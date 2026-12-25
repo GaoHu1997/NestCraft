@@ -126,7 +126,21 @@ export async function runMatrix(software, design, widths = [1440, 1100, 390]) {
     check(result, `AC02 ${width}/${theme} above right-aligned`, popup && trigger && popup.bottom <= trigger.y + 1 && Math.abs(popup.right - trigger.right) <= 1, { popup, trigger });
     check(result, `AC02 ${width}/${theme} open does not push layout`, sameBox(start.composer, (await geometry(software)).composer));
     check(result, `AC02 ${width}/${theme} expanded aria`, await software.evaluate(() => document.querySelector('.chat-ws-changes-toggle').getAttribute('aria-expanded') === 'true'));
-    check(result, `AC06 ${width}/${theme} add/del text & colors`, await software.evaluate(() => { const additions = [...document.querySelectorAll('.chat-ws-stat-add')], deletions = [...document.querySelectorAll('.chat-ws-stat-del')]; return additions.length > 1 && deletions.length > 1 && additions.every(e => e.textContent.includes('+') && e.getAttribute('aria-label')?.includes('新增')) && deletions.every(e => /[-−]/.test(e.textContent) && e.getAttribute('aria-label')?.includes('删除')) && getComputedStyle(additions[0]).color !== getComputedStyle(deletions[0]).color; }));
+    const changeAppearance = await software.evaluate(() => {
+      const toggle = document.querySelector('.chat-ws-changes-toggle');
+      const additions = [...document.querySelectorAll('.chat-ws-stat-add')], deletions = [...document.querySelectorAll('.chat-ws-stat-del')];
+      const rgb = value => (value.match(/[\d.]+/g) || []).map(Number);
+      const add = rgb(getComputedStyle(additions[0]).color), del = rgb(getComputedStyle(deletions[0]).color);
+      return {
+        text: toggle.textContent.replace(/\s+/g, ''),
+        description: toggle.getAttribute('aria-label'),
+        labels: additions.every(e => e.textContent.startsWith('+') && e.getAttribute('aria-label')?.includes('新增')) && deletions.every(e => e.textContent.startsWith('-') && e.getAttribute('aria-label')?.includes('删除')),
+        noBackground: [...additions, ...deletions].every(e => { const bg = rgb(getComputedStyle(e).backgroundColor); return bg.length === 0 || bg[3] === 0; }),
+        green: add[1] > add[0] && add[1] > add[2], red: del[0] > del[1] && del[0] > del[2], distinct: getComputedStyle(additions[0]).color !== getComputedStyle(deletions[0]).color,
+      };
+    });
+    check(result, `AC06 ${width}/${theme} summary N个文件已更改 +X -N`, changeAppearance.text === '106个文件已更改+13.1k-23' && changeAppearance.description.includes('106个文件已更改') && changeAppearance.description.includes('新增 13100 行') && changeAppearance.description.includes('删除 23 行'), changeAppearance);
+    check(result, `AC06 ${width}/${theme} add/del pure green/red text without background`, changeAppearance.labels && changeAppearance.noBackground && changeAppearance.green && changeAppearance.red && changeAppearance.distinct, changeAppearance);
     await shot(result, software, `${width}-${theme}-expanded-software`);
     await openPage(design, 'design', opts); await click(design, '#changes'); await shot(result, design, `${width}-${theme}-expanded-design`);
     await software.keyboard.press('Escape'); await settle(software);

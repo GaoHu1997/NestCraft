@@ -35,6 +35,8 @@
 .cr143-run-alert{display:flex;align-items:center;gap:10px;flex:none;padding:10px 24px;border-bottom:1px solid var(--line);background:color-mix(in srgb,#d69a34 9%,var(--surface));font-size:12px;overflow-wrap:anywhere}
 .cr143-run-alert.error{background:color-mix(in srgb,#d25762 9%,var(--surface))}
 .cr143-run-alert button{margin-left:auto;flex:none}
+.cr143-run-alert-actions{display:flex;align-items:center;gap:8px;margin-left:auto;flex:none}
+.cr143-run-alert-actions button{margin-left:0}
 .cr143-run-empty{display:flex;flex:1;min-height:100px;min-width:0;flex-direction:column;justify-content:center;align-items:center;text-align:center;padding:40px 20px;color:var(--muted);gap:12px}
 .cr143-run-root .cr143-run-empty h2{font-size:18px;margin:0;color:var(--ink)}
 .cr143-run-root .cr143-run-empty p{max-width:360px;margin:0}
@@ -144,7 +146,7 @@ html[data-theme=dark] .cr143-run-badge.succeeded{color:#62cba6}html[data-theme=d
 @media(max-width:1100px){.cr143-run-toolbar{padding:10px 16px}.cr143-run-legend{gap:8px}.cr143-run-tools{gap:3px}.cr143-run-toolbar{flex-wrap:wrap}}
 @media(max-width:720px){.cr143-run-toolbar{padding:8px 12px;gap:6px;align-items:flex-start}.cr143-run-legend{width:100%;gap:8px 11px;font-size:10px}.cr143-run-tools{margin-left:0;flex-wrap:wrap;justify-content:flex-start;max-width:100%;gap:4px}.cr143-run-tools button{padding:3px 7px}.cr143-run-tools select{max-width:170px}.cr143-run-footer{padding:7px 12px;font-size:10px}.cr143-run-context{padding:14px;gap:8px}.cr143-run-context strong{font-size:14px}.cr143-run-context small{font-size:10px}.cr143-run-alert{padding:10px 12px;font-size:11px}.cr143-run-popover{width:calc(100vw - 24px);left:12px!important}.cr143-session-head{padding:14px;gap:12px;align-items:flex-start}.cr143-run-root .cr143-session-heading h1{font-size:14px}.cr143-session-head>.orch-btn{font-size:12px;padding:6px 8px}.cr143-session-page .chat-msgs{padding:20px 16px}.cr143-session-heading small{font-size:10px}.cr143-session-foot{padding:10px 12px}.cr143-session-page .chat-turn-nav{max-width:100%}.cr151-review-toolbar{padding:7px 10px;gap:8px}.cr151-review-toolbar>.orch-btn{font-size:11px;padding:5px 8px}}
 @media(max-width:720px){.cr143-archive-stream{padding:20px 16px}.cr143-session-head{min-height:93px;align-items:center}.cr143-session-head>.orch-btn{width:80px;font-size:13px;padding:6px 12px;white-space:normal}.cr143-session-head>.orch-btn>span{display:block;white-space:nowrap}.cr143-session-heading small{font-size:11px}}
-@media(max-width:720px){.cr143-run-alert{font-size:12px;padding:10px 24px;gap:8px}.cr143-run-alert button{flex:0 1 auto;white-space:normal;padding:6px 12px;border-radius:6px}}
+@media(max-width:720px){.cr143-run-alert{font-size:12px;padding:10px 24px;gap:8px}.cr143-run-alert button{flex:0 1 auto;white-space:normal;padding:6px 12px;border-radius:6px}.cr143-run-alert-actions{flex-wrap:wrap;justify-content:flex-end}}
 @media(max-width:720px){.cr151-review-dialog{width:calc(100vw - 16px);height:calc(100dvh - 16px);max-width:calc(100vw - 16px);max-height:calc(100dvh - 16px)}.cr151-review-toolbar{padding:8px 12px;gap:8px}.cr151-review-toolbar>div{flex:1}.cr151-review-toolbar>span{font-size:10px}.cr151-review-toolbar>.cr151-review-close{width:30px;height:30px;padding:0}}
 
 /* 让共享的原生10px轨道规则在覆盖型滚动条模式下也作用于实际滚动的正文。 */

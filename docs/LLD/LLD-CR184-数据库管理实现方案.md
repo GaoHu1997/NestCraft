@@ -263,3 +263,11 @@ MySQL/TiDB 使用 MySQL ODBC；PostgreSQL/PgSQL 与人大金仓走 PostgreSQL OD
 - 流水线：`.github/workflows/ci.yml` 任务超时 60→180 分钟、`release-windows.yml` 90→180 分钟，以容纳新增依赖编译与约 1500 项 dbkit 单测的串行执行；检查项与跳过清单本身不变。
 
 - 2026-12-24 兼容性修复：首轮 CI 暴露 mongodb 默认依赖 bson 2.15 无条件启用 `serde_json/preserve_order`，改变全应用 JSON 键序与 cr107/receipt/policy 哈希契约（16 项失败）。已改 mongodb `bson-3` + `compat-3-3-0` 并直接依赖 bson 3.1（`serde_json-1` 用于扩展 JSON），适配 5 处 bson 3 API；`preserve_order` 归零，本地定向 93 项通过。另将 `@tauri-apps/api`、`@tauri-apps/plugin-dialog` 精确锁定为 2.12.5／2.8.4 以通过 Tauri CLI 版本校验（首轮 Release 失败原因）。
+
+## 30. BUG-065 全局下拉作用域修复（2026-12-25，已授权编码）
+
+- 关联：BUG-065／STORY-242 AC-STORY-242-12；工作包 [WP-BUG065-FEAT070](WP-BUG065-FEAT070-全局下拉作用域修复工作包.md)；缺陷 [BUG-065](../PRD/BUG-065-数据库搜索增强全局劫持所有下拉框.md)；关联 FEAT-031／STORY-170（编排执行节点下拉被波及）。
+- 根因：`mountDbkit` 调用 `installSearchableSelects()`／`installSearchableInputs()` 未传作用域，默认 `document`；`SearchableSelect` 以 `root.contains(target)` 判断，root 为 document 时接管全应用所有 `<select>`（`preventDefault` 并打开自定义浮层）。浮层追加到 `select.closest(dialog… ) ?? doc.body`，在普通页面落到 `.dbkit-root` 外，`searchable-select.css` 全部 `.dbkit-root` 限定规则不命中，只剩浏览器 `[popover]` 默认黑框、`<ul>` 圆点与裸搜索框。`SearchableInput` 同构；`mountDbkit.dispose()` 未调用安装函数返回的清理句柄，文档级监听持续残留。
+- 修复：`mount.ts` 以 `container.closest(".dbkit-root") ?? container` 为作用域显式安装并保存两个清理句柄，`dispose()` 与 `app.init()` 失败路径均释放；`main.ts` 同样显式作用域；`SearchableSelect.ts`／`SearchableInput.ts` 的 `root` 改为必填，新增 `scopeRoot`，浮层优先挂所属对话框、否则挂 `scopeRoot`／最近 `.dbkit-root`／`document.body`，`MutationObserver` 只观察 `root`。
+- 不改宿主全局样式、编排源码、dbkit 业务逻辑、Rust、数据库结构或依赖。
+- 验证：`node scripts/verify-bug065-software.mjs`（真实 `mountDbkit` + 真实 `SearchableSelect`／`SearchableInput` + 真实 `NodeInspector` 同页，合成 dbkit IPC）**12/12 通过、0 页面异常**；`node scripts/verify-cr199-software.mjs` **15/15 通过、0 页面异常**；`npx tsc --noEmit`、`npm run build` 通过。真实 Tauri／WebView2 桌面、真实数据库与用户验收未执行，待验收，未发布、未替换便携版。

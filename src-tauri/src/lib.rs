@@ -109,6 +109,15 @@ pub fn run() {
             // SMOKE_KEEP_DB=1：保留上次冒烟库——用于 CR-037「重启后仍属原会话」续接验证。
             let db_path = startup_mode.prepare_database(&dir);
             db::init(&db_path)?;
+            // CR-201：幂等初始化系统默认项目（<数据根>/default-project 目录 + project 记录）；
+            // 失败只记日志，不阻断其它启动步骤，下次启动或工作区首次访问时重试。
+            if let Ok(guard) = db::conn() {
+                if let Some(conn) = guard.as_ref() {
+                    if let Err(error) = commands::projects::ensure_default_project(conn, &dir) {
+                        eprintln!("[CR-201] 默认项目初始化失败：{error}");
+                    }
+                }
+            }
             commands::chat::start_title_backfill(app.handle().clone());
             let database_ready_ms = startup_started.elapsed().as_millis();
             commands::servers::initialize_change_events(app.handle());
@@ -318,6 +327,7 @@ pub fn run() {
             commands::orchestration::orchestration_node_messages,
             commands::orchestration::orchestration_run_cancel,
             commands::orchestration::orchestration_run_retry,
+            commands::orchestration::orchestration_run_continue,
             commands::orchestration::orchestration_review_decide,
             commands::orchestration::orchestration_end_decide,
             commands::orchestration::orchestration_files,
@@ -380,6 +390,8 @@ pub fn run() {
             commands::projects::create_project,
             commands::projects::update_project,
             commands::projects::delete_project,
+            // CR-201：工作区系统默认项目（幂等 ensure；不在普通项目列表）
+            commands::projects::workspace_default_project,
             commands::projects::read_requirements_ipc,
             commands::projects::read_requirement_sources_ipc,
             commands::requirement_orchestration::requirement_orchestration_preview,
@@ -390,6 +402,9 @@ pub fn run() {
             commands::fs::fs_list_dir,
             commands::fs::fs_list_tree,
             commands::fs::fs_read_file,
+            // CR-195：AI 工作台侧栏文件管理（只读目录列举 / 文件预览）
+            commands::workbench_files::workbench_list_files,
+            commands::workbench_files::workbench_read_file,
             commands::fs::fs_write_file,
             commands::fs::fs_delete_file,
             commands::fs::ops::fs_create_file,
@@ -465,6 +480,7 @@ pub fn run() {
             commands::model_routing::model_routing_save_auto,
             commands::model_routing::model_routing_save,
             commands::model_routing::model_routing_delete,
+            commands::model_routing::model_routing_auto_status,
             commands::model_routing_gateway::model_routing_speeds,
             commands::providers::fingerprint_check,
             commands::providers::provider_discover_models,
@@ -480,7 +496,8 @@ pub fn run() {
             commands::model_probe::detect::model_detect_challenges,
             commands::model_probe::detect::model_detect_run,
             commands::model_probe::detect::model_detect_cancel,
-            commands::model_probe::detect::model_detect_history_list,
+            commands::model_probe::detect::model_detect_retry,
+
             // SDK
             commands::sdk::sdk_list,
             // CR-059 D5/E4：缓存先行 + 逐项并发检测
@@ -532,6 +549,11 @@ pub fn run() {
             commands::chat::chat_sessions,
             commands::chat::chat_sessions_page,
             commands::chat::chat_session_create,
+            commands::chat::chat_new_draft_get,
+            commands::chat::chat_new_draft_save,
+            commands::chat::chat_new_draft_clear,
+            commands::chat::chat_session_promote_draft,
+            commands::chat::chat_restore_cr200_backup,
             commands::chat::chat_session_get,
             commands::chat_worktree::chat_worktree_status,
             commands::chat_worktree::chat_worktree_set,
@@ -539,6 +561,11 @@ pub fn run() {
             commands::chat::chat_session_update,
             commands::chat::chat_session_generate_title,
             commands::chat::chat_session_delete,
+            // CR-196：会话归档 / 恢复 / 归档列表
+            commands::chat::chat_session_archive,
+            commands::chat::chat_session_restore,
+            commands::chat::chat_archived_projects,
+            commands::chat::chat_archived_sessions,
             commands::chat::chat_session_pin,
             commands::chat::chat_session_fork,
             commands::chat::chat_messages,

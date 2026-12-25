@@ -21,6 +21,8 @@
     resources['subagent-delivery'] = 'workbench-v4/bug031-subagent-summary.html';
     resources['grok-approval'] = 'workbench-v4/bug037-grok-approval.html';
     resources['chat-history'] = 'chat-history-cr124/index.html';
+    // CR-200：未发送新会话草稿生命周期与列表排序（UI-CR200-v1，仅需求与设计，未授权编码）。
+    resources['chat-draft-cr200'] = 'chat-draft-cr200/index.html';
     resources['chat-worktree'] = 'workbench-v4/worktree-chat/v4/index.html';
     resources['chat-error-style'] = 'error-style-review-cr127/index.html?only=C&theme=light&preview=wide';
     resources['code-review'] = 'code-review-cr125/index.html';
@@ -100,12 +102,23 @@
     // CR-182：AI 会话变更入口、拖动条与统计槽位布局稳定设计。
     resources['chat-composer-cr182'] = 'chat-composer-cr182/index.html';
     // CR-184：数据库数据源列表、表导航与 SQL 工作区静态设计演示（不连接真实数据库）。
-    // CR-191：v28（数据源树通栏到顶、命令条只占右侧工作区上方）；BUG-063：当前设计基准 v29（数据源树展开数据库后的节点列对齐）；v20/v28 旧稿保留为历史资源。
-    resources['database-cr184'] = 'database-cr184/v29/index.html';
+    // CR-191：v28（数据源树通栏到顶、命令条只占右侧工作区上方）；BUG-063：v29（数据源树展开数据库后的节点列对齐，历史）；CR-199：当前设计浏览基准 v30（数据源卡片点击以顶部对象标签页打开，首页保留数据源管理卡片页）；v20/v28/v29 旧稿保留为历史资源。
+    resources['database-cr184'] = 'database-cr184/v30/index.html';
+    resources['database-cr184-v29'] = 'database-cr184/v29/index.html';
     resources['database-cr184-v28'] = 'database-cr184/v28/index.html';
     resources['database-cr184-v20'] = 'database-cr184/index.html';
     // CR-193：设置 → 模型检测改为三题整数挑战取样 + 指纹库概率排序（UI-CR193-v1，仅设计稿，未授权编码）。
     resources['probe-cr193'] = 'probe-cr193/index.html';
+    // CR-195：AI 工作台侧栏文件管理（工具卡片页 → 文件管理 → 左目录树 + 右只读预览；UI-CR195-v1，仅设计稿，未授权编码）。
+    resources['sidebar-files-cr195'] = 'sidebar-files-cr195/index.html';
+    // CR-196：主菜单普通/极窄双形态、工作区（项目 → 会话记录二级树）与设置归档会话（UI-CR196-v1，仅设计稿，未授权编码）。
+    resources['workspace-cr196'] = 'workspace-cr196/index.html';
+    // CR-201：AI 会话模型选择器 — 默认路由 Auto 在模型选择列表中的呈现（UI-CR201-v1，仅设计稿）。
+    resources['model-picker-cr201'] = 'model-picker-cr201/index.html';
+    // CR-203：主菜单图标重设计候选 — 五套风格方向（UI-CR203-v1，仅设计稿，未授权编码）。
+    resources['nav-icons-cr203'] = 'nav-icons-cr203/index.html';
+    // CR-205：AI 侧栏与工作区图标重绘 — 图 1 → AI 侧栏、图 2 → 工作区（UI-CR205-v1，仅设计稿，未授权编码）。
+    resources['icons-cr205'] = 'icons-cr205/index.html';
     // CR-179：受管生成图片在会话消息中的预览与历史恢复，复用会话反馈壳。
     resources['chat-image-artifact-cr179'] = 'chat-feedback-cr141/index.html';
     // CR-143：现行任务入口统一使用通用编排，旧资源保留作历史证据。
@@ -154,9 +167,41 @@
         if (query.has(key)) target.searchParams.set(key, query.get(key));
       }
     }
-    if (scene === 'database-cr184' || scene === 'database-cr184-v28' || scene === 'database-cr184-v20') {
+    if (scene === 'sidebar-files-cr195') {
       const query = new URLSearchParams(location.search);
-      for (const key of ['layout', 'scene', 'theme', 'guides', 'bare', 'tree']) {
+      for (const key of ['scene', 'theme']) {
+        if (query.has(key)) target.searchParams.set(key, query.get(key));
+      }
+    }
+    if (scene === 'workspace-cr196') {
+      const query = new URLSearchParams(location.search);
+      for (const key of ['scene', 'theme', 'nav']) {
+        if (query.has(key)) target.searchParams.set(key, query.get(key));
+      }
+    }
+    if (scene === 'chat-draft-cr200') {
+      const query = new URLSearchParams(location.search);
+      for (const key of ['scene', 'theme', 'view']) {
+        if (query.has(key)) target.searchParams.set(key, query.get(key));
+      }
+    }
+    if (scene === 'model-picker-cr201') {
+      const query = new URLSearchParams(location.search);
+      for (const key of ['scene', 'theme']) {
+        if (query.has(key)) target.searchParams.set(key, query.get(key));
+      }
+    }
+    if (scene === 'nav-icons-cr203') {
+      const query = new URLSearchParams(location.search);
+      if (query.has('theme')) target.searchParams.set('theme', query.get('theme'));
+    }
+    if (scene === 'icons-cr205') {
+      const query = new URLSearchParams(location.search);
+      if (query.has('theme')) target.searchParams.set('theme', query.get('theme'));
+    }
+    if (scene === 'database-cr184' || scene === 'database-cr184-v29' || scene === 'database-cr184-v28' || scene === 'database-cr184-v20') {
+      const query = new URLSearchParams(location.search);
+      for (const key of ['layout', 'scene', 'theme', 'guides', 'bare', 'tree', 'open', 'active']) {
         if (query.has(key)) target.searchParams.set(key, query.get(key));
       }
     }

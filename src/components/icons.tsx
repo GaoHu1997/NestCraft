@@ -21,8 +21,10 @@ export const ICON_NAMES = [
   "sessionStats", "tokenUsage", "contextUsage",
   // CR-065：AI 字标（用户指定以 A/I 字母设计的侧栏开关图标）
   "aiMark",
-  // CR-065：AI 图像图标（机器人头，最终用于侧栏开关）
+  // CR-065：AI 图像图标（机器人头；CR-205 后侧栏开关改用 aiSidebar，本符号保留其它用途）
   "aiBot",
+  // CR-205：AI 侧栏开关（图 1）与工作区（图 2）
+  "aiSidebar", "workspace",
   // CR-054：工作台页签图标（坐在电脑前的小人）
   "atDesk",
   // CR-082：工作台页签改用通用电脑（显示器）图标，页签同时显示「工作台」文字

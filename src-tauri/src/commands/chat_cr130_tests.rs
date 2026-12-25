@@ -136,10 +136,13 @@ fn cr130_switch_writes_one_snapshot_and_respects_reuse_and_binding() {
     assert_eq!(switched.permission_mode.as_deref(), Some("agent"));
     assert_eq!(switched.runner, "cli");
     assert_eq!(switched.draft, "保留草稿");
-    assert_eq!(
-        reusable_project_draft(&conn, "one").unwrap().as_deref(),
-        Some("s")
-    );
+    // CR-200：普通项目新会话不再复用持久化空白草稿；这里仅确认配置更新未破坏原会话。
+    let kept: (String, String) = conn
+        .query_row("SELECT runner, draft FROM session WHERE id='s'", [], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .unwrap();
+    assert_eq!(kept, ("cli".into(), "保留草稿".into()));
     save(&conn, "cli.preferences.codex", r#"{"permission":"plan"}"#);
     assert_eq!(
         configure_ordinary_session(

@@ -24,6 +24,9 @@ mod approval_history;
 mod codex_dispatch;
 #[path = "chat_cr130.rs"]
 mod defaults;
+#[path = "chat_cr200.rs"]
+mod cr200;
+pub use cr200::NewSessionDraft;
 #[path = "external_chat/bridge.rs"]
 pub(crate) mod external_bridge;
 #[path = "chat_stats.rs"]
@@ -383,6 +386,174 @@ const SESSION_COLUMNS: &str = "s.id, s.projectId, s.serverId, s.title, s.cliId, 
     (SELECT t.reasonCode FROM execution_session_turn t WHERE t.sessionId = s.id ORDER BY t.createdAt DESC, t.rowid DESC LIMIT 1), \
     s.pinnedAt, s.runner, s.permissionMode";
 
+/* ---------- CR-196：会话归档（独立 session_archive 表，不改 session 表结构） ---------- */
+
+/// CR-196：归档表幂等建表；独立表让既有会话单测夹具（未建该表）保持原行为。
+pub(crate) fn ensure_session_archive_table(conn: &rusqlite::Connection) -> Result<(), String> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS session_archive (
+            sessionId TEXT PRIMARY KEY,
+            archivedAt INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_session_archive_archived ON session_archive(archivedAt DESC);",
+    )
+    .map_err(|e| e.to_string())
+}
+
+fn has_session_archive_table(conn: &rusqlite::Connection) -> Result<bool, String> {
+    conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='session_archive')",
+        [],
+        |row| row.get(0),
+    )
+    .map_err(|e| e.to_string())
+}
+
+/// CR-196：历史列表（含分页、全量、搜索）排除已归档会话；旧夹具无归档表时不追加任何条件。
+fn active_session_archive_predicate(conn: &rusqlite::Connection) -> Result<&'static str, String> {
+    Ok(if has_session_archive_table(conn)? {
+        " AND NOT EXISTS (SELECT 1 FROM session_archive arch WHERE arch.sessionId = s.id)"
+    } else {
+        ""
+    })
+}
+
+pub(crate) fn archive_session_on(conn: &rusqlite::Connection, id: &str, archived_at: i64) -> Result<(), String> {
+    ensure_session_archive_table(conn)?;
+    conn.execute(
+        "INSERT INTO session_archive(sessionId, archivedAt) VALUES(?1, ?2)
+         ON CONFLICT(sessionId) DO UPDATE SET archivedAt=?2",
+        rusqlite::params![id, archived_at],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+pub(crate) fn restore_session_on(conn: &rusqlite::Connection, id: &str) -> Result<(), String> {
+    if !has_session_archive_table(conn)? {
+        return Ok(());
+    }
+    conn.execute("DELETE FROM session_archive WHERE sessionId=?1", [id])
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+pub(crate) fn archived_sessions_query(conn: &rusqlite::Connection) -> Result<Vec<ArchivedSession>, String> {
+    if !has_session_archive_table(conn)? {
+        return Ok(Vec::new());
+    }
+    let predicate = user_session_predicate(conn)?;
+    let sql = format!(
+        "SELECT {}, a.archivedAt FROM session s JOIN session_archive a ON a.sessionId = s.id WHERE {predicate} ORDER BY a.archivedAt DESC, s.updatedAt DESC, s.id DESC",
+        SESSION_COLUMNS
+    );
+    let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map([], |row| {
+            let session = session_row(row)?;
+            let archived_at: i64 = row.get(25)?;
+            Ok(ArchivedSession { session, archived_at })
+        })
+        .map_err(|e| e.to_string())?;
+    Ok(rows.filter_map(|r| r.ok()).collect())
+}
+
+/// CR-196 v1.2：归档会话每批默认条数与上限（展开分组懒加载）。
+const ARCHIVED_PAGE_DEFAULT: i64 = 20;
+const ARCHIVED_PAGE_MAX: i64 = 100;
+
+/// CR-196 v1.2：按项目汇总归档会话数量（支持标题关键字，复用 LIKE 转义与用户会话过滤）。
+pub(crate) fn archived_project_counts_query(
+    conn: &rusqlite::Connection,
+    keyword: Option<&str>,
+) -> Result<Vec<ArchivedProjectCount>, String> {
+    if !has_session_archive_table(conn)? {
+        return Ok(Vec::new());
+    }
+    let predicate = user_session_predicate(conn)?;
+    let keyword = keyword.map(str::trim).filter(|k| !k.is_empty());
+    let base = format!(
+        "SELECT s.projectId, COUNT(*) FROM session s JOIN session_archive a ON a.sessionId = s.id WHERE {predicate}"
+    );
+    let mapper = |row: &rusqlite::Row<'_>| -> rusqlite::Result<ArchivedProjectCount> {
+        Ok(ArchivedProjectCount { project_id: row.get(0)?, count: row.get(1)? })
+    };
+    if let Some(kw) = keyword {
+        let sql = format!("{base} AND s.title LIKE ? ESCAPE '\\' GROUP BY s.projectId ORDER BY COUNT(*) DESC, s.projectId ASC");
+        let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([format!("%{}%", escape_like(kw))], mapper)
+            .map_err(|e| e.to_string())?;
+        Ok(rows.filter_map(|r| r.ok()).collect())
+    } else {
+        let sql = format!("{base} GROUP BY s.projectId ORDER BY COUNT(*) DESC, s.projectId ASC");
+        let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
+        let rows = stmt.query_map([], mapper).map_err(|e| e.to_string())?;
+        Ok(rows.filter_map(|r| r.ok()).collect())
+    }
+}
+
+/// CR-196 v1.2：归档会话分页查询（项目 / 未归属 / 标题关键字过滤，按归档时刻倒序）。
+pub(crate) fn archived_sessions_page_query(
+    conn: &rusqlite::Connection,
+    project_id: Option<&str>,
+    unassigned_only: bool,
+    keyword: Option<&str>,
+    offset: Option<i64>,
+    limit: Option<i64>,
+) -> Result<ArchivedSessionPage, String> {
+    if !has_session_archive_table(conn)? {
+        return Ok(ArchivedSessionPage { items: Vec::new(), total: 0, has_more: false });
+    }
+    use rusqlite::types::Value;
+    let predicate = user_session_predicate(conn)?;
+    let keyword = keyword.map(str::trim).filter(|k| !k.is_empty());
+    let offset = offset.unwrap_or(0).max(0);
+    let limit = limit.unwrap_or(ARCHIVED_PAGE_DEFAULT).clamp(1, ARCHIVED_PAGE_MAX);
+
+    let mut where_sql = predicate.to_string();
+    let mut params: Vec<Value> = Vec::new();
+    if let Some(pid) = project_id.filter(|p| !p.is_empty()) {
+        where_sql.push_str(" AND s.projectId = ?");
+        params.push(Value::Text(pid.to_string()));
+    } else if unassigned_only {
+        where_sql.push_str(" AND s.projectId IS NULL");
+    }
+    if let Some(kw) = keyword {
+        where_sql.push_str(" AND s.title LIKE ? ESCAPE '\\'");
+        params.push(Value::Text(format!("%{}%", escape_like(kw))));
+    }
+
+    let total: i64 = conn
+        .query_row(
+            &format!("SELECT COUNT(*) FROM session s JOIN session_archive a ON a.sessionId = s.id WHERE {where_sql}"),
+            rusqlite::params_from_iter(params.iter()),
+            |row| row.get(0),
+        )
+        .map_err(|e| e.to_string())?;
+
+    let sql = format!(
+        "SELECT {}, a.archivedAt FROM session s JOIN session_archive a ON a.sessionId = s.id WHERE {where_sql} ORDER BY a.archivedAt DESC, s.updatedAt DESC, s.id DESC LIMIT ? OFFSET ?",
+        SESSION_COLUMNS
+    );
+    let mut list_params = params;
+    list_params.push(Value::Integer(limit));
+    list_params.push(Value::Integer(offset));
+    let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
+    let items: Vec<ArchivedSession> = stmt
+        .query_map(rusqlite::params_from_iter(list_params.iter()), |row| {
+            let session = session_row(row)?;
+            let archived_at: i64 = row.get(25)?;
+            Ok(ArchivedSession { session, archived_at })
+        })
+        .map_err(|e| e.to_string())?
+        .filter_map(|r| r.ok())
+        .collect();
+    let loaded = offset.saturating_add(items.len() as i64);
+    let has_more = loaded < total;
+    Ok(ArchivedSessionPage { items, total, has_more })
+}
+
 // ---------- 会话 CRUD ----------
 
 /// 受管运行由宿主建立回执绑定，旧会话没有绑定时保留原有归属。
@@ -429,8 +600,9 @@ pub fn chat_sessions(project_id: Option<String>) -> Result<Vec<SessionMeta>, Str
     let guard = db::conn()?;
     let conn = guard.as_ref().ok_or("db not initialized")?;
     let predicate = user_session_predicate(conn)?;
+    let archive = active_session_archive_predicate(conn)?;
     let sql = format!(
-        "SELECT {} FROM session s WHERE {predicate} {} ORDER BY s.updatedAt DESC",
+        "SELECT {} FROM session s WHERE {predicate}{archive} {} ORDER BY s.updatedAt DESC",
         SESSION_COLUMNS,
         match &project_id {
             Some(_) => "AND s.projectId = ?1",
@@ -530,7 +702,11 @@ pub(crate) fn sessions_page_query(
         (None, None) => ("s.projectId IS NULL AND s.serverId IS NULL", vec![]),
     };
 
-    let mut where_sql = format!("{scope_sql} AND {}", user_session_predicate(conn)?);
+    let mut where_sql = format!(
+        "{scope_sql} AND {}{}",
+        user_session_predicate(conn)?,
+        active_session_archive_predicate(conn)?
+    );
     let mut where_params = scope_params;
     if let Some(kw) = keyword {
         where_sql.push_str(" AND s.title LIKE ? ESCAPE '\\'");
@@ -628,6 +804,78 @@ pub fn chat_session_create(
     chat_session_get(id)
 }
 
+/* ---------- CR-200：项目新会话草稿与首条消息提升 ---------- */
+
+#[tauri::command]
+pub fn chat_new_draft_get(project_id: String) -> Result<Option<NewSessionDraft>, String> {
+    let guard = db::conn()?;
+    let conn = guard.as_ref().ok_or("db not initialized")?;
+    cr200::read_project_draft(conn, &project_id)
+}
+
+#[tauri::command]
+pub fn chat_new_draft_save(
+    project_id: String,
+    draft: NewSessionDraft,
+    expected_revision: Option<i64>,
+) -> Result<Option<NewSessionDraft>, String> {
+    let guard = db::conn()?;
+    let conn = guard.as_ref().ok_or("db not initialized")?;
+    cr200::save_project_draft(conn, &project_id, draft, expected_revision)
+}
+
+#[tauri::command]
+pub fn chat_new_draft_clear(project_id: String) -> Result<(), String> {
+    let guard = db::conn()?;
+    let conn = guard.as_ref().ok_or("db not initialized")?;
+    cr200::clear_project_draft(conn, &project_id)
+}
+
+#[tauri::command]
+pub fn chat_session_promote_draft(
+    project_id: String,
+    expected_revision: Option<i64>,
+    runner: Option<String>,
+    cli_id: Option<String>,
+    provider_id: Option<String>,
+    model_id: Option<String>,
+    effort: Option<String>,
+    permission_id: Option<String>,
+) -> Result<SessionMeta, String> {
+    let id = {
+        let guard = db::conn()?;
+        let conn = guard.as_ref().ok_or("db not initialized")?;
+        cr200::promote_project_draft(
+            conn,
+            cr200::PromoteDraftOptions {
+                project_id: &project_id,
+                expected_revision,
+                runner: runner.as_deref(),
+                cli_id: cli_id.as_deref(),
+                provider_id: provider_id.as_deref(),
+                model_id: model_id.as_deref(),
+                effort: effort.as_deref(),
+                permission_id: permission_id.as_deref(),
+            },
+        )?
+    };
+    chat_session_get(id)
+}
+
+#[tauri::command]
+pub fn chat_restore_cr200_backup(path: String) -> Result<usize, String> {
+    let guard = db::conn()?;
+    let conn = guard.as_ref().ok_or("db not initialized")?;
+    cr200::restore_cr200_backup(conn, std::path::Path::new(&path))
+}
+
+pub(crate) fn migrate_cr200_drafts(
+    conn: &rusqlite::Connection,
+    data_dir: &std::path::Path,
+) -> Result<(usize, usize, usize, Option<std::path::PathBuf>), String> {
+    cr200::migrate_cr200(conn, data_dir)
+}
+
 #[derive(Default)]
 struct SessionCreateOptions<'a> {
     project_id: Option<&'a str>,
@@ -660,17 +908,10 @@ fn create_or_reuse_session(
     } = options;
     super::external_chat::policy::require_active(cli_id)?;
     let binding = resolve_execution_feature(conn, project_id, feature_id)?;
-    // CR-124：跨入口、分页与进程的原子草稿复用。已有草稿保留运行通道和权限。
+    // CR-200：普通项目新会话不再立即落 session 行，也不复用旧持久化空白会话；
+    // 未发送内容由项目草稿态保存，首条消息发送时通过 chat_session_promote_draft 提升。
     let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)
         .map_err(|e| e.to_string())?;
-    if binding.feature_id.is_none() && server_id.is_none() {
-        if let Some(project) = project_id {
-            if let Some(existing) = reusable_project_draft(&tx, project)? {
-                tx.commit().map_err(|e| e.to_string())?;
-                return Ok(existing);
-            }
-        }
-    }
     let role = if binding.feature_id.is_some() {
         "executor"
     } else {
@@ -740,33 +981,6 @@ fn create_or_reuse_session(
     }
     tx.commit().map_err(|e| e.to_string())?;
     Ok(id)
-}
-
-fn reusable_project_draft(
-    conn: &rusqlite::Connection,
-    project: &str,
-) -> Result<Option<String>, String> {
-    let predicate = user_session_predicate(conn)?;
-    let mut stmt = conn
-        .prepare(&format!(
-            "SELECT s.id FROM session s WHERE s.projectId=?1 AND s.serverId IS NULL AND {predicate}
-         AND s.sessionRole='ordinary' AND s.featureId IS NULL AND s.nativeThreadRef IS NULL
-         AND s.nativeConfirmedTurnId IS NULL
-         AND NOT EXISTS(SELECT 1 FROM message m WHERE m.sessionId=s.id)
-         AND NOT EXISTS(SELECT 1 FROM execution_session_turn t WHERE t.sessionId=s.id)
-         ORDER BY (length(s.draft)>0) DESC,s.updatedAt DESC,s.id DESC"
-        ))
-        .map_err(|e| e.to_string())?;
-    let ids = stmt
-        .query_map([project], |r| r.get::<_, String>(0))
-        .map_err(|e| e.to_string())?;
-    for id in ids {
-        let id = id.map_err(|e| e.to_string())?;
-        if !is_running(&id) && !super::chat_worktree::selected(conn, &id)? {
-            return Ok(Some(id));
-        }
-    }
-    Ok(None)
 }
 
 #[tauri::command]
@@ -1307,6 +1521,11 @@ pub fn chat_session_delete(id: String) -> Result<(), String> {
     super::external_chat::ledger::forget_session(&tx, &id)?;
     task_title::mark_manual(&tx, &id)?;
     approval_history::forget(&tx, &id)?;
+    // CR-196：永久删除会话时同步清理归档记录（旧夹具无归档表时忽略）。
+    if has_session_archive_table(&tx)? {
+        tx.execute("DELETE FROM session_archive WHERE sessionId=?1", [&id])
+            .map_err(|e| e.to_string())?;
+    }
     tx.execute(
         "DELETE FROM setting_default WHERE scope=?1 AND key='chat.title.source.v1'",
         [format!("session:{id}")],
@@ -1317,6 +1536,59 @@ pub fn chat_session_delete(id: String) -> Result<(), String> {
     tx.execute("DELETE FROM session WHERE id=?1", [&id])
         .map_err(|e| e.to_string())?;
     tx.commit().map_err(|e| e.to_string())
+}
+
+/// CR-196：归档会话（从工作区与项目历史隐藏，不删除消息）。
+#[tauri::command]
+pub fn chat_session_archive(id: String) -> Result<(), String> {
+    let guard = db::conn()?;
+    let conn = guard.as_ref().ok_or("db not initialized")?;
+    require_user_session(conn, &id)?;
+    let running = RUNNING
+        .lock()
+        .map_err(|_| "会话运行状态不可用".to_string())?;
+    if running.contains_key(&id) {
+        return Err("会话运行中，停止后再归档".into());
+    }
+    archive_session_on(conn, &id, now_ms())
+}
+
+/// CR-196：恢复已归档会话回到原项目历史（保持原 id、项目归属与消息）。
+#[tauri::command]
+pub fn chat_session_restore(id: String) -> Result<(), String> {
+    let guard = db::conn()?;
+    let conn = guard.as_ref().ok_or("db not initialized")?;
+    require_user_session(conn, &id)?;
+    restore_session_on(conn, &id)
+}
+
+/// CR-196 v1.2：按项目汇总已归档会话数量（可选标题关键字），供设置徽标与归档筛选。
+#[tauri::command]
+pub fn chat_archived_projects(keyword: Option<String>) -> Result<Vec<ArchivedProjectCount>, String> {
+    let guard = db::conn()?;
+    let conn = guard.as_ref().ok_or("db not initialized")?;
+    archived_project_counts_query(conn, keyword.as_deref())
+}
+
+/// CR-196 v1.2：归档会话分页查询（默认每批 20 条；可按项目 / 未归属 / 标题关键字过滤）。
+#[tauri::command]
+pub fn chat_archived_sessions(
+    project_id: Option<String>,
+    unassigned_only: Option<bool>,
+    keyword: Option<String>,
+    offset: Option<i64>,
+    limit: Option<i64>,
+) -> Result<ArchivedSessionPage, String> {
+    let guard = db::conn()?;
+    let conn = guard.as_ref().ok_or("db not initialized")?;
+    archived_sessions_page_query(
+        conn,
+        project_id.as_deref(),
+        unassigned_only.unwrap_or(false),
+        keyword.as_deref(),
+        offset,
+        limit,
+    )
 }
 
 /// CR-065：置顶/取消置顶。只改 pinnedAt，不动 updatedAt（置顶不是内容更新）。
@@ -5956,6 +6228,14 @@ mod cr141_dispatch_tests;
 #[cfg(test)]
 #[path = "chat_bug041_tests.rs"]
 mod bug041_tests;
+
+#[cfg(test)]
+#[path = "chat_cr196_tests.rs"]
+mod cr196_tests;
+
+#[cfg(test)]
+#[path = "chat_cr200_tests.rs"]
+mod cr200_tests;
 
 #[cfg(test)]
 mod tests {

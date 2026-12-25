@@ -227,6 +227,10 @@
 .chat-empty-icon { width: 52px; height: 52px; border-radius: 14px; background: var(--soft); color: var(--accent); display: flex; align-items: center; justify-content: center; }
 .chat-empty-icon svg { width: 26px; height: 26px; }
 .chat-empty-title { font-size: 15px; font-weight: 500; color: var(--ink); }
+/* CR-200：未发送新会话草稿态（不写历史；有内容按项目保存，首条消息发送后才生成正式会话）。 */
+.chat-draft-badge { flex: 0 0 auto; font-size: 10px; line-height: 18px; padding: 0 7px; border-radius: 999px; background: var(--surface-3, var(--surface-2)); color: var(--muted); border: 1px solid var(--line-soft); white-space: nowrap; }
+.chat-draft-empty .small { max-width: 460px; line-height: 1.7; }
+.chat-draft-hint { max-width: 460px; font-size: 11px; line-height: 1.6; color: var(--muted); }
 .chat-typing { display: inline-flex; gap: 4px; padding: 6px 2px; }
 .chat-typing i { width: 6px; height: 6px; border-radius: 50%; background: var(--accent-line); animation: chat-blink 1.2s infinite; }
 .chat-typing i:nth-child(2) { animation-delay: .2s; }

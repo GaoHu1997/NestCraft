@@ -84,6 +84,14 @@ fn init_connection(path: &Path, recover: bool) -> Result<(), String> {
             .map_err(|e| e.to_string())?;
     }
 
+    // CR-200：旧空白/带草稿未发送会话迁移（先备份校验再清理/迁移；备份失败保留旧数据）。
+    // 每次桌面启动检查幂等标记，避免仅在 schema_version 升级时执行而漏掉已有最新结构库。
+    if recover {
+        let data_dir = path.parent().unwrap_or_else(|| Path::new("."));
+        if let Err(error) = crate::commands::chat::migrate_cr200_drafts(&conn, data_dir) {
+            eprintln!("CR-200 旧空白会话迁移未执行（保留原数据）：{error}");
+        }
+    }
     // 以下迁移内含「上次进程中断状态回收」，必须每次启动都执行（即使结构已是最新）。
     // 两者内部均为 `CREATE ... IF NOT EXISTS` + 幂等 UPDATE，在 NORMAL 下成本可忽略。
     crate::commands::knowledge::performance::migrate(&conn)?;
@@ -464,6 +472,8 @@ fn migrate(conn: &Connection) -> Result<(), String> {
     migrate_cr063_session_page_index(conn)?;
     // CR-065：会话置顶字段与索引重建（DB-CR064）。
     migrate_cr065_session_pin(conn)?;
+    // CR-196：会话归档表（只增不改 session 表，既有历史查询默认排除已归档）。
+    crate::commands::chat::ensure_session_archive_table(conn)?;
     // CR-069：会话运行通道，旧记录默认 'cli'（DB-CR069）。
     migrate_session_runner(conn)?;
     // CR-104：会话权限档位（默认 NULL＝default），供本地搜索范围按会话收紧（DB-CR104）。
@@ -477,7 +487,6 @@ fn migrate(conn: &Connection) -> Result<(), String> {
     // CR-058：模型检测历史（DB-CR058）。
     migrate_cr058_model_probe(conn)?;
     // CR-193：三题整数指纹检测历史（独立表；旧 20 针历史保留不删、不混读）。
-    migrate_cr193_model_detect(conn)?;
     // CR-059：密钥协议与模型范围、模型排序、生图配置（DB-CR059）。
     migrate_cr059_model_config(conn)?;
     migrate_cr085_provider_metadata(conn)?;
@@ -748,34 +757,6 @@ fn migrate_cr058_model_probe(conn: &Connection) -> Result<(), String> {
     Ok(())
 }
 
-/// CR-193：模型检测（三题整数挑战 + 指纹库候选概率）历史。独立于 CR-058 的 20 针历史表，
-/// 旧表与旧记录不删除、不改写；本表仅保存新格式报告 JSON 与列表所需摘要。
-fn migrate_cr193_model_detect(conn: &Connection) -> Result<(), String> {
-    conn.execute_batch(
-        r#"
-        CREATE TABLE IF NOT EXISTS model_detect_history (
-            id                TEXT PRIMARY KEY,
-            providerId        TEXT NOT NULL,
-            providerName      TEXT NOT NULL,
-            modelId           TEXT NOT NULL,
-            modelDisplayName  TEXT NOT NULL,
-            protocol          TEXT NOT NULL,
-            state             TEXT NOT NULL,
-            topName           TEXT NOT NULL,
-            topProbability    REAL,
-            validSamples      INTEGER NOT NULL,
-            durationMs        INTEGER NOT NULL,
-            resultJson        TEXT NOT NULL,
-            createdAt         INTEGER NOT NULL
-        );
-        CREATE INDEX IF NOT EXISTS idx_model_detect_history_created ON model_detect_history(createdAt DESC);
-        "#,
-    )
-    .map_err(|e| e.to_string())?;
-    Ok(())
-}
-
-/// CR-085：供应商精确API模式与排序，兼容迁移且仅首次回填。
 fn migrate_cr085_provider_metadata(conn: &Connection) -> Result<(), String> {
     let cols: Vec<String> = conn
         .prepare("PRAGMA table_info(provider)")

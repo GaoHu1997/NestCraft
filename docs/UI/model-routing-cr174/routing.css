@@ -526,7 +526,7 @@ html[data-theme="dark"] body { background: #12161d; }
   border-radius: 10px;
   background: var(--set-surface);
   box-shadow: var(--set-card-shadow);
-  padding: 14px 16px;
+  padding: 12px 14px;
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -552,6 +552,9 @@ html[data-theme="dark"] body { background: #12161d; }
   gap: 12px;
 }
 .card-head-main { min-width: 0; flex: 1; }
+/* CR-201 v4：折叠头部对齐「模型管理 → 供应商」行——名称/元信息整块可点击展开，右侧保留开关与箭头。 */
+button.card-fold-btn { display: block; width: 100%; border: 0; padding: 0; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+button.card-fold-btn:focus-visible { outline: 2px solid var(--set-primary); outline-offset: 2px; border-radius: 6px; }
 .card-title-row {
   display: flex;
   align-items: center;
@@ -560,15 +563,19 @@ html[data-theme="dark"] body { background: #12161d; }
 }
 .card-name {
   margin: 0;
-  font-size: 14.5px;
+  font-size: 13px;
   font-weight: 650;
   color: var(--set-ink);
 }
 .card-desc {
-  margin: 4px 0 0;
-  font-size: 12px;
+  display: block;
+  margin: 3px 0 0;
+  font-size: 11px;
+  line-height: 1.5;
   color: var(--set-muted);
 }
+.badge.state.on { background: var(--set-success-soft); color: var(--set-success); border: 1px solid var(--set-success-line); }
+.badge.state.off { background: var(--set-surface-3); color: var(--set-muted); border: 1px solid var(--set-line); }
 .card-head-ctl {
   display: flex;
   align-items: center;
@@ -585,8 +592,8 @@ html[data-theme="dark"] body { background: #12161d; }
 .auto-card.is-collapsed,
 .route-card.is-collapsed {
   gap: 0;
-  padding-top: 11px;
-  padding-bottom: 11px;
+  padding-top: 12px;
+  padding-bottom: 12px;
 }
 .auto-card.is-collapsed .card-desc,
 .route-card.is-collapsed .card-desc {
@@ -738,14 +745,14 @@ html[data-theme="dark"] body { background: #12161d; }
 .custom-list {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 12px;
 }
 .route-card {
   border: 1px solid var(--set-line);
   border-radius: 10px;
   background: var(--set-surface);
   box-shadow: var(--set-card-shadow);
-  padding: 13px 15px;
+  padding: 12px 14px;
   display: flex;
   flex-direction: column;
   gap: 10px;

@@ -11,7 +11,7 @@ import { AgentStatsMenu } from "./AgentStatsMenu";
 import { SessionMemoryMenu } from "./SessionMemoryMenu";
 import type { OfficeFileRef, UiMessage } from "./MessageList";
 import { Composer, migrateComposerDraft, clearComposerDraft, restoreComposerDraft } from "./Composer";
-import { acceptSendDraftAttempt, bindSendDraftAttempt, composerDraftRevision, createSendDraftAttempt, hasComposerDraftExtras, restoreComposerDraftIfUnchanged, shouldRestoreSendDraft } from "./sendDraftState";
+import { acceptSendDraftAttempt, bindSendDraftAttempt, composerDraftRevision, createSendDraftAttempt, getComposerDraft, hasComposerDraftExtras, restoreComposerDraftIfUnchanged, setComposerDraft, shouldRestoreSendDraft, subscribeComposerDraft } from "./sendDraftState";
 import type { SendDraftAttempt } from "./sendDraftState";
 import { SessionHistory, HistoryIcon } from "./SessionHistory";
 import type { HistoryLoading } from "./SessionHistory";
@@ -28,6 +28,9 @@ import { GoalBar, TodoPanel } from "./ChatDock";
 import { emptyPlan, projectPlan } from "./sessionPlan";
 import { ChatOverlayProvider, useChatOverlay } from "./overlay";
 import { ReadingColumnHandles, useReadingColumn } from "./reading-column";
+import { notifyChatSessionsChanged, onChatSessionsChanged } from "./sessionEvents";
+import { copyText } from "./clipboard";
+import { OPEN_SESSION_INTENT_EVENT, takeOpenSessionIntent } from "./sessionOpenIntent";
 import { addUsage, finishOnce, getRuntime, hydrateUsage, isCurrentTurn, liveTps, markFirstDelta, markStreamStart, noteLiveDelta, noteLiveToolArgs, outputTps, recordToolResult, recordToolUse, rebuildStepsFromPairs, clearEndedBackground, dropRuntime, setStatus, setGoal, updateGoalState, upsertSubagent, hydrateSubagent, hasBlockingChildren, settleSubagents, tickLiveRate, retainSubagentMessages, toolDisplayName } from "./sessionRuntime";
 import type { SubagentEvent } from "./sessionRuntime";
 import { formatElapsed } from "./ThinkingIndicator";
@@ -83,6 +86,8 @@ interface ChatPanelProps {
 export interface ChatController {
   sessions: SessionMeta[];
   currentId: string | null;
+  /** CR-200：当前是否为普通项目未发送新会话草稿态（不写 session 行、不计入历史）。 */
+  draftActive: boolean;
   runningIds: string[];
   total: number;
   hasMore: boolean;
@@ -270,24 +275,6 @@ const blankSessionsPage = (scopeKey: string): SessionsPageState => ({
   scopeKey, total: 0, hasMore: false, cursor: null, keyword: "", loading: "idle", error: null,
 });
 
-/** CR-065：复制文本（剪贴板 API + 隐藏 textarea 回退）。 */
-async function copyText(text: string): Promise<boolean> {
-  try {
-    if (navigator.clipboard?.writeText) { await navigator.clipboard.writeText(text); return true; }
-  } catch { /* 回退 */ }
-  try {
-    const area = document.createElement("textarea");
-    area.value = text;
-    area.style.position = "fixed";
-    area.style.opacity = "0";
-    document.body.appendChild(area);
-    area.select();
-    const ok = document.execCommand("copy");
-    area.remove();
-    return ok;
-  } catch { return false; }
-}
-
 /** CR-063：与后端 chat_sessions_page 的作用域分支一一对应（含 server-only 不限制 projectId 的既有语义）。 */
 export function inSessionScope(
   s: { projectId: string | null; serverId: string | null },
@@ -311,19 +298,46 @@ function Panel(props: PanelProps) {
   const sessionsPageRef = useRef(sessionsPage);
   sessionsPageRef.current = sessionsPage;
   const [cur, setCur] = useState<SessionMeta | null>(null);
-  const defaultRunner = !props.featureTarget || props.projectId ? "platform" : "cli";
+  const ordinaryProjectDraft = Boolean(props.projectId && !props.featureTarget && !props.serverId && !props.office);
+  const defaultRunner: "cli" | "platform" = !props.featureTarget || props.projectId ? "platform" : "cli";
   const [runtimeDraft, setRuntimeDraft] = useState<{ scope: string; runner: "platform" } | { scope: string; runner: "cli"; cliId: string } | null>(null);
   const draftRuntime = runtimeDraft?.scope === scope ? runtimeDraft : null;
-  const currentRunner = cur ? cur.runner ?? "cli" : draftRuntime?.runner ?? defaultRunner;
-  const currentCliId = cur ? cur.cliId : draftRuntime?.runner === "cli" ? draftRuntime.cliId : null;
+  // CR-200：普通项目新会话草稿（不落 session 表；空草稿离开丢弃，有内容按项目持久化）。
+  const [projectDraftState, setProjectDraftState] = useState<{ scope: string; draft: api.NewSessionDraft | null } | null>(null);
+  const projectDraft = projectDraftState?.scope === scope ? projectDraftState.draft : null;
+  const projectDraftRef = useRef<{ scope: string; draft: api.NewSessionDraft | null } | null>(null);
+  const projectDraftTimer = useRef<number | null>(null);
+  const projectDraftSaveChain = useRef<Promise<unknown>>(Promise.resolve());
+  const projectDraftActive = useRef(false);
+  const projectDraftTouched = useRef(false);
+  const projectDraftSuppressed = useRef(false);
+  const projectDraftErrorShown = useRef(false);
+  const projectDraftLoaded = useRef(false);
+  const sessionsLoadedRef = useRef(false);
+  const projectIdRef = useRef(props.projectId);
+  projectIdRef.current = props.projectId;
+  const draftMode = Boolean(ordinaryProjectDraft && projectDraft);
+  const draftRunner: "cli" | "platform" = (draftMode && (projectDraft?.runner === "cli" || projectDraft?.runner === "platform") ? projectDraft.runner : null) ?? draftRuntime?.runner ?? defaultRunner;
+  const currentRunner = cur ? cur.runner ?? "cli" : draftRunner;
+  const currentCliId = cur
+    ? cur.cliId
+    : draftMode
+      ? (draftRunner === "cli" ? projectDraft?.cliId ?? (draftRuntime?.runner === "cli" ? draftRuntime.cliId : null) : null)
+      : draftRuntime?.runner === "cli" ? draftRuntime.cliId : null;
   const retiredSession = !!cur && currentRunner === "cli" && retiredExecutor(currentCliId);
   const [retiredDetails, setRetiredDetails] = useState(false);
   // CR-079：助理（平台主代理）专属权限档位，与 CLI 档位分开；默认受限。
   const [savedPlatformPermission, setSavedPlatformPermission] = useState<PlatformPermissionId | null>(null);
   const [savedCliPermissions, setSavedCliPermissions] = useState<Record<string, string>>({});
   const [lastModel, setLastModel] = useState<ReturnType<typeof lastModelPreference>>(null);
-  const platformPermission = cur ? platformSessionPermission(cur.permissionMode) : savedPlatformPermission;
-  const currentPermission = cur?.permissionMode ?? (cur ? "default" : savedCliPermissions[currentCliId ?? ""] ?? "default");
+  const draftPlatformPermission = draftMode && projectDraft?.permissionId ? platformPermissionChoice(projectDraft.permissionId) : null;
+  const platformPermission = cur ? platformSessionPermission(cur.permissionMode) : draftPlatformPermission ?? savedPlatformPermission;
+  const currentPermission = cur?.permissionMode ?? (cur ? "default"
+    : draftMode
+      ? (draftRunner === "platform"
+          ? draftPlatformPermission ?? savedPlatformPermission ?? "limited"
+          : projectDraft?.permissionId ?? savedCliPermissions[currentCliId ?? ""] ?? "default")
+      : savedCliPermissions[currentCliId ?? ""] ?? "default");
 
   const [worktreeSnapshot, setWorktreeSnapshot] = useState<{ key: string; view: api.ChatWorktreeStatus } | null>(null);
   const [worktreeFailureKey, setWorktreeFailureKey] = useState<string | null>(null);
@@ -351,16 +365,24 @@ function Panel(props: PanelProps) {
   const [liveTick, setLiveTick] = useState(0);
   const statsReq = useRef(0);
   const [draft, setDraft] = useState("");
+  const sessionsListRef = useRef<SessionMeta[]>([]);
   const [runningIds, setRunningIds] = useState<string[]>([]);
   const [cliCands, setCliCands] = useState<SdkState[]>([]);
   const [models, setModels] = useState<ModelCandidate[]>([]);
-  const previewCandidates = !cur && !props.featureTarget ? compatibleModels(models, currentCliId, currentRunner, lastModel ?? undefined) : [];
-  const initialModel = !cur && !props.featureTarget ? lastModel ?? previewCandidates[0] : null;
+  const draftSavedModel = draftMode && projectDraft?.providerId && projectDraft?.modelId
+    ? { providerId: projectDraft.providerId, modelId: projectDraft.modelId, effort: projectDraft.effort ?? null }
+    : null;
+  const previewCandidates = !cur && !props.featureTarget ? compatibleModels(models, currentCliId, currentRunner, draftSavedModel ?? lastModel ?? undefined) : [];
+  const initialModel = !cur && !props.featureTarget
+    ? (draftSavedModel ?? lastModel ?? (previewCandidates[0] ? { providerId: previewCandidates[0].providerId, modelId: previewCandidates[0].modelId, effort: previewCandidates[0].defaultEffort ?? null } : null))
+    : null;
   const matchedInitial = previewCandidates.find(m => m.providerId === initialModel?.providerId && m.modelId === initialModel?.modelId);
   const displayedProvider = cur?.providerId ?? initialModel?.providerId ?? null;
   const displayedModel = cur?.modelId ?? initialModel?.modelId ?? null;
-  const displayedEffort = cur ? cur.effort : lastModel?.effort && matchedInitial && effectiveEfforts(matchedInitial.efforts).includes(lastModel.effort)
-    ? lastModel.effort : matchedInitial?.defaultEffort ?? null;
+  const displayedEffort = cur ? cur.effort
+    : (initialModel?.effort && matchedInitial && effectiveEfforts(matchedInitial.efforts).includes(initialModel.effort)
+      ? initialModel.effort
+      : matchedInitial ? matchedInitial.defaultEffort ?? effectiveEfforts(matchedInitial.efforts)[0] ?? null : initialModel?.effort ?? null);
   const pendingApprovals = runningIds.includes(cur?.id ?? "") ? msgs.flatMap(row => row.approvalStatus === "pending" && row.approvalRequest?.sessionId === cur?.id && row.approvalRequest ? [row.approvalRequest] : []) : [];
   const currentApproval = pendingApprovals[0];
   const approvalDecisions = useRef(new Set<string>());
@@ -554,12 +576,113 @@ function Panel(props: PanelProps) {
     drafts.set(`${targetScope}:${sid ?? "new"}`, draftRef.current);
     return sid ? persistDraft(sid, draftRef.current) : Promise.resolve();
   };
+  const fillProjectDraft = (draft: api.NewSessionDraft | null): api.NewSessionDraft => {
+    const base = draft ?? { text: "", refs: [], atts: [], runner: null, cliId: null, providerId: null, modelId: null, effort: null, permissionId: null, revision: 0 };
+    const runner: "cli" | "platform" = base.runner === "cli" || base.runner === "platform" ? base.runner : defaultRunner;
+    const cliId = runner === "cli" ? base.cliId ?? null : null;
+    const permissionId = base.permissionId ?? (runner === "platform" ? savedPlatformPermission ?? "limited" : savedCliPermissions[cliId ?? ""] ?? "default");
+    return {
+      text: typeof base.text === "string" ? base.text : "",
+      refs: Array.isArray(base.refs) ? base.refs.map(item => ({ ...item })) : [],
+      atts: Array.isArray(base.atts) ? base.atts.map(item => ({ ...item })) : [],
+      runner,
+      cliId,
+      providerId: base.providerId ?? null,
+      modelId: base.modelId ?? null,
+      effort: base.effort ?? null,
+      permissionId,
+      revision: base.revision ?? 0,
+    };
+  };
+  const getProjectDraft = (targetScope = scope): api.NewSessionDraft | null =>
+    projectDraftRef.current?.scope === targetScope ? projectDraftRef.current.draft : null;
+  const setProjectDraftValue = (draft: api.NewSessionDraft | null, targetScope = scope) => {
+    const filled = draft ? fillProjectDraft(draft) : null;
+    projectDraftRef.current = { scope: targetScope, draft: filled };
+    setProjectDraftState(prev => ({ scope: targetScope, draft: filled }));
+  };
+  const hasDraftContent = (value: Pick<api.NewSessionDraft, "text" | "refs" | "atts"> | null | undefined) =>
+    Boolean(value && (value.text.trim() || value.refs?.length || value.atts?.length));
+  const currentDraftSnapshot = (targetScope = scope): api.NewSessionDraft | null => {
+    if (!ordinaryProjectDraft) return null;
+    const base = fillProjectDraft(getProjectDraft(targetScope));
+    const extras = getComposerDraft(`${targetScope}:new`);
+    return {
+      ...base,
+      text: draftRef.current,
+      refs: extras.refs.map(item => ({ ...item })),
+      atts: extras.atts.map(item => ({ ...item })),
+    };
+  };
+  const cancelProjectDraftSave = () => {
+    if (projectDraftTimer.current !== null) {
+      window.clearTimeout(projectDraftTimer.current);
+      projectDraftTimer.current = null;
+    }
+  };
+  const persistProjectDraftNow = async (targetProjectId = props.projectId, targetScope = scope): Promise<api.NewSessionDraft | null> => {
+    if (!ordinaryProjectDraft || !targetProjectId) return null;
+    const payload = currentDraftSnapshot(targetScope);
+    if (!payload) return null;
+    const run = async (): Promise<api.NewSessionDraft | null> => {
+      try {
+        if (!hasDraftContent(payload)) {
+          await api.chatNewDraftClear(targetProjectId);
+          if (projectIdRef.current === targetProjectId && scopeRef.current === targetScope) {
+            setProjectDraftValue(null, targetScope);
+            projectDraftErrorShown.current = false;
+          }
+          return null;
+        }
+        const saved = await api.chatNewDraftSave(targetProjectId, payload, payload.revision > 0 ? payload.revision : null);
+        if (projectIdRef.current === targetProjectId && scopeRef.current === targetScope) {
+          setProjectDraftValue(saved, targetScope);
+          projectDraftErrorShown.current = false;
+        }
+        return saved;
+      } catch (error) {
+        if (projectIdRef.current === targetProjectId && scopeRef.current === targetScope && !projectDraftErrorShown.current) {
+          projectDraftErrorShown.current = true;
+          toast(`项目草稿保存失败，当前输入仍保留：${sendFailureText(error)}`, "err");
+        }
+        return payload;
+      }
+    };
+    const next = projectDraftSaveChain.current.catch(() => {}).then(run);
+    projectDraftSaveChain.current = next.catch(() => {});
+    return next;
+  };
+  const scheduleProjectDraftSave = () => {
+    if (!ordinaryProjectDraft || projectDraftSuppressed.current) return;
+    cancelProjectDraftSave();
+    projectDraftTimer.current = window.setTimeout(() => {
+      projectDraftTimer.current = null;
+      void persistProjectDraftNow();
+    }, 600);
+  };
+  const updateDraftConfig = (patch: Partial<api.NewSessionDraft>) => {
+    const base = fillProjectDraft(getProjectDraft());
+    setProjectDraftValue({ ...base, ...patch }, scope);
+    projectDraftTouched.current = true;
+    scheduleProjectDraftSave();
+  };
+  const applyDraftView = (draft: api.NewSessionDraft | null, targetScope = scope) => {
+    const filled = fillProjectDraft(draft);
+    setProjectDraftValue(filled, targetScope);
+    setComposerDraft(`${targetScope}:new`, { refs: filled.refs.map(item => ({ ...item })), atts: filled.atts.map(item => ({ ...item })) });
+    setCurrent(null, filled.text);
+  };
   const onDraftChange = (value: string) => {
     setDraft(value); draftRef.current = value;
     const sid = currentIdRef.current;
     const key = `${scope}:${sid ?? "new"}`;
     drafts.set(key, value);
     draftVersions.set(key, (draftVersions.get(key) ?? 0) + 1);
+    if (!sid && ordinaryProjectDraft) {
+      projectDraftActive.current = true;
+      projectDraftTouched.current = true;
+      scheduleProjectDraftSave();
+    }
     if (draftTimer.current !== null) window.clearTimeout(draftTimer.current);
     if (sid) draftTimer.current = window.setTimeout(() => {
       draftTimer.current = null;
@@ -681,6 +804,11 @@ function Panel(props: PanelProps) {
       && (automaticIntent === undefined || fence.autoSelects(intent, currentIdRef.current, !!createPromise.current));
     const gen = getRuntime(meta.id).generation;
     try {
+      if (ordinaryProjectDraft && projectDraftActive.current) {
+        cancelProjectDraftSave();
+        await persistProjectDraftNow(props.projectId, targetScope);
+        if (scopeRef.current !== targetScope || token !== loadSerial.current) return;
+      }
       const page = await loadChatMessagesInitial(meta.id, 100, 65536);
       if (!accepts()) return;
       const ms = page.items;
@@ -692,6 +820,10 @@ function Panel(props: PanelProps) {
           : null,
       }));
       void saveDraftNow(targetScope);
+      if (ordinaryProjectDraft && projectDraftActive.current) {
+        projectDraftActive.current = false;
+        cancelProjectDraftSave();
+      }
       const selectedMeta = fence.fromTitleRead(meta, readRevision);
       setCurrent(selectedMeta, drafts.get(`${targetScope}:${meta.id}`) ?? meta.draft ?? "");
       const local = turns.current.get(meta.id);
@@ -737,6 +869,7 @@ function Panel(props: PanelProps) {
       const snapshot = await api.chatSessionCreate(args);
       const meta = selectionFence.current.fromTitleRead(snapshot, readRevision);
       selectionFence.current.confirm(meta);
+      notifyChatSessionsChanged({ projectId: props.projectId, sessionId: meta.id });
       if (mounted.current && scopeRef.current === targetScope && selectionFence.current.accepts(intent)) {
         // Reusing the same draft refreshes acknowledged metadata without rebuilding its composer.
         if (currentIdRef.current === meta.id) {
@@ -767,6 +900,122 @@ function Panel(props: PanelProps) {
     void work.finally(() => { if (createPromise.current === work) createPromise.current = null; }).catch(() => {});
     return work;
   };
+  const enterDraft = async () => {
+    if (!ordinaryProjectDraft) return;
+    if (!curRef.current && projectDraftActive.current) return;
+    const targetScope = scope;
+    selectionFence.current.begin();
+    ++loadSerial.current;
+    await saveDraftNow();
+    if (scopeRef.current !== targetScope) return;
+    if (!projectDraftLoaded.current && props.projectId) {
+      try {
+        const fetched = await api.chatNewDraftGet(props.projectId);
+        if (scopeRef.current === targetScope && fetched) setProjectDraftValue(fetched, targetScope);
+      } catch { /* 保留当前输入，保存失败时再提示 */ }
+      projectDraftLoaded.current = true;
+      if (scopeRef.current !== targetScope) return;
+    }
+    const filled = fillProjectDraft(getProjectDraft(targetScope));
+    projectDraftActive.current = true;
+    projectDraftTouched.current = false;
+    applyDraftView(filled, targetScope);
+  };
+
+  interface DraftSendConfig {
+    runner: "cli" | "platform";
+    cliId: string | null;
+    providerId: string | null;
+    modelId: string | null;
+    effort: string | null;
+    permissionId: string | null;
+  }
+  const resolveDraftSendConfig = (): DraftSendConfig => {
+    const base = fillProjectDraft(getProjectDraft());
+    const runner: "cli" | "platform" = base.runner === "cli" || base.runner === "platform" ? base.runner : defaultRunner;
+    const cliId = runner === "cli" ? base.cliId ?? cliCands[0]?.id ?? null : null;
+    const candidates = compatibleModels(models, cliId, runner, base.providerId && base.modelId ? { providerId: base.providerId, modelId: base.modelId } : lastModel ?? undefined);
+    let providerId = base.providerId ?? null;
+    let modelId = base.modelId ?? null;
+    let effort = base.effort ?? null;
+    if (!providerId || !modelId) {
+      const fallback = lastModel ?? (candidates[0] ? { providerId: candidates[0].providerId, modelId: candidates[0].modelId, effort: candidates[0].defaultEffort ?? null } : null);
+      if (fallback) {
+        providerId = fallback.providerId;
+        modelId = fallback.modelId;
+        effort = effort ?? fallback.effort ?? null;
+      }
+    }
+    const matched = candidates.find(m => m.providerId === providerId && m.modelId === modelId);
+    if (matched && (!effort || !effectiveEfforts(matched.efforts).includes(effort))) {
+      effort = matched.defaultEffort ?? effectiveEfforts(matched.efforts)[0] ?? null;
+    }
+    const permissionId = base.permissionId ?? (runner === "platform" ? savedPlatformPermission ?? "limited" : savedCliPermissions[cliId ?? ""] ?? "default");
+    return { runner, cliId, providerId, modelId, effort, permissionId };
+  };
+  const validateDraftSendConfig = (cfg: DraftSendConfig): string | null => {
+    if (cfg.runner !== "platform" && (!cfg.cliId || !cliCands.some(c => c.id === cfg.cliId))) {
+      return "CLI 未配置或已失效，请重新选择已安装且启用的 CLI";
+    }
+    const model = compatibleModels(models, cfg.cliId, cfg.runner, { providerId: cfg.providerId, modelId: cfg.modelId })
+      .find(m => m.providerId === cfg.providerId && m.modelId === cfg.modelId);
+    if ((cfg.runner === "platform" || cfg.modelId) && !model) {
+      return "会话模型未配置或已失效，请重新选择可用模型，草稿已保留";
+    }
+    if (model && Object.keys(model.efforts).length > 0 && effectiveEfforts(model.efforts).length === 0) {
+      return "该模型没有可用的思考档位，请重新选择模型，草稿已保留";
+    }
+    if (model && cfg.effort && !effectiveEfforts(model.efforts).includes(cfg.effort)) {
+      return "思考档位已失效，请在模型浮层重新选择";
+    }
+    const permissionId = cfg.runner === "platform" ? platformPermissionChoice(cfg.permissionId ?? "limited") : cfg.permissionId ?? "default";
+    if (permissionId === null || (cfg.runner === "cli" && !permissionOptions(cfg.cliId ?? "").some(o => o.id === permissionId && o.enabled))) {
+      return "请选择当前运行时支持的权限，草稿已保留";
+    }
+    return null;
+  };
+  const createSessionFromDraft = async (cfg: DraftSendConfig): Promise<SessionMeta> => {
+    const targetScope = scope;
+    const targetProject = props.projectId;
+    if (!targetProject) throw new Error("缺少项目，无法新建会话");
+    selectionFence.current.begin();
+    ++loadSerial.current;
+    const readRevision = selectionFence.current.readRevision();
+    const draft = getProjectDraft(targetScope);
+    const snapshot = await api.chatSessionPromoteDraft({
+      projectId: targetProject,
+      expectedRevision: draft?.revision ?? null,
+      runner: cfg.runner,
+      cliId: cfg.cliId,
+      providerId: cfg.providerId,
+      modelId: cfg.modelId,
+      effort: cfg.effort,
+      permissionId: cfg.permissionId,
+    });
+    const meta = selectionFence.current.fromTitleRead(snapshot, readRevision);
+    selectionFence.current.confirm(meta);
+    cancelProjectDraftSave();
+    notifyChatSessionsChanged({ projectId: targetProject, sessionId: meta.id });
+    if (mounted.current && scopeRef.current === targetScope) {
+      setProjectDraftValue(null, targetScope);
+      const keyword = sessionsPageRef.current.keyword.trim().toLowerCase();
+      if (!keyword || meta.title.toLowerCase().includes(keyword)) {
+        setSessions(prev => {
+          const list = [...prev.filter(s => s.id !== meta.id)];
+          let index = 0;
+          while (index < list.length && (list[index].pinnedAt ?? 0) > 0) index += 1;
+          list.splice(index, 0, meta);
+          return list;
+        });
+        setSessionsPage(prev => ({ ...prev, total: prev.total + 1 }));
+      }
+      void loadSessionPage(sessionsPageRef.current.keyword, "first", targetScope);
+      setCurrent(meta, "");
+      setMsgs(messageCache.current.get(meta.id) ?? []);
+      promotePendingQueue(meta, targetScope);
+    }
+    return meta;
+  };
   const [goalDraft, setGoalDraft] = useState<string | null>(null);
   const createGoal = async (text: string) => {
     const objective = text.trim();
@@ -780,10 +1029,17 @@ function Panel(props: PanelProps) {
       toast(String(error), "err");
     }
   };
-  const newSession = () => { void createSession(false, props.featureTarget?.featureId).catch(e => toast(String(e), "err")); };
+  const newSession = () => {
+    if (!ordinaryProjectDraft) {
+      void createSession(false, props.featureTarget?.featureId).catch(e => toast(String(e), "err"));
+      return;
+    }
+    void enterDraft();
+  };
   const deleteSession = async (id: string) => {
     try { await api.chatSessionDelete(id); }
     catch (e) { toast(String(e), "err"); return; }
+    notifyChatSessionsChanged({ projectId: props.projectId, sessionId: id, deleted: true });
     turns.current.delete(id); queues.current.delete(id); messageCache.current.delete(id); approvalFocus.current.delete(id); dropRuntime(id); dropLiveStats(id);
     drafts.delete(`${scope}:${id}`);
     clearComposerDraft(`${scope}:${id}`);
@@ -881,6 +1137,57 @@ function Panel(props: PanelProps) {
     setSessions(prev => prev.map(s => (s.id === meta.id ? { ...s, ...meta } : s)));
     setCur(prev => (prev?.id === meta.id ? { ...prev, ...meta } : prev));
   };
+
+  /* CR-196：工作区「在项目中打开」的会话选择意图；项目窗口 ChatPanel 挂载或收到事件后消费。
+     外部归档/删除/恢复导致的会话集合变化也在这里同步重读列表。 */
+  const openSessionRef = useRef(openSession);
+  openSessionRef.current = openSession;
+  const reloadSessionPageRef = useRef(loadSessionPage);
+  reloadSessionPageRef.current = loadSessionPage;
+  useEffect(() => {
+    const tryOpen = () => {
+      const projectId = props.projectId;
+      if (!projectId) return;
+      const id = takeOpenSessionIntent(projectId);
+      if (!id) return;
+      void api.chatSessionGet(id).then(meta => {
+        if (mounted.current && scopeRef.current === scope && inSessionScope(meta, projectId, props.serverId)) void openSessionRef.current(meta);
+      }).catch(() => {});
+    };
+    tryOpen();
+    window.addEventListener(OPEN_SESSION_INTENT_EVENT, tryOpen);
+    return () => window.removeEventListener(OPEN_SESSION_INTENT_EVENT, tryOpen);
+  }, [scope, props.projectId, props.serverId]);
+  useEffect(() => {
+    return onChatSessionsChanged((detail) => {
+      if (detail.projectId && detail.projectId !== props.projectId) return;
+      if (detail.sessionId && typeof detail.title === "string") {
+        const sid = detail.sessionId, title = detail.title;
+        setSessions(prev => prev.map(s => (s.id === sid ? { ...s, title } : s)));
+        setCur(prev => (prev?.id === sid ? { ...prev, title } : prev));
+      }
+      const droppedId = detail.sessionId && (detail.archived || detail.deleted) && currentIdRef.current === detail.sessionId ? detail.sessionId : null;
+      if (droppedId) {
+        ++loadSerial.current;
+        turns.current.delete(droppedId); queues.current.delete(droppedId); messageCache.current.delete(droppedId); approvalFocus.current.delete(droppedId);
+        dropRuntime(droppedId); dropLiveStats(droppedId);
+        setCurrent(null, ""); setMsgs([]);
+        setRunningIds(prev => prev.filter(x => x !== droppedId));
+      }
+      const targetScope = scope;
+      void reloadSessionPageRef.current(sessionsPageRef.current.keyword, "first", targetScope).then(async () => {
+        if (!droppedId || scopeRef.current !== targetScope) return;
+        try {
+          const page = await api.chatSessionsPage({
+            ...(props.projectId ? { projectId: props.projectId } : {}),
+            ...(props.serverId ? { serverId: props.serverId } : {}),
+            limit: 1,
+          });
+          if (scopeRef.current === targetScope && page.items[0]) void openSessionRef.current(page.items[0]);
+        } catch { /* 列表刷新失败时保留空态，不伪造会话 */ }
+      });
+    });
+  }, [scope, props.projectId, props.serverId]);
 
   useEffect(() => {
     let disposed = false;
@@ -1023,19 +1330,58 @@ function Panel(props: PanelProps) {
     pin: meta => controllerActionsRef.current.pin(meta),
     rename: (meta, title) => controllerActionsRef.current.rename(meta, title),
   }), []);
-  const controller = useMemo<ChatController>(() => ({
-    sessions, currentId: cur?.id ?? null, runningIds,
-    total: sessionsPage.total, hasMore: sessionsPage.hasMore,
-    loading: sessionsPage.loading, error: sessionsPage.error, keyword: sessionsPage.keyword,
-    ...stableActions,
-  }), [sessions, cur?.id, runningIds, sessionsPage, stableActions]);
+  const controller = useMemo<ChatController>(() => {
+    const emptyProjectDraftView = ordinaryProjectDraft && !cur && sessionsPage.loading !== "first" && sessions.length === 0;
+    return {
+      sessions, currentId: cur?.id ?? null, draftActive: Boolean(ordinaryProjectDraft && !cur && (projectDraft !== null || emptyProjectDraftView)), runningIds,
+      total: sessionsPage.total, hasMore: sessionsPage.hasMore,
+      loading: sessionsPage.loading, error: sessionsPage.error, keyword: sessionsPage.keyword,
+      ...stableActions,
+    };
+  }, [sessions, cur?.id, ordinaryProjectDraft, projectDraft, runningIds, sessionsPage, stableActions]);
+  sessionsListRef.current = sessions;
   useEffect(() => { onControllerRef.current?.(controller); }, [controller, props.onController]);
   useEffect(() => () => onControllerRef.current?.(null), []);
 
   useEffect(() => {
     mounted.current = true;
-    return () => { void saveDraftNow(); mounted.current = false; };
+    return () => {
+      void saveDraftNow();
+      if (ordinaryProjectDraft && projectDraftActive.current) {
+        cancelProjectDraftSave();
+        void persistProjectDraftNow(props.projectId, scope);
+      }
+      mounted.current = false;
+    };
   }, []);
+  // CR-200：进入普通项目时读取该项目草稿；仅用户未开始输入/未主动进入草稿时采用，避免覆盖本地输入。
+  useEffect(() => {
+    projectDraftActive.current = false;
+    projectDraftTouched.current = false;
+    projectDraftLoaded.current = false;
+    cancelProjectDraftSave();
+    if (!ordinaryProjectDraft || !props.projectId) return;
+    let alive = true;
+    const targetScope = scope;
+    void api.chatNewDraftGet(props.projectId).then(draft => {
+      if (!alive || scopeRef.current !== targetScope) return;
+      projectDraftLoaded.current = true;
+      if (projectDraftTouched.current || projectDraftActive.current) return;
+      const filled = draft ? fillProjectDraft(draft) : null;
+      setProjectDraftValue(filled, targetScope);
+      if (!curRef.current && sessionsLoadedRef.current && sessionsListRef.current.length === 0 && filled && hasDraftContent(filled)) {
+        projectDraftActive.current = true;
+        applyDraftView(filled, targetScope);
+      }
+    }).catch(() => { if (alive) projectDraftLoaded.current = true; });
+    return () => { alive = false; };
+  }, [scope, props.projectId, ordinaryProjectDraft]);
+  // CR-200：Composer 引用/附件（sendDraftState）变化也同步到项目草稿（不含空白草稿）。
+  useEffect(() => subscribeComposerDraft(() => {
+    if (ordinaryProjectDraft && !curRef.current && projectDraftActive.current && !projectDraftSuppressed.current) {
+      scheduleProjectDraftSave();
+    }
+  }), [scope, ordinaryProjectDraft]);
   useEffect(() => {
     const requestEpoch = ++epoch.current;
     const initialIntent = selectionFence.current.begin();
@@ -1043,6 +1389,10 @@ function Panel(props: PanelProps) {
     ++loadSerial.current;
     const req = ++sessionsReq.current;
     const scopeKey = `${props.projectId ?? ""}|${props.serverId ?? ""}`;
+    const oldScope = scope;
+    const oldProjectId = props.projectId;
+    const oldOrdinary = ordinaryProjectDraft;
+    sessionsLoadedRef.current = false;
     setCurrent(null, drafts.get(`${scope}:new`) ?? ""); setMsgs([]); setSessions([]);
     setSessionsPage({ ...blankSessionsPage(scopeKey), loading: "first" });
     let alive = true;
@@ -1057,17 +1407,35 @@ function Panel(props: PanelProps) {
         const items = page.items.map(meta => selectionFence.current.fromRead(meta, readRevision));
         setSessions(items);
         setSessionsPage({ scopeKey, total: page.total, hasMore: page.hasMore, cursor: page.nextCursor, keyword: "", loading: "idle", error: null });
+        sessionsLoadedRef.current = true;
         if (items[0] && selectionFence.current.autoSelects(initialIntent, currentIdRef.current, !!createPromise.current)) {
           await openSession(items[0], initialIntent, readRevision);
+        } else if (!items[0] && ordinaryProjectDraft && !curRef.current && !projectDraftTouched.current && !projectDraftActive.current) {
+          const saved = getProjectDraft(scope);
+          if (saved && hasDraftContent(saved)) {
+            projectDraftActive.current = true;
+            applyDraftView(saved, scope);
+          }
         }
       } catch (e) {
         if (alive) {
+          sessionsLoadedRef.current = true;
           toast(String(e), "err");
           setSessionsPage(prev => ({ ...prev, loading: "idle", error: String(e) }));
         }
       }
     })();
-    return () => { alive = false; void saveDraftNow(scope); };
+    return () => {
+      alive = false;
+      sessionsLoadedRef.current = false;
+      void saveDraftNow(scope);
+      if (oldOrdinary && projectDraftActive.current) {
+        cancelProjectDraftSave();
+        void persistProjectDraftNow(oldProjectId, oldScope);
+      }
+      projectDraftActive.current = false;
+      projectDraftTouched.current = false;
+    };
   }, [scope]);
   useEffect(() => {
     const create = (event: Event) => {
@@ -1679,6 +2047,49 @@ function Panel(props: PanelProps) {
     }
   };
 
+  const enrichSendRefs = async (baseText: string, refs: ContextRef[]): Promise<{ ok: true; text: string; refs: ContextRef[] } | { ok: false; message: string }> => {
+    let text = baseText;
+    const enriched: ContextRef[] = [];
+    for (const ref of refs) {
+      if (ref.objectId.startsWith("office:")) {
+        if (!props.projectId || !props.officeFiles?.some(f => `office:${f.id}` === ref.objectId)) return { ok: false, message: "办公引用不属于当前项目，未发送" };
+        const content = officeFileContentText(props.projectId, ref.objectId.slice(7));
+        if (!content) return { ok: false, message: `引用不可读取：${ref.display}，草稿已保留` };
+        enriched.push({ ...ref, content: content.slice(0, 12000) });
+      } else if (ref.kind === "session") {
+        const sourceMeta = await api.chatSessionGet(ref.objectId).catch(() => null);
+        if (!sourceMeta || !inSessionScope(sourceMeta, props.projectId, props.serverId)) return { ok: false, message: "引用会话不属于当前项目，未发送" };
+        const source = await api.chatMessages(ref.objectId);
+        text += `\n\n[引用当前项目会话：${ref.display}]\n${source.filter(m => m.role === "user" || m.role === "assistant").map(m => `${m.role}: ${m.content}`).join("\n").slice(0, 12000)}`;
+      } else enriched.push(ref);
+    }
+    return { ok: true, text, refs: enriched };
+  };
+  const rollbackPromotedDraft = async (meta: SessionMeta, draftAttempt?: SendDraftAttempt): Promise<boolean> => {
+    const messages = await api.chatMessages(meta.id).catch(() => [] as api.ChatMessage[]);
+    if (messages.length > 0) return false;
+    try { await api.chatSessionDelete(meta.id); } catch { return false; }
+    const targetScope = scope;
+    if (mounted.current && scopeRef.current === targetScope) {
+      setSessions(prev => prev.filter(s => s.id !== meta.id));
+      setSessionsPage(prev => ({ ...prev, total: Math.max(0, prev.total - 1) }));
+      const base = fillProjectDraft(getProjectDraft());
+      const extras = getComposerDraft(`${targetScope}:new`);
+      const restored: api.NewSessionDraft = {
+        ...base,
+        text: draftAttempt?.originalText ?? draftRef.current ?? "",
+        refs: draftAttempt ? draftAttempt.refs.map(item => ({ ...item })) : extras.refs.map(item => ({ ...item })),
+        atts: draftAttempt ? draftAttempt.atts.map(item => ({ ...item })) : extras.atts.map(item => ({ ...item })),
+        revision: 0,
+      };
+      projectDraftActive.current = true;
+      projectDraftTouched.current = true;
+      projectDraftSuppressed.current = false;
+      applyDraftView(restored, targetScope);
+      await persistProjectDraftNow(props.projectId, targetScope);
+    }
+    return false;
+  };
   /**
    * 发送核心：校验 CLI/模型/引用 → 组装请求 → 运行中按发送模式排队或打断 → 派发。
    * accept 回调只做“本次发送已受理”的善后，由调用方决定；
@@ -1698,55 +2109,72 @@ function Panel(props: PanelProps) {
     sendLock.current = true;
     const targetScope = scope;
     let sendMeta: SessionMeta | undefined;
+    let promotedDraft = false;
     try {
       const creating = !curRef.current;
-      const meta = curRef.current ?? await createSession(true, props.featureTarget?.featureId, draftAttempt);
-      sendMeta = meta;
-      if (draftAttempt && !draftAttempt.sessionId) {
-        // 只有实际发生 new→session 草稿迁移才换身份；切走/创建失败仍恢复原 new 草稿。
-        if (drafts.has(draftAttempt.draftKey)) return false;
-        bindSendDraftAttempt(draftAttempt, meta.id, `${targetScope}:${meta.id}`);
+      let meta: SessionMeta;
+      let preparedRefs: ContextRef[] | null = null;
+      let preparedText = text;
+      let draftCfg: DraftSendConfig | null = null;
+      if (creating && ordinaryProjectDraft) {
+        draftCfg = resolveDraftSendConfig();
+        const invalid = validateDraftSendConfig(draftCfg);
+        if (invalid) { toast(invalid, "err"); return false; }
+        const refsResult = await enrichSendRefs(text, refs);
+        if (!refsResult.ok) { toast(refsResult.message, "err"); return false; }
+        preparedText = refsResult.text;
+        preparedRefs = refsResult.refs;
+        meta = await createSessionFromDraft(draftCfg);
+        sendMeta = meta;
+        promotedDraft = true;
+        if (draftAttempt) bindSendDraftAttempt(draftAttempt, meta.id, `${targetScope}:${meta.id}`);
+        if (scopeRef.current !== targetScope) return false;
+      } else {
+        meta = curRef.current ?? await createSession(true, props.featureTarget?.featureId, draftAttempt);
+        sendMeta = meta;
+        if (draftAttempt && !draftAttempt.sessionId) {
+          // 只有实际发生 new→session 草稿迁移才换身份；切走/创建失败仍恢复原 new 草稿。
+          if (drafts.has(draftAttempt.draftKey)) return false;
+          bindSendDraftAttempt(draftAttempt, meta.id, `${targetScope}:${meta.id}`);
+        }
+        if (scopeRef.current !== targetScope) return false;
+        if (creating && draftRuntime && ((meta.runner ?? "cli") !== draftRuntime.runner ||
+          draftRuntime.runner === "cli" && meta.cliId !== draftRuntime.cliId)) {
+          toast("已保留原草稿配置，请核对运行时后重新发送", "warn"); return false;
+        }
       }
-      if (scopeRef.current !== targetScope) return false;
-      if (creating && draftRuntime && ((meta.runner ?? "cli") !== draftRuntime.runner ||
-        draftRuntime.runner === "cli" && meta.cliId !== draftRuntime.cliId)) {
-        toast("已保留原草稿配置，请核对运行时后重新发送", "warn"); return false;
-      }
-      // CR-069：平台会话不依赖 CLI；校验平台模型（provider+model 在候选内）。
       const sessionRunner = meta.runner ?? "cli";
-      if (sessionRunner !== "platform" && (!meta.cliId || !cliCands.some(c => c.id === meta.cliId))) {
-        toast("CLI 未配置或已失效，请重新选择已安装且启用的 CLI", "err"); return false;
-      }
-      const model = compatibleModels(models, meta.cliId, sessionRunner, meta).find(m => m.providerId === meta.providerId && m.modelId === meta.modelId);
-      if ((sessionRunner === "platform" || meta.modelId) && !model) { toast("会话模型未配置或已失效，请重新选择可用模型，草稿已保留", "err"); return false; }
-      if (model && Object.keys(model.efforts).length > 0 && effectiveEfforts(model.efforts).length === 0) {
-        toast("该模型没有可用的思考档位，请重新选择模型，草稿已保留", "err"); return false;
-      }
-      if (model && meta.effort && !effectiveEfforts(model.efforts).includes(meta.effort)) { toast("思考档位已失效，请在模型浮层重新选择", "err"); return false; }
-      const permissionId = sessionRunner === "platform" ? platformSessionPermission(meta.permissionMode) : meta.permissionMode ?? "default";
-      if (permissionId === null || (sessionRunner === "cli" && !permissionOptions(meta.cliId).some(o => o.id === permissionId && o.enabled))) {
-        toast("请选择当前运行时支持的权限，草稿已保留", "err"); return false;
-      }
-      const enriched: ContextRef[] = [];
-      for (const ref of refs) {
-        if (ref.objectId.startsWith("office:")) {
-          if (!props.projectId || !props.officeFiles?.some(f => `office:${f.id}` === ref.objectId)) { toast("办公引用不属于当前项目，未发送", "err"); return false; }
-          const content = officeFileContentText(props.projectId, ref.objectId.slice(7));
-          if (!content) { toast(`引用不可读取：${ref.display}，草稿已保留`, "err"); return false; }
-          enriched.push({ ...ref, content: content.slice(0, 12000) });
-        } else if (ref.kind === "session") {
-          // CR-063：按会话真实归属校验，不依赖已加载列表（未加载的老会话也可引用）。
-          const sourceMeta = await api.chatSessionGet(ref.objectId).catch(() => null);
-          if (!sourceMeta || !inSessionScope(sourceMeta, props.projectId, props.serverId)) { toast("引用会话不属于当前项目，未发送", "err"); return false; }
-          // 现有后端不处理 session 引用；真实读取当前项目会话并明确注入消息，不伪调用。
-          const source = await api.chatMessages(ref.objectId);
-          text += `\n\n[引用当前项目会话：${ref.display}]\n${source.filter(m => m.role === "user" || m.role === "assistant").map(m => `${m.role}: ${m.content}`).join("\n").slice(0, 12000)}`;
-          // 引用已展开为受检会话正文；现后端没有session类型，不能仍发送不支持的引用。
-        } else enriched.push(ref);
+      let permissionId: string | null | undefined;
+      let enriched: ContextRef[];
+      let requestText = text;
+      if (!promotedDraft) {
+        // CR-069：平台会话不依赖 CLI；校验平台模型（provider+model 在候选内）。
+        if (sessionRunner !== "platform" && (!meta.cliId || !cliCands.some(c => c.id === meta.cliId))) {
+          toast("CLI 未配置或已失效，请重新选择已安装且启用的 CLI", "err"); return false;
+        }
+        const model = compatibleModels(models, meta.cliId, sessionRunner, meta).find(m => m.providerId === meta.providerId && m.modelId === meta.modelId);
+        if ((sessionRunner === "platform" || meta.modelId) && !model) { toast("会话模型未配置或已失效，请重新选择可用模型，草稿已保留", "err"); return false; }
+        if (model && Object.keys(model.efforts).length > 0 && effectiveEfforts(model.efforts).length === 0) {
+          toast("该模型没有可用的思考档位，请重新选择模型，草稿已保留", "err"); return false;
+        }
+        if (model && meta.effort && !effectiveEfforts(model.efforts).includes(meta.effort)) { toast("思考档位已失效，请在模型浮层重新选择", "err"); return false; }
+        permissionId = sessionRunner === "platform" ? platformSessionPermission(meta.permissionMode) : meta.permissionMode ?? "default";
+        if (permissionId === null || (sessionRunner === "cli" && !permissionOptions(meta.cliId).some(o => o.id === permissionId && o.enabled))) {
+          toast("请选择当前运行时支持的权限，草稿已保留", "err"); return false;
+        }
+        const refsResult = await enrichSendRefs(text, refs);
+        if (!refsResult.ok) { toast(refsResult.message, "err"); return false; }
+        requestText = refsResult.text;
+        enriched = refsResult.refs;
+      } else {
+        permissionId = sessionRunner === "platform" ? platformSessionPermission(meta.permissionMode) : meta.permissionMode ?? "default";
+        if (permissionId === null) { toast("请选择当前运行时支持的权限，草稿已保留", "err"); return false; }
+        requestText = preparedText;
+        enriched = preparedRefs ?? [];
       }
       // CR-104：优先沿用本会话已持久化的权限档位，再回退到前端最近一次选择。
       const worktreeExpected = worktreeStatus ? ["planned", "ready", "missing"].includes(worktreeStatus.state) : undefined;
-      const request: PendingSend = { sid: meta.id, text, refs: enriched.map(r => ({ ...r })), atts: atts.map(a => ({ ...a })), model: meta.modelId, providerId: meta.providerId, effort: meta.effort, runner: sessionRunner, cliId: meta.cliId ?? null, permissionId: permissionId ?? null, worktreeExpected, scope: targetScope, draftAttempt };
+      const request: PendingSend = { sid: meta.id, text: requestText, refs: enriched.map(r => ({ ...r })), atts: atts.map(a => ({ ...a })), model: meta.modelId, providerId: meta.providerId, effort: meta.effort, runner: sessionRunner, cliId: meta.cliId ?? null, permissionId: permissionId ?? null, worktreeExpected, scope: targetScope, draftAttempt };
 
       const active = turns.current.get(meta.id);
       if ((active && !active.finished) || await api.chatStatus(meta.id)) {
@@ -1768,8 +2196,10 @@ function Panel(props: PanelProps) {
       }
       const accepted = await dispatch(request);
       if (accepted) accept(meta);
+      else if (promotedDraft) await rollbackPromotedDraft(meta, draftAttempt);
       return accepted;
     } catch (e) {
+      if (promotedDraft && sendMeta) await rollbackPromotedDraft(sendMeta, draftAttempt).catch(() => {});
       if (draftAttempt && !draftAttempt.accepted) {
         const retained = retainRejectedAttempt(draftAttempt, sendMeta);
         if (!retained) restoreRejectedDraft(draftAttempt);
@@ -1790,16 +2220,65 @@ function Panel(props: PanelProps) {
     if (originalDraft.trim() !== text.trim()) return false;
     const input = overlay.scopeRef.current?.querySelector<HTMLTextAreaElement>("textarea.chat-ta");
     const selection = input ? { start: input.selectionStart, end: input.selectionEnd, direction: input.selectionDirection, scrollTop: input.scrollTop, focused: document.activeElement === input } : null;
+    const sendingProjectDraft = ordinaryProjectDraft && !sid;
+    if (sendingProjectDraft) {
+      cancelProjectDraftSave();
+      projectDraftSuppressed.current = true;
+      // CR-200：首条消息发送前先把最新正文/引用/附件/配置落为项目草稿，避免 debounce 未到导致提升找不到草稿。
+      await persistProjectDraftNow(props.projectId, targetScope);
+      if (scopeRef.current !== targetScope) {
+        projectDraftSuppressed.current = false;
+        return false;
+      }
+    }
     // CR-148：在任何 await/后台准备之前同步移出本次稿。使用原数组CAS，克隆仅供发送/恢复。
     const snapshot = createSendDraftAttempt({ scope: targetScope, sessionId: sid, draftKey: key,
       originalText: originalDraft, refs, atts, textRevision: 0, composerRevision: 0 });
-    if (!clearComposerDraft(key, { refs, atts })) return false;
+    if (!clearComposerDraft(key, { refs, atts })) {
+      if (sendingProjectDraft) projectDraftSuppressed.current = false;
+      return false;
+    }
     onDraftChange("");
     snapshot.textRevision = draftVersions.get(key) ?? 0;
     snapshot.composerRevision = composerDraftRevision(key);
-    void saveDraftNow(targetScope);
+    if (!sendingProjectDraft) void saveDraftNow(targetScope);
     const ok = await performSend(text, snapshot.refs, snapshot.atts, () => {}, snapshot);
-    if (ok || snapshot.accepted) return true;
+    if (ok || snapshot.accepted) {
+      if (sendingProjectDraft) {
+        projectDraftSuppressed.current = false;
+        projectDraftActive.current = false;
+        projectDraftTouched.current = false;
+        cancelProjectDraftSave();
+      }
+      return true;
+    }
+    if (sendingProjectDraft) {
+      projectDraftSuppressed.current = false;
+      const restored = getProjectDraft(targetScope);
+      const currentDraft = {
+        ...fillProjectDraft(restored),
+        text: snapshot.originalText,
+        refs: snapshot.refs.map(item => ({ ...item })),
+        atts: snapshot.atts.map(item => ({ ...item })),
+        revision: restored?.revision ?? 0,
+      };
+      projectDraftActive.current = true;
+      projectDraftTouched.current = true;
+      setComposerDraft(key, { refs: currentDraft.refs.map(item => ({ ...item })), atts: currentDraft.atts.map(item => ({ ...item })) });
+      setProjectDraftValue(currentDraft, targetScope);
+      setDraft(snapshot.originalText); draftRef.current = snapshot.originalText;
+      draftVersions.set(key, (draftVersions.get(key) ?? 0) + 1);
+      if (mounted.current && scopeRef.current === targetScope) {
+        requestAnimationFrame(() => {
+          if (!selection || !input?.isConnected || scopeRef.current !== targetScope || currentIdRef.current !== null) return;
+          input.setSelectionRange(selection.start, selection.end, selection.direction);
+          if (selection.focused && (document.activeElement === input || document.activeElement === document.body)) input.focus({ preventScroll: true });
+          input.scrollTop = selection.scrollTop;
+        });
+      }
+      await persistProjectDraftNow(props.projectId, targetScope);
+      return false;
+    }
     const targetKey = snapshot.draftKey;
     const current = { scope: snapshot.scope, sessionId: snapshot.sessionId, draftKey: targetKey,
       text: drafts.get(targetKey) ?? "", textRevision: draftVersions.get(targetKey) ?? 0,
@@ -2023,7 +2502,27 @@ function Panel(props: PanelProps) {
       toast("当前会话配置暂时锁定，请稍后重试", "warn"); return;
     }
     const meta = curRef.current;
-    if (!meta) { setRuntimeDraft({ ...target, scope }); return; }
+    if (!meta) {
+      if (ordinaryProjectDraft) {
+        const base = fillProjectDraft(getProjectDraft());
+        const cliId = target.runner === "cli" ? target.cliId : null;
+        const permissionId = target.runner === "platform"
+          ? platformPermissionChoice(base.permissionId) ?? savedPlatformPermission ?? "limited"
+          : savedCliPermissions[cliId ?? ""] ?? "default";
+        const candidates = compatibleModels(models, cliId, target.runner);
+        const next = candidates[0] ?? null;
+        updateDraftConfig({
+          runner: target.runner,
+          cliId,
+          providerId: next?.providerId ?? null,
+          modelId: next?.modelId ?? null,
+          effort: next ? (next.defaultEffort ?? effectiveEfforts(next.efforts)[0] ?? null) : null,
+          permissionId,
+        });
+        return;
+      }
+      setRuntimeDraft({ ...target, scope }); return;
+    }
     const sameRunner = target.runner === (meta.runner ?? "cli");
     if (sameRunner && (target.runner === "platform" || target.cliId === meta.cliId)) return;
     if (meta.messageCount > 0 || meta.binding) {
@@ -2052,6 +2551,34 @@ function Panel(props: PanelProps) {
     }
     cfgLock.current = true; setCfgBusy(true);
     try {
+      if (!curRef.current && ordinaryProjectDraft) {
+        if (patch.permissionId !== undefined) {
+          const valid = currentRunner === "platform"
+            ? platformPermissionChoice(patch.permissionId) !== null
+            : currentCliId !== null && permissionOptions(currentCliId).some(option => option.id === patch.permissionId && option.enabled);
+          if (!valid) throw new Error("已保留原草稿运行时，请重新选择会话权限");
+          updateDraftConfig({ permissionId: patch.permissionId });
+          return true;
+        }
+        const base = fillProjectDraft(getProjectDraft());
+        const providerId = patch.providerId ?? base.providerId ?? null;
+        const modelId = patch.modelId ?? base.modelId ?? null;
+        if (!providerId || !modelId) throw new Error("请先选择可用模型");
+        const candidate = compatibleModels(models, currentCliId, currentRunner, { providerId, modelId })
+          .find(m => m.providerId === providerId && m.modelId === modelId);
+        if (!candidate) throw new Error("会话模型已失效，请重新选择可用模型");
+        const efforts = effectiveEfforts(candidate.efforts);
+        const sameModel = base.providerId === providerId && base.modelId === modelId;
+        let effort: string | null = patch.effort !== undefined
+          ? patch.effort
+          : (sameModel && base.effort && efforts.includes(base.effort) ? base.effort : candidate.defaultEffort ?? efforts[0] ?? null);
+        if (effort && !efforts.includes(effort)) {
+          if (patch.effort !== undefined) throw new Error("思考档位已失效，请重新选择");
+          effort = null;
+        }
+        updateDraftConfig({ providerId, modelId, effort });
+        return true;
+      }
       const meta = curRef.current ?? await createSession(true, props.featureTarget?.featureId);
       const selection = selectionFence.current.current();
       const accepts = () => viewing(meta.id, scope) && selectionFence.current.accepts(selection);
@@ -2279,6 +2806,7 @@ function Panel(props: PanelProps) {
       if (mounted.current && scopeRef.current === scope && selection === loadSerial.current && inSessionScope(meta, props.projectId, props.serverId)) void openSession(meta, undefined, readRevision);
     } catch (error) { toast(sendFailureText(error), "warn"); }
   };
+  const draftView = Boolean(ordinaryProjectDraft && !cur && (projectDraft !== null || (sessionsPage.loading !== "first" && sessions.length === 0)));
   // CR-116：阅读列控制器（宽档可拖左右留白；中／窄档由容器宽度固定）。值仅存内存。
   const readingColumn = useReadingColumn(overlay.scopeRef);
   return <div ref={overlay.scopeRef} className={`chat-panel ${props.className ?? ""}`} hidden={props.visible === false} aria-label="AI 会话" data-ai-scope={scope} style={{ height: props.height ?? "100%", ...(props.width ? { width: Math.min(620, Math.max(320, props.width)) } : {}), ...readingColumn.style }}>
@@ -2288,7 +2816,7 @@ function Panel(props: PanelProps) {
       {bgCount > 0 && <div className="chat-drop-wrap"><button className="chat-count-btn" data-chat-overlay-trigger="bg" aria-expanded={overlay.activeOverlay === "bg"} onClick={e => overlay.toggle("bg", e.currentTarget)}><Icon name="terminal" size={14} />{bgCount} 后台任务 <Icon name="chevronDown" size={12} /></button>
         {overlay.activeOverlay === "bg" && cur && <div className="chat-drop chat-drop-bg" data-chat-overlay="bg" role="dialog" aria-label="后台任务"><div className="chat-drop-h"><b>后台任务</b><span className="chat-drop-cap">仅本会话</span></div><div className="chat-drop-list">{[true, false].map(active => { const rows = bgRows.filter(b => (b.state === "运行中") === active); return <div className="chat-bg-group" key={String(active)}><div className="chat-bg-group-h"><span>{active ? "进行中" : "已结束"} {rows.length}</span>{!active && <button className="chat-bg-clear" disabled={!rows.length} onClick={() => { clearEndedBackground(cur.id); setBgOpenId(null); if (!getRuntime(cur.id).background.length) overlay.close(false); bumpRt(); }}>清空已结束</button>}</div>{!rows.length && <div className="chat-bg-empty">暂无记录</div>}{rows.map(b => <div className="chat-bg-row" key={b.id}><button className="chat-bg-head" aria-expanded={bgOpenId === b.id} onClick={() => setBgOpenId(prev => prev === b.id ? null : b.id)}><span className={`chat-bg-dot ${b.state === "运行中" ? "run" : b.state === "完成" ? "ok" : "fail"}`} /><span className="chat-bg-main"><b>{b.cmd}</b><span>{b.state} · 退出码 {b.exit} · {b.duration}</span></span><Icon name="chevronDown" size={12} /></button>{bgOpenId === b.id && <div className="chat-bg-detail"><span className="chat-bg-jobid">jobId {b.id}</span><pre>{b.output || "暂无输出"}</pre></div>}</div>)}</div>; })}</div><div className="chat-drop-f">{curRt?.recordsDemo ? "合成演示 · " : ""}只清展示，不终止任务</div></div>}
       </div>}
-      <span className="spacer" />{cur?.sessionRole === "executor" && cur.featureId && <span className="chat-scope-tag" title={`执行特性：${cur.featureTitle ?? cur.featureId}；本会话仅实现该Feature`} aria-label={`执行特性：${cur.featureTitle ?? cur.featureId}，单特性执行会话`}>FEAT · <b>{cur.featureId}</b></span>}<SessionMemoryMenu sessionId={cur?.id ?? null} projectId={props.projectId} messageCount={msgs.length} />{props.variant !== "workbench" && newButton}
+      <span className="spacer" />{cur?.sessionRole === "executor" && cur.featureId && <span className="chat-scope-tag" title={`执行特性：${cur.featureTitle ?? cur.featureId}；本会话仅实现该Feature`} aria-label={`执行特性：${cur.featureTitle ?? cur.featureId}，单特性执行会话`}>FEAT · <b>{cur.featureId}</b></span>}{draftView && <span className="chat-draft-badge" data-chat-draft-badge role="status">草稿</span>}<SessionMemoryMenu sessionId={cur?.id ?? null} projectId={props.projectId} messageCount={msgs.length} />{props.variant !== "workbench" && newButton}
     </div>
     <div className="chat-fade" />
     {/* 后端只读运行态横幅：仅在有真实数据时显示，空则不渲染。 */}
@@ -2320,13 +2848,22 @@ function Panel(props: PanelProps) {
       onRename={(s, title) => void renameSession(s, title)}
       onClose={() => overlay.close(true)}
     />}
-    <MessageList {...messageActions} stepsSlot={retiredSession ? <div className="chat-error-strip" role="status" aria-label="此执行器已移除">
+    {draftView ? <div className="chat-msgs-wrap" data-chat-draft-welcome>
+      <div className="chat-msgs chat-zcode-messages" style={{ justifyContent: "center" }}>
+        <div className="chat-empty chat-draft-empty">
+          <div className="chat-empty-icon" aria-hidden><Icon name="message" size={26} /></div>
+          <div className="chat-empty-title">开始一个新会话</div>
+          <div className="small">未发送的消息不会出现在历史中；离开后空白草稿丢弃，输入过的内容按项目保留，再次新建时回到输入框。</div>
+          <div className="chat-draft-hint">首条消息发送后才会生成正式会话，并排在非置顶会话第一位（置顶会话仍在前）。</div>
+        </div>
+      </div>
+    </div> : <MessageList {...messageActions} stepsSlot={retiredSession ? <div className="chat-error-strip" role="status" aria-label="此执行器已移除">
       <div className="chat-error-strip-head"><span className="chat-error-strip-icon" aria-hidden>!</span>
         <div className="chat-error-strip-main"><span className="chat-error-strip-title">此执行器已移除</span><span className="chat-error-strip-desc">{retiredExecutorText}</span></div>
         <button type="button" className="chat-error-strip-toggle" aria-label="查看移除详情" aria-expanded={retiredDetails} onClick={() => setRetiredDetails(value => !value)}><span>›</span></button>
       </div>
       <div className="chat-error-strip-detail" hidden={!retiredDetails}><pre>{currentCliId === "antigravity" ? "CLI_CANCELLED" : "CLI_RETIRED"}</pre></div>
-    </div> : undefined} msgs={msgs} subagents={agentRows} subagentRevision={runtimeRevision} projectId={props.projectId} rootUri={props.rootUri} officeFiles={props.officeFiles} visible={props.visible} working={working} onOpenAgent={id => { if (cur) props.onOpenAgent?.(cur.id, id); }} columnHandles={<ReadingColumnHandles controller={readingColumn} />} />
+    </div> : undefined} msgs={msgs} subagents={agentRows} subagentRevision={runtimeRevision} projectId={props.projectId} rootUri={props.rootUri} officeFiles={props.officeFiles} visible={props.visible} working={working} onOpenAgent={id => { if (cur) props.onOpenAgent?.(cur.id, id); }} columnHandles={<ReadingColumnHandles controller={readingColumn} />} />}
     <div className="chat-composer-wrap">
       {waitingElsewhere.length > 0 && <div className="chat-approval-locator" role="status">其他会话有 {waitingElsewhere.length} 项待审批。<button type="button" onClick={() => void locateApproval()}>查看待审批会话</button></div>}
       {showRunWatch && activeTurn && <CliRunWatch key={activeTurn.generation} turn={activeTurn} visible={props.visible !== false} onInspect={() => {

@@ -45,7 +45,7 @@ export function WorkspaceChangesBar(props: {
   }
   if (!summary) return null;
   const compact = (value: number) => value >= 1_000_000 ? `${Number((value / 1_000_000).toFixed(1))}m` : value >= 1000 ? `${Number((value / 1000).toFixed(1))}k` : String(value);
-  const description = `${summary.isWorktree ? "Worktree 变更" : "工作区变更"}，${summary.files.length} 个文件，新增 ${summary.totalAdditions} 行，删除 ${summary.totalDeletions} 行`;
+  const description = `${summary.isWorktree ? "Worktree 变更" : "工作区变更"}，${summary.files.length}个文件已更改，新增 ${summary.totalAdditions} 行，删除 ${summary.totalDeletions} 行`;
 
   const openDiff = async (path: string) => {
     setDiffLoading(path);
@@ -88,9 +88,9 @@ export function WorkspaceChangesBar(props: {
             aria-expanded={expanded}
             onClick={event => overlay.toggle("workspace-changes", event.currentTarget)}
           >
-            <span>{summary.files.length} 文件</span>
+            <span>{summary.files.length}个文件已更改</span>
             <span className="chat-ws-stat-add" data-testid="chat-workspace-additions" aria-label={`新增 ${summary.totalAdditions} 行`}>+{compact(summary.totalAdditions)}</span>
-            <span className="chat-ws-stat-del" data-testid="chat-workspace-deletions" aria-label={`删除 ${summary.totalDeletions} 行`}>−{compact(summary.totalDeletions)}</span>
+            <span className="chat-ws-stat-del" data-testid="chat-workspace-deletions" aria-label={`删除 ${summary.totalDeletions} 行`}>-{compact(summary.totalDeletions)}</span>
           </button>
         {expanded && <ChatConfigPopup name="workspace-changes" className="chat-ws-changes-pop" label="工作区变更文件">
           <div className="chat-ws-changes-head">

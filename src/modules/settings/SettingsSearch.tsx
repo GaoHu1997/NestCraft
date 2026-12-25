@@ -7,11 +7,13 @@ import { usePointerSort } from "./usePointerSort";
 import { AbilityChromeContext } from "./abilityChrome";
 import "./cr164-abilities.css";
 
+type EngineMeta = { name: string; free: boolean; desc: string; code: string; publicTier?: boolean };
 /** 引擎展示元数据；仅列后端真实支持的引擎，不展示未接入的占位引擎。 */
-const ENGINE_META: Record<string, { name: string; free: boolean; desc: string; code: string }> = {
+const ENGINE_META: Record<string, EngineMeta> = {
   bing: { name: "Bing", free: true, code: "B", desc: "默认引擎，中文语义与文档检索表现稳定；无需 API Key。" },
   ddg: { name: "DuckDuckGo", free: true, code: "D", desc: "免 Key 备用源；偶发反爬限流，失败时自动降级到下一启用引擎。" },
   tavily: { name: "Tavily", free: false, code: "T", desc: "AI 摘要与时间范围过滤友好；未配置 API Key 时测试与调用自动跳过。" },
+  keenable: { name: "Keenable", free: false, publicTier: true, code: "K", desc: "AI 原生独立搜索索引；未配置 API Key 时走公共档（按 IP 限流），配置后额度更高。" },
 };
 
 type TestState = { state: "waiting" | "running" | "ok" | "fail" | "skip"; text: string; meta?: string };
@@ -27,6 +29,7 @@ type SavedSnapshot = {
   engines: string[]; timeout: number; maxResults: number; cacheTtl: number;
   safeSearch: "off" | "moderate" | "strict"; market: string; webFetch: boolean;
   tavilyBase: string; hasTavilyKey: boolean;
+  keenableBase: string; hasKeenableKey: boolean;
 };
 
 /** CR-164：能力管理 · 搜索（统一流水线引擎卡 + 就近内联测试结果 + 2×3 参数 + 折叠安全条 + 停靠底栏）。 */
@@ -48,6 +51,9 @@ export function SettingsSearch() {
   const [tavilyBase, setTavilyBase] = useState("https://api.tavily.com");
   const [hasTavilyKey, setHasTavilyKey] = useState(false);
   const [tavilyKey, setTavilyKey] = useState("");
+  const [keenableBase, setKeenableBase] = useState("https://api.keenable.ai");
+  const [hasKeenableKey, setHasKeenableKey] = useState(false);
+  const [keenableKey, setKeenableKey] = useState("");
   const [saved, setSaved] = useState<SavedSnapshot | null>(null);
 
   const [expanded, setExpanded] = useState<string | null>(null);
@@ -75,9 +81,13 @@ export function SettingsSearch() {
       setTavilyBase(c.tavilyBase || "https://api.tavily.com");
       setHasTavilyKey(Boolean(c.hasTavilyKey));
       setTavilyKey("");
+      setKeenableBase(c.keenableBase || "https://api.keenable.ai");
+      setHasKeenableKey(Boolean(c.hasKeenableKey));
+      setKeenableKey("");
       setSaved({ engines: c.engines ?? [], timeout: c.timeout, maxResults: c.maxResults, cacheTtl: c.cacheTtl,
         safeSearch: c.safeSearch ?? "off", market: c.market ?? "zh-CN", webFetch: c.webFetch,
-        tavilyBase: c.tavilyBase || "https://api.tavily.com", hasTavilyKey: Boolean(c.hasTavilyKey) });
+        tavilyBase: c.tavilyBase || "https://api.tavily.com", hasTavilyKey: Boolean(c.hasTavilyKey),
+        keenableBase: c.keenableBase || "https://api.keenable.ai", hasKeenableKey: Boolean(c.hasKeenableKey) });
     } catch (e) {
       setError(errMsg(e));
     } finally {
@@ -96,7 +106,8 @@ export function SettingsSearch() {
   const dirty = !!saved && (JSON.stringify(engines) !== JSON.stringify(saved.engines)
     || timeoutSec !== saved.timeout || maxResults !== saved.maxResults || cacheTtl !== saved.cacheTtl
     || safeSearch !== saved.safeSearch || market !== saved.market || webFetch !== saved.webFetch
-    || tavilyBase !== saved.tavilyBase || Boolean(tavilyKey.trim()));
+    || tavilyBase !== saved.tavilyBase || Boolean(tavilyKey.trim())
+    || keenableBase !== saved.keenableBase || Boolean(keenableKey.trim()));
 
   const toggle = (id: string) =>
     setEngines((prev) => (prev.includes(id) ? prev.filter((e) => e !== id) : [...prev, id]));
@@ -132,6 +143,8 @@ export function SettingsSearch() {
         engines,
         tavilyBaseUrl: tavilyBase,
         tavilyKey: tavilyKey.trim() ? tavilyKey : undefined,
+        keenableBaseUrl: keenableBase,
+        keenableKey: keenableKey.trim() ? keenableKey : undefined,
         timeoutSec,
         maxResults,
         cacheTtlMin: cacheTtl,
@@ -140,6 +153,7 @@ export function SettingsSearch() {
         webFetchEnabled: webFetch,
       });
       setTavilyKey("");
+      setKeenableKey("");
       toast("搜索配置已保存");
       await load();
     } catch (e) {
@@ -148,6 +162,9 @@ export function SettingsSearch() {
       setSaving(false);
     }
   };
+  // 停靠底栏经 chrome 上下文按 [dirty, saving, testing] 重渲染；用 ref 取最新 save，避免 dirty 保持 true 期间继续编辑（如填写 Key）后点保存仍提交旧闭包状态（CR-194 验证发现）。
+  const saveRef = useRef(save);
+  saveRef.current = save;
 
   // 同步门禁防快速双击；固定本批引擎，后台最多两路，不阻塞窗口。
   const runTests = async (ids: string[]) => {
@@ -199,7 +216,7 @@ export function SettingsSearch() {
       </div>
       <div className="dock-actions">
         <button className="btn sm" type="button" disabled={saving || testing} onClick={() => { setTests({}); void load(); }}>还原</button>
-        <button className="btn sm primary" type="button" disabled={saving || testing} onClick={() => void save()}>{saving ? "保存中…" : "保存搜索配置"}</button>
+        <button className="btn sm primary" type="button" disabled={saving || testing} onClick={() => void saveRef.current()}>{saving ? "保存中…" : "保存搜索配置"}</button>
       </div>
     </>);
   }, [chrome, dirty, saving, testing]);
@@ -232,8 +249,10 @@ export function SettingsSearch() {
             const t = tests[id];
             const showCfg = !meta.free && expanded === id;
             const hasBelow = Boolean(t) || showCfg;
-            const statusCls = !enabled ? "muted" : !meta.free && !hasTavilyKey && id === "tavily" ? "warn" : t?.state === "fail" ? "bad" : "ok";
-            const statusText = !enabled ? "已停用" : !meta.free && !hasTavilyKey && id === "tavily" ? "未配置，将跳过" : t?.state === "fail" ? "上次测试失败" : "已启用";
+            const keyMissing = id === "tavily" && !hasTavilyKey;
+            const publicTier = Boolean(meta.publicTier) && !hasKeenableKey && !keenableKey.trim();
+            const statusCls = !enabled ? "muted" : keyMissing ? "warn" : publicTier ? "blue" : t?.state === "fail" ? "bad" : "ok";
+            const statusText = !enabled ? "已停用" : keyMissing ? "未配置，将跳过" : publicTier ? "已启用 · 公共档" : t?.state === "fail" ? "上次测试失败" : "已启用";
             const isSource = sort.source?.group === "engines" && sort.source.id === id;
             const dropCls = sort.target?.group === "engines" && sort.target.id === id ? (sort.target.after ? " drop-after" : " drop-before") : "";
             return (
@@ -248,7 +267,7 @@ export function SettingsSearch() {
                   <div className="eng-main">
                     <div className="eng-title-row">
                       <b>{meta.name}</b>
-                      <span className={`cap-pill ${meta.free ? "ok" : "warn"}`}>{meta.free ? "免费" : "API Key"}</span>
+                      <span className={`cap-pill ${meta.free ? "ok" : "warn"}`}>{meta.free ? "免费" : meta.publicTier ? "API Key / 公共档" : "API Key"}</span>
                       <span className={`cap-pill ${statusCls}`}>{statusText}</span>
                     </div>
                     <p className="eng-desc">{meta.desc}</p>
@@ -269,13 +288,23 @@ export function SettingsSearch() {
                   {t.state === "fail" && <button className="btn xs cap-btn-xs" type="button" disabled={!enabled} onClick={() => setEngines(prev => prev.filter(engine => engine !== id))}>{enabled ? "禁用" : "已停用"}</button>}
                 </div>}
                 {showCfg && <div className="eng-config-panel">
-                  <div className="eng-config-grid">
-                    <div className="cap-field"><label htmlFor="tavily-base-input">API 地址</label>
-                      <input className="cap-input mono" id="tavily-base-input" value={tavilyBase} onChange={(e) => setTavilyBase(e.target.value)} aria-label="Tavily API 地址" /></div>
-                    <div className="cap-field"><label htmlFor="tavily-key-input">API Key <span className="field-hint">{hasTavilyKey ? "已配置" : "未配置"}</span></label>
-                      <input className="cap-input" id="tavily-key-input" type="password" value={tavilyKey} onChange={(e) => setTavilyKey(e.target.value)} placeholder={hasTavilyKey ? "已配置（留空保持不变）" : "填写 Tavily API Key"} aria-label="Tavily API Key" autoComplete="off" /></div>
-                  </div>
-                  <p className="eng-config-note">密钥仅写入本机受管密钥文件，界面与日志均不回显明文；留空保存表示不改动。</p>
+                  {id === "keenable" ? <>
+                    <div className="eng-config-grid">
+                      <div className="cap-field"><label htmlFor="keenable-base-input">API 地址</label>
+                        <input className="cap-input mono" id="keenable-base-input" value={keenableBase} onChange={(e) => setKeenableBase(e.target.value)} aria-label="Keenable API 地址" /></div>
+                      <div className="cap-field"><label htmlFor="keenable-key-input">API Key <span className="field-hint">{hasKeenableKey ? "已配置" : "未配置（将使用公共档）"}</span></label>
+                        <input className="cap-input" id="keenable-key-input" type="password" value={keenableKey} onChange={(e) => setKeenableKey(e.target.value)} placeholder={hasKeenableKey ? "已配置（留空保持不变）" : "填写 Keenable API Key（可留空使用公共档）"} aria-label="Keenable API Key" autoComplete="off" /></div>
+                    </div>
+                    <p className="eng-config-note">未填写 API Key 时自动使用 Keenable 公共档（按 IP 限流、额度较低，请求携带应用标识）；密钥仅写入本机受管密钥文件，界面与日志均不回显明文；留空保存表示不改动。</p>
+                  </> : <>
+                    <div className="eng-config-grid">
+                      <div className="cap-field"><label htmlFor="tavily-base-input">API 地址</label>
+                        <input className="cap-input mono" id="tavily-base-input" value={tavilyBase} onChange={(e) => setTavilyBase(e.target.value)} aria-label="Tavily API 地址" /></div>
+                      <div className="cap-field"><label htmlFor="tavily-key-input">API Key <span className="field-hint">{hasTavilyKey ? "已配置" : "未配置"}</span></label>
+                        <input className="cap-input" id="tavily-key-input" type="password" value={tavilyKey} onChange={(e) => setTavilyKey(e.target.value)} placeholder={hasTavilyKey ? "已配置（留空保持不变）" : "填写 Tavily API Key"} aria-label="Tavily API Key" autoComplete="off" /></div>
+                    </div>
+                    <p className="eng-config-note">密钥仅写入本机受管密钥文件，界面与日志均不回显明文；留空保存表示不改动。</p>
+                  </>}
                 </div>}
               </div>
             );

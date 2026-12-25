@@ -138,8 +138,16 @@ interface Toast {
   text: string;
 }
 
+/** CR-199：宿主嵌入挂载选项。管理页卡片通过 onOpenSource 打开对象标签；数据源标签传入 initialSourceId 直接进入单数据源工作区。 */
+export interface AppMountOptions {
+  initialSourceId?: string;
+  showSourceBack?: boolean;
+  onOpenSource?: (source: { id: string; name: string }) => void;
+}
+
 export class App {
   private root: HTMLElement;
+  private readonly mountOptions: AppMountOptions;
   private shell!: HTMLElement;
   private menuHost!: HTMLElement;
   private ribbonHost!: HTMLElement;
@@ -246,8 +254,14 @@ export class App {
   private managerEl!: HTMLElement;
   private backBar!: HTMLButtonElement;
 
-  constructor(root: HTMLElement) {
+  constructor(root: HTMLElement, options: AppMountOptions = {}) {
     this.root = root;
+    this.mountOptions = options;
+    if (options.initialSourceId) {
+      /* CR-199：数据源对象标签内直接以单数据源工作区模式启动，不显示数据源管理卡片页。 */
+      this.viewMode = "source";
+      this.activeSourceId = options.initialSourceId;
+    }
     this.buildSkeleton();
   }
 
@@ -479,7 +493,7 @@ export class App {
     });
     this.sidebar.appendChild(this.tree.el);
 
-    // 单数据源工作区：左上角返回数据源管理页。
+    // 单数据源工作区返回按钮仅在独立运行且未关闭时提供；栖造对象标签模式下按用户口径移除。
     this.backBar = document.createElement("button");
     this.backBar.type = "button";
     this.backBar.className = "source-back-btn";
@@ -487,7 +501,7 @@ export class App {
     this.backBar.innerHTML = '<span aria-hidden="true">←</span><span>数据源管理</span>';
     this.backBar.hidden = true;
     this.backBar.addEventListener("click", () => this.showSourceManager());
-    this.sidebar.insertBefore(this.backBar, this.tree.el);
+    if (this.mountOptions.showSourceBack !== false) this.sidebar.insertBefore(this.backBar, this.tree.el);
 
     this.setupSplitter();
     this.setupInfoSplitter();
@@ -503,6 +517,10 @@ export class App {
     this.refreshTree();
     this.renderTabs();
     this.renderStatus();
+    if (this.mountOptions.initialSourceId) {
+      /* CR-199：数据源对象标签直接进入该数据源的树/工作区，复用原进入逻辑（选中并展开连接根）。 */
+      this.enterSource(this.mountOptions.initialSourceId);
+    }
     // 自动任务：载入任务并启动调度（应用运行期间按间隔到期执行）
     window.addEventListener("beforeunload", e => {
       if (!this.exitApproved && (this.draftPreparing || this.manualTransactionController.hasActive() || this.tabs.some(tab => this.views.get(tab.id)?.draftDirty()))) {
@@ -527,7 +545,7 @@ export class App {
     this.shell.classList.toggle("source-manage-mode", manage);
     this.shell.classList.toggle("source-workspace-mode", !manage);
     if (this.managerEl) this.managerEl.hidden = !manage;
-    if (this.backBar) this.backBar.hidden = manage;
+    if (this.backBar) this.backBar.hidden = manage || this.mountOptions.showSourceBack === false;
     if (this.ribbon?.el) this.ribbon.el.style.display = this.toolbarVisible ? "" : "none";
     if (this.sidebar) this.sidebar.style.display = this.sidebarVisible ? "" : "none";
     if (this.splitter) this.splitter.style.display = this.sidebarVisible ? "" : "none";
@@ -540,6 +558,21 @@ export class App {
     this.tree.select(null);
     this.applyViewMode();
     this.renderManager();
+  }
+
+  /** 点击卡片：嵌入栖造时交给宿主打开/复用顶部对象标签；独立运行时沿用原地进入。 */
+  private openSourceFromManager(connId: string): void {
+    const cfg = this.connections.find((c) => c.id === connId);
+    if (!cfg) {
+      this.toast("error", "数据源不存在或已移除");
+      this.renderManager();
+      return;
+    }
+    if (this.mountOptions.onOpenSource) {
+      this.mountOptions.onOpenSource({ id: cfg.id, name: cfg.name });
+      return;
+    }
+    this.enterSource(connId);
   }
 
   /** 点击卡片进入数据源：左侧树只显示这个数据源，工作区保持原有功能。 */
@@ -672,7 +705,7 @@ export class App {
       foot.className = "source-card-foot";
       foot.textContent = "进入数据源 →";
       card.append(top, name, addr, meta, foot);
-      card.addEventListener("click", () => this.enterSource(cfg.id));
+      card.addEventListener("click", () => this.openSourceFromManager(cfg.id));
       grid.appendChild(card);
     }
     root.appendChild(grid);

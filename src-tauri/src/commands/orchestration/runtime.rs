@@ -5440,6 +5440,23 @@ fn acp_mcp_server(name: &str, url: &str, token: &str, wait_seconds: u64) -> Resu
     )
 }
 
+/// codex 子进程以 env_clear 启动，MCP 覆盖里的 env_vars 只按名称从子进程环境取值；
+/// 不注入则 broker 拿不到网关地址与令牌，必需 MCP 握手失败并终止会话。
+fn bind_codex_node_broker_env(
+    dispatch: &mut crate::commands::dispatch::DispatchConfig,
+    url: &str,
+    token: &str,
+) {
+    dispatch.env.insert(
+        super::review_artifact_transport::URL_ENV.into(),
+        url.to_string(),
+    );
+    dispatch.env.insert(
+        super::review_artifact_transport::TOKEN_ENV.into(),
+        token.to_string(),
+    );
+}
+
 /// Configure the ordinary Claude/Codex launch to use the node broker only.
 /// This helper deliberately does not alter provider/model selection or the
 /// legacy review/reverse configurations.
@@ -5476,6 +5493,7 @@ fn configure_node_broker(
         }
         "codex" => {
             let quote = |value: &str| serde_json::to_string(value).map_err(|e| e.to_string());
+            bind_codex_node_broker_env(dispatch, url, token);
             let enabled = gateway
                 .names
                 .iter()
@@ -6348,7 +6366,7 @@ async fn read_final_message(path: &std::path::Path) -> Result<String, String> {
     Ok(text)
 }
 fn safe_error(raw: &str) -> String {
-    let text = raw.to_ascii_lowercase();
+    let text = error_text(raw);
     let status = safe_http_status(raw);
     let retry_after = safe_retry_after_ms(raw);
     let permission_or_auth_rejection = [
@@ -6416,13 +6434,31 @@ fn safe_error(raw: &str) -> String {
     } else if text.contains("unknown field")
         || text.contains("unexpected argument")
         || text.contains("unrecognized")
-        || text.contains("config")
         || text.contains("invalid model_catalog")
+        || text.contains("invalid config")
+        || text.contains("unknown config")
+        || text.contains("config error")
+        || text.contains("error loading config")
+        || text.contains("failed to load config")
+        || text.contains("could not parse config")
+        || text.contains("failed to parse config")
     {
         "config_missing：CLI不支持当前配置或隔离参数，请在设置更新CLI后重试".into()
     } else {
         "exec_failed：CLI未返回有效完成帧或执行失败，请查看模型配置并重试".into()
     }
+}
+
+/// CLI 的弃用或环境警告不是失败原因；归类前剔除警告行，避免警告中的字样污染诊断。
+fn error_text(raw: &str) -> String {
+    raw.lines()
+        .filter(|line| {
+            let trimmed = line.trim_start().to_ascii_lowercase();
+            !(trimmed.starts_with("warning:") || trimmed.starts_with("warning "))
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+        .to_ascii_lowercase()
 }
 
 fn safe_http_status(raw: &str) -> Option<u16> {
@@ -9387,6 +9423,42 @@ mod error_tests {
             Some(8_000)
         );
         assert_eq!(classify("exec_failed：检查模型配置"), "exec_failed");
+    }
+
+    #[test]
+    fn cli_warnings_do_not_poison_failure_classification() {
+        let codex_stderr = "WARNING: proceeding, even though we could not create PATH aliases: Cannot create Codex helper binaries because CODEX_HOME resolves to a temporary directory.\nWarning: -c/--config for web_search is deprecated. Use --web-search <MODE>.\nReading additional input from stdin. Close stdin to start the turn.\n2026-12-25T08:44:35.699075Z ERROR codex_core::session: Failed to create session: required MCP servers failed to initialize: nestcraft_node: handshaking with MCP server failed: connection closed: initialize response: connection closed: initialize response\nError: thread/start: thread/start failed: error creating thread: Fatal error: Failed to initialize session: required MCP servers failed to initialize: nestcraft_node: handshaking with MCP server failed: connection closed (code -32603)";
+        assert_eq!(classify(&safe_error(codex_stderr)), "exec_failed");
+        assert_eq!(
+            classify(&safe_error("Warning: -c/--config for web_search is deprecated.")),
+            "exec_failed"
+        );
+        assert_eq!(
+            classify(&safe_error("error: unexpected argument '--profile' found")),
+            "config_missing"
+        );
+    }
+
+    #[test]
+    fn codex_node_broker_environment_carries_gateway_url_and_token() {
+        let mut dispatch = crate::commands::dispatch::empty_config();
+        let url = "http://127.0.0.1:4567/review-mcp";
+        let token = "0123456789abcdef0123456789abcdef";
+        bind_codex_node_broker_env(&mut dispatch, url, token);
+        assert_eq!(
+            dispatch
+                .env
+                .get(super::super::review_artifact_transport::URL_ENV)
+                .map(String::as_str),
+            Some(url)
+        );
+        assert_eq!(
+            dispatch
+                .env
+                .get(super::super::review_artifact_transport::TOKEN_ENV)
+                .map(String::as_str),
+            Some(token)
+        );
     }
 }
 

@@ -21,7 +21,9 @@ html[data-theme='dark'] .brand-mark { background: #dff3ec; border-color: #b9dccf
 .nc-avatar { width: 30px; height: 30px; display: grid; place-items: center; background: var(--primary-soft); color: var(--primary-strong); border: 1px solid var(--primary-line); border-radius: 50%; font-size: 11px; font-weight: 600; flex-shrink: 0; cursor: pointer; }
 .nc-body { display: flex; flex: 1; min-height: 0; }
 .nc-app.office-active .nc-sidebar { display: none; }
-.nc-sidebar { width: 224px; flex: 0 0 224px; padding: 14px 12px 12px; overflow-y: auto; }
+.nc-sidebar { width: 224px; flex: 0 0 224px; padding: 10px; gap: 0; }
+.nc-sidebar > .pane-handle.left { right: 0; }
+.nc-sidebar > .pane-handle.left::after { left: auto; right: 0; }
 .nc-sidebar .nav-label { padding: 0 10px 8px; font-size: 11px; color: var(--muted); font-weight: 600; }
 .nc-sidebar .nav-item { height: 36px; min-height: 36px; font-size: 13px; font-weight: 400; color: var(--ink-2); }
 .nc-sidebar .nav-item.active { color: var(--primary-strong); font-weight: 600; }
@@ -36,8 +38,8 @@ html[data-theme='dark'] .brand-mark { background: #dff3ec; border-color: #b9dccf
 .nc-side-empty { padding: 6px 10px; font-size: 11px; color: var(--muted); }
 /* CR-068 H01：账户/设置入口是侧栏（aside，flex 列）的直接 flex 子项，
    贴底由 `.nc-side-avatar-frame` 的 margin-top:auto 承担（见 cr051-v6.css），
-   内部按钮不再持有 auto 外边距。长菜单仍由 .nc-sidebar 的 overflow-y:auto 滚动。 */
-.nc-side-user { display: flex; align-items: center; gap: 10px; border: none; border-top: 1px solid var(--line-soft); background: transparent; padding: 18px 10px 8px; text-align: left; width: 100%; cursor: pointer; }
+   内部按钮不再持有 auto 外边距。长菜单由 .nc-nav-list 独立滚动。 */
+.nc-side-user { display: flex; align-items: center; gap: 9px; border: none; border-top: 1px solid var(--line-soft); background: transparent; padding: 11px 8px 6px; text-align: left; width: 100%; cursor: pointer; }
 .nc-side-user .grow { display: flex; flex-direction: column; line-height: 1.3; }
 .nc-side-user b { font-size: 12px; color: var(--ink); }
 .nc-side-user small { font-size: 11px; color: var(--muted); }
@@ -91,3 +93,36 @@ html[data-theme='dark'] .brand-mark { background: #dff3ec; border-color: #b9dccf
    （680×660）不经过本组件，不受影响。 */
 dialog.nc-dialog-auto[open] { height: fit-content; min-height: 0; }
 .nc-dialog-auto .modal-body { flex: 0 1 auto; max-height: min(62vh, 560px); }
+
+/* ---------- CR-196：主菜单普通（224px）/ 极窄（64px）双形态 ---------- */
+.nc-nav-head { flex: none; height: 32px; display: flex; align-items: center; justify-content: space-between; padding: 0 0 0 10px; margin-bottom: 6px; }
+.nc-sidebar .nc-nav-head .nav-label { padding: 0; }
+.nc-nav-toggle { width: 28px; height: 28px; padding: 0; display: inline-grid; place-items: center; flex: none; border: 0; border-radius: 6px; background: transparent; color: var(--muted); cursor: pointer; }
+.nc-nav-toggle:hover { background: var(--surface-3); color: var(--ink); }
+.nc-nav-toggle:focus-visible { outline: 2px solid var(--primary); outline-offset: 1px; }
+.nc-nav-list { display: flex; flex-direction: column; gap: 16px; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+.nc-nav-group { display: flex; flex-direction: column; gap: 2px; flex: none; }
+.nc-nav-group .nav-item { flex: none; }
+.nc-sidebar .nav-item { border-radius: 7px; gap: 9px; }
+.nc-sidebar .nav-item > span:not(.nc-nav-count) { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.nc-sidebar .nav-item > .ui-icon { width: 18px; height: 18px; color: var(--muted); flex: none; }
+.nc-sidebar .nav-item.active .nc-nav-count { color: var(--primary-strong); }
+.nc-sidebar .nav-item:hover > .ui-icon { color: var(--ink-2); }
+.nc-sidebar .nav-item.active > .ui-icon { color: var(--primary-strong); }
+.nc-sidebar .nav-item:focus-visible { outline: 2px solid var(--primary); outline-offset: 1px; }
+.nc-sidebar.nc-nav-narrow { padding: 10px 8px; }
+.nc-sidebar.nc-nav-narrow .nc-nav-list { margin-inline: -8px; scrollbar-gutter: stable both-edges; }
+.nc-sidebar.nc-nav-narrow .nc-nav-head { justify-content: center; padding: 0; }
+.nc-sidebar.nc-nav-narrow .nc-nav-head .nav-label { display: none; }
+.nc-sidebar.nc-nav-narrow .nc-nav-toggle svg { transform: scaleX(-1); }
+.nc-sidebar.nc-nav-narrow .nav-item { width: 40px; height: 40px; min-height: 40px; margin: 0 auto; padding: 0; justify-content: center; border-radius: 9px; }
+.nc-sidebar.nc-nav-narrow .nav-item > span:not(.nc-nav-count) { display: none; }
+.nc-sidebar.nc-nav-narrow .nav-item > .ui-icon { width: 20px; height: 20px; }
+.nc-sidebar.nc-nav-narrow .nc-nav-count,
+.nc-sidebar.nc-nav-narrow .nc-side-user .grow,
+.nc-sidebar.nc-nav-narrow .nc-side-user > .ui-icon { display: none; }
+.nc-sidebar.nc-nav-narrow .nc-side-user { justify-content: center; padding: 11px 0 4px; }
+@media (max-width: 960px) {
+  .nc-sidebar .nc-nav-toggle { display: none; }
+  .nc-sidebar .nc-nav-head { justify-content: center; padding: 0; }
+}

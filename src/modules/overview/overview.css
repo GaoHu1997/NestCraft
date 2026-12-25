@@ -1,12 +1,6 @@
 /* CR-078 / UI-CR078-v8：概览页（日程 / 用量）。从设计稿 cr078.css 迁移，前缀 ov-。
    滚动遵守 UI-SCROLL-001：不新增常显滚动条样式（共享 src/components/scrollbar.ts 覆盖）。 */
 
-/* ---------- 页签 ---------- */
-.ov-tabs { display: flex; align-items: center; gap: 2px; margin: -6px 0 16px; border-bottom: 1px solid var(--line); }
-.ov-tab { display: inline-flex; align-items: center; gap: 6px; height: 34px; padding: 0 12px; margin-bottom: -1px; border-bottom: 2px solid transparent; color: var(--ink-2); font-size: 13px; font-weight: 500; }
-.ov-tab:hover { color: var(--ink); }
-.ov-tab.active { color: var(--primary-strong); border-bottom-color: var(--primary); font-weight: 600; }
-
 /* ---------- 日程两栏 ---------- */
 .ov-schedule { display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: 16px; align-items: stretch; }
 .ov-cal-card { overflow: hidden; }

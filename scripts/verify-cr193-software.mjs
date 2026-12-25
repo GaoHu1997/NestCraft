@@ -40,7 +40,8 @@ createRoot(document.getElementById('root')!).render(
 fs.writeFileSync(path.join(outDir, 'harness.tsx'), harness, 'utf8');
 const tauriStubs = {
   '@tauri-apps/api/core': `export class Channel { constructor() { this.onmessage = null; } }
-export async function invoke(cmd, args) { return window.__ipc(cmd, args); }`,
+export async function invoke(cmd, args) { return window.__ipc(cmd, args); }
+export function convertFileSrc(path) { return path; }`,
   '@tauri-apps/api/event': `export async function listen() { return () => {}; }`,
   '@tauri-apps/api/app': `export async function getVersion() { return '0.0.15'; }`,
 };
@@ -175,7 +176,7 @@ try {
   const sub = await page.locator('.set-head-sub').innerText();
   check('页头说明为三题指纹口径', sub.includes('三道整数挑战取样，比对指纹库列出最可能的模型'));
   const initialText = await page.locator('dialog.set-modal').innerText();
-  check('页面无客户端身份 / 20 针 / 评分 等级 真伪 渠道', !/客户端身份|20\s*针|评分|等级|真伪|渠道/.test(initialText));
+  check('页面无客户端身份 / 20 针 / 评分 等级 真伪 渠道 / 历史记录入口', !/客户端身份|20\s*针|评分|等级|真伪|渠道|历史记录/.test(initialText) && await page.locator('.cr193-hist-btn, .cr193-hist-pop').count() === 0);
   const g0 = await geometry();
   check('初始三段卡片固定几何 122/180·130/226 页高 544 无溢出', JSON.stringify(g0) === FIXED);
   const prompts0 = await page.locator('.cr193-chal-prompt').allInnerTexts();
@@ -234,22 +235,6 @@ try {
   await page.keyboard.press('Escape');
   check('Esc 关闭全部候选浮层', (await page.locator('.cr193-cand-pop').count()) === 0);
 
-  await page.locator('.cr193-hist-btn').click();
-  await page.waitForSelector('.cr193-hist-pop');
-  check('历史下拉记录本次：第一候选 gpt-6.2-sol 86%', (await page.locator('.cr193-hist-pop [role="option"]').count()) === 1 && (await page.locator('.cr193-hist-pop').innerText()).includes('第一候选') && (await page.locator('.cr193-hist-pop').innerText()).includes('gpt-6.2-sol') && (await page.locator('.cr193-hist-pop').innerText()).includes('86%'));
-  const hok = await page.evaluate(() => {
-    const A = document.querySelector('.cr193-hist-btn').getBoundingClientRect();
-    const B = document.querySelector('.cr193-hist-pop').getBoundingClientRect();
-    const vw = document.documentElement.clientWidth;
-    return B.top >= A.bottom && B.top - A.bottom <= 10 && Math.abs(B.right - A.right) <= 2 && B.left >= 0 && B.right <= vw && A.right <= vw;
-  });
-  check('历史下拉锚定在「历史记录」按钮下方右侧、不出视口', hok);
-  await page.locator('.cr193-hist-pop [role="option"]').first().click();
-  await page.waitForSelector('.cr193-res-banner--info');
-  check('历史回看显示信息条与退出入口且几何不变', (await page.locator('.cr193-res-banner--info').innerText()).includes('历史回看') && (await page.locator('.cr193-res-banner--info').innerText()).includes('退出历史回看') && JSON.stringify(await geometry()) === FIXED);
-  await page.locator('.cr193-res-banner--info .cr193-link').click();
-  check('退出历史回看恢复当前结果', (await page.locator('.cr193-res-banner--info').count()) === 0 && (await page.locator('.cr193-hero-name').innerText()) === 'gpt-6.2-sol');
-
   await page.evaluate(() => { window.__detect.scenario = 'lowconf'; });
   await page.locator('.cr193-run-btn').click();
   await page.waitForTimeout(60);
@@ -301,8 +286,8 @@ try {
 
   check('0 页面脚本异常', errs.length === 0);
   fs.writeFileSync('docs/Test/cr193-software-results.json', JSON.stringify({
-    task: 'CR-193 真实组件（esbuild + Playwright）验证', time: new Date().toISOString(),
-    component: 'src/modules/settings/SettingsModelProbe.tsx（经 SettingsCenter 渲染）',
+    task: 'CR-193 真实组件（esbuild + Playwright）验证（UI-CR193-v4，历史记录已移除）', time: new Date().toISOString(),
+    component: 'src/modules/settings/SettingsModelProbe.tsx（经 SettingsCenter 渲染，UI-CR193-v4）',
     ipc: 'window.__ipc 模拟 model_detect_* / provider_list；非真实 Tauri / 供应商 / 指纹库',
     checksPassed: checks.length, checks, pageErrors: errs,
     screenshots: fs.readdirSync(shotDir).filter(f => f.endsWith('.png')).sort(),

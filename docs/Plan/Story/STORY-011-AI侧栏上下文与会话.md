@@ -7,6 +7,12 @@ parent: FEAT-010
 
 # STORY-011：AI 侧栏上下文与会话
 
+## CR-205：AI 侧栏开关图标重绘（2026-12-25，仅需求与设计 · 待确认编码授权）
+
+- FEAT-010／STORY-011 视觉增量；用户指令「重绘这两个图标……ai侧栏的图标使用图1」。需求 [CR-205](../../PRD/CR-205-AI侧栏与工作区图标重绘.md)，工作区图标同 CR 登记在 [STORY-250](STORY-250-主菜单极窄与普通双形态.md)。**仅设计，未授权编码，未改正式软件。**
+- 重绘 `aiSidebar`：圆角面板右上开口＋实心 Ai 字标＋圆角四角星芒（24×24、1.7px、`currentColor`）。设计稿把项目页顶栏 `.pw-ai-toggle` 的图标由 `aiBot` 换为 `aiSidebar`（18px、30×30），默认／悬停／展开三态与浅深主题沿用现行令牌；工作台页签仍按 CR-096 隐藏开关。
+- 不改开关位置、尺寸、文案、`aria-label`／`title`、开合行为；`aiBot` 保留给其它用途。设计验证 `node scripts/verify-cr205-design.mjs` **117/117、0 页面异常、19 图**。入口 [仿真原型UI.html?design=icons-cr205](../../UI/仿真原型UI.html?design=icons-cr205)，说明 [UI-CR205](../../UI/文档/UI-CR205-AI侧栏与工作区图标重绘.md)。替换 `src/modules/projects/Workspace.tsx` 的引用属于 AC-CR205-02，待另行编码授权。
+
 ## CR-148：运行时与权限触发器（2026-12-09）
 
 - FEAT-010／P1；用户明确授权，执行只使用子代理。[CR-148](../../PRD/CR-148-CLI工具派发与输入交互修复.md)／[工作包](../../LLD/WP-CR148-工具派发与输入修复.md)；开发中，既有验收保持。

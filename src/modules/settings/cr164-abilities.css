@@ -209,9 +209,11 @@ html[data-theme="dark"] .set-modal {
 .set-modal .eng-emblem.bing { background: #e8f3ff; color: #0b6bcb; border-color: #c7e0ff; }
 .set-modal .eng-emblem.ddg { background: #fff1eb; color: #d64e24; border-color: #fbd5c6; }
 .set-modal .eng-emblem.tavily { background: #f1effd; color: #614ad3; border-color: #d6cefb; }
+.set-modal .eng-emblem.keenable { background: #e6f7f1; color: #0f7a5a; border-color: #bde6d6; }
 html[data-theme="dark"] .set-modal .eng-emblem.bing { background: #19293e; color: #6eb5ff; border-color: #29466a; }
 html[data-theme="dark"] .set-modal .eng-emblem.ddg { background: #33201b; color: #ff8e6b; border-color: #573329; }
 html[data-theme="dark"] .set-modal .eng-emblem.tavily { background: #262238; color: #b5a7ff; border-color: #42396a; }
+html[data-theme="dark"] .set-modal .eng-emblem.keenable { background: #143128; color: #5fd3ae; border-color: #225244; }
 .set-modal .eng-main { min-width: 0; }
 .set-modal .eng-title-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .set-modal .eng-title-row b { font-size: 13.5px; font-weight: 650; color: var(--set-ink); }

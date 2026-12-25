@@ -25,8 +25,12 @@ pub(crate) const K_MARKET: &str = "search.web.bingMarket";
 const K_TIMEOUT: &str = "search.web.timeoutSec";
 const K_MAXRESULTS: &str = "search.web.maxResults";
 const K_WEBFETCH: &str = "search.webFetch.enabled";
+const K_KEENABLE_BASE: &str = "search.web.keenable.baseUrl";
+const KEENABLE_DEFAULT_BASE: &str = "https://api.keenable.ai";
+/// Keenable 公共档（无 API Key）要求的应用标识头取值。
+const KEENABLE_TITLE: &str = "NestCraft";
 
-pub const ALL_ENGINES: &[&str] = &["bing", "ddg", "tavily"];
+pub const ALL_ENGINES: &[&str] = &["bing", "ddg", "tavily", "keenable"];
 
 fn now_ms() -> u64 {
     crate::models::now_ms() as u64
@@ -152,6 +156,13 @@ fn set_cooldown(engine: &str, class: FailureClass) {
 fn clear_cooldown(engine: &str) {
     let mut g = COOLDOWN.lock().unwrap();
     g.retain(|(e, _)| e != engine);
+}
+
+/// 配置保存后清空本进程引擎冷却，使新增/修正的密钥与启停立即生效（不改变冷却时长规则）。
+fn clear_all_cooldowns() {
+    if let Ok(mut g) = COOLDOWN.lock() {
+        g.clear();
+    }
 }
 
 // ---------- 结果缓存 ----------
@@ -595,6 +606,59 @@ fn post_json(url: &str, body: &Value, timeout: u64) -> Result<Value, String> {
     }
 }
 
+/// 从错误响应体提取可读的错误码/消息（仅限 JSON，截断；不触碰请求头与密钥）。
+fn error_detail(text: &str) -> Option<String> {
+    let v: Value = serde_json::from_str(text).ok()?;
+    let code = v
+        .pointer("/error/code")
+        .or_else(|| v.get("code"))
+        .and_then(Value::as_str);
+    let msg = v
+        .pointer("/error/message")
+        .or_else(|| v.get("message"))
+        .or_else(|| v.get("detail"))
+        .and_then(Value::as_str);
+    match (code, msg) {
+        (Some(c), Some(m)) => Some(format!("{}: {}", c, truncate_chars(m, 160))),
+        (None, Some(m)) => Some(truncate_chars(m, 160)),
+        (Some(c), None) => Some(c.to_string()),
+        _ => None,
+    }
+}
+
+fn post_json_with_headers(
+    url: &str,
+    body: &Value,
+    headers: &[(String, String)],
+    timeout: u64,
+) -> Result<Value, String> {
+    url_allowed_strong(url)?;
+    let agent = ureq::AgentBuilder::new()
+        .timeout(request_budget(timeout)?)
+        .build();
+    let mut req = agent
+        .post(url)
+        .set("User-Agent", UA)
+        .set("Content-Type", "application/json");
+    for (name, value) in headers {
+        req = req.set(name, value);
+    }
+    match req.send_json(body.clone()) {
+        Ok(r) => r.into_json::<Value>().map_err(|e| format!("响应无效：{e}")),
+        Err(ureq::Error::Status(code, r)) => {
+            let ctype = r.header("content-type").unwrap_or("").to_string();
+            let mut buf = Vec::new();
+            let _ = r.into_reader().take(4096).read_to_end(&mut buf);
+            let text = decode_body(&ctype, &buf);
+            Err(match error_detail(&text) {
+                Some(detail) => format!("HTTP {code} {detail}"),
+                None => format!("HTTP {code}"),
+            })
+        }
+        Err(e) => Err(format!("请求失败：{e}")),
+    }
+}
+
 fn decode_body(content_type: &str, bytes: &[u8]) -> String {
     if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
         return String::from_utf8_lossy(&bytes[3..]).to_string();
@@ -872,11 +936,128 @@ fn engine_tavily(
     Ok(out)
 }
 
+/// Keenable 搜索端点：有 API Key 走 /v1/search，无 Key 走公共档 /v1/search/public。
+fn keenable_endpoint(base: &str, has_key: bool) -> String {
+    let trimmed = base.trim().trim_end_matches('/');
+    let base = if trimmed.is_empty() {
+        KEENABLE_DEFAULT_BASE
+    } else {
+        trimmed
+    };
+    if has_key {
+        format!("{base}/v1/search")
+    } else {
+        format!("{base}/v1/search/public")
+    }
+}
+
+/// 将统一时间范围映射为 Keenable 的 published_after（相对值如 7d/12h，或 YYYY-MM-DD）。
+fn keenable_published_after(tr: Option<&TimeRange>) -> Option<String> {
+    let tr = tr?;
+    if let Some(after) = tr.after.as_deref() {
+        if after.len() == 10 {
+            return Some(after.to_string());
+        }
+    }
+    let days = tr.days?;
+    if !(days > 0.0) {
+        return None;
+    }
+    if days < 1.0 {
+        let hours = ((days * 24.0).round() as i64).max(1);
+        Some(format!("{hours}h"))
+    } else {
+        Some(format!("{}d", (days.round() as i64).max(1)))
+    }
+}
+
+/// 构造 Keenable 请求（URL、JSON 体、请求头）；纯函数，不发起网络。
+fn keenable_request(
+    base: &str,
+    key: &str,
+    query: &str,
+    count: usize,
+    tr: Option<&TimeRange>,
+    safe: &str,
+) -> (String, Value, Vec<(String, String)>) {
+    let key = key.trim();
+    let has_key = !key.is_empty();
+    let url = keenable_endpoint(base, has_key);
+    let mut body = json!({
+        "query": query,
+        "max_results": count.clamp(1, 50),
+    });
+    if let Some(after) = keenable_published_after(tr) {
+        body["published_after"] = json!(after);
+    }
+    let safe = safe.trim();
+    if matches!(safe, "moderate" | "strict") {
+        body["moderation"] = json!(safe);
+    }
+    let mut headers = vec![("Accept".to_string(), "application/json".to_string())];
+    if has_key {
+        headers.push(("X-API-Key".to_string(), key.to_string()));
+    } else {
+        headers.push(("X-Keenable-Title".to_string(), KEENABLE_TITLE.to_string()));
+    }
+    (url, body, headers)
+}
+
+/// 解析 Keenable 搜索响应为统一结果形态（title/url/snippet/publishedAt）。
+fn parse_keenable_results(value: &Value, count: usize) -> Vec<Value> {
+    let arr = value
+        .get("results")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    arr.into_iter()
+        .take(count)
+        .filter_map(|r| {
+            let url = r.get("url").and_then(Value::as_str).unwrap_or("").to_string();
+            if url.trim().is_empty() {
+                return None;
+            }
+            Some(result_json(
+                r.get("title").and_then(Value::as_str).unwrap_or("").to_string(),
+                url,
+                r.get("snippet").and_then(Value::as_str).unwrap_or("").to_string(),
+                r.get("published_at").and_then(Value::as_str).map(str::to_string),
+            ))
+        })
+        .collect()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn engine_keenable(
+    query: &str,
+    count: usize,
+    timeout: u64,
+    tr: Option<&TimeRange>,
+    base: &str,
+    key: &str,
+    safe: &str,
+) -> Result<Vec<Value>, EngineError> {
+    let (url, body, headers) = keenable_request(base, key, query, count, tr, safe);
+    let v = post_json_with_headers(&url, &body, &headers, timeout)
+        .map_err(|e| EngineError::new(classify(&e), format!("Keenable 请求失败：{e}")))?;
+    let out = parse_keenable_results(&v, count);
+    if out.is_empty() {
+        return Err(EngineError::new(
+            FailureClass::InvalidResponse,
+            "Keenable 未返回可解析结果",
+        ));
+    }
+    Ok(out)
+}
+
 struct EngineCfg {
     timeout: u64,
     market: String,
+    safe_search: String,
     tavily_base: String,
     tavily_key: Option<String>,
+    keenable_base: String,
+    keenable_key: Option<String>,
 }
 
 fn run_engine(
@@ -896,6 +1077,15 @@ fn run_engine(
             tr,
             &cfg.tavily_base,
             cfg.tavily_key.as_deref().unwrap_or(""),
+        ),
+        "keenable" => engine_keenable(
+            query,
+            count,
+            cfg.timeout,
+            tr,
+            &cfg.keenable_base,
+            cfg.keenable_key.as_deref().unwrap_or(""),
+            &cfg.safe_search,
         ),
         other => Err(EngineError::new(
             FailureClass::Unknown,
@@ -930,6 +1120,13 @@ fn read_config(conn: &rusqlite::Connection) -> Value {
         .ok()
         .map(|d| read_secrets(&d).get("search.tavily").cloned())
         .flatten();
+    let keenable_base = setting_get(conn, "global", K_KEENABLE_BASE)
+        .filter(|v| !v.trim().is_empty())
+        .unwrap_or_else(|| KEENABLE_DEFAULT_BASE.into());
+    let keenable_key = data_root(conn)
+        .ok()
+        .map(|d| read_secrets(&d).get("search.keenable").cloned())
+        .flatten();
     json!({
         "engines": engines,
         "timeout": timeout,
@@ -940,6 +1137,8 @@ fn read_config(conn: &rusqlite::Connection) -> Value {
         "webFetch": web_fetch,
         "tavilyBase": tavily_base,
         "hasTavilyKey": tavily_key.as_deref().map(|k| !k.trim().is_empty()).unwrap_or(false),
+        "keenableBase": keenable_base,
+        "hasKeenableKey": keenable_key.as_deref().map(|k| !k.trim().is_empty()).unwrap_or(false),
     })
 }
 
@@ -951,12 +1150,23 @@ fn engine_cfg(cfg: &Value) -> EngineCfg {
             .and_then(Value::as_str)
             .unwrap_or("zh-CN")
             .to_string(),
+        safe_search: cfg
+            .get("safeSearch")
+            .and_then(Value::as_str)
+            .unwrap_or("off")
+            .to_string(),
         tavily_base: cfg
             .get("tavilyBase")
             .and_then(Value::as_str)
             .unwrap_or("https://api.tavily.com")
             .to_string(),
         tavily_key: None,
+        keenable_base: cfg
+            .get("keenableBase")
+            .and_then(Value::as_str)
+            .unwrap_or(KEENABLE_DEFAULT_BASE)
+            .to_string(),
+        keenable_key: None,
     }
 }
 
@@ -1033,6 +1243,9 @@ pub fn run_search(
     base_cfg.tavily_key = data_dir
         .as_ref()
         .and_then(|d| read_secrets(d).get("search.tavily").cloned());
+    base_cfg.keenable_key = data_dir
+        .as_ref()
+        .and_then(|d| read_secrets(d).get("search.keenable").cloned());
 
     let mut failures: Vec<String> = Vec::new();
     let mut note_parts: Vec<String> = Vec::new();
@@ -1201,6 +1414,9 @@ pub fn run_multi(
     base_cfg.tavily_key = data_dir
         .as_ref()
         .and_then(|d| read_secrets(d).get("search.tavily").cloned());
+    base_cfg.keenable_key = data_dir
+        .as_ref()
+        .and_then(|d| read_secrets(d).get("search.keenable").cloned());
     let per_engine = count;
 
     let mut raw: Vec<(String, Vec<Value>)> = Vec::new();
@@ -1703,19 +1919,30 @@ pub fn test_engine(engine: &str) -> Value {
     let query = "DeepSeek Harness";
     let mut timeout = 20u64;
     let mut market = "zh-CN".to_string();
+    let mut safe_search = "off".to_string();
     let mut tavily_base = "https://api.tavily.com".to_string();
     let mut tavily_key = None;
+    let mut keenable_base = KEENABLE_DEFAULT_BASE.to_string();
+    let mut keenable_key = None;
     if let Ok(guard) = db::conn() {
         if let Some(conn) = guard.as_ref() {
             timeout = setting_get(conn, "global", K_TIMEOUT)
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(20);
             market = setting_get(conn, "global", K_MARKET).unwrap_or_else(|| "zh-CN".into());
+            safe_search = setting_get(conn, "global", K_SAFE).unwrap_or_else(|| "off".into());
             tavily_base = setting_get(conn, "global", "search.web.tavily.baseUrl")
                 .unwrap_or_else(|| "https://api.tavily.com".into());
-            tavily_key = data_root(conn)
-                .ok()
-                .and_then(|d| read_secrets(&d).get("search.tavily").cloned());
+            keenable_base = setting_get(conn, "global", K_KEENABLE_BASE)
+                .filter(|v| !v.trim().is_empty())
+                .unwrap_or_else(|| KEENABLE_DEFAULT_BASE.into());
+            let secrets = data_root(conn).ok().map(|d| read_secrets(&d));
+            tavily_key = secrets
+                .as_ref()
+                .and_then(|s| s.get("search.tavily").cloned());
+            keenable_key = secrets
+                .as_ref()
+                .and_then(|s| s.get("search.keenable").cloned());
         }
     }
     timeout = timeout.clamp(3, 120);
@@ -1725,8 +1952,11 @@ pub fn test_engine(engine: &str) -> Value {
     let cfg = EngineCfg {
         timeout,
         market,
+        safe_search,
         tavily_base,
         tavily_key,
+        keenable_base,
+        keenable_key,
     };
     let started = now_ms();
     match run_engine(engine, query, 5, None, &cfg) {
@@ -1761,6 +1991,7 @@ pub fn config_snapshot() -> Result<Value, String> {
     Ok(cfg)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn config_save(
     engines: Option<Vec<String>>,
     tavily_base_url: Option<String>,
@@ -1771,6 +2002,8 @@ pub fn config_save(
     safe_search: Option<String>,
     bing_market: Option<String>,
     web_fetch_enabled: Option<bool>,
+    keenable_base_url: Option<String>,
+    keenable_key: Option<String>,
 ) -> Result<(), String> {
     let guard = db::conn()?;
     let conn = guard.as_ref().ok_or("db not initialized")?;
@@ -1788,6 +2021,13 @@ pub fn config_save(
         .filter(|v| !v.is_empty())
     {
         setting_set(conn, "global", "search.web.tavily.baseUrl", base)?;
+    }
+    if let Some(base) = keenable_base_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+    {
+        setting_set(conn, "global", K_KEENABLE_BASE, base.trim_end_matches('/'))?;
     }
     if let Some(t) = timeout_sec {
         setting_set(conn, "global", K_TIMEOUT, &t.clamp(3, 120).to_string())?;
@@ -1830,6 +2070,17 @@ pub fn config_save(
         }
         super::search_tools::write_secrets(&data_dir, &map)?;
     }
+    if let Some(key) = keenable_key {
+        let data_dir = data_root(conn)?;
+        let mut map = read_secrets(&data_dir);
+        if key.trim().is_empty() {
+            map.remove("search.keenable");
+        } else {
+            map.insert("search.keenable".to_string(), key.trim().to_string());
+        }
+        super::search_tools::write_secrets(&data_dir, &map)?;
+    }
+    clear_all_cooldowns();
     Ok(())
 }
 
@@ -2006,5 +2257,192 @@ mod tests {
     #[test]
     fn urlencode_basic() {
         assert_eq!(urlencode("a b&c"), "a+b%26c");
+    }
+
+    // ---------- CR-194：Keenable 引擎 ----------
+
+    #[test]
+    fn keenable_registry_appends_last_and_test_slot_accepts_it() {
+        assert_eq!(ALL_ENGINES.last().copied(), Some("keenable"));
+        assert_eq!(ALL_ENGINES.len(), 4);
+        let first = reserve_engine_test("keenable").unwrap();
+        assert!(reserve_engine_test("keenable").is_err());
+        drop(first);
+        assert!(reserve_engine_test("keenable").is_ok());
+    }
+
+    #[test]
+    fn keenable_keyless_request_uses_public_tier_with_app_title() {
+        let (url, body, headers) = keenable_request(
+            "https://api.keenable.ai/",
+            "",
+            "Rust 异步运行时",
+            8,
+            None,
+            "off",
+        );
+        assert_eq!(url, "https://api.keenable.ai/v1/search/public");
+        assert_eq!(body["query"], "Rust 异步运行时");
+        assert_eq!(body["max_results"], 8);
+        assert!(body.get("published_after").is_none());
+        assert!(body.get("moderation").is_none());
+        let header = |name: &str| {
+            headers
+                .iter()
+                .find(|(k, _)| k == name)
+                .map(|(_, v)| v.as_str())
+        };
+        assert_eq!(header("X-Keenable-Title"), Some("NestCraft"));
+        assert_eq!(header("X-API-Key"), None);
+        assert_eq!(header("Accept"), Some("application/json"));
+    }
+
+    #[test]
+    fn keenable_key_request_uses_api_key_endpoint_and_clamps() {
+        let (url, body, headers) = keenable_request(
+            " https://api.keenable.ai/ ",
+            "  keen_secret_value  ",
+            "q",
+            500,
+            None,
+            "strict",
+        );
+        assert_eq!(url, "https://api.keenable.ai/v1/search");
+        assert_eq!(body["max_results"], 50);
+        assert_eq!(body["moderation"], "strict");
+        let header = |name: &str| {
+            headers
+                .iter()
+                .find(|(k, _)| k == name)
+                .map(|(_, v)| v.as_str())
+        };
+        assert_eq!(header("X-API-Key"), Some("keen_secret_value"));
+        assert_eq!(header("X-Keenable-Title"), None);
+        assert!(!body.to_string().contains("keen_secret_value"));
+        // 无枚举/市场参数
+        assert!(body.get("market").is_none());
+        assert!(body.get("mode").is_none());
+        // 下界夹取
+        let (_, low, _) = keenable_request("https://api.keenable.ai", "k", "q", 0, None, "off");
+        assert_eq!(low["max_results"], 1);
+        assert!(low.get("moderation").is_none());
+    }
+
+    #[test]
+    fn keenable_empty_base_falls_back_to_default_and_keeps_path_prefix() {
+        assert_eq!(
+            keenable_endpoint("", false),
+            "https://api.keenable.ai/v1/search/public"
+        );
+        assert_eq!(
+            keenable_endpoint("   ", true),
+            "https://api.keenable.ai/v1/search"
+        );
+        assert_eq!(
+            keenable_endpoint("https://proxy.example.com/keenable/", true),
+            "https://proxy.example.com/keenable/v1/search"
+        );
+        let bad = "http://127.0.0.1/v1/search";
+        assert!(url_allowed_strong(bad).is_err());
+    }
+
+    #[test]
+    fn keenable_time_range_maps_to_published_after() {
+        let map = |raw: &str| {
+            let tr = parse_time_range(&json!(raw));
+            keenable_published_after(tr.as_ref())
+        };
+        assert_eq!(map("day").as_deref(), Some("1d"));
+        assert_eq!(map("week").as_deref(), Some("7d"));
+        assert_eq!(map("month").as_deref(), Some("30d"));
+        assert_eq!(map("year").as_deref(), Some("365d"));
+        assert_eq!(map("12h").as_deref(), Some("12h"));
+        assert_eq!(map("3d").as_deref(), Some("3d"));
+        assert_eq!(map("2mo").as_deref(), Some("60d"));
+        assert_eq!(map("1y").as_deref(), Some("365d"));
+        assert_eq!(map("2026-07-01").as_deref(), Some("2026-07-01"));
+        assert_eq!(map("bogus"), None);
+        assert_eq!(keenable_published_after(None), None);
+        let (_, body, _) = keenable_request(
+            "https://api.keenable.ai",
+            "",
+            "q",
+            5,
+            parse_time_range(&json!("week")).as_ref(),
+            "off",
+        );
+        assert_eq!(body["published_after"], "7d");
+    }
+
+    #[test]
+    fn keenable_moderation_mapping() {
+        let moderation = |safe: &str| {
+            let (_, body, _) = keenable_request("https://api.keenable.ai", "", "q", 5, None, safe);
+            body.get("moderation").cloned()
+        };
+        assert_eq!(moderation("off"), None);
+        assert_eq!(moderation(""), None);
+        assert_eq!(moderation("moderate"), Some(json!("moderate")));
+        assert_eq!(moderation("strict"), Some(json!("strict")));
+    }
+
+    #[test]
+    fn keenable_results_map_and_filter_urls() {
+        let v = json!({
+            "query": "q",
+            "mode": "pro",
+            "results": [
+                {"title": "<b>标题一</b>", "url": "https://a.example/1", "snippet": "摘要  一", "published_at": "2026-12-20T00:00:00Z"},
+                {"title": "无链接", "url": "   ", "snippet": "x"},
+                {"title": "第二条", "url": "https://a.example/2", "snippet": "s2"}
+            ]
+        });
+        let out = parse_keenable_results(&v, 5);
+        assert_eq!(out.len(), 2);
+        assert_eq!(out[0]["title"], "标题一");
+        assert_eq!(out[0]["url"], "https://a.example/1");
+        assert_eq!(out[0]["publishedAt"], "2026-12-20T00:00:00Z");
+        assert_eq!(out[1]["url"], "https://a.example/2");
+        assert!(out[1].get("publishedAt").is_none());
+        assert_eq!(parse_keenable_results(&v, 1).len(), 1);
+        assert!(parse_keenable_results(&json!({}), 5).is_empty());
+        assert!(parse_keenable_results(&json!({"results": []}), 5).is_empty());
+    }
+
+    #[test]
+    fn keenable_error_classes_and_detail_extraction() {
+        assert_eq!(classify("HTTP 401 invalid api key"), FailureClass::Auth);
+        assert_eq!(classify("HTTP 403 forbidden"), FailureClass::Auth);
+        assert_eq!(
+            classify("HTTP 402 insufficient_credits: no balance"),
+            FailureClass::Quota
+        );
+        assert_eq!(
+            classify("HTTP 429 too many requests"),
+            FailureClass::Transient
+        );
+        assert_eq!(
+            classify("HTTP 503 service unavailable"),
+            FailureClass::Transient
+        );
+        assert_eq!(
+            error_detail(r#"{"error":{"code":"invalid_api_key","message":"Malformed API key"}}"#)
+                .as_deref(),
+            Some("invalid_api_key: Malformed API key")
+        );
+        assert_eq!(
+            error_detail(r#"{"code":"insufficient_credits","message":"Add credits"}"#).as_deref(),
+            Some("insufficient_credits: Add credits")
+        );
+        assert_eq!(error_detail(r#"{"detail":"bad request"}"#).as_deref(), Some("bad request"));
+        assert_eq!(error_detail("not json"), None);
+    }
+
+    #[test]
+    fn config_save_clears_engine_cooldowns() {
+        set_cooldown("keenable", FailureClass::Auth);
+        assert!(cooldown_remaining("keenable").is_some());
+        clear_all_cooldowns();
+        assert!(cooldown_remaining("keenable").is_none());
     }
 }

@@ -6,6 +6,9 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
+/// CR-201：系统默认项目的独立存储分类（`<数据根>/default-project`）。
+pub const DEFAULT_PROJECT_CATEGORY: &str = "default-project";
+
 pub const CATEGORIES: &[&str] = &[
     "db",
     "knowledge",
@@ -24,6 +27,7 @@ pub const CATEGORIES: &[&str] = &[
     "semantic-model",
     "generated-images",
     "browser",
+    DEFAULT_PROJECT_CATEGORY,
 ];
 
 /// 启动前一次性确定现有测试模式；不在解析旧迁移来源后才决定隔离。
@@ -1256,5 +1260,52 @@ mod tests {
         let _ = fs::remove_dir_all(&legacy);
         let _ = fs::remove_dir_all(&root);
         let _ = fs::remove_dir_all(&same);
+    }
+
+    #[test]
+    fn cr201_default_project_is_a_managed_category() {
+        assert_eq!(DEFAULT_PROJECT_CATEGORY, "default-project");
+        assert!(CATEGORIES.contains(&DEFAULT_PROJECT_CATEGORY));
+        // 保持既有分类不缺：至少同时包含 db/knowledge/chat/office 等。
+        for existing in ["db", "knowledge", "chat", "office", "browser"] {
+            assert!(CATEGORIES.contains(&existing), "missing category {existing}");
+        }
+    }
+
+    #[test]
+    fn cr201_migrate_on_startup_merges_default_project_without_overwriting() {
+        let legacy = temp_dir("cr201-legacy");
+        let root = temp_dir("cr201-root");
+        isolation_write(&legacy, "default-project/keep.txt", "old copy");
+        isolation_write(&legacy, "default-project/nested/missing.txt", "missing");
+        isolation_write(&root, "default-project/keep.txt", "current copy");
+
+        // default-project 属核心同步分类：不进后台续传清单，随迁移逐文件合并且不覆盖。
+        let pending = migrate_on_startup(&legacy, &root);
+        assert!(pending.is_empty(), "default-project must not be deferred");
+        assert_eq!(
+            fs::read_to_string(root.join("default-project/keep.txt")).unwrap(),
+            "current copy",
+            "已有默认项目文件不被覆盖"
+        );
+        assert_eq!(
+            fs::read_to_string(root.join("default-project/nested/missing.txt")).unwrap(),
+            "missing",
+            "缺失的默认项目文件被补齐"
+        );
+
+        // 二次执行幂等：目标仍保留原内容，再次运行不报错。
+        let pending_again = migrate_on_startup(&legacy, &root);
+        assert!(pending_again.is_empty());
+        assert_eq!(
+            fs::read_to_string(root.join("default-project/keep.txt")).unwrap(),
+            "current copy"
+        );
+        assert_eq!(
+            fs::read_to_string(root.join("default-project/nested/missing.txt")).unwrap(),
+            "missing"
+        );
+        let _ = fs::remove_dir_all(&legacy);
+        let _ = fs::remove_dir_all(&root);
     }
 }

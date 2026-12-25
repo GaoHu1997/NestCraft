@@ -1,5 +1,6 @@
-# DB-CR193：模型检测三题指纹历史数据设计
+# DB-CR193：模型检测三题指纹历史数据设计（已撤销）
 
+- 状态：**已撤销（2026-12-24 v4）**——用户「历史记录删除，不需要了」后，模型检测不再写历史、不再建表；`migrate_cr193_model_detect` 与 `model_detect_history_list` 已从代码移除。既有数据库里若曾创建 `model_detect_history` 表则成为未使用的孤立表，不删数据、不再读写。以下内容仅保留为历史设计记录。
 - 关联：[CR-193](../PRD/CR-193-模型检测改为三题整数指纹比对.md) · [LLD-CR193](../LLD/LLD-CR193-模型检测三题整数指纹实现方案.md) · STORY-247
 - 变更：新增表 `model_detect_history`（`src-tauri/src/db.rs` → `migrate_cr193_model_detect`，`CREATE TABLE IF NOT EXISTS`，启动时幂等执行）。
 

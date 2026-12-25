@@ -38,8 +38,8 @@ try {
   check('页头 68px 且左栏 224px / 7 项菜单', layout.head === 68 && layout.navW === 224 && layout.nav === 7);
   check('页头标题与说明为三题指纹口径', (await page.locator('#title').innerText()) === '模型检测' && (await page.locator('#sub').innerText()).includes('三道整数挑战取样'));
   const contentText = await page.locator('#content').innerText();
-  check('页面不再出现 20 针 / 评分 / 等级 / 真伪 / 渠道 / 客户端身份', !contentText.match(/20\s*针|评分|等级|真伪|渠道|客户端身份/));
-  check('配置卡：供应商/模型/重新检测/历史记录，且无身份胶囊', await page.locator('.cfg select').count() === 2 && (await page.locator('.cfg-actions').innerText()).includes('重新检测') && await page.locator('#histBtn').count() === 1 && await page.locator('.cfg .chip').count() === 0);
+  check('页面不再出现 20 针 / 评分 / 等级 / 真伪 / 渠道 / 客户端身份 / 历史记录', !contentText.match(/20\s*针|评分|等级|真伪|渠道|客户端身份|历史记录/));
+  check('配置卡：供应商/模型/重新检测，无身份胶囊、无历史记录入口', await page.locator('.cfg select').count() === 2 && (await page.locator('.cfg-actions').innerText()).includes('重新检测') && await page.locator('#histBtn').count() === 0 && await page.locator('.cfg .chip').count() === 0);
   check('三道挑战：3 张卡、3 个有效徽章、换一组提示词按钮', await page.locator('.chal-grid .chal').count() === 3 && await page.locator('.chal .badge.ok').count() === 3 && (await page.locator('[data-act="refresh"]').innerText()).includes('换一组提示词'));
   const prompts = await page.locator('.chal-prompt').allInnerTexts();
   check('三道题目文本真实且各不相同', prompts.length === 3 && prompts[0].includes('312 个') && prompts[1].includes('298 integers') && prompts[2].includes('305 个') && new Set(prompts).size === 3);
@@ -61,10 +61,9 @@ try {
     partial: async () => (await page.locator('.chal .badge.bad').count()) === 2 && (await page.locator('.res-banner').innerText()).includes('证据不足') && (await page.locator('.hero-score').innerText()).includes('置信度不可用') && await page.locator('.cand-row .pc').count() === 0 && (await page.locator('.res-meta').innerText()).includes('仅排名') && (await page.locator('.chal-stat .err').count()) === 2,
     notmodel: async () => (await page.locator('.notmodel').innerText()).includes('不像语言模型回答') && (await page.locator('.notmodel .btn').innerText()) === '换一组提示词并重测' && await page.locator('.hero').count() === 0,
     anomaly: async () => (await page.locator('.chal .badge.warn').count()) === 1 && (await page.locator('.res-banner').innerText()).includes('214') && (await page.locator('.res-banner .link').innerText()) === '更换第 2 题并重测' && (await page.locator('.chal.warn').count()) === 1,
-    history: async () => (await page.locator('.res-banner.info').innerText()).includes('历史回看 · 2026-12-24 10:32') && (await page.locator('.res-banner.info .link').innerText()) === '退出历史回看' && await page.locator('.hist-pop[role="listbox"]').count() === 1 && await page.locator('.hist-pop [role="option"]').count() === 7 && await page.locator('.hist-pop [role="option"]').first().getAttribute('aria-selected') === 'true' && (await page.locator('.hero-score').innerText()).includes('86%'),
     error: async () => (await page.locator('.cfg-meta[role="alert"]').innerText()).includes('读取供应商配置失败') && (await page.locator('.cfg-meta .link').innerText()) === '重试' && await page.locator('.cfg select').first().isDisabled()
   };
-  const shotNames = { idle: '02-idle-light.png', running: '03-running-light.png', lowconf: '04-lowconf-light.png', partial: '05-partial-light.png', notmodel: '06-notmodel-light.png', anomaly: '07-anomaly-light.png', history: '08-history-light.png', error: '09-error-light.png' };
+  const shotNames = { idle: '02-idle-light.png', running: '03-running-light.png', lowconf: '04-lowconf-light.png', partial: '05-partial-light.png', notmodel: '06-notmodel-light.png', anomaly: '07-anomaly-light.png', error: '09-error-light.png' };
   for (const [s, fn] of Object.entries(sceneChecks)) {
     await page.goto(url + '?scene=' + s, { waitUntil: 'load' });
     check(`状态 ${s}：关键内容`, await fn());
@@ -112,22 +111,6 @@ try {
   await page.waitForTimeout(120);
   check('Esc 关闭候选浮层', await page.locator('.cand-pop').count() === 0);
 
-  /* ---------- 历史记录下拉 ---------- */
-  await page.locator('#histBtn').click();
-  await page.waitForTimeout(120);
-  check('历史记录下拉：role=listbox、7 条、默认无选中', await page.locator('.hist-pop[role="listbox"]').count() === 1 && await page.locator('.hist-pop [role="option"]').count() === 7 && await page.locator('.hist-pop [role="option"][aria-selected="true"]').count() === 0);
-  const histSb = await page.evaluate(() => { const p = document.querySelector('.hist-pop'); return { over: p.scrollHeight - p.clientHeight, mainActive: document.querySelector('.scroll').classList.contains('scrollbar-active'), popActive: p.classList.contains('scrollbar-active') }; });
-  check('嵌套滚动隔离：历史下拉自身溢出且初始不唤醒其它滚动区', histSb.over > 0 && histSb.mainActive === false && histSb.popActive === false);
-  await page.evaluate(() => { const p = document.querySelector('.hist-pop'); p.scrollTop = 40; });
-  await page.waitForTimeout(120);
-  const histSb1 = await page.evaluate(() => ({ mainActive: document.querySelector('.scroll').classList.contains('scrollbar-active'), popActive: document.querySelector('.hist-pop').classList.contains('scrollbar-active') }));
-  check('嵌套滚动隔离：仅历史下拉显现', histSb1.popActive === true && histSb1.mainActive === false);
-  await page.waitForTimeout(850);
-  check('历史下拉停止后自动隐藏', await page.evaluate(() => document.querySelector('.hist-pop').classList.contains('scrollbar-active')) === false);
-  await page.keyboard.press('Escape');
-  await page.waitForTimeout(120);
-  check('Esc 关闭历史下拉且卡片尺寸不变', await page.locator('.hist-pop').count() === 0 && geoKey(await geometry()) === FIXED);
-
   /* ---------- 换一组提示词 ---------- */
   const before = await page.locator('.chal-prompt').allInnerTexts();
   await page.locator('[data-act="refresh"]').click();
@@ -170,10 +153,10 @@ try {
   check('0 页面脚本异常', errors.length === 0);
 
   fs.writeFileSync(path.join(root, 'docs/Test/cr193-design-results.json'), JSON.stringify({
-    task: 'CR-193 UI-CR193-v3 可操作设计稿验证',
+    task: 'CR-193 UI-CR193-v4 可操作设计稿验证（历史记录已移除）',
     time: new Date().toISOString(),
     designFile: 'docs/UI/probe-cr193/index.html',
-    designVersion: 'UI-CR193-v3',
+    designVersion: 'UI-CR193-v4',
     designSha256: hash,
     browser: 'Microsoft Edge headless（Playwright）',
     checksPassed: checks.length,
@@ -182,5 +165,5 @@ try {
     screenshots: fs.readdirSync(shotDir).filter(f => f.endsWith('.png')).sort(),
     scope: '仅验证 docs/UI/probe-cr193/index.html 设计稿的结构、固定几何、状态、交互与按需滚动条；演示数据为情景夹具，不代表正式软件、真实供应商或真实指纹库结果。'
   }, null, 2) + '\n', 'utf8');
-  console.log(`CR-193 v3 设计验证 ${checks.length}/${checks.length} 通过；SHA-256 ${hash}`);
+  console.log(`CR-193 v4 设计验证 ${checks.length}/${checks.length} 通过；SHA-256 ${hash}`);
 } finally { await browser.close(); }

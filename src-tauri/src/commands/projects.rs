@@ -6,7 +6,18 @@
 
 use crate::db;
 use crate::models::{new_id, now_ms, Project, RequirementNode};
+use rusqlite::OptionalExtension;
 use std::path::{Path, PathBuf};
+
+/// CR-201：系统内置「默认项目」的保留标识、固定字段与存储分类。
+pub const DEFAULT_PROJECT_ID: &str = "default";
+const DEFAULT_PROJECT_NAME: &str = "默认项目";
+const DEFAULT_PROJECT_KIND: &str = "work";
+const DEFAULT_PROJECT_ICON: &str = "sparkles";
+const DEFAULT_PROJECT_ICON_COLOR: &str = "blue";
+const DEFAULT_PROJECT_OWNER: &str = "";
+const DEFAULT_PROJECT_DESCRIPTION: &str = "系统默认项目，用于临时任务；文件保存在数据目录 default-project/";
+const DEFAULT_PROJECT_LOCKED: &str = "默认项目为系统内置，不能修改/删除";
 
 #[path = "requirement_sources.rs"]
 mod sources;
@@ -119,37 +130,40 @@ fn resolve_project_icon(raw: Option<Option<&str>>) -> Result<Option<Option<Strin
 
 #[tauri::command]
 pub fn list_projects() -> Result<Vec<Project>, String> {
-    db::with_read_conn(|conn| {
-        let mut stmt = conn
-            .prepare("SELECT id, name, type, rootUri, icon, iconColor, createdAt, updatedAt, owner, description, tagsJson FROM project ORDER BY updatedAt DESC")
-            .map_err(|e| e.to_string())?;
-        let mut projects: Vec<Project> = stmt
-            .query_map([], |r| {
-                let tags_json: String = r.get(10)?;
-                Ok(Project {
-                    id: r.get(0)?,
-                    name: r.get(1)?,
-                    kind: r.get(2)?,
-                    root_uri: r.get(3)?,
-                    icon: r.get(4)?,
-                    icon_color: r.get(5)?,
-                    created_at: r.get(6)?,
-                    updated_at: r.get(7)?,
-                    owner: r.get(8)?,
-                    description: r.get(9)?,
-                    tags: parse_tags(&tags_json),
-                    story_total: 0,
-                    story_done: 0,
-                    running_count: 0,
-                })
+    db::with_read_conn(list_projects_inner)
+}
+
+/// CR-201：普通项目列表；系统默认项目（`id='default'`）不在项目管理、计数与候选中显示。
+fn list_projects_inner(conn: &rusqlite::Connection) -> Result<Vec<Project>, String> {
+    let mut stmt = conn
+        .prepare("SELECT id, name, type, rootUri, icon, iconColor, createdAt, updatedAt, owner, description, tagsJson FROM project WHERE id <> ?1 ORDER BY updatedAt DESC")
+        .map_err(|e| e.to_string())?;
+    let mut projects: Vec<Project> = stmt
+        .query_map([DEFAULT_PROJECT_ID], |r| {
+            let tags_json: String = r.get(10)?;
+            Ok(Project {
+                id: r.get(0)?,
+                name: r.get(1)?,
+                kind: r.get(2)?,
+                root_uri: r.get(3)?,
+                icon: r.get(4)?,
+                icon_color: r.get(5)?,
+                created_at: r.get(6)?,
+                updated_at: r.get(7)?,
+                owner: r.get(8)?,
+                description: r.get(9)?,
+                tags: parse_tags(&tags_json),
+                story_total: 0,
+                story_done: 0,
+                running_count: 0,
             })
-            .map_err(|e| e.to_string())?
-            .filter_map(|r| r.ok())
-            .collect();
-        // CR-072 / CR-163 / CR-165：在只读连接池上一次性聚合需求完成进度与活跃任务数。
-        attach_project_stats(conn, &mut projects);
-        Ok(projects)
-    })
+        })
+        .map_err(|e| e.to_string())?
+        .filter_map(|r| r.ok())
+        .collect();
+    // CR-072 / CR-163 / CR-165：在只读连接池上一次性聚合需求完成进度与活跃任务数。
+    attach_project_stats(conn, &mut projects);
+    Ok(projects)
 }
 
 /// CR-163：一次性装配「需求故事进度 + 活跃运行数」，避免逐项目 N+1 查询。
@@ -227,6 +241,115 @@ fn parse_tags(json: &str) -> Vec<String> {
 
 fn tags_json(tags: &[String]) -> String {
     serde_json::to_string(tags).unwrap_or_else(|_| "[]".into())
+}
+
+/// CR-201：幂等确保 `<数据根>/default-project` 存储目录与默认项目记录存在。
+/// 不存在则插入固定字段记录；已存在时仅同步 name/type/rootUri（数据根切换后指向新目录），
+/// 空白图标/色卡补默认值；不触碰 owner/description/tags、createdAt 或任何会话数据。
+pub fn ensure_default_project(
+    conn: &rusqlite::Connection,
+    data_root: &Path,
+) -> Result<Project, String> {
+    let dir = data_root.join(crate::storage_layout::DEFAULT_PROJECT_CATEGORY);
+    std::fs::create_dir_all(&dir)
+        .map_err(|e| format!("无法创建默认项目目录 {}：{e}", dir.display()))?;
+    let root_uri = dir.to_string_lossy().to_string();
+    let existing = conn
+        .query_row(
+            "SELECT icon, iconColor, createdAt, updatedAt FROM project WHERE id=?1",
+            [DEFAULT_PROJECT_ID],
+            |r| {
+                Ok((
+                    r.get::<_, Option<String>>(0)?,
+                    r.get::<_, Option<String>>(1)?,
+                    r.get::<_, i64>(2)?,
+                    r.get::<_, i64>(3)?,
+                ))
+            },
+        )
+        .optional()
+        .map_err(|e| e.to_string())?;
+    let (icon, icon_color, created_at, updated_at) = match existing {
+        Some((icon, icon_color, created_at, updated_at)) => {
+            let icon = icon
+                .filter(|value| !value.trim().is_empty())
+                .unwrap_or_else(|| DEFAULT_PROJECT_ICON.to_string());
+            let icon_color = icon_color
+                .filter(|value| !value.trim().is_empty())
+                .unwrap_or_else(|| DEFAULT_PROJECT_ICON_COLOR.to_string());
+            conn.execute(
+                "UPDATE project SET name=?2, type=?3, rootUri=?4, icon=?5, iconColor=?6 WHERE id=?1",
+                rusqlite::params![
+                    DEFAULT_PROJECT_ID,
+                    DEFAULT_PROJECT_NAME,
+                    DEFAULT_PROJECT_KIND,
+                    root_uri,
+                    icon,
+                    icon_color
+                ],
+            )
+            .map_err(|e| e.to_string())?;
+            (icon, icon_color, created_at, updated_at)
+        }
+        None => {
+            let now = now_ms();
+            conn.execute(
+                "INSERT INTO project (id, name, type, rootUri, createdAt, updatedAt, owner, description, tagsJson, icon, iconColor)
+                 VALUES (?1,?2,?3,?4,?5,?5,?6,?7,'[]',?8,?9)",
+                rusqlite::params![
+                    DEFAULT_PROJECT_ID,
+                    DEFAULT_PROJECT_NAME,
+                    DEFAULT_PROJECT_KIND,
+                    root_uri,
+                    now,
+                    DEFAULT_PROJECT_OWNER,
+                    DEFAULT_PROJECT_DESCRIPTION,
+                    DEFAULT_PROJECT_ICON,
+                    DEFAULT_PROJECT_ICON_COLOR
+                ],
+            )
+            .map_err(|e| e.to_string())?;
+            (
+                DEFAULT_PROJECT_ICON.to_string(),
+                DEFAULT_PROJECT_ICON_COLOR.to_string(),
+                now,
+                now,
+            )
+        }
+    };
+    // 回读其它字段，保证返回记录与库一致（owner/description/tags 由既有数据决定，不被 ensure 改写）。
+    let (owner, description, tags_json): (String, String, String) = conn
+        .query_row(
+            "SELECT owner, description, tagsJson FROM project WHERE id=?1",
+            [DEFAULT_PROJECT_ID],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .map_err(|e| e.to_string())?;
+    Ok(Project {
+        id: DEFAULT_PROJECT_ID.to_string(),
+        name: DEFAULT_PROJECT_NAME.to_string(),
+        kind: DEFAULT_PROJECT_KIND.to_string(),
+        root_uri,
+        icon: Some(icon),
+        icon_color: Some(icon_color),
+        created_at,
+        updated_at,
+        owner,
+        description,
+        tags: parse_tags(&tags_json),
+        story_total: 0,
+        story_done: 0,
+        running_count: 0,
+    })
+}
+
+/// CR-201：工作区获取系统默认项目（幂等 ensure 并返回记录；仅工作区/归档按需使用）。
+#[tauri::command]
+pub fn workspace_default_project() -> Result<Project, String> {
+    let root = crate::storage_layout::root()?;
+    let guard = db::conn()?;
+    let conn = guard.as_ref().ok_or("db not initialized")?;
+    ensure_default_project(conn, &root)
 }
 
 #[tauri::command]
@@ -308,6 +431,9 @@ fn resolve_project_id(
         .map(validated_project_id)
         .transpose()?;
     if let Some(id) = requested {
+        if id == DEFAULT_PROJECT_ID {
+            return Err("项目标识 default 为系统默认项目保留，不能创建".into());
+        }
         let duplicate: i64 = conn
             .query_row("SELECT COUNT(*) FROM project WHERE id=?1", [&id], |row| {
                 row.get(0)
@@ -438,6 +564,9 @@ pub(crate) fn update_project_inner(
     icon: Option<Option<&str>>,
     icon_color: Option<Option<&str>>,
 ) -> Result<Project, String> {
+    if id == DEFAULT_PROJECT_ID {
+        return Err(DEFAULT_PROJECT_LOCKED.into());
+    }
     let icon_update = resolve_project_icon(icon)?;
     let color_update = resolve_icon_color(icon_color)?;
     let name = validated_project_name(name)?;
@@ -503,13 +632,20 @@ pub(crate) fn update_project_inner(
 pub fn delete_project(id: String) -> Result<(), String> {
     let guard = db::conn()?;
     let conn = guard.as_ref().ok_or("db not initialized")?;
-    conn.execute("DELETE FROM project WHERE id=?1", [&id])
+    delete_project_inner(conn, &id)
+}
+
+fn delete_project_inner(conn: &rusqlite::Connection, id: &str) -> Result<(), String> {
+    if id == DEFAULT_PROJECT_ID {
+        return Err(DEFAULT_PROJECT_LOCKED.into());
+    }
+    conn.execute("DELETE FROM project WHERE id=?1", [id])
         .map_err(|e| e.to_string())?;
-    conn.execute("DELETE FROM requirement_index WHERE projectId=?1", [&id])
+    conn.execute("DELETE FROM requirement_index WHERE projectId=?1", [id])
         .map_err(|e| e.to_string())?;
     conn.execute(
         "DELETE FROM project_library_grant WHERE projectId=?1",
-        [&id],
+        [id],
     )
     .map_err(|e| e.to_string())?;
     Ok(())
@@ -805,5 +941,246 @@ mod tests {
         // 没有统计行的项目保持 0，不因聚合而丢默认值。
         assert_eq!((projects[2].story_total, projects[2].story_done), (0, 0));
         assert_eq!(projects[2].running_count, 0);
+    }
+
+    // ---------- CR-201：系统默认项目 ----------
+
+    fn default_project_db() -> rusqlite::Connection {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE project(id TEXT PRIMARY KEY, name TEXT NOT NULL, type TEXT NOT NULL, rootUri TEXT NOT NULL,
+                icon TEXT, iconColor TEXT, createdAt INTEGER NOT NULL, updatedAt INTEGER NOT NULL,
+                owner TEXT NOT NULL DEFAULT '', description TEXT NOT NULL DEFAULT '', tagsJson TEXT NOT NULL DEFAULT '[]');
+             CREATE TABLE session(id TEXT PRIMARY KEY, projectId TEXT);
+             CREATE TABLE requirement_index(projectId TEXT, entityId TEXT);
+             CREATE TABLE project_library_grant(projectId TEXT, libraryId TEXT);",
+        )
+        .unwrap();
+        conn
+    }
+
+    fn temp_data_root(tag: &str) -> PathBuf {
+        let base = std::env::temp_dir().canonicalize().unwrap_or_else(|_| std::env::temp_dir());
+        let dir = base.join(format!("nc-cr201-{tag}-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn cr201_ensure_default_project_inserts_fixed_record_and_storage_dir() {
+        let conn = default_project_db();
+        let root = temp_data_root("insert");
+        let project = ensure_default_project(&conn, &root).unwrap();
+        assert_eq!(project.id, "default");
+        assert_eq!(project.name, "默认项目");
+        assert_eq!(project.kind, "work");
+        assert_eq!(
+            project.root_uri,
+            root.join("default-project").to_string_lossy()
+        );
+        assert_eq!(project.icon.as_deref(), Some("sparkles"));
+        assert_eq!(project.icon_color.as_deref(), Some("blue"));
+        assert_eq!(project.owner, "");
+        assert!(project.description.contains("临时任务"));
+        assert!(project.tags.is_empty());
+        assert!(root.join("default-project").is_dir(), "独立存储目录必须创建");
+        let count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM project WHERE id='default'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(count, 1);
+        assert_eq!(project.created_at, project.updated_at);
+        let (stored_name, stored_root, stored_type): (String, String, String) = conn
+            .query_row(
+                "SELECT name, rootUri, type FROM project WHERE id='default'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(stored_name, "默认项目");
+        assert_eq!(stored_root, project.root_uri);
+        assert_eq!(stored_type, "work");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn cr201_ensure_default_project_is_idempotent_and_syncs_fixed_fields_only() {
+        let conn = default_project_db();
+        let root_a = temp_data_root("sync-a");
+        let root_b = temp_data_root("sync-b");
+        let first = ensure_default_project(&conn, &root_a).unwrap();
+        conn.execute(
+            "INSERT INTO project (id,name,type,rootUri,createdAt,updatedAt) VALUES ('p1','普通项目','code','D:/p1',5,9)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO session(id,projectId) VALUES ('t1','default'),('s1','p1')",
+            [],
+        )
+        .unwrap();
+
+        // 同根重复 ensure：不新增记录、不改 createdAt/updatedAt、不动普通项目与会话。
+        let again = ensure_default_project(&conn, &root_a).unwrap();
+        assert_eq!(again.created_at, first.created_at);
+        assert_eq!(again.updated_at, first.updated_at);
+        let count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM project WHERE id='default'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(count, 1);
+        assert_eq!(
+            conn.query_row("SELECT COUNT(*) FROM project WHERE id='p1' AND updatedAt=9", [], |r| r.get::<_, i64>(0)).unwrap(),
+            1
+        );
+        assert_eq!(
+            conn.query_row("SELECT COUNT(*) FROM session", [], |r| r.get::<_, i64>(0)).unwrap(),
+            2
+        );
+
+        // 模拟既有数据与用户/环境变更：非空图标保留、空色卡补默认；owner/description/tags 不被改写。
+        conn.execute(
+            "UPDATE project SET name='临时名称', icon='briefcase', iconColor=NULL, owner='林知夏', description='保留描述', tagsJson='[\"临时\"]' WHERE id='default'",
+            [],
+        )
+        .unwrap();
+        let synced = ensure_default_project(&conn, &root_b).unwrap();
+        assert_eq!(synced.name, "默认项目");
+        assert_eq!(synced.kind, "work");
+        assert_eq!(
+            synced.root_uri,
+            root_b.join("default-project").to_string_lossy()
+        );
+        assert!(root_b.join("default-project").is_dir());
+        assert_eq!(synced.icon.as_deref(), Some("briefcase"), "非空图标保留");
+        assert_eq!(synced.icon_color.as_deref(), Some("blue"), "空色卡补默认");
+        assert_eq!(synced.owner, "林知夏");
+        assert_eq!(synced.description, "保留描述");
+        assert_eq!(synced.tags, vec!["临时".to_string()]);
+        assert_eq!(synced.created_at, first.created_at, "createdAt 不变");
+        assert_eq!(synced.updated_at, first.updated_at, "updatedAt 不变避免列表顺序抖动");
+        let (stored_root, stored_icon, stored_color): (String, String, String) = conn
+            .query_row(
+                "SELECT rootUri, icon, iconColor FROM project WHERE id='default'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(stored_root, synced.root_uri);
+        assert_eq!(stored_icon, "briefcase");
+        assert_eq!(stored_color, "blue");
+        // 关联会话与其它项目不被 ensure 改动。
+        assert_eq!(
+            conn.query_row("SELECT COUNT(*) FROM session WHERE projectId='default'", [], |r| r.get::<_, i64>(0)).unwrap(),
+            1
+        );
+        assert_eq!(
+            conn.query_row("SELECT COUNT(*) FROM project WHERE id='p1' AND rootUri='D:/p1'", [], |r| r.get::<_, i64>(0)).unwrap(),
+            1
+        );
+
+        // 空图标与空色卡同时缺失时补默认值。
+        conn.execute("UPDATE project SET icon=NULL, iconColor=NULL WHERE id='default'", [])
+            .unwrap();
+        let restored = ensure_default_project(&conn, &root_b).unwrap();
+        assert_eq!(restored.icon.as_deref(), Some("sparkles"));
+        assert_eq!(restored.icon_color.as_deref(), Some("blue"));
+        let _ = std::fs::remove_dir_all(&root_a);
+        let _ = std::fs::remove_dir_all(&root_b);
+    }
+
+    #[test]
+    fn cr201_list_projects_excludes_default_project() {
+        let conn = default_project_db();
+        let root = temp_data_root("list");
+        ensure_default_project(&conn, &root).unwrap();
+        conn.execute(
+            "INSERT INTO project (id,name,type,rootUri,createdAt,updatedAt) VALUES ('p1','普通项目','code','D:/p1',5,9)",
+            [],
+        )
+        .unwrap();
+        let list = list_projects_inner(&conn).unwrap();
+        assert_eq!(
+            list.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(),
+            vec!["p1"],
+            "默认项目不出现在项目列表"
+        );
+        // 普通项目统计仍按既有逻辑聚合（不会因新增默认项目而受影响）。
+        conn.execute(
+            "INSERT INTO requirement_index(projectId, entityId) VALUES ('p1','S1'),('default','T1')",
+            [],
+        )
+        .unwrap();
+        let list = list_projects_inner(&conn).unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].story_total, 1);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn cr201_default_project_id_is_reserved_and_cannot_be_modified_or_deleted() {
+        let conn = default_project_db();
+        let root = temp_data_root("guard");
+        ensure_default_project(&conn, &root).unwrap();
+        assert!(resolve_project_id(&conn, Some("default"))
+            .unwrap_err()
+            .contains("保留"));
+        assert!(
+            resolve_project_id(&conn, Some(" normal-id ")).is_ok(),
+            "其它合法项目标识仍可创建"
+        );
+        assert_eq!(
+            update_project_inner(&conn, "default", "改名", None, None, None).unwrap_err(),
+            "默认项目为系统内置，不能修改/删除"
+        );
+        assert_eq!(
+            delete_project_inner(&conn, "default").unwrap_err(),
+            "默认项目为系统内置，不能修改/删除"
+        );
+        let (name, root_uri): (String, String) = conn
+            .query_row("SELECT name, rootUri FROM project WHERE id='default'", [], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .unwrap();
+        assert_eq!(name, "默认项目");
+        assert_eq!(root_uri, root.join("default-project").to_string_lossy());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn cr201_delete_project_still_removes_ordinary_project_rows_only() {
+        let conn = default_project_db();
+        conn.execute(
+            "INSERT INTO project (id,name,type,rootUri,createdAt,updatedAt) VALUES ('p1','普通项目','code','D:/p1',5,9)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO requirement_index(projectId, entityId) VALUES ('p1','S1'),('default','T1')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO project_library_grant(projectId, libraryId) VALUES ('p1','kb1'),('default','kb1')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO session(id,projectId) VALUES ('s1','p1'),('t1','default')",
+            [],
+        )
+        .unwrap();
+        delete_project_inner(&conn, "p1").unwrap();
+        let count = |sql: &str| -> i64 { conn.query_row(sql, [], |r| r.get(0)).unwrap() };
+        assert_eq!(count("SELECT COUNT(*) FROM project WHERE id='p1'"), 0);
+        assert_eq!(count("SELECT COUNT(*) FROM requirement_index WHERE projectId='p1'"), 0);
+        assert_eq!(count("SELECT COUNT(*) FROM project_library_grant WHERE projectId='p1'"), 0);
+        assert_eq!(count("SELECT COUNT(*) FROM session WHERE projectId='p1'"), 1);
+        // 其它项目（含默认项目）的索引与授权不受删除普通项目影响。
+        assert_eq!(count("SELECT COUNT(*) FROM requirement_index WHERE projectId='default'"), 1);
+        assert_eq!(count("SELECT COUNT(*) FROM project_library_grant WHERE projectId='default'"), 1);
+        assert_eq!(count("SELECT COUNT(*) FROM session WHERE projectId='default'"), 1);
     }
 }

@@ -1,0 +1,342 @@
+<!-- AI生成 -->
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CR-205 AI 侧栏与工作区图标重绘 · 栖造 NestCraft</title>
+<link rel="stylesheet" href="icons.css">
+</head>
+<body data-theme="light">
+<p data-aigc-mark="1" style="margin:0 0 8px;font-size:10px;line-height:1.3;color:#6b6560;font-weight:400;">AI生成</p>
+
+<!-- 图标精灵（仅设计稿自用，不接入正式软件）：
+     ic-aiSidebar 图 1 重绘 → AI 侧栏开关；ic-workspace 图 2 重绘 → 工作区。
+     其余 m-* 为现行主菜单基线图标（与 docs/UI/workspace-cr196 现行图标同形，1.6 描边），本次不改。 -->
+<svg xmlns="http://www.w3.org/2000/svg" class="sprite" aria-hidden="true" focusable="false"><defs>
+<!-- 本次重绘 1：AI 侧栏（圆角面板开口 + Ai 字标 + 四角星芒；24 栅格 · 1.7px · currentColor） -->
+<symbol id="ic-aiSidebar" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+  <path d="M11.3 3.5H6.1A2.6 2.6 0 0 0 3.5 6.1V17.9A2.6 2.6 0 0 0 6.1 20.5H17.9A2.6 2.6 0 0 0 20.5 17.9V12.3"/>
+  <path d="M9.44 7.95Q9.95 7.95 10.15 8.5L12.6 15.55Q12.86 16.36 12.05 16.36 11.35 16.36 11.16 15.75L10.8 14.3Q10.6 13.6 9.44 13.6 8.28 13.6 8.08 14.3L7.72 15.75Q7.53 16.36 6.83 16.36 6.02 16.36 6.28 15.55L8.73 8.5Q8.93 7.95 9.44 7.95Z" fill="currentColor" stroke="none"/>
+  <path d="M15.4 11.1V15.75"/>
+  <circle cx="15.4" cy="8.05" r=".95" fill="currentColor" stroke="none"/>
+  <path d="M19 2.25Q19.25 4.85 22.25 5.5 19.25 6.15 19 8.75 18.75 6.15 15.75 5.5 18.75 4.85 19 2.25Z" fill="currentColor" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/>
+</symbol>
+<!-- 本次重绘 2：工作区（四瓣回环 + 中心加号；24 栅格 · 1.7px · currentColor） -->
+<symbol id="ic-workspace" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+  <path d="M19.88 12C21.1 13.3 22.46 18.86 20.6 20.6 18.86 22.46 13.3 21.1 12 19.88 10.7 21.1 5.14 22.46 3.4 20.6 1.54 18.86 2.9 13.3 4.12 12 2.9 10.7 1.54 5.14 3.4 3.4 5.14 1.54 10.7 2.9 12 4.12 13.3 2.9 18.86 1.54 20.6 3.4 22.46 5.14 21.1 10.7 19.88 12Z"/>
+  <path d="M12.35 4.25C10.63 5.02 8.33 6.26 7.75 8.05"/>
+  <path d="M19.75 12.35C18.98 10.63 17.74 8.33 15.95 7.75"/>
+  <path d="M11.65 19.75C13.37 18.98 15.67 17.74 16.25 15.95"/>
+  <path d="M4.25 11.65C5.02 13.37 6.26 15.67 8.05 16.25"/>
+  <path d="M12 9.75V14.25M9.75 12H14.25"/>
+</symbol>
+
+<!-- 现行主菜单基线图标（本次不改，供实景预览） -->
+<symbol id="m-usage" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 16a8.5 8.5 0 1 1 16 0"/><path d="m12 13 3.5-3.5"/><circle cx="12" cy="13" r="1.2" fill="currentColor" stroke="none"/></symbol>
+<symbol id="m-schedule" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="5" width="17" height="15.5" rx="2"/><path d="M8 3v4M16 3v4M3.5 10h17M8 14h.01M12 14h.01M16 14h.01M8 17.5h.01M12 17.5h.01"/></symbol>
+<symbol id="m-projects" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 6.5a2 2 0 0 1 2-2h4l2 2h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2v-10Z"/></symbol>
+<symbol id="m-knowledge" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v15H6.5A2.5 2.5 0 0 0 4 20.5V5.5Z"/><path d="M4 20.5A2.5 2.5 0 0 0 6.5 23H20v-5"/></symbol>
+<symbol id="m-servers" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="6.8" rx="2"/><rect x="3" y="13.2" width="18" height="6.8" rx="2"/><path d="M7 7.4h.01M7 16.6h.01"/></symbol>
+<symbol id="m-database" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="5.5" rx="7.5" ry="3"/><path d="M4.5 5.5v6c0 1.7 3.4 3 7.5 3s7.5-1.3 7.5-3v-6"/><path d="M4.5 11.5v6c0 1.7 3.4 3 7.5 3s7.5-1.3 7.5-3v-6"/></symbol>
+<symbol id="m-collapse" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M9 4v16"/><path d="m16.6 9.2-2.8 2.8 2.8 2.8"/></symbol>
+<symbol id="m-expand" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M9 4v16"/><path d="m13.6 9.2 2.8 2.8-2.8 2.8"/></symbol>
+<symbol id="m-settings" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-1.87-.34 1.7 1.7 0 0 0-1 1.55V21a2 2 0 1 1-4 0v-.09a1.7 1.7 0 0 0-1.11-1.55 1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.7 1.7 0 0 0 .34-1.87 1.7 1.7 0 0 0-1.55-1H3a2 2 0 1 1 0-4h.09a1.7 1.7 0 0 0 1.55-1.11 1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.7 1.7 0 0 0 1.87.34h.09a1.7 1.7 0 0 0 1-1.55V3a2 2 0 1 1 4 0v.09a1.7 1.7 0 0 0 1 1.55 1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.7 1.7 0 0 0-.34 1.87v.09a1.7 1.7 0 0 0 1.55 1H21a2 2 0 1 1 0 4h-.09a1.7 1.7 0 0 0-1.55 1Z"/></symbol>
+<symbol id="m-monitor" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4.5" width="18" height="12" rx="2"/><path d="M9 20.5h6M12 16.5v4"/></symbol>
+<symbol id="m-plus" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></symbol>
+</defs></svg>
+
+<header class="topbar">
+  <div class="brand">
+    <span class="brand-mark" aria-hidden="true">栖</span>
+    <span class="brand-copy"><strong>栖造 NestCraft</strong><small lang="en">ICON REDRAW</small></span>
+  </div>
+  <span class="top-tag">CR-205 · AI 侧栏与工作区图标重绘</span>
+  <nav class="topnav" aria-label="设计图导航">
+    <a href="#compare">参考对照</a>
+    <a href="#boards">重绘图标</a>
+    <a href="#scenes">实景应用</a>
+    <a href="#states">状态</a>
+    <a href="#spec">规范与边界</a>
+  </nav>
+  <div class="top-ctl">
+    <div class="seg" role="group" aria-label="设计图主题">
+      <button type="button" data-set-theme="light" aria-pressed="true">浅色</button>
+      <button type="button" data-set-theme="dark" aria-pressed="false">深色</button>
+    </div>
+    <button type="button" class="ghost-btn" id="gridBtn" aria-pressed="false" title="在大图上叠加 24×24 栅格">24 栅格</button>
+  </div>
+</header>
+
+<main>
+  <section class="hero" id="hero">
+    <div class="hero-tags">
+      <span class="pill">设计稿 UI-CR205-v1 · 2026-12-25</span>
+      <span class="pill warn">仅需求与设计 · 未授权编码 · 正式软件、sprite 与数据库未修改</span>
+      <span class="pill">24×24 栅格 · 1.7px 描边 · currentColor</span>
+    </div>
+    <h1>AI 侧栏与工作区图标重绘<small>AI Sidebar &amp; Workspace Icon Redraw</small></h1>
+    <p class="hero-lede">按用户提供的两张参考图，在平台统一的 <b>24×24 栅格</b>上重绘两枚图标：<b>图 1</b> 的圆角面板＋「Ai」字标＋四角星芒，重绘为 <code>aiSidebar</code>，用于项目页顶栏右侧的 <b>AI 侧栏</b>开关；<b>图 2</b> 的四瓣回环＋中心加号，重绘为 <code>workspace</code>，用于主菜单与工作区页头的 <b>工作区</b>图标。只替换这两处图标，不改布局、尺寸、位置、文案、状态色与其它入口图标。</p>
+    <div class="hero-stats">
+      <span class="stat"><b>2</b><span>枚重绘图标</span></span>
+      <span class="stat"><b>24×24</b><span>统一栅格</span></span>
+      <span class="stat"><b>1.7px</b><span>圆头圆角描边 · currentColor</span></span>
+      <span class="stat"><b>15 / 18 / 20px</b><span>页头／普通菜单／极窄菜单实际尺寸</span></span>
+    </div>
+  </section>
+
+  <!-- 一、参考对照 -->
+  <section id="compare" aria-labelledby="compare-title">
+    <div class="sec-head"><h2 id="compare-title">参考对照</h2><p>左侧为用户提供的原始截图；右侧为按轮廓、比例与留白重绘后的矢量稿（放大显示）。点击顶部「24 栅格」可叠加栅格检视。</p></div>
+    <div class="compare-grid">
+      <article class="card compare-card" data-icon="aiSidebar">
+        <div class="cmp-head"><span class="cmp-index">图 1</span><div><h3>AI 侧栏</h3><p>用于项目页顶栏右侧的「AI 侧栏」开关（展开／收起）</p></div></div>
+        <div class="cmp-body">
+          <figure class="cmp-fig">
+            <div class="ref-frame" style="width:164px;height:140px"><img src="refs/ref-1-ai-sidebar.png" width="81" height="69" alt="用户提供的 AI 侧栏图标参考截图（圆角面板内 Ai 字标与右上星芒）"></div>
+            <figcaption>参考图 · 原截图 81×69（2× 显示）</figcaption>
+          </figure>
+          <span class="cmp-arrow" aria-hidden="true">→</span>
+          <figure class="cmp-fig">
+            <div class="icon-stage demo-stage" style="width:120px;height:120px">
+              <svg class="ic" width="120" height="120" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-aiSidebar"/></svg>
+              <span class="grid-overlay" aria-hidden="true"></span>
+            </div>
+            <figcaption>重绘 <code>aiSidebar</code> · 120px</figcaption>
+          </figure>
+        </div>
+        <ul class="cmp-notes">
+          <li>圆角方框右上开口（3.5–20.5 栅格、圆角 2.6），四角星芒占据开口处并向右上探出。</li>
+          <li>框内左侧为无横杠的圆润粗体「A」（下缘内凹缺口），右侧为短竖「i」与圆点；字标高约 8.2 栅格。</li>
+          <li>星芒为圆角四角星（轮廓圆角，中心饱满、四臂收窄），与「i」点、面板均留有间隙。</li>
+        </ul>
+      </article>
+      <article class="card compare-card" data-icon="workspace">
+        <div class="cmp-head"><span class="cmp-index">图 2</span><div><h3>工作区</h3><p>用于主菜单「工作区」入口与工作区页头图标</p></div></div>
+        <div class="cmp-body">
+          <figure class="cmp-fig">
+            <div class="ref-frame" style="width:148px;height:146px"><img src="refs/ref-2-workspace.png" width="73" height="72" alt="用户提供的工作区图标参考截图（四瓣回环与中心加号）"></div>
+            <figcaption>参考图 · 原截图 73×72（2× 显示）</figcaption>
+          </figure>
+          <span class="cmp-arrow" aria-hidden="true">→</span>
+          <figure class="cmp-fig">
+            <div class="icon-stage demo-stage" style="width:120px;height:120px">
+              <svg class="ic" width="120" height="120" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-workspace"/></svg>
+              <span class="grid-overlay" aria-hidden="true"></span>
+            </div>
+            <figcaption>重绘 <code>workspace</code> · 120px</figcaption>
+          </figure>
+        </div>
+        <ul class="cmp-notes">
+          <li>外轮廓为四瓣回环（向四个斜角鼓起、在上下左右形成浅凹谷），整体按 90° 旋转对称绘制。</li>
+          <li>内部四条弧形内线自凹谷/侧腰向中心方向卷入并以圆头收尾，形成风车式内旋。</li>
+          <li>中心为等臂加号：竖 9.75→14.25、横 9.75→14.25，线宽 1.7、圆头，与外轮廓及内线保持留白。</li>
+        </ul>
+      </article>
+    </div>
+  </section>
+
+  <!-- 二、重绘图标与尺寸 -->
+  <section id="boards" aria-labelledby="boards-title">
+    <div class="sec-head"><h2 id="boards-title">重绘图标</h2><p>建议 sprite 符号 id：<code>aiSidebar</code>、<code>workspace</code>（均 24×24、<code>currentColor</code>、圆头圆角；本次仅设计，未写入 sprite）。</p></div>
+    <div class="board-grid">
+      <article class="card icon-board" data-icon="aiSidebar">
+        <div class="ib-top"><span class="ib-tag">图 1 → AI 侧栏</span><code>aiSidebar</code></div>
+        <div class="ib-big">
+          <div class="icon-stage" style="width:132px;height:132px">
+            <svg class="ic" width="132" height="132" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-aiSidebar"/></svg>
+            <span class="grid-overlay" aria-hidden="true"></span>
+          </div>
+        </div>
+        <div class="ib-ladder" aria-label="aiSidebar 尺寸阶梯">
+          <span class="ladder-item"><svg class="ic" width="15" height="15" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-aiSidebar"/></svg><small>15</small></span>
+          <span class="ladder-item"><svg class="ic" width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-aiSidebar"/></svg><small>18</small></span>
+          <span class="ladder-item"><svg class="ic" width="24" height="24" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-aiSidebar"/></svg><small>24</small></span>
+          <span class="ladder-item"><svg class="ic" width="32" height="32" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-aiSidebar"/></svg><small>32</small></span>
+        </div>
+        <dl class="ib-meta">
+          <div><dt>实际用途</dt><dd>项目页顶栏右侧「AI 侧栏」开关按钮图标 18px（30×30 按钮）</dd></div>
+          <div><dt>构成</dt><dd>开放圆角面板 · 实心 Ai 字标 · 圆点 · 圆角四角星芒</dd></div>
+          <div><dt>描边／填充</dt><dd>主轮廓 1.7px 圆头圆角；字标与星芒实心填充（星芒描边 1.3 圆角）</dd></div>
+        </dl>
+      </article>
+      <article class="card icon-board" data-icon="workspace">
+        <div class="ib-top"><span class="ib-tag">图 2 → 工作区</span><code>workspace</code></div>
+        <div class="ib-big">
+          <div class="icon-stage" style="width:132px;height:132px">
+            <svg class="ic" width="132" height="132" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-workspace"/></svg>
+            <span class="grid-overlay" aria-hidden="true"></span>
+          </div>
+        </div>
+        <div class="ib-ladder" aria-label="workspace 尺寸阶梯">
+          <span class="ladder-item"><svg class="ic" width="15" height="15" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-workspace"/></svg><small>15</small></span>
+          <span class="ladder-item"><svg class="ic" width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-workspace"/></svg><small>18</small></span>
+          <span class="ladder-item"><svg class="ic" width="20" height="20" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-workspace"/></svg><small>20</small></span>
+          <span class="ladder-item"><svg class="ic" width="32" height="32" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-workspace"/></svg><small>32</small></span>
+        </div>
+        <dl class="ib-meta">
+          <div><dt>实际用途</dt><dd>主菜单「工作区」普通 18px／极窄 20px；工作区页头 15px</dd></div>
+          <div><dt>构成</dt><dd>四瓣回环外轮廓 · 四条内旋弧线（圆头收尾）· 中心加号</dd></div>
+          <div><dt>描边</dt><dd>全部 1.7px 圆头圆角，无填充；仅取 currentColor</dd></div>
+        </dl>
+      </article>
+    </div>
+  </section>
+
+  <!-- 三、实景应用 -->
+  <section id="scenes" aria-labelledby="scenes-title">
+    <div class="sec-head"><h2 id="scenes-title">实景应用</h2><p>沿用现行尺寸与令牌：主菜单普通 224px／极窄 64px、按钮 36px／40×40、图标 18px／20px；工作区页头 44px、图标 15px；AI 侧栏开关 30×30、图标 18px。预览内可点击导航项与 AI 开关切换状态（仅影响当前预览）。</p></div>
+
+    <h3 class="sub-title">主菜单 · 工作区图标（普通／极窄 × 浅色／深色）</h3>
+    <div class="menu-grid" id="menuScenes"></div>
+
+    <h3 class="sub-title">项目页顶栏 · AI 侧栏开关图标</h3>
+    <div class="scene-grid">
+      <article class="card scene-card" id="aiSceneLight">
+        <div class="sc-head"><h4>项目页顶栏（浅色）</h4><span class="sc-note">工作台页签沿用 CR-096 隐藏开关；其它页签显示</span></div>
+        <div class="scope-light pw-frame">
+          <div class="pw-top" role="tablist" aria-label="项目页签（设计演示）">
+            <button type="button" class="pw-tab wb-tab-icon" role="tab" aria-selected="false"><svg class="ic" width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><use href="#m-monitor"/></svg><span>工作台</span></button>
+            <button type="button" class="pw-tab" role="tab" aria-selected="false">需求</button>
+            <button type="button" class="pw-tab" role="tab" aria-selected="true">设计</button>
+            <button type="button" class="pw-tab" role="tab" aria-selected="false">任务</button>
+            <button type="button" class="pw-tab" role="tab" aria-selected="false">编码</button>
+            <span class="pw-spacer"></span>
+            <button type="button" class="pw-ai-toggle" id="aiToggleLive" aria-label="AI 侧栏" aria-pressed="false" title="展开 AI 侧栏"><svg class="ic" width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-aiSidebar"/></svg></button>
+          </div>
+          <div class="pw-body-note">点击右侧开关可在「展开／收起」间切换（当前：<b id="aiToggleState">已收起 · 默认态</b>）</div>
+        </div>
+        <div class="sc-states">
+          <div class="st-sample"><span class="pw-ai-toggle sample" data-state="default" aria-hidden="true"><svg class="ic" width="18" height="18" viewBox="0 0 24 24"><use href="#ic-aiSidebar"/></svg></span><small>默认（收起）<br>--muted · 透明底</small></div>
+          <div class="st-sample"><span class="pw-ai-toggle sample" data-state="hover" aria-hidden="true"><svg class="ic" width="18" height="18" viewBox="0 0 24 24"><use href="#ic-aiSidebar"/></svg></span><small>悬停<br>--primary · --primary-soft 底</small></div>
+          <div class="st-sample"><span class="pw-ai-toggle sample" data-state="on" aria-hidden="true"><svg class="ic" width="18" height="18" viewBox="0 0 24 24"><use href="#ic-aiSidebar"/></svg></span><small>展开（按下）<br>--primary · 内描边 1px</small></div>
+        </div>
+      </article>
+      <article class="card scene-card" id="aiSceneDark">
+        <div class="sc-head"><h4>项目页顶栏（深色）</h4><span class="sc-note">同结构、同尺寸，仅令牌切换</span></div>
+        <div class="scope-dark pw-frame">
+          <div class="pw-top" role="tablist" aria-label="项目页签（深色设计演示）">
+            <button type="button" class="pw-tab wb-tab-icon" role="tab" aria-selected="false"><svg class="ic" width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><use href="#m-monitor"/></svg><span>工作台</span></button>
+            <button type="button" class="pw-tab" role="tab" aria-selected="false">需求</button>
+            <button type="button" class="pw-tab" role="tab" aria-selected="true">设计</button>
+            <button type="button" class="pw-tab" role="tab" aria-selected="false">任务</button>
+            <button type="button" class="pw-tab" role="tab" aria-selected="false">编码</button>
+            <span class="pw-spacer"></span>
+            <button type="button" class="pw-ai-toggle" aria-label="AI 侧栏" aria-pressed="false" title="展开 AI 侧栏"><svg class="ic" width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-aiSidebar"/></svg></button>
+          </div>
+          <div class="pw-body-note">图标只取 currentColor；深色下状态色使用深色令牌</div>
+        </div>
+        <div class="sc-states scope-dark">
+          <div class="st-sample"><span class="pw-ai-toggle sample" data-state="default" aria-hidden="true"><svg class="ic" width="18" height="18" viewBox="0 0 24 24"><use href="#ic-aiSidebar"/></svg></span><small>默认（收起）<br>--muted · 透明底</small></div>
+          <div class="st-sample"><span class="pw-ai-toggle sample" data-state="hover" aria-hidden="true"><svg class="ic" width="18" height="18" viewBox="0 0 24 24"><use href="#ic-aiSidebar"/></svg></span><small>悬停<br>--primary · --primary-soft 底</small></div>
+          <div class="st-sample"><span class="pw-ai-toggle sample" data-state="on" aria-hidden="true"><svg class="ic" width="18" height="18" viewBox="0 0 24 24"><use href="#ic-aiSidebar"/></svg></span><small>展开（按下）<br>--primary · 内描边 1px</small></div>
+        </div>
+      </article>
+    </div>
+
+    <h3 class="sub-title">工作区页头 · 工作区图标（浅色／深色）</h3>
+    <div class="scene-grid">
+      <article class="card scene-card" id="wsSceneLight">
+        <div class="sc-head"><h4>工作区页头（浅色）</h4><span class="sc-note">沿用现有 44px 页头、15px 图标与计数胶囊</span></div>
+        <div class="scope-light ws-frame">
+          <div class="ws-tree-head">
+            <span class="ws-tree-ico" data-icon="workspace"><svg class="ic" width="15" height="15" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-workspace"/></svg></span>
+            <b>工作区</b>
+            <span class="ws-count" title="6 个项目 · 19 个会话">6 个项目</span>
+            <span class="ws-head-spacer"></span>
+            <button type="button" class="ws-add-btn" aria-label="添加项目" title="添加项目"><svg class="ic" width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><use href="#m-plus"/></svg></button>
+          </div>
+        </div>
+        <p class="sc-desc">图标色 <code>--ink-2</code>（现行页头样式）；外轮廓落 24 栅格内约 2.5–21.5，15px 下仍可分辨四瓣与中心加号。</p>
+      </article>
+      <article class="card scene-card" id="wsSceneDark">
+        <div class="sc-head"><h4>工作区页头（深色）</h4><span class="sc-note">同结构、同尺寸，仅令牌切换</span></div>
+        <div class="scope-dark ws-frame">
+          <div class="ws-tree-head">
+            <span class="ws-tree-ico" data-icon="workspace"><svg class="ic" width="15" height="15" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-workspace"/></svg></span>
+            <b>工作区</b>
+            <span class="ws-count" title="6 个项目 · 19 个会话">6 个项目</span>
+            <span class="ws-head-spacer"></span>
+            <button type="button" class="ws-add-btn" aria-label="添加项目" title="添加项目"><svg class="ic" width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><use href="#m-plus"/></svg></button>
+          </div>
+        </div>
+        <p class="sc-desc">页头图标取 <code>--ink-2</code>，深色令牌自动切换；不引入额外填充或业务色。</p>
+      </article>
+    </div>
+  </section>
+
+  <!-- 四、状态 -->
+  <section id="states" aria-labelledby="states-title">
+    <div class="sec-head"><h2 id="states-title">状态对照</h2><p>两枚图标只取 <code>currentColor</code> 与主题令牌；无独立加载、空数据或错误状态。</p></div>
+    <div class="state-grid">
+      <article class="card state-card">
+        <h4><code>workspace</code> · 主菜单入口</h4>
+        <div class="state-row scope-light">
+          <div class="state-tile st-nav-default"><span class="nav-ico"><svg class="ic" width="24" height="24" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-workspace"/></svg></span><small>默认<br>--muted</small></div>
+          <div class="state-tile st-nav-hover"><span class="nav-ico"><svg class="ic" width="24" height="24" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-workspace"/></svg></span><small>悬停<br>--ink-2 · --surface-3 底</small></div>
+          <div class="state-tile st-nav-active"><span class="nav-ico"><svg class="ic" width="24" height="24" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-workspace"/></svg></span><small>活动<br>--primary-strong · --primary-soft 底</small></div>
+        </div>
+        <div class="state-row scope-dark">
+          <div class="state-tile st-nav-default"><span class="nav-ico"><svg class="ic" width="24" height="24" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-workspace"/></svg></span><small>深色默认</small></div>
+          <div class="state-tile st-nav-hover"><span class="nav-ico"><svg class="ic" width="24" height="24" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-workspace"/></svg></span><small>深色悬停</small></div>
+          <div class="state-tile st-nav-active"><span class="nav-ico"><svg class="ic" width="24" height="24" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-workspace"/></svg></span><small>深色活动</small></div>
+        </div>
+      </article>
+      <article class="card state-card">
+        <h4><code>aiSidebar</code> · AI 侧栏开关</h4>
+        <div class="state-row scope-light">
+          <div class="state-tile st-ai-default"><span class="pw-ai-toggle sample" data-state="default" aria-hidden="true"><svg class="ic" width="24" height="24" viewBox="0 0 24 24"><use href="#ic-aiSidebar"/></svg></span><small>默认（收起）<br>--muted</small></div>
+          <div class="state-tile st-ai-hover"><span class="pw-ai-toggle sample" data-state="hover" aria-hidden="true"><svg class="ic" width="24" height="24" viewBox="0 0 24 24"><use href="#ic-aiSidebar"/></svg></span><small>悬停<br>--primary · --primary-soft 底</small></div>
+          <div class="state-tile st-ai-on"><span class="pw-ai-toggle sample" data-state="on" aria-hidden="true"><svg class="ic" width="24" height="24" viewBox="0 0 24 24"><use href="#ic-aiSidebar"/></svg></span><small>展开（按下）<br>--primary · 内描边 1px</small></div>
+        </div>
+        <div class="state-row scope-dark">
+          <div class="state-tile st-ai-default"><span class="pw-ai-toggle sample" data-state="default" aria-hidden="true"><svg class="ic" width="24" height="24" viewBox="0 0 24 24"><use href="#ic-aiSidebar"/></svg></span><small>深色默认</small></div>
+          <div class="state-tile st-ai-hover"><span class="pw-ai-toggle sample" data-state="hover" aria-hidden="true"><svg class="ic" width="24" height="24" viewBox="0 0 24 24"><use href="#ic-aiSidebar"/></svg></span><small>深色悬停</small></div>
+          <div class="state-tile st-ai-on"><span class="pw-ai-toggle sample" data-state="on" aria-hidden="true"><svg class="ic" width="24" height="24" viewBox="0 0 24 24"><use href="#ic-aiSidebar"/></svg></span><small>深色展开</small></div>
+        </div>
+      </article>
+    </div>
+  </section>
+
+  <!-- 五、规范与边界 -->
+  <section id="spec" aria-labelledby="spec-title">
+    <div class="sec-head"><h2 id="spec-title">规范、应用映射与评审边界</h2><p>本次交付为设计稿；正式软件实现须另行获得明确编码授权。</p></div>
+    <div class="spec-grid">
+      <div class="card spec-card">
+        <h3>栅格与绘制约定</h3>
+        <ul>
+          <li>两枚图标统一 <b>24×24 viewBox</b>、<code>currentColor</code>、圆头圆角；主描边 <b>1.7px</b>（与 CR-203「A 清线」语言一致，本次仅采用在用户指定的两枚图标上）。</li>
+          <li><code>aiSidebar</code>：圆角面板 3.5–20.5 栅格、圆角 2.6；右上开口由四角星芒占据；字标为实心填充，不依赖字体。</li>
+          <li><code>workspace</code>：四瓣回环按 90° 旋转对称；四条内旋弧线与中心加号全部为描边；外轮廓不触碰 24 栅格边缘。</li>
+          <li>图标不带独立背景、不加投影与渐变；颜色只取 <code>currentColor</code>，随主题与活动态自动着色。</li>
+        </ul>
+      </div>
+      <div class="card spec-card">
+        <h3>应用映射（待编码授权后落地）</h3>
+        <table class="map-table">
+          <thead><tr><th>位置</th><th>现行</th><th>重绘后</th><th>尺寸</th></tr></thead>
+          <tbody>
+            <tr><td>项目页顶栏「AI 侧栏」开关<br><code>.pw-ai-toggle</code></td><td><code>aiBot</code></td><td><code>aiSidebar</code></td><td>18px（30×30 按钮）</td></tr>
+            <tr><td>主菜单「工作区」入口</td><td><code>briefcase</code></td><td><code>workspace</code></td><td>18px 普通／20px 极窄</td></tr>
+            <tr><td>工作区页头图标<br><code>.ws-tree-ico</code></td><td><code>briefcase</code></td><td><code>workspace</code></td><td>15px</td></tr>
+          </tbody>
+        </table>
+        <p class="spec-note">新增 sprite 符号 <code>aiSidebar</code>、<code>workspace</code>（<code>public/ui/icon-sprite.svg</code>、<code>docs/UI/workbench-v4/icon-sprite.svg</code>、<code>ICON_NAMES</code>）；既有 <code>aiBot</code>、<code>briefcase</code> 与其它用途（如项目管理「办公」类项目图标）保持不动。</p>
+      </div>
+      <div class="card spec-card">
+        <h3>本次不做 / 未授权</h3>
+        <ul>
+          <li>不改主菜单宽度、顺序、分组、计数、折叠交互与默认首页；不改项目页签、页头、按钮尺寸、间距与位置。</li>
+          <li>不改其它入口图标（CR-203 五套候选仍待用户选定，本次不自动采用）；不删改既有 <code>aiBot</code>／<code>briefcase</code>。</li>
+          <li><b>未授权编码</b>：未修改 <code>src/</code>、图标 sprite、<code>ICON_NAMES</code>、依赖、运行配置或数据库；正式实现与软件成对视觉、真实 Tauri／WebView2 对照待授权后另验。</li>
+          <li><b>UI-SCROLL-001</b>：本页为设计评审板，无新增业务滚动容器（页面本身原生纵向滚动；预览卡不使用内部滚动），不涉及滚动条动态显隐验收。</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer class="page-foot">栖造 NestCraft · CR-205 图标重绘设计稿（UI-CR205-v1）· 仅设计演示 · 数据均为合成夹具</footer>
+<script src="icons.js"></script>
+</body>
+</html>

@@ -401,6 +401,32 @@ pub struct SessionPage {
     pub next_cursor: Option<SessionCursor>,
 }
 
+/// CR-196：归档会话条目（会话元信息 + 归档时刻；归档不改写会话本体与消息）。
+#[derive(Debug, Serialize, Deserialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct ArchivedSession {
+    #[serde(flatten)]
+    pub session: SessionMeta,
+    pub archived_at: i64,
+}
+
+/// CR-196 v1.2：归档会话按项目汇总计数（`project_id = None` 表示未归属项目）。
+#[derive(Debug, Serialize, Deserialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct ArchivedProjectCount {
+    pub project_id: Option<String>,
+    pub count: i64,
+}
+
+/// CR-196 v1.2：归档会话分页结果（按归档时刻倒序）。
+#[derive(Debug, Serialize, Deserialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct ArchivedSessionPage {
+    pub items: Vec<ArchivedSession>,
+    pub total: i64,
+    pub has_more: bool,
+}
+
 /// CR-037：侧栏原生绑定派生视图（不含原引用，只有脱敏指纹与状态）。
 /// state: native（已绑定原线程）| fresh（已确认重建）| freshPending（待确认）| blocked（不可续接）。
 #[derive(Debug, Serialize, Deserialize, Clone)]

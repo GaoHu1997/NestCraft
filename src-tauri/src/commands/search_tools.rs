@@ -4,7 +4,7 @@
 //! - **本地**：`fs_grep`（内容正则检索）/`fs_glob`（文件名/路径匹配）。范围＝**项目授权目录**
 //!   （`setting_default(scope=projectId, key='search.authDirs')` 的 JSON 数组）；复用 fs.rs 的
 //!   canonicalize 白名单思路，防目录穿越与符号链接逃逸，受结果/字节/文件大小上限与二进制跳过约束。
-//! - **联网**：`web_search`（默认抓 DuckDuckGo HTML，Bing 备用；设置可配 Tavily），
+//! - **联网**：`web_search`（默认抓 DuckDuckGo HTML，Bing 备用；设置可配 Tavily / Keenable），
 //!   `web_fetch`（网页 HTML→Markdown，AI 阅读友好）。仅 http/https，拒绝 localhost/私网/内网（SSRF）。
 //!
 //! 决策（用户 2026-11-25 授权「决策按推荐」）：
@@ -317,7 +317,7 @@ pub fn search_config_get() -> Result<Value, String> {
     crate::commands::search_web::config_snapshot()
 }
 
-/// 保存联网搜索配置。tavilyKey 为 None 表示不改，空串表示清空。
+/// 保存联网搜索配置。tavilyKey / keenableKey 为 None 表示不改，空串表示清空。
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 pub fn search_config_set(
@@ -330,6 +330,8 @@ pub fn search_config_set(
     safe_search: Option<String>,
     bing_market: Option<String>,
     web_fetch_enabled: Option<bool>,
+    keenable_base_url: Option<String>,
+    keenable_key: Option<String>,
 ) -> Result<(), String> {
     crate::commands::search_web::config_save(
         engines,
@@ -341,6 +343,8 @@ pub fn search_config_set(
         safe_search,
         bing_market,
         web_fetch_enabled,
+        keenable_base_url,
+        keenable_key,
     )
 }
 

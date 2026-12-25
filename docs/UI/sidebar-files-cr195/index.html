@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>栖造 NestCraft · AI 工作台侧栏文件管理设计 UI-CR195-v1</title>
+<!-- UI-CR195-v1 可操作设计稿（仅设计演示）：工具卡片页 → 文件管理 → 左侧目录树 + 右侧文件预览。
+     画面与数据均为合成演示夹具，不连接真实项目、数据库或文件系统，不代表正式软件已实现。 -->
+<link rel="stylesheet" href="cr195.css">
+</head>
+<body>
+<div class="app" id="app">
+  <header class="topbar">
+    <div class="brand" aria-label="栖造 NestCraft">
+      <span class="brand-mark"><img src="../brand-assets-v2/logo-sail.png" alt=""></span>
+      <span class="brand-copy"><strong>栖造</strong><small>NESTCRAFT</small></span>
+    </div>
+    <span class="tb-sep" aria-hidden="true"></span>
+    <div class="crumbs" aria-label="当前位置">
+      <span class="muted">个人工作台</span><span class="slash" aria-hidden="true">/</span><span class="muted">项目管理</span><span class="slash" aria-hidden="true">/</span><b>预约服务</b>
+    </div>
+    <span class="tb-spacer"></span>
+    <span class="update-pill">更新</span>
+    <button class="tb-btn" id="themeBtn" type="button" aria-label="切换深浅色主题" title="切换深浅色主题"><span data-ic="moon" data-size="16"></span></button>
+    <button class="tb-btn bell" type="button" aria-label="通知（设计演示）" title="通知"><span data-ic="bell" data-size="16"></span></button>
+    <span class="tb-sep" aria-hidden="true"></span>
+    <div class="win-controls" aria-hidden="true">
+      <span class="tb-btn wc-min" data-ic="minus" data-size="14"></span>
+      <span class="tb-btn wc-max" data-ic="square" data-size="12"></span>
+      <span class="tb-btn" data-ic="x" data-size="15"></span>
+    </div>
+  </header>
+
+  <div class="window-tabs" role="tablist" aria-label="窗口页签（设计演示）">
+    <button class="wtab" role="tab" aria-selected="false" type="button"><span class="wt-ico" data-ic="home" data-size="15"></span>首页</button>
+    <button class="wtab active" role="tab" aria-selected="true" type="button"><span class="wt-ico" data-ic="folder" data-size="15"></span>预约服务<span class="wt-x" aria-hidden="true">×</span></button>
+  </div>
+
+  <nav class="project-tabs" aria-label="项目页签（设计演示）">
+    <button class="ptab active" type="button" aria-current="page"><span class="pt-ico" data-ic="monitor" data-size="15"></span>工作台</button>
+    <button class="ptab" type="button">需求</button>
+    <button class="ptab" type="button">设计</button>
+    <button class="ptab" type="button">任务</button>
+    <button class="ptab" type="button">编码</button>
+    <span class="share-pill"><span data-ic="users" data-size="12"></span>项目级共享</span>
+  </nav>
+
+  <div class="wb-shell" id="wbShell">
+    <!-- 左：会话历史（沿用现有工作台） -->
+    <aside class="wb-hist" aria-label="会话历史">
+      <div class="hist-head">
+        <span class="hist-ico" data-ic="history" data-size="15"></span>
+        <b>会话历史</b><span class="hist-count">20 / 60</span>
+        <span class="spacer"></span>
+        <button class="icon-btn" type="button" aria-label="新建会话（设计演示）" title="新建会话"><span data-ic="plus" data-size="15"></span></button>
+      </div>
+      <div class="hist-search"><span data-ic="search" data-size="13"></span><span>搜索本项目会话标题</span><span class="reset">重置</span></div>
+      <div class="hist-list" data-scrollbar>
+        <div class="hist-item active"><span class="hist-dot run" aria-hidden="true"></span><div class="hist-title">让 STORY-0102 容量校验通过 AC-02 / AC-03</div><div class="hist-meta">14:31 · 128.4K · 46m31s</div></div>
+        <div class="hist-item"><span class="hist-dot run" aria-hidden="true"></span><div class="hist-title">核验执行计划模型与失败重试</div><div class="hist-meta">11:47 · 57.8K · 21m22s</div></div>
+        <div class="hist-item"><span class="hist-dot blue" aria-hidden="true"></span><div class="hist-title">调整统一 AI 侧栏与输入菜单</div><div class="hist-meta">13:02 · 26.1K · 12m08s</div></div>
+        <div class="hist-item"><span class="hist-dot ok" aria-hidden="true"></span><div class="hist-title">研究 Run 生命周期与交付闭环</div><div class="hist-meta">昨天 · 110K · 16m34s</div></div>
+        <div class="hist-item"><span class="hist-dot ok" aria-hidden="true"></span><div class="hist-title">梳理项目初始化时的目录与权限边界</div><div class="hist-meta">10月1日 09:00 · — · —</div></div>
+        <div class="hist-item"><span class="hist-dot fail" aria-hidden="true"></span><div class="hist-title">排查会话草稿在切换项目后丢失</div><div class="hist-meta">10月2日 10:07 · 15.1K · 4m11s</div></div>
+        <div class="hist-item"><span class="hist-dot blue" aria-hidden="true"></span><div class="hist-title">给需求树补上折叠状态的键盘操作</div><div class="hist-meta">10月3日 11:14 · 18.2K · 5m22s</div></div>
+        <div class="hist-item"><span class="hist-dot ok" aria-hidden="true"></span><div class="hist-title">核验知识库授权变更后的索引重建</div><div class="hist-meta">10月4日 12:21 · 21.3K · 6m33s</div></div>
+        <div class="hist-item"><span class="hist-dot blue" aria-hidden="true"></span><div class="hist-title">重构文件树搜索的防抖与高亮</div><div class="hist-meta">10月5日 13:28 · 24.4K · 7m44s</div></div>
+        <div class="hist-item"><span class="hist-dot fail" aria-hidden="true"></span><div class="hist-title">处理 CLI 退出码 137 的失败提示</div><div class="hist-meta">10月6日 14:35 · — · —</div></div>
+        <div class="hist-item"><span class="hist-dot ok" aria-hidden="true"></span><div class="hist-title">修正深色主题下步骤框对比度不足</div><div class="hist-meta">10月7日 15:42 · 30.9K · 9m6s</div></div>
+        <div class="hist-done">已到全部</div>
+      </div>
+    </aside>
+
+    <!-- 中：当前会话（沿用现有工作台，静态演示数据） -->
+    <section class="wb-conv" aria-label="当前会话">
+      <button class="conv-aux-toggle" id="auxToggle" type="button" aria-label="关闭侧边栏" title="关闭侧边栏" aria-expanded="true" aria-controls="wbAux"><span data-ic="panelRight" data-size="16"></span></button>
+      <header class="conv-head">
+        <div class="conv-title-row"><b>让 STORY-0102 容量校验通过 AC-02 / AC-03</b></div>
+        <div class="conv-sub"><span>预约服务</span><span class="dot">·</span><span>已完成</span><span class="chip-mini"><span data-ic="users" data-size="11"></span>4 智能体</span><span class="chip-mini">5 后台任务</span></div>
+      </header>
+      <div class="conv-scroll" data-scrollbar>
+        <div class="turn">
+          <div class="time-sep">14:31</div>
+          <div class="proc-line"><span data-ic="chevronRight" data-size="11"></span><b>执行过程</b> 已结束 · 4 步 · 18.2s</div>
+          <div class="msg-ai">
+            <p>AC-02 已通过。AC-03 还需要事务回滚用例；我先查看项目里已有的测试与容量实现。</p>
+            <div class="tool-line"><span class="ok" data-ic="checkCircle" data-size="13"></span><span>读取文件</span><span class="mono">src/booking/capacity.ts</span><span class="tool-status">已完成 · 12ms</span></div>
+          </div>
+          <div class="msg-user">继续，把容量校验和回滚用例补齐，不要改动已有接口。<span class="msg-time">14:33</span></div>
+          <div class="proc-line"><span data-ic="chevronRight" data-size="11"></span><b>执行过程</b> 进行中 · 3 / 5 步</div>
+          <div class="running-line"><span class="spin" aria-hidden="true"></span>正在读取 <span class="mono">src/booking/capacity.test.ts</span>…</div>
+        </div>
+      </div>
+      <div class="composer-wrap">
+        <div class="composer" role="group" aria-label="会话输入区（设计演示）">
+          <div class="ph">描述你想构建的内容，引用文件或对话</div>
+          <div class="composer-tools">
+            <span class="c-btn" data-ic="plus" data-size="14"></span>
+            <span class="c-chip"><span data-ic="terminal" data-size="13"></span>CLI 进程</span>
+            <span class="c-chip"><span data-ic="sparkles" data-size="13"></span>默认模式</span>
+            <span class="c-model"><span data-ic="lock" data-size="11"></span>MagpieGateway · DeepSeek V4.1 Flash</span>
+            <span class="c-send" data-ic="arrowUp" data-size="15"></span>
+          </div>
+        </div>
+        <div class="stats-row">
+          <span><span data-ic="gauge" data-size="12"></span>4 轮 一步 · 148 tok/s</span>
+          <span><span data-ic="database" data-size="12"></span>6.1M tok · 缓存命中 95%</span>
+          <span><span data-ic="cpu" data-size="12"></span>6%</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- 右：AI 工作台侧栏（由 cr195.js 按场景渲染） -->
+    <aside class="wb-aux" id="wbAux" aria-label="辅助栏"></aside>
+  </div>
+</div>
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+<script src="cr195.js"></script>
+</body>
+</html>

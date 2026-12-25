@@ -24,6 +24,8 @@ pub mod orchestration;
 // CR-099：模拟客户端身份（仅客户端身份头，不触碰凭证）
 pub mod client_identity;
 pub mod fs;
+// CR-195：AI 工作台侧栏文件管理只读文件命令（有界目录列举与只读预览）
+pub mod workbench_files;
 pub mod general;
 pub mod gitcmd;
 pub mod gitconfig;

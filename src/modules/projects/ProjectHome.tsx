@@ -69,6 +69,12 @@ export function ProjectHome({ initialProjects }: { initialProjects?: api.Project
   }, [reload, toast]);
 
   useEffect(() => { void reload(); }, [reload]);
+  /* CR-196：工作区「新增项目」等其它入口创建/删除项目后同步刷新（本入口创建时由 onSaved 直接 reload，这里保留一致的刷新链路）。 */
+  useEffect(() => {
+    const onProjectsChanged = () => { void reload(); };
+    window.addEventListener("app:projects-changed", onProjectsChanged);
+    return () => window.removeEventListener("app:projects-changed", onProjectsChanged);
+  }, [reload]);
   /* CR-054 / AC-STORY-071-01：两类项目新建窗口打开时都默认进入「工作台」。 */
   const openProject = (p: api.Project) => openObject({ page: "project", projectId: p.id, tab: "workbench" });
   const openCodeProject = (p: api.Project) => {
@@ -284,13 +290,17 @@ export function ProjectHome({ initialProjects }: { initialProjects?: api.Project
   );
 }
 
-function ProjectFormModal({ project, onClose, onSaved, onRequestDelete, onIconChanged }: {
+export function ProjectFormModal({ project, onClose, onSaved, onRequestDelete, onIconChanged, successToast, notice }: {
   project?: api.Project;
   onClose: () => void;
   onSaved: (p: api.Project) => void;
   onRequestDelete?: (p: api.Project) => void;
   /** CR-073：弹窗内改图标后回传最新项目，父级刷新卡片与侧栏。 */
   onIconChanged?: (p: api.Project) => void;
+  /** CR-196：复用本表单时自定义创建成功提示；缺省保持「项目已创建」。 */
+  successToast?: (saved: api.Project) => string;
+  /** CR-196：复用本表单时的顶部说明（仅工作区新增项目传入）。 */
+  notice?: string;
 }) {
   const toast = useToast();
   const [name, setName] = useState(project?.name ?? "");
@@ -337,7 +347,7 @@ function ProjectFormModal({ project, onClose, onSaved, onRequestDelete, onIconCh
       const saved = project
         ? await api.updateProject(project.id, name.trim(), rootUri, undefined, undefined, owner.trim(), description.trim(), tags)
         : await api.createProject(name.trim(), kind, rootUri, owner.trim(), description.trim(), tags, projectId.trim() || undefined);
-      toast(project ? "项目已保存" : "项目已创建");
+      toast(project ? "项目已保存" : (successToast?.(saved) ?? "项目已创建"));
       onSaved(saved);
       // 卡片、侧栏、授权弹窗三处同步：App 监听该事件统一刷新。
       window.dispatchEvent(new CustomEvent("app:projects-changed"));
@@ -346,6 +356,7 @@ function ProjectFormModal({ project, onClose, onSaved, onRequestDelete, onIconCh
   return <Modal title={project ? "编辑项目" : "新建项目"} onClose={() => { if (!busy && !picking) onClose(); }} width={620}
     footer={<>{project && onRequestDelete ? <button className="btn danger" disabled={busy || picking} onClick={() => onRequestDelete(project)}>删除项目</button> : null}<span className="grow" /><button className="btn" disabled={busy || picking} onClick={onClose}>取消</button><button className="btn primary" disabled={busy || picking} onClick={submit}>{busy ? "保存中…" : project ? "保存" : "创建项目"}</button></>}>
     <div className="project-form-grid">
+      {notice && <div className="project-form-note">{notice}</div>}
       {/* CR-073：项目名称与图标砖同一行；图标砖可点击直接改（无成员字段）。 */}
       <Field label="项目名称">
         <div className="project-name-row">

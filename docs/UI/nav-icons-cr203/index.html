@@ -1,0 +1,175 @@
+<!-- AI生成 -->
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CR-203 主菜单图标重设计候选 · 栖造 NestCraft</title>
+<link rel="stylesheet" href="nav-icons.css">
+</head>
+<body data-theme="light">
+<p data-aigc-mark="1" style="margin:0 0 8px;font-size:10px;line-height:1.3;color:#6b6560;font-weight:400;">AI生成</p>
+
+
+<!-- 图标精灵：五套候选（a–e）＋现行基线（base）。线稿方案为 24 栅格、圆头圆角、currentColor；墨砖方案用 --tile-bg / --tile-ink 两枚变量。 -->
+<svg xmlns="http://www.w3.org/2000/svg" class="sprite" aria-hidden="true" focusable="false"><defs>
+
+<!-- 现行基线：与 docs/UI/workspace-cr196/cr196.js 现行图标同形（1.6 描边） -->
+<symbol id="base-usage" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 16a8.5 8.5 0 1 1 16 0"/><path d="m12 13 3.5-3.5"/><circle cx="12" cy="13" r="1.2" fill="currentColor" stroke="none"/></symbol>
+<symbol id="base-schedule" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="5" width="17" height="15.5" rx="2"/><path d="M8 3v4M16 3v4M3.5 10h17M8 14h.01M12 14h.01M16 14h.01M8 17.5h.01M12 17.5h.01"/></symbol>
+<symbol id="base-workspace" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="7.4" width="18" height="12.4" rx="2"/><path d="M9 7.4V6.2A2.2 2.2 0 0 1 11.2 4h1.6A2.2 2.2 0 0 1 15 6.2v1.2"/><path d="M3 12.6h18"/><path d="M10.4 12.6v2h3.2v-2"/></symbol>
+<symbol id="base-projects" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 6.5a2 2 0 0 1 2-2h4l2 2h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2v-10Z"/></symbol>
+<symbol id="base-knowledge" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v15H6.5A2.5 2.5 0 0 0 4 20.5V5.5Z"/><path d="M4 20.5A2.5 2.5 0 0 0 6.5 23H20v-5"/></symbol>
+<symbol id="base-servers" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="6.8" rx="2"/><rect x="3" y="13.2" width="18" height="6.8" rx="2"/><path d="M7 7.4h.01M7 16.6h.01"/></symbol>
+<symbol id="base-database" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="5.5" rx="7.5" ry="3"/><path d="M4.5 5.5v6c0 1.7 3.4 3 7.5 3s7.5-1.3 7.5-3v-6"/><path d="M4.5 11.5v6c0 1.7 3.4 3 7.5 3s7.5-1.3 7.5-3v-6"/></symbol>
+<symbol id="base-collapse" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M9 4v16"/><path d="m16.6 9.2-2.8 2.8 2.8 2.8"/></symbol>
+<symbol id="base-expand" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M9 4v16"/><path d="m13.6 9.2 2.8 2.8-2.8 2.8"/></symbol>
+<symbol id="base-settings" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-1.87-.34 1.7 1.7 0 0 0-1 1.55V21a2 2 0 1 1-4 0v-.09a1.7 1.7 0 0 0-1.11-1.55 1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.7 1.7 0 0 0 .34-1.87 1.7 1.7 0 0 0-1.55-1H3a2 2 0 1 1 0-4h.09a1.7 1.7 0 0 0 1.55-1.11 1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.7 1.7 0 0 0 1.87.34h.09a1.7 1.7 0 0 0 1-1.55V3a2 2 0 1 1 4 0v.09a1.7 1.7 0 0 0 1 1.55 1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.7 1.7 0 0 0-.34 1.87v.09a1.7 1.7 0 0 0 1.55 1H21a2 2 0 1 1 0 4h-.09a1.7 1.7 0 0 0-1.55 1Z"/></symbol>
+
+<!-- 方案 A 清线 Clearline：1.7px 单线稿，圆头圆角，仅少量实心部件 -->
+<symbol id="a-usage" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3.4 16.4a8.6 8.6 0 0 1 17.2 0"/><path d="M12 16.4l4.1-4.3"/><circle cx="12" cy="16.4" r="1.45" fill="currentColor" stroke="none"/></symbol>
+<symbol id="a-schedule" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3.4" y="4.8" width="17.2" height="15.8" rx="2.8"/><path d="M8.2 3v3.4M15.8 3v3.4M3.4 10h17.2"/><rect x="7.6" y="13.2" width="5.6" height="2.4" rx="1.2" fill="currentColor" stroke="none"/><circle cx="16.2" cy="14.4" r="1.1" fill="currentColor" stroke="none"/></symbol>
+<symbol id="a-workspace" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="7.6" width="18" height="12.4" rx="3.2"/><path d="M8.6 7.6V6.4A2.3 2.3 0 0 1 10.9 4.1h2.2a2.3 2.3 0 0 1 2.3 2.3v1.2"/><path d="M3 12.6h6.8M21 12.6h-6.8"/><rect x="9.8" y="11.1" width="4.4" height="3.4" rx="1.4"/></symbol>
+<symbol id="a-projects" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3.2 7.2a2.5 2.5 0 0 1 2.5-2.5h3.3c.8 0 1.6.3 2.2.9l1.1 1.1c.4.4 1 .6 1.6.6h6.6a2.5 2.5 0 0 1 2.5 2.5v8a2.5 2.5 0 0 1-2.5 2.5H5.7a2.5 2.5 0 0 1-2.5-2.5Z"/></symbol>
+<symbol id="a-knowledge" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/></symbol>
+<symbol id="a-servers" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3.2" y="3.8" width="17.6" height="7" rx="2.6"/><rect x="3.2" y="13.2" width="17.6" height="7" rx="2.6"/><circle cx="7.2" cy="7.3" r="1.05" fill="currentColor" stroke="none"/><circle cx="7.2" cy="16.7" r="1.05" fill="currentColor" stroke="none"/><path d="M14.6 7.3h2.8M14.6 16.7h2.8"/></symbol>
+<symbol id="a-database" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="6.2" rx="8.2" ry="3.1"/><path d="M3.8 6.2v11.6c0 1.7 3.7 3.1 8.2 3.1s8.2-1.4 8.2-3.1V6.2"/><path d="M3.8 12c0 1.7 3.7 3.1 8.2 3.1s8.2-1.4 8.2-3.1"/></symbol>
+<symbol id="a-collapse" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4.2" width="18" height="15.6" rx="3.2"/><path d="M9.2 4.2v15.6"/><path d="M16.9 9.3 14.2 12l2.7 2.7"/></symbol>
+<symbol id="a-expand" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4.2" width="18" height="15.6" rx="3.2"/><path d="M9.2 4.2v15.6"/><path d="M14.1 9.3 16.8 12l-2.7 2.7"/></symbol>
+<symbol id="a-settings" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-1.87-.34 1.7 1.7 0 0 0-1 1.55V21a2 2 0 1 1-4 0v-.09a1.7 1.7 0 0 0-1.11-1.55 1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.7 1.7 0 0 0 .34-1.87 1.7 1.7 0 0 0-1.55-1H3a2 2 0 1 1 0-4h.09a1.7 1.7 0 0 0 1.55-1.11 1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.7 1.7 0 0 0 1.87.34h.09a1.7 1.7 0 0 0 1-1.55V3a2 2 0 1 1 4 0v.09a1.7 1.7 0 0 0 1 1.55 1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.7 1.7 0 0 0-.34 1.87v.09a1.7 1.7 0 0 0 1.55 1H21a2 2 0 1 1 0 4h-.09a1.7 1.7 0 0 0-1.55 1Z"/></symbol>
+<!-- 方案 B 柔填 Softfill：1.6px 线稿＋同色淡彩（11%–30%）＋实心强调件 -->
+<symbol id="b-usage" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3.4 16.4a8.6 8.6 0 0 1 17.2 0Z" fill="currentColor" fill-opacity=".15"/><path d="M12 16.4l4.1-4.3" stroke-width="1.9"/><circle cx="12" cy="16.4" r="1.55" fill="currentColor" stroke="none"/></symbol>
+<symbol id="b-schedule" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3.4" y="4.8" width="17.2" height="15.8" rx="2.8" fill="currentColor" fill-opacity=".12"/><path d="M6.2 4.8h11.6a2.8 2.8 0 0 1 2.8 2.8V10H3.4V7.6a2.8 2.8 0 0 1 2.8-2.8Z" fill="currentColor" fill-opacity=".2" stroke="none"/><path d="M8.2 3v3.4M15.8 3v3.4M3.4 10h17.2"/><rect x="7.4" y="13.1" width="5.8" height="2.6" rx="1.3" fill="currentColor" stroke="none"/><circle cx="16.2" cy="14.4" r="1.15" fill="currentColor" stroke="none"/></symbol>
+<symbol id="b-workspace" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="7.6" width="18" height="12.4" rx="3.2" fill="currentColor" fill-opacity=".14"/><path d="M8.6 7.6V6.4A2.3 2.3 0 0 1 10.9 4.1h2.2a2.3 2.3 0 0 1 2.3 2.3v1.2"/><path d="M3 12.6h6.6M21 12.6h-6.6"/><rect x="9.6" y="10.9" width="4.8" height="3.8" rx="1.5" fill="currentColor" stroke="none"/></symbol>
+<symbol id="b-projects" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3.2 7.2a2.5 2.5 0 0 1 2.5-2.5h3.3c.8 0 1.6.3 2.2.9l1.1 1.1c.4.4 1 .6 1.6.6h6.6a2.5 2.5 0 0 1 2.5 2.5v8a2.5 2.5 0 0 1-2.5 2.5H5.7a2.5 2.5 0 0 1-2.5-2.5Z" fill="currentColor" fill-opacity=".11"/><path d="M3.2 11.4h17.6v6.3a2.5 2.5 0 0 1-2.5 2.5H5.7a2.5 2.5 0 0 1-2.5-2.5Z" fill="currentColor" fill-opacity=".18"/></symbol>
+<symbol id="b-knowledge" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="4.2" y="3" width="15.6" height="18" rx="3" fill="currentColor" fill-opacity=".13"/><path d="M8.4 3v18"/><path d="M12.8 3h3.8v5.7l-1.9-1.4-1.9 1.4Z" fill="currentColor" stroke="none"/></symbol>
+<symbol id="b-servers" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3.2" y="3.8" width="17.6" height="7" rx="2.6" fill="currentColor" fill-opacity=".2"/><rect x="3.2" y="13.2" width="17.6" height="6.8" rx="2.6" fill="currentColor" fill-opacity=".12"/><circle cx="7.2" cy="7.3" r="1.1" fill="currentColor" stroke="none"/><circle cx="7.2" cy="16.7" r="1.1" fill="currentColor" stroke="none"/><path d="M14.6 7.3h2.8M14.6 16.7h2.8"/></symbol>
+<symbol id="b-database" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3.8 6.2v11.6c0 1.7 3.7 3.1 8.2 3.1s8.2-1.4 8.2-3.1V6.2c0 1.7-3.7 3.1-8.2 3.1S3.8 7.9 3.8 6.2Z" fill="currentColor" fill-opacity=".13"/><ellipse cx="12" cy="6.2" rx="8.2" ry="3.1" fill="currentColor" fill-opacity=".3"/><path d="M3.8 12c0 1.7 3.7 3.1 8.2 3.1s8.2-1.4 8.2-3.1"/></symbol>
+<symbol id="b-collapse" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M9.2 4.2v15.6H6.2A3.2 3.2 0 0 1 3 16.6V7.4a3.2 3.2 0 0 1 3.2-3.2Z" fill="currentColor" fill-opacity=".22" stroke="none"/><rect x="3" y="4.2" width="18" height="15.6" rx="3.2" fill="currentColor" fill-opacity=".08"/><path d="M9.2 4.2v15.6"/><path d="M16.9 9.3 14.2 12l2.7 2.7"/></symbol>
+<symbol id="b-expand" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M9.2 4.2v15.6H6.2A3.2 3.2 0 0 1 3 16.6V7.4a3.2 3.2 0 0 1 3.2-3.2Z" fill="currentColor" fill-opacity=".22" stroke="none"/><rect x="3" y="4.2" width="18" height="15.6" rx="3.2" fill="currentColor" fill-opacity=".08"/><path d="M9.2 4.2v15.6"/><path d="M14.1 9.3 16.8 12l-2.7 2.7"/></symbol>
+<symbol id="b-settings" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-1.87-.34 1.7 1.7 0 0 0-1 1.55V21a2 2 0 1 1-4 0v-.09a1.7 1.7 0 0 0-1.11-1.55 1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.7 1.7 0 0 0 .34-1.87 1.7 1.7 0 0 0-1.55-1H3a2 2 0 1 1 0-4h.09a1.7 1.7 0 0 0 1.55-1.11 1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.7 1.7 0 0 0 1.87.34h.09a1.7 1.7 0 0 0 1-1.55V3a2 2 0 1 1 4 0v.09a1.7 1.7 0 0 0 1 1.55 1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.7 1.7 0 0 0-.34 1.87v.09a1.7 1.7 0 0 0 1.55 1H21a2 2 0 1 1 0 4h-.09a1.7 1.7 0 0 0-1.55 1Z" fill="currentColor" fill-opacity=".13"/><circle cx="12" cy="12" r="3"/></symbol>
+
+<!-- 方案 C 墨块 Solid：实心剪影＋evenodd 真镂空 -->
+<symbol id="c-usage" viewBox="0 0 24 24" fill="currentColor" stroke="none"><path d="M2.6 16.4A9.4 9.4 0 0 1 21.4 16.4H18.4A6.4 6.4 0 0 0 5.6 16.4Z"/><path d="M12 16.4l4.4-4.9" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"/><circle cx="12" cy="16.4" r="1.9"/></symbol>
+<symbol id="c-schedule" viewBox="0 0 24 24" fill="currentColor" stroke="none"><path d="M6.2 4.4h11.6a3.2 3.2 0 0 1 3.2 3.2v.9a1.7 1.7 0 0 1-1.7 1.7H4.7A1.7 1.7 0 0 1 3 8.5v-.9a3.2 3.2 0 0 1 3.2-3.2Z"/><rect x="7.3" y="2.2" width="1.9" height="4.4" rx=".95"/><rect x="14.8" y="2.2" width="1.9" height="4.4" rx=".95"/><path fill-rule="evenodd" d="M6 11.6H18A3 3 0 0 1 21 14.6V17.8A3 3 0 0 1 18 20.8H6A3 3 0 0 1 3 17.8V14.6A3 3 0 0 1 6 11.6ZM8.55 15H11.65A1.35 1.35 0 0 1 13 16.35A1.35 1.35 0 0 1 11.65 17.7H8.55A1.35 1.35 0 0 1 7.2 16.35A1.35 1.35 0 0 1 8.55 15ZM17.65 16.35a1.25 1.25 0 1 0-2.5 0 1.25 1.25 0 1 0 2.5 0Z"/></symbol>
+<symbol id="c-workspace" viewBox="0 0 24 24" fill="currentColor" stroke="none"><path d="M8.4 7.8V6.4a2.6 2.6 0 0 1 2.6-2.6h2a2.6 2.6 0 0 1 2.6 2.6v1.4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><path d="M6.2 7.4h11.6a3.4 3.4 0 0 1 3.4 3.4v.2a1.4 1.4 0 0 1-1.4 1.4H4.2a1.4 1.4 0 0 1-1.4-1.4v-.2a3.4 3.4 0 0 1 3.4-3.4Z"/><path d="M4.2 13.7h15.6a1.4 1.4 0 0 1 1.4 1.4v2a3.4 3.4 0 0 1-3.4 3.4H6.2a3.4 3.4 0 0 1-3.4-3.4v-2a1.4 1.4 0 0 1 1.4-1.4Z"/><rect x="9.5" y="11.1" width="5" height="4.2" rx="1.7"/></symbol>
+<symbol id="c-projects" viewBox="0 0 24 24" fill="currentColor" stroke="none"><path d="M2.8 7.6A3 3 0 0 1 5.8 4.6H9.2C10.1 4.6 10.95 4.95 11.6 5.6L12.75 6.7C13.1 7.03 13.55 7.2 14.05 7.2H18.3A2.9 2.9 0 0 1 21.2 10.1V17.4A3 3 0 0 1 18.2 20.4H5.8A3 3 0 0 1 2.8 17.4Z"/></symbol>
+<symbol id="c-knowledge" viewBox="0 0 24 24" fill="currentColor" stroke="none"><path d="M11.2 6.9C9.7 5.6 7.6 5 4.6 5 3.6 5 2.8 5.8 2.8 6.8V17.1C2.8 18 3.55 18.75 4.45 18.65 7.2 18.35 9.4 19 11 20.15 11.14 20.25 11.2 20.15 11.2 19.9Z"/><path d="M12.8 6.9C14.3 5.6 16.4 5 19.4 5 20.4 5 21.2 5.8 21.2 6.8V17.1C21.2 18 20.45 18.75 19.55 18.65 16.8 18.35 14.6 19 13 20.15 12.86 20.25 12.8 20.15 12.8 19.9Z"/></symbol>
+<symbol id="c-servers" viewBox="0 0 24 24" fill="currentColor" stroke="none"><path fill-rule="evenodd" d="M5.6 3.8H18.4A2.8 2.8 0 0 1 21.2 6.6V8A2.8 2.8 0 0 1 18.4 10.8H5.6A2.8 2.8 0 0 1 2.8 8V6.6A2.8 2.8 0 0 1 5.6 3.8ZM8.15 7.3a1.25 1.25 0 1 0-2.5 0 1.25 1.25 0 1 0 2.5 0ZM14.8 6.7H17.8A.6.6 0 0 1 18.4 7.3 .6.6 0 0 1 17.8 7.9H14.8A.6.6 0 0 1 14.2 7.3 .6.6 0 0 1 14.8 6.7Z"/><path fill-rule="evenodd" d="M5.6 13.4H18.4A2.8 2.8 0 0 1 21.2 16.2V17.6A2.8 2.8 0 0 1 18.4 20.4H5.6A2.8 2.8 0 0 1 2.8 17.6V16.2A2.8 2.8 0 0 1 5.6 13.4ZM8.15 16.9a1.25 1.25 0 1 0-2.5 0 1.25 1.25 0 1 0 2.5 0ZM14.8 16.3H17.8A.6.6 0 0 1 18.4 16.9 .6.6 0 0 1 17.8 17.5H14.8A.6.6 0 0 1 14.2 16.9 .6.6 0 0 1 14.8 16.3Z"/></symbol>
+<symbol id="c-database" viewBox="0 0 24 24" fill="currentColor" stroke="none"><ellipse cx="12" cy="8.6" rx="8.6" ry="3.2"/><path d="M3.4 9.6A8.6 3.2 0 0 0 20.6 9.6V12.6A8.6 3.2 0 0 1 3.4 12.6Z"/><path d="M3.4 13.6A8.6 3.2 0 0 0 20.6 13.6V16.6A8.6 3.2 0 0 1 3.4 16.6Z"/></symbol>
+<symbol id="c-collapse" viewBox="0 0 24 24" fill="currentColor" stroke="none"><path fill-rule="evenodd" d="M6.6 4H17.4A3.6 3.6 0 0 1 21 7.6V16.4A3.6 3.6 0 0 1 17.4 20H6.6A3.6 3.6 0 0 1 3 16.4V7.6A3.6 3.6 0 0 1 6.6 4ZM9.3 5.2A.75.75 0 0 1 10.05 5.95V18.05A.75.75 0 0 1 8.55 18.05V5.95A.75.75 0 0 1 9.3 5.2ZM13.4 12 17.6 8.9V15.1Z"/></symbol>
+<symbol id="c-expand" viewBox="0 0 24 24" fill="currentColor" stroke="none"><path fill-rule="evenodd" d="M6.6 4H17.4A3.6 3.6 0 0 1 21 7.6V16.4A3.6 3.6 0 0 1 17.4 20H6.6A3.6 3.6 0 0 1 3 16.4V7.6A3.6 3.6 0 0 1 6.6 4ZM9.3 5.2A.75.75 0 0 1 10.05 5.95V18.05A.75.75 0 0 1 8.55 18.05V5.95A.75.75 0 0 1 9.3 5.2ZM18.6 12 14.2 8.9V15.1Z"/></symbol>
+<symbol id="c-settings" viewBox="0 0 24 24" fill="currentColor" stroke="none"><path fill-rule="evenodd" d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-1.87-.34 1.7 1.7 0 0 0-1 1.55V21a2 2 0 1 1-4 0v-.09a1.7 1.7 0 0 0-1.11-1.55 1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.7 1.7 0 0 0 .34-1.87 1.7 1.7 0 0 0-1.55-1H3a2 2 0 1 1 0-4h.09a1.7 1.7 0 0 0 1.55-1.11 1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.7 1.7 0 0 0 1.87.34h.09a1.7 1.7 0 0 0 1-1.55V3a2 2 0 1 1 4 0v.09a1.7 1.7 0 0 0 1 1.55 1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.7 1.7 0 0 0-.34 1.87v.09a1.7 1.7 0 0 0 1.55 1H21a2 2 0 1 1 0 4h-.09a1.7 1.7 0 0 0-1.55 1ZM15 12a3 3 0 1 1-6 0 3 3 0 1 1 6 0Z"/></symbol>
+
+<!-- 方案 D 墨砖 Tile：21.6px 圆角方砖底（--tile-bg）＋1.9px 图形（--tile-ink） -->
+<symbol id="d-usage" viewBox="0 0 24 24"><rect x="1.2" y="1.2" width="21.6" height="21.6" rx="6.6" fill="var(--tile-bg,#e9edf3)"/><g fill="none" stroke="var(--tile-ink,#5c6877)" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M5.2 15.4a6.8 6.8 0 0 1 13.6 0"/><path d="M12 15.4l3.4-3.8"/><circle cx="12" cy="15.4" r="1.3" fill="var(--tile-ink,#5c6877)" stroke="none"/></g></symbol>
+<symbol id="d-schedule" viewBox="0 0 24 24"><rect x="1.2" y="1.2" width="21.6" height="21.6" rx="6.6" fill="var(--tile-bg,#e9edf3)"/><g fill="none" stroke="var(--tile-ink,#5c6877)" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="4.4" y="5.6" width="15.2" height="13.8" rx="2.6"/><path d="M8.2 3.8v3.4M15.8 3.8v3.4M4.4 10h15.2"/><rect x="8" y="13.2" width="5" height="2.4" rx="1.2" fill="var(--tile-ink,#5c6877)" stroke="none"/></g></symbol>
+<symbol id="d-workspace" viewBox="0 0 24 24"><rect x="1.2" y="1.2" width="21.6" height="21.6" rx="6.6" fill="var(--tile-bg,#e9edf3)"/><g fill="none" stroke="var(--tile-ink,#5c6877)" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="4.2" y="8" width="15.6" height="11.4" rx="3"/><path d="M8.8 8V6.8a2.2 2.2 0 0 1 2.2-2.2h2a2.2 2.2 0 0 1 2.2 2.2V8"/><path d="M4.2 12.6h5.6M19.8 12.6h-5.6"/><rect x="9.8" y="11" width="4.4" height="3.2" rx="1.3" fill="var(--tile-ink,#5c6877)" stroke="none"/></g></symbol>
+<symbol id="d-projects" viewBox="0 0 24 24"><rect x="1.2" y="1.2" width="21.6" height="21.6" rx="6.6" fill="var(--tile-bg,#e9edf3)"/><g fill="none" stroke="var(--tile-ink,#5c6877)" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4.6 7.4a2.2 2.2 0 0 1 2.2-2.2h2.8c.7 0 1.4.3 1.9.8l1 1c.4.4 1 .6 1.6.6h5.3a2.2 2.2 0 0 1 2.2 2.2v6.8a2.2 2.2 0 0 1-2.2 2.2H6.8a2.2 2.2 0 0 1-2.2-2.2Z"/><path d="M4.8 11.6h14.4"/></g></symbol>
+<symbol id="d-knowledge" viewBox="0 0 24 24"><rect x="1.2" y="1.2" width="21.6" height="21.6" rx="6.6" fill="var(--tile-bg,#e9edf3)"/><g fill="none" stroke="var(--tile-ink,#5c6877)" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 7.6v11.2"/><path d="M3.8 5.4h5.1a3.1 3.1 0 0 1 3.1 3.1v11.4a2.6 2.6 0 0 0-2.6-2.4H3.8Z"/><path d="M20.2 5.4h-5.1a3.1 3.1 0 0 0-3.1 3.1v11.4a2.6 2.6 0 0 1 2.6-2.4h5.6Z"/></g></symbol>
+<symbol id="d-servers" viewBox="0 0 24 24"><rect x="1.2" y="1.2" width="21.6" height="21.6" rx="6.6" fill="var(--tile-bg,#e9edf3)"/><g fill="none" stroke="var(--tile-ink,#5c6877)" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="4.4" y="5" width="15.2" height="5.6" rx="2.2"/><rect x="4.4" y="13.4" width="15.2" height="5.6" rx="2.2"/><circle cx="8" cy="7.8" r="1.05" fill="var(--tile-ink,#5c6877)" stroke="none"/><circle cx="8" cy="16.2" r="1.05" fill="var(--tile-ink,#5c6877)" stroke="none"/><path d="M14 7.8h2.6M14 16.2h2.6"/></g></symbol>
+<symbol id="d-database" viewBox="0 0 24 24"><rect x="1.2" y="1.2" width="21.6" height="21.6" rx="6.6" fill="var(--tile-bg,#e9edf3)"/><g fill="none" stroke="var(--tile-ink,#5c6877)" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="6.6" rx="6.8" ry="2.6"/><path d="M5.2 6.6v10.8c0 1.44 3.04 2.6 6.8 2.6s6.8-1.16 6.8-2.6V6.6"/><path d="M5.2 12c0 1.44 3.04 2.6 6.8 2.6s6.8-1.16 6.8-2.6"/></g></symbol>
+<symbol id="d-collapse" viewBox="0 0 24 24"><rect x="1.2" y="1.2" width="21.6" height="21.6" rx="6.6" fill="var(--tile-bg,#e9edf3)"/><g fill="none" stroke="var(--tile-ink,#5c6877)" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="5.4" y="5.4" width="13.2" height="13.2" rx="3"/><path d="M10.2 5.4v13.2"/><path d="M16.4 9.5 13.9 12l2.5 2.5"/></g></symbol>
+<symbol id="d-expand" viewBox="0 0 24 24"><rect x="1.2" y="1.2" width="21.6" height="21.6" rx="6.6" fill="var(--tile-bg,#e9edf3)"/><g fill="none" stroke="var(--tile-ink,#5c6877)" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="5.4" y="5.4" width="13.2" height="13.2" rx="3"/><path d="M10.2 5.4v13.2"/><path d="M13.6 9.5 16.1 12l-2.5 2.5"/></g></symbol>
+<symbol id="d-settings" viewBox="0 0 24 24"><rect x="1.2" y="1.2" width="21.6" height="21.6" rx="6.6" fill="var(--tile-bg,#e9edf3)"/><g transform="translate(4.3 4.3) scale(0.642)" fill="none" stroke="var(--tile-ink,#5c6877)" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-1.87-.34 1.7 1.7 0 0 0-1 1.55V21a2 2 0 1 1-4 0v-.09a1.7 1.7 0 0 0-1.11-1.55 1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.7 1.7 0 0 0 .34-1.87 1.7 1.7 0 0 0-1.55-1H3a2 2 0 1 1 0-4h.09a1.7 1.7 0 0 0 1.55-1.11 1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.7 1.7 0 0 0 1.87.34h.09a1.7 1.7 0 0 0 1-1.55V3a2 2 0 1 1 4 0v.09a1.7 1.7 0 0 0 1 1.55 1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.7 1.7 0 0 0-.34 1.87v.09a1.7 1.7 0 0 0 1.55 1H21a2 2 0 1 1 0 4h-.09a1.7 1.7 0 0 0-1.55 1Z"/></g></symbol>
+
+<!-- 方案 E 巢织 Nestwoven：1.8px 线稿，大圆角与柔曲线（草叶指针、圆环活页、软折线、书翼、波浪散热纹、三层巢环） -->
+<symbol id="e-usage" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3.6 17.2c0-4.7 3.8-8.6 8.4-8.6s8.4 3.9 8.4 8.6"/><path d="M12 16.4c.6-2.9 2.3-5.1 4.9-6.6"/><circle cx="12" cy="16.4" r="1.55" fill="currentColor" stroke="none"/></symbol>
+<symbol id="e-schedule" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3.4" y="5.2" width="17.2" height="15.4" rx="3.6"/><path d="M3.4 10.4h17.2"/><circle cx="8.6" cy="5.2" r="1.2"/><circle cx="15.4" cy="5.2" r="1.2"/><rect x="7.6" y="13.4" width="5.4" height="2.5" rx="1.25" fill="currentColor" stroke="none"/><circle cx="16.2" cy="14.65" r="1.15" fill="currentColor" stroke="none"/></symbol>
+<symbol id="e-workspace" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3.2" y="7.8" width="17.6" height="12.2" rx="4"/><path d="M8.6 7.8V6.6a3.4 3.4 0 0 1 3.4-3.4 3.4 3.4 0 0 1 3.4 3.4v1.2"/><path d="M3.4 12.4c2.8 2 5.7 2.9 8.6 2.9s5.8-.9 8.6-2.9"/><circle cx="12" cy="15.3" r="1.35" fill="currentColor" stroke="none"/></symbol>
+<symbol id="e-projects" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3.2 7.4c0-1.5 1.2-2.7 2.7-2.7h3.2c1 0 1.9.4 2.6 1.1l1 1c.45.45 1.05.7 1.7.7h4.2c1.5 0 2.7 1.2 2.7 2.7v7.4c0 1.5-1.2 2.7-2.7 2.7H5.9c-1.5 0-2.7-1.2-2.7-2.7Z"/><path d="M3.4 12.2c5.7 2.3 11.5 2.3 17.2 0"/></symbol>
+<symbol id="e-knowledge" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M11.4 7.1C9.9 5.7 7.9 5 5 5c-1.2 0-2.2 1-2.2 2.2v8.9c0 1.1.9 2 2 2 2.9.1 5 .8 6.6 2.1"/><path d="M12.6 7.1C14.1 5.7 16.1 5 19 5c1.2 0 2.2 1 2.2 2.2v8.9c0 1.1-.9 2-2 2-2.9.1-5 .8-6.6 2.1"/><path d="M15.7 5.5h3v5.4l-1.5-1.1-1.5 1.1Z" fill="currentColor" stroke="none"/></symbol>
+<symbol id="e-servers" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3.4" y="4" width="17.2" height="6.8" rx="3.2"/><rect x="3.4" y="13.2" width="17.2" height="6.8" rx="3.2"/><circle cx="7.3" cy="7.4" r="1.1" fill="currentColor" stroke="none"/><circle cx="7.3" cy="16.6" r="1.1" fill="currentColor" stroke="none"/><path d="M14.4 7.4c.7-.7 1.4-.7 2.1 0s1.4.7 2.1 0M14.4 16.6c.7-.7 1.4-.7 2.1 0s1.4.7 2.1 0"/></symbol>
+<symbol id="e-database" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="6" rx="8.2" ry="2.6"/><ellipse cx="12" cy="12.2" rx="8.2" ry="2.6"/><ellipse cx="12" cy="18.4" rx="8.2" ry="2.6"/><path d="M3.8 6v12.4M20.2 6v12.4"/></symbol>
+<symbol id="e-collapse" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4.2" width="18" height="15.6" rx="4"/><path d="M9.3 4.2v15.6"/><path d="M16.8 9.4c-1 .9-1.8 1.6-2.6 2.6 1 .9 1.7 1.7 2.5 2.6"/></symbol>
+<symbol id="e-expand" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4.2" width="18" height="15.6" rx="4"/><path d="M9.3 4.2v15.6"/><path d="M14 9.4c1 .9 1.8 1.6 2.6 2.6-1 .9-1.7 1.7-2.5 2.6"/></symbol>
+<symbol id="e-settings" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-1.87-.34 1.7 1.7 0 0 0-1 1.55V21a2 2 0 1 1-4 0v-.09a1.7 1.7 0 0 0-1.11-1.55 1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.7 1.7 0 0 0 .34-1.87 1.7 1.7 0 0 0-1.55-1H3a2 2 0 1 1 0-4h.09a1.7 1.7 0 0 0 1.55-1.11 1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.7 1.7 0 0 0 1.87.34h.09a1.7 1.7 0 0 0 1-1.55V3a2 2 0 1 1 4 0v.09a1.7 1.7 0 0 0 1 1.55 1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.7 1.7 0 0 0-.34 1.87v.09a1.7 1.7 0 0 0 1.55 1H21a2 2 0 1 1 0 4h-.09a1.7 1.7 0 0 0-1.55 1Z"/></symbol>
+
+</defs></svg>
+
+<header class="topbar">
+  <div class="brand">
+    <span class="brand-mark" aria-hidden="true">栖</span>
+    <span class="brand-copy"><strong>栖造 NestCraft</strong><small lang="en">DESIGN PROPOSAL</small></span>
+  </div>
+  <span class="top-tag">CR-203 · 主菜单图标重设计候选</span>
+  <nav class="topnav" aria-label="设计图导航">
+    <a href="#matrix">总览对照</a>
+    <a href="#set-a">A 清线</a>
+    <a href="#set-b">B 柔填</a>
+    <a href="#set-c">C 墨块</a>
+    <a href="#set-d">D 墨砖</a>
+    <a href="#set-e">E 巢织</a>
+    <a href="#spec">规范</a>
+  </nav>
+  <div class="top-ctl">
+    <div class="seg" role="group" aria-label="设计图主题">
+      <button type="button" data-set-theme="light" aria-pressed="true">浅色</button>
+      <button type="button" data-set-theme="dark" aria-pressed="false">深色</button>
+    </div>
+    <button type="button" class="ghost-btn" id="gridBtn" aria-pressed="false" title="在大图上叠加 24×24 栅格与中心圆">24 栅格</button>
+  </div>
+</header>
+
+<main>
+  <section class="hero">
+    <div class="hero-tags">
+      <span class="pill">设计稿 UI-CR203-v1 · 2026-12-25</span>
+      <span class="pill warn">仅设计方案 · 未授权编码 · 正式软件与数据库未修改</span>
+      <span class="pill">24×24 栅格 · currentColor · 深浅主题</span>
+    </div>
+    <h1>主菜单图标重设计 · 五套候选<small>Main Menu Icon Redesign</small></h1>
+    <p class="hero-lede">针对现行主菜单的 <b>7 个入口</b>（用量统计、日程、工作区、项目管理、知识库、服务器管理、数据库管理）与 <b>3 枚辅助图标</b>（收起／展开主菜单、设置），在平台既有的 24×24 栅格上重新绘制了五套风格：<b>清线</b>（精修单线稿）、<b>柔填</b>（线稿＋同色淡彩）、<b>墨块</b>（实心剪影＋镂空）、<b>墨砖</b>（圆角方砖＋图形）、<b>巢织</b>（品牌手作线）。每套均给出大图、24 栅格检视、普通 224px／极窄 64px 导航实景与浅深主题对照；下方「总览对照」可横向比较同一入口的六种画法。</p>
+    <div class="hero-stats">
+      <span class="stat"><b>5</b><span>套风格方向</span></span>
+      <span class="stat"><b>10</b><span>枚图标／套（7 主入口＋3 辅助）</span></span>
+      <span class="stat"><b>24×24</b><span>栅格基础（主轮廓 18×18 视觉盒）</span></span>
+      <span class="stat"><b>18 / 20px</b><span>普通／极窄菜单实际尺寸</span></span>
+    </div>
+    <div class="quick" id="quick" aria-label="五套方案速览"></div>
+  </section>
+
+  <section aria-labelledby="matrix-title">
+    <div class="sec-head"><h2 id="matrix-title">总览对照</h2><p>现行与五套候选并排比较；同为 24–26px 渲染，悬停可放大，点击顶部「24 栅格」可在大图上检视几何。</p></div>
+    <div class="card matrix-wrap"><table class="matrix" id="matrix-table"></table></div>
+  </section>
+
+  <div id="boards"></div>
+
+  <section id="spec" aria-labelledby="spec-title">
+    <div class="sec-head"><h2 id="spec-title">规范、状态与评审边界</h2><p>五套方案共用的栅格、尺寸与状态约定。</p></div>
+    <div class="spec-grid">
+      <div class="card spec-card">
+        <h3>栅格、描边与尺寸</h3>
+        <ul>
+          <li>24×24 viewBox；主轮廓落在 18×18 视觉盒内，四周留白约 3，线端与拐角全部圆头圆角。</li>
+          <li>线稿类（清线／柔填／巢织）描边 1.6–1.8px；墨块为实心＋镂空；墨砖为方砖底＋1.9px 线。</li>
+          <li>导航普通形态 18px、极窄形态 20px，两档都按实际尺寸核对；底栏设置齿轮 15px。</li>
+          <li>不改变主菜单宽度（224／64px）、按钮（36px 高／40×40）、间距（组内 2px、两组之间 16px）与分组顺序。</li>
+        </ul>
+      </div>
+      <div class="card spec-card">
+        <h3>颜色与状态</h3>
+        <p>只使用 currentColor 与主题令牌：默认图标色 <code>--muted</code>、悬停 <code>--ink-2</code>、活动 <code>--primary-strong</code> 配 <code>--primary-soft</code> 底。墨砖方案用两枚 CSS 变量（<code>--tile-bg</code>／<code>--tile-ink</code>）：默认中性砖面，活动整砖转主色、图形反白；其余方案的淡彩、镂空、反白均由同色透明度或负形完成，不新增业务色。</p>
+        <div class="state-demo" id="stateDemo"></div>
+      </div>
+      <div class="card spec-card">
+        <h3>评审边界与下一步</h3>
+        <ul>
+          <li>本页是设计评审板，不含超高滚动区，不涉及 UI-SCROLL-001 的动态滚动场景；导航实景仅为预览夹具。</li>
+          <li>用户、计数与文案均为合成演示数据；设计稿不读取真实项目、会话或设置，也不接入正式软件。</li>
+          <li>请任选一套，或指定混搭（例如「清线的骨架＋柔填的淡彩」）；确认后另行登记设计版本、准入与编码授权。</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <footer class="foot">
+    <span>栖造 NestCraft · UI-CR203-v1 主菜单图标重设计候选 · 仅设计稿，未授权编码，未修改正式软件。</span>
+    <span>资源：<code>docs/UI/nav-icons-cr203/index.html</code> · <code>nav-icons.css</code> · <code>nav-icons.js</code></span>
+  </footer>
+</main>
+
+<script src="nav-icons.js"></script>
+</body>
+</html>

@@ -91,12 +91,13 @@ function nameOf(input: HTMLInputElement): string {
  * 在入口安装一次；动态创建的 input[list] 自动生效。重复安装同一 root 返回同一清理函数。
  * 不支持 HTML Popover 的 WebView 保留原生 datalist；清理函数关闭浮层并解除所有监听。
  */
-export function installSearchableInputs(root: InputRoot = document): () => void {
+export function installSearchableInputs(root: InputRoot): () => void {
   const installed = installations.get(root);
   if (installed) return installed;
   const doc = root.ownerDocument ?? root as Document;
   const win = doc.defaultView;
   if (!win || typeof HTMLElement.prototype.showPopover !== "function") return () => {};
+  const scopeRoot = root instanceof HTMLElement ? root : null;
   const listeners = new AbortController();
   let opened: OpenInput | null = null;
   // 选项写回输入框时我们也会派发 input/change；这次派发不应再打开浮层。
@@ -213,8 +214,10 @@ export function installSearchableInputs(root: InputRoot = document): () => void 
     input.setAttribute("aria-autocomplete", "list");
     if (savedList !== null) input.removeAttribute("list");
     panel.append(ul, status);
-    // 与 SearchableSelect 一致：DOM 留在所属模态内，top-layer 避免被 overflow 裁切。
-    (input.closest("dialog, [role='dialog'], .dialog") ?? doc.body).appendChild(panel);
+    // 与 SearchableSelect 一致：DOM 留在所属模态内，否则挂在安装作用域根内，保证 .dbkit-root 限定样式生效。
+    const host = input.closest("dialog, [role='dialog'], .dialog") ??
+      scopeRoot ?? input.closest<HTMLElement>(".dbkit-root") ?? doc.body;
+    host.appendChild(panel);
     panel.addEventListener("toggle", () => { if (opened === state && !panel.matches(":popover-open")) close(); });
     try {
       panel.showPopover();
@@ -336,7 +339,7 @@ export function installSearchableInputs(root: InputRoot = document): () => void 
       render(state);
     }
   });
-  observer.observe(doc, { subtree: true, childList: true, attributes: true, attributeFilter: ["disabled", "list", "readonly"] });
+  observer.observe(root, { subtree: true, childList: true, attributes: true, attributeFilter: ["disabled", "list", "readonly"] });
 
   const dispose = (): void => { observer.disconnect(); listeners.abort(); close(); installations.delete(root); };
   installations.set(root, dispose);

@@ -73,3 +73,16 @@
 - 交接：根独审后另行 sourceGO，按最小 patch 受检集成，lib 其他 Feature 挂载必须逐项保留；base 失配禁止整文件覆盖。根统一 v17 新构建与对应全库后，FEAT-023 用新候选／新驱动重 pin v10，v16 旧证据不签新结果。具体文件、SHA、义务及未验证项见提案 handoff 与本域新报告。
 
 
+
+## CR-201 增量（2026-12-25，仅需求与设计 · 未授权编码）：默认项目存储分类 `default-project/`
+
+- 关联：[CR-201](../PRD/CR-201-工作区默认项目与模型交互调整.md)／[DB-CR201](../DB/DB-CR201-工作区默认项目数据设计.md)／[LLD-CR201 §1](LLD-CR201-默认项目与模型交互实现方案.md)。
+- 数据根分类新增 `default-project`（与 `db/`、`knowledge/`、`chat/` 等并列）：`storage_layout::CATEGORIES` 追加 `"default-project"`，`category("default-project")` 返回 `<数据根>/default-project`（默认 `<安装目录>/data/default-project`）。
+- 切换数据根时该分类随既有 `migrate_on_startup` 合并迁移（缺失补齐、已有不覆盖、不删除源）；默认项目 `project` 行的 `rootUri` 在 ensure 时同步为当前生效路径；启动/目录创建失败按既有日志记录不阻塞其它启动步骤。
+- 本次未修改 `storage_layout.rs`、配置或任何真实数据；仅追加设计。
+
+### CR-201 实现结果（2026-12-25，获用户「授权编码」后 · FEAT-021／STORY-251 WP-201-A）
+
+- `src-tauri/src/storage_layout.rs`：新增 `pub const DEFAULT_PROJECT_CATEGORY: &str = "default-project"` 并作为 `CATEGORIES` 成员追加在 `"browser"` 之后。启动流程 `lib.rs` 的 `for name in CATEGORIES { create_dir_all(dir.join(name)) }` 与 `migrate_on_startup` 分类循环自动包含该目录；它不属于 `chat`，因此不进入延迟清单，按既有 `merge_path` 同步迁移（缺失文件补齐、目标已有文件不覆盖、逐文件合并、重复执行幂等）；`legacy_source_fingerprint` 也遍历 `CATEGORIES`，旧标记指纹不含该分类时会触发一次幂等补缺，不覆盖已有文件。
+- `src-tauri/src/commands/projects.rs`：`ensure_default_project(conn, data_root)` 确保 `<数据根>/default-project` 存在（`create_dir_all`，幂等）并把默认项目 `project.rootUri` 同步为当前生效 `<数据根>/default-project`；`workspace_default_project()` 命令与 `lib.rs` setup（`db::init` 后）调用同一 ensure；ensure 失败仅记录日志/返回错误，不阻断启动；不改动既有项目文件，不把旧项目文件迁入默认目录。
+- 验证：新增 Rust 单测 `cr201_default_project_is_a_managed_category`（分类包含 `default-project` 且既有分类保留）与 `cr201_migrate_on_startup_merges_default_project_without_overwriting`（`default-project` 不进延迟清单、已有文件不被覆盖、缺失文件补齐、二次执行幂等）已编写；`cargo check --lib --offline` 通过；`cargo test --lib --offline --no-run` 因并行 CR-200 测试文件（`src/commands/chat_cr130_tests.rs:140`、`src/commands/chat_cr200_tests.rs:266`）编译失败未生成测试二进制，**Rust 单测未执行**（编译日志无 `storage_layout.rs` 错误）。真实安装环境下首次建目录、数据根切换迁移与用户验收**未执行**。详见 [REPORT-CR201-工作区软件实现验证](../Test/REPORT-CR201-工作区软件实现验证.md)。

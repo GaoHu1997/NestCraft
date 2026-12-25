@@ -1482,3 +1482,60 @@ fn reverse_whole_rerun_requires_reconfirmation() {
     let detail = run::get(&c, "p", &rid).unwrap();
     verify_rerun_allowed(&detail).unwrap();
 }
+
+#[test]
+fn continue_from_failure_reuses_succeeded_nodes_and_reruns_only_failed_and_blocked() {
+    let c = setup();
+    let f = publish(&c, chain(), "从失败节点续跑");
+    let id = run::create(&c, "p", &f.summary.id, "manual", None, json!({})).unwrap();
+    run::advance(&c, "p", &id).unwrap();
+    finish(&c, &id, "a", "failed", "第一次失败");
+    let failed = run::advance(&c, "p", &id).unwrap();
+    assert_eq!(failed.summary.status, "failed");
+    let before_start = failed.nodes.iter().find(|n| n.node_id == "start").unwrap().id.clone();
+    let before_b = failed.nodes.iter().find(|n| n.node_id == "b").unwrap();
+    assert_eq!(before_b.status, "blocked");
+    assert_eq!(before_b.attempt, 1);
+    let resumed = run::continue_run(&c, "p", &id).map(|_| run::get(&c, "p", &id).unwrap()).unwrap();
+    assert_eq!(resumed.summary.status, "running");
+    let start = resumed.nodes.iter().find(|n| n.node_id == "start").unwrap();
+    assert_eq!(start.id, before_start);
+    assert_eq!((start.status.as_str(), start.attempt), ("succeeded", 1));
+    for node_id in ["a", "b", "end"] {
+        let node = resumed.nodes.iter().find(|n| n.node_id == node_id).unwrap();
+        assert_eq!((node.status.as_str(), node.attempt), ("pending", 2), "node {node_id}");
+    }
+    assert!(resumed
+        .history
+        .iter()
+        .any(|n| n.node_id == "a" && n.status == "failed" && n.attempt == 1));
+    let next = run::advance(&c, "p", &id).unwrap();
+    assert_eq!(next.nodes.iter().find(|n| n.node_id == "a").unwrap().status, "ready");
+    assert_eq!(next.nodes.iter().find(|n| n.node_id == "b").unwrap().status, "pending");
+    finish(&c, &id, "a", "succeeded", "第二次成功");
+    let next = run::advance(&c, "p", &id).unwrap();
+    assert_eq!(next.nodes.iter().find(|n| n.node_id == "b").unwrap().status, "ready");
+    finish(&c, &id, "b", "succeeded", "下游成功");
+    let done = run::advance(&c, "p", &id).unwrap();
+    assert_eq!(done.summary.status, "succeeded");
+    assert_eq!(done.nodes.iter().find(|n| n.node_id == "start").unwrap().attempt, 1);
+    assert_eq!(done.nodes.iter().find(|n| n.node_id == "a").unwrap().attempt, 2);
+    assert_eq!(done.nodes.iter().find(|n| n.node_id == "b").unwrap().attempt, 2);
+}
+
+#[test]
+fn continue_from_failure_rejects_runs_without_failed_nodes_or_active_runs() {
+    let c = setup();
+    let f = publish(&c, chain(), "无可续跑节点");
+    let id = run::create(&c, "p", &f.summary.id, "manual", None, json!({})).unwrap();
+    run::advance(&c, "p", &id).unwrap();
+    assert!(run::continue_run(&c, "p", &id).unwrap_err().contains("请等运行停止后"));
+    finish(&c, &id, "a", "succeeded", "成功");
+    let r = run::advance(&c, "p", &id).unwrap();
+    finish(&c, &id, "b", "succeeded", "成功");
+    let r = run::advance(&c, "p", &id).unwrap();
+    assert_eq!(r.summary.status, "succeeded");
+    assert!(run::continue_run(&c, "p", &id)
+        .unwrap_err()
+        .contains("只有失败或取消的运行"));
+}

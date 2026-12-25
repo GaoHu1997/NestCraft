@@ -1,16 +1,19 @@
-/* CR-193 · UI-CR193-v2：设置 → 模型检测（三题整数挑战取样 + 指纹库候选概率排序）。
-   固定高度三段卡片（122 / 180·130 / 226，共 544px），数据、状态、换词与浮层都不改变版面；
+/* CR-193 · UI-CR193-v5：设置 → 模型检测（三题整数挑战取样 + 指纹库候选概率排序）。
+   固定高度三段卡片（检测目标 100 / 错误态 122；三道挑战 180·单卡 130；指纹库候选 226；页面 522/544），
+   数据、状态、换词与浮层都不改变版面；移除常规状态提示行，仅保留配置读取失败告警。
    滚动条沿用全局 UI-SCROLL-001（base.css + components/scrollbar.ts），此处不改变原生占位与宽度。 */
 
 .cr193-probe { margin-bottom: 0; }
 .cr193-probe, .cr193-probe * { box-sizing: border-box; }
-.cr193-page { display: flex; flex-direction: column; gap: 8px; height: 544px; min-width: 0; }
+.cr193-page { display: flex; flex-direction: column; gap: 8px; height: 522px; min-width: 0; }
+.cr193-page.has-alert { height: 544px; }
 .cr193-probe .cr193-card { border: 1px solid var(--line); border-radius: 10px; background: var(--surface); box-shadow: var(--shadow-card); }
 .cr193-probe b { font-weight: 650; }
 .cr193-probe .set-caption { font-size: 11.5px; color: var(--muted); }
 
-/* ---------- 检测目标：定高 122px ---------- */
-.cr193-cfg { height: 122px; padding: 7px 16px; }
+/* ---------- 检测目标：定高 100px（配置读取失败告警态 122px） ---------- */
+.cr193-cfg { height: 100px; padding: 7px 16px; }
+.cr193-cfg.has-alert { height: 122px; }
 .cr193-cfg-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; height: 26px; margin-bottom: 5px; }
 .cr193-cfg-title { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
 .cr193-cfg-title b { font-size: 13.5px; color: var(--ink); white-space: nowrap; }
@@ -25,16 +28,14 @@
 .cr193-field select:disabled { opacity: .6; }
 .cr193-cfg-actions { display: flex; gap: 7px; align-items: center; }
 .cr193-cfg-actions .btn { height: 32px; }
-.cr193-cfg-meta {
-  display: flex; align-items: center; gap: 8px; margin-top: 4px; height: 18px;
-  font-size: 11px; line-height: 16px; color: var(--muted); white-space: nowrap;
-}
 .cr193-grow { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.cr193-cfg-meta--alert {
+/* 仅配置读取失败时显示的红色告警条（错误态，不是常规进度提示） */
+.cr193-cfg-alert {
+  display: flex; align-items: center; gap: 8px; margin-top: 4px; height: 18px;
   border: 1px solid var(--danger-line); background: var(--danger-soft); color: var(--danger);
-  border-radius: 5px; padding: 0 7px; height: 18px;
+  border-radius: 5px; padding: 0 7px; font-size: 11px; line-height: 16px; white-space: nowrap;
 }
-.cr193-cfg-meta--alert .cr193-link { color: var(--danger); }
+.cr193-cfg-alert .cr193-link { color: var(--danger); }
 
 .cr193-link {
   border: 0; background: none; padding: 0; color: var(--primary); font: inherit; font-size: 11.5px;
@@ -45,35 +46,6 @@
 .cr193-chev { transition: transform .15s ease; flex: none; }
 .cr193-chev.up { transform: rotate(180deg); }
 .cr193-ico { flex: none; }
-
-/* ---------- 历史记录下拉（浮层，不占版面） ---------- */
-.cr193-hist-wrap { position: relative; flex: none; }
-.cr193-hist-btn {
-  display: inline-flex; align-items: center; gap: 4px; height: 26px; padding: 0 9px;
-  font-size: 11.5px; color: var(--ink-2);
-}
-.cr193-hist-pop {
-  position: absolute; right: 0; top: calc(100% + 6px); width: 372px; max-height: 304px; overflow: auto;
-  background: var(--surface); border: 1px solid var(--line); border-radius: 10px;
-  box-shadow: var(--shadow-pop); padding: 6px; z-index: 20;
-}
-.cr193-hist-item {
-  display: flex; flex-direction: column; align-items: stretch; gap: 2px; width: 100%;
-  border: 0; background: transparent; text-align: left; padding: 6px 8px; border-radius: 7px;
-  cursor: pointer; color: var(--ink);
-}
-.cr193-hist-item:hover { background: var(--surface-2); }
-.cr193-hist-item.on { background: var(--primary-soft); }
-.cr193-hi-top { display: flex; gap: 8px; align-items: baseline; font-size: 11px; color: var(--muted); min-width: 0; }
-.cr193-hi-time { font-variant-numeric: tabular-nums; flex: none; }
-.cr193-hi-target { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.cr193-hi-sub { display: flex; align-items: baseline; gap: 4px; flex-wrap: wrap; font-size: 12px; color: var(--ink-2); }
-.cr193-hi-sub b { color: var(--ink); font-weight: 600; }
-.cr193-hi-pct { color: var(--primary); font-weight: 650; font-variant-numeric: tabular-nums; }
-.cr193-hi-warn { color: var(--warning); font-weight: 600; }
-.cr193-hist-state { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 8px; }
-.cr193-hist-state p { margin: 0; }
-.cr193-hist-empty { margin: 6px 8px; }
 
 /* ---------- 三道挑战：定高 180px，单卡 130px ---------- */
 .cr193-chals { height: 180px; padding: 8px 14px; }
@@ -241,11 +213,13 @@
 /* ---------- 窄屏：保持内容可达（桌面壳下固定高度不变） ---------- */
 @media (max-width: 720px) {
   .cr193-page { height: auto; }
+  .cr193-page.has-alert { height: auto; }
   .cr193-cfg { height: auto; }
+  .cr193-cfg.has-alert { height: auto; }
   .cr193-cfg-title .set-caption { display: none; }
   .cr193-cfg-grid { grid-template-columns: 1fr; }
   .cr193-cfg-actions { justify-content: flex-end; }
-  .cr193-cfg-meta { height: auto; min-height: 18px; white-space: normal; }
+  .cr193-cfg-alert { height: auto; min-height: 18px; white-space: normal; }
   .cr193-chals { height: auto; }
   .cr193-sec-title .set-caption { display: none; }
   .cr193-chal-grid { grid-template-columns: 1fr; }

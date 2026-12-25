@@ -83,3 +83,26 @@
 | `docs/UI/model-routing-cr174/routing.css` | `3BB12DFBE74D0794777D60F5AB5B8BFD620A1A77118019481147F5B8FBAE6673` |
 | `docs/UI/model-routing-cr174/routing.js` | `FE0FB037C875DF6259289E248E110027EE712C0D43ABC44E1DACB63343028977` |
 | `docs/UI/仿真原型UI.html` | `958CC5DF5C955B7CC288E084F58C7C3694FCDA0DEBA81F592301D5580121E490` |
+
+## v4 增量：默认折叠对齐供应商行（2026-12-25，CR-201，仅需求与设计）
+
+- **版本与状态**：`UI-CR174-v4`；**设计验证通过、未授权编码、正式软件仍为 v2 展开卡片实现**。设计验证 `node scripts/verify-cr201-design.mjs` 模型路由部分 C1～C9 全通过（总 70/70、0 页面异常、29 图；截图 `docs/Test/screenshots/cr201-design/19～23-*`）。
+- **来源与归属**：用户原文「3. 模型路由，现在是卡片式的，我需要默认都是折叠的，跟供应商一样，且默认的路由没有在模型选择列表中出现」。复用 FEAT-014／STORY-128；需求 [CR-201](../../PRD/CR-201-工作区默认项目与模型交互调整.md)；模型选择器部分另见 [UI-CR201-v1](UI-CR201-模型选择器默认路由设计.md)。
+- **规则细化（对齐「模型管理 → 供应商」折叠行）**：
+  1. **默认全部折叠**：进入页面时 `Auto` 与全部自定义路由组 `state.expanded = new Set()`；场景 `default`、`auto-unconfigured`、`dark`、`narrow` 均保持折叠（页面视图状态，不持久化）。
+  2. **卡片外观**：`.auto-card`、`.route-card` 统一 1px `--set-line`（Auto 为 `--set-primary-line`）描边、圆角 10px、内边距 **12px 14px**（折叠态上下同 12px），自定义组列表间距 **12px**（原 10px），折叠单卡高度约 66px。
+  3. **折叠头部结构**：左侧主区改为语义化 `<button class="card-head-main card-fold-btn">`（`aria-expanded`、整块可点击展开/收起），内为两行：
+     - 第一行：组名 13px/650（`span.card-name`）+ 徽标（`系统默认`；自定义组为策略徽标）+ **状态徽标「已启用 / 已停用」**（`.badge.state.on` 绿底绿字 / `.off` 灰底灰字）+ 如有失效模型的告警徽标；
+     - 第二行：11px/1.5 摘要（`span.card-desc`）：Auto 显示「低 … · 中 … · 高 …」当前首选/未配置；自定义组显示「N 个模型 · 首选 <首个有效模型> · 失败自动切换」。
+  4. **右侧控制**：展开/折叠箭头按钮 `.route-expand`（`aria-expanded`、`aria-label` 折叠/展开本组详情）与启停开关 `.switch`（`role="switch"`）；折叠态仅显示头部，不渲染详情区可见内容（`hidden`）亦不露出配置/编辑/删除。
+  5. **交互**：点击主区或箭头仅切换该组展开/收起（其他组保持各自状态）；开关只改启停不触发展开；搜索仍作用于所有组，展开/收起状态不被搜索重置；展开后完整保留 CR-174 v2 详情（Auto 三档槽位 + 顺延说明 +「配置模型」；自定义组回退链 + 模型数/规则说明 +「编辑」/删除按钮）。`Auto` 仍不可删除/改名。
+- **断言**（`scripts/verify-cr201-design.mjs` C1～C9）：默认 5 张卡全部 `aria-expanded=false`、`.route-details` `hidden`、折叠高 66px、主区为 `BUTTON`、`已启用` 状态徽标 5 个、开关/箭头各 5、Auto 内边距 `12px 14px 12px 14px`、圆角 10px、自定义组间距 12px、无横向溢出；点击第一个自定义组主区仅其展开（编辑按钮可见），其余仍折叠；点击另一组开关不展开该组且可恢复；点击 Auto 箭头仅 Auto 展开并显示三档配置与「配置模型」；搜索「顺序池」仅保留主力编码顺序池且清空恢复全部；深色与 390×844 下仍默认折叠、无溢出、卡片完整可见。
+- **UI-SCROLL-001**：沿用 UI-CR049-v1（700ms）；受影响容器仍为 `#route-scroll`、`#drawer-scroll`、`.member-list`、`#set-nav-list`，折叠后内容变短不代表取消按需滚动；本次在模型选择器侧新增滚动区动态断言（见 UI-CR201-v1 §4），正式软件实现时两页均需同条件成对证据与动态序列。
+- **资源指纹（v4 最终）**：`docs/UI/model-routing-cr174/index.html` `4C4E371F539FD22426D208E0FAA799B87438DB99E905147625C5E4744E785683`；`routing.css` `ED0CD562E7DA973C525B23AA36ABB38EBCF6A85EE4DA615A4A1A12546BDD091B`；`routing.js` `BCF72738E996715DD82290FA25AA5BD477DEEDC235AA0CBF48F2F2EF45869EB9`；入口 `docs/UI/仿真原型UI.html` `20DA019FE425D699BC3B36EC675267261E4BFD954541A109E8D3FF38E245BCC6`。
+- **正式软件实现对照点（待授权）**：`src/modules/settings/SettingsModelRouting.tsx`（Auto 与自定义组卡片头部改折叠按钮 + 状态徽标 + 默认折叠状态集合，展开后复用原详情）、`src/modules/settings/cr118-routing.css`（折叠行样式、内边距、圆角、组间距 12px）、`src/modules/chat/ModelPicker.tsx` + `model-picker.css`（默认 Auto 行与不可用态；见 UI-CR201-v1）、`src-tauri/src/commands/model_routing.rs`（候选投影输出 Auto 可用性状态，供选择器显示禁用态与原因）。
+
+### 实现结果（2026-12-25，已授权编码；状态：实现完成 · 隔离验证 86/86 · 待验收）
+
+- 实现位置：`SettingsModelRouting.tsx`（页面内 `expanded: Set<string>` 初始空集、进入页面重置；Auto/自定义组主区改 `<button class="card-head-main card-fold-btn" aria-expanded aria-controls>` 两行内容 + 状态徽标 + 摘要 + `.route-expand` 箭头；`.route-details` `hidden` 完整保留原 v2 三档/顺延/配置模型与回退链/编辑/删除）、`cr118-routing.css`（12px 14px、自定义组间距 12px、圆角 10px、名称 13px/650、摘要 11px/1.5、折叠 66px、success 语义令牌 `badge.state.on/off`、`.route-expand` 与折叠/展开规则）、`model_routing.rs`（只读 `model_routing_auto_status` 与 `AutoRouteStatus{enabled,hasValidMembers,protocols}`、`auto_status_for`、容错 `auto_status_from_conn` 安全默认；`candidates` 输出 `route-auto::<protocol>` 回归测试）、`lib.rs`、`api/index.ts`、`ModelPicker.tsx`/`model-picker.css`（详见 UI-CR201 实现结果）。
+- 验证结果：真实组件隔离验证 `node scripts/verify-cr201-model-software.mjs` **86/86、0 页面异常、41 截图**：默认 5 卡全部折叠（aria-expanded=false、详情 hidden、66px、内边距 12px 14px、圆角 10px、组间距 12px）、主区按钮 aria-controls、状态徽标/摘要、点击主区或箭头仅切换该组、开关不展开、搜索不重置折叠、展开后原详情/编辑/删除/确认保留、重新进入重置、深色与 390 无溢出、`.route-scroll` `UI-SCROLL-001`（溢出 277px 下初始隐藏/悬停不唤醒/滚动显现/停止 700ms 隐藏/宽度不变）。`tsc --noEmit`、`cargo check --lib`、`cargo test --lib --no-run` 编译通过。详见 [REPORT-CR201-模型软件实现验证](../../Test/REPORT-CR201-模型软件实现验证.md)。
+- 偏差/未验边界：Auto 未配置徽标沿用原型文案「待配置模型（暂不在选择器显示）」，与 CR-201「Auto 始终显示禁用行」语义存在文案滞后（建议后续修正）；展开态「配置模型」按原型置于 `.auto-foot`；未做逐像素/图像 diff；Rust 单测未实际运行、`npm run build`、真实 Tauri/路由网关/真实配置读写与用户验收未执行。本设计稿规则与既有指纹未改。

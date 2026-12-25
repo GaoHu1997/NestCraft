@@ -207,3 +207,9 @@
   - **成对目视对照**：`cr164-design-v4/01-skill-grid-light-1440.png` ↔ `cr175-software/01-skill-grid-1440.png`（浅色 Skill，操作行右对齐、tab 底线 1px、操作行无上下线）；`21-scene-mcp-1440.png` ↔ `03-mcp-grid-1440.png`（MCP 协议筛选＋搜索靠右）；`07-tools-expanded.png` ↔ `05-tools-filter-1440.png`（Tools 风险筛选＋搜索）；`23-scene-search-1440.png` ↔ `06-search-inline-1440.png`（搜索状态摘要在独立操作行靠右、就近结果不变）；`24-scene-dark-1440.png` ↔ `09-mcp-dark-1440.png`（深色 MCP）；`12-skill-narrow-390.png` ↔ `08-skill-narrow-390.png`（390 窄屏 Skill）。差异仅为设计稿的顶部评审条/夹具数据量（设计 4 项 vs 软件 3 项等）、软件隔离 harness 外框内缩与字体渲染；结构、层级、间距关系与 v4 一致，未见操作栏分割线或错位/遮挡。
   - **缺陷回归**：初次软件验证在保留旧 `.cr099-ability-tabs` 类时量得 tab 行高 57px，而 v4 设计为 43px（42＋1px 底线）；移除该过期类后复核为 43px（1440）与 39px（390），重跑 39/39 通过。该缺陷闭合在本轮实现内；见工作包验证记录。
 - **未验证 / 下一步**：真实 Tauri 桌面窗口 / WebView2、真实磁盘与网络、桌面系统缩放/字体差异、完整发布回归、用户验收均未执行。结论为“已实现，待验收”，不宣称用户验收通过或已发布。
+
+## 11. CR-194 / UI-CR164-v5 搜索子页 Keenable 增量（2026-12-24，已授权编码 · 已实现待验收）
+
+- 继承 v4 全部页面布局；仅在「能力管理 → 搜索」子页新增 Keenable 引擎卡（K 徽章、`API Key / 公共档` 徽标、`已启用 · 公共档` / `已启用` / `已停用` 三态）、按引擎分支的配置面板（Keenable API 地址 + API Key 与公共档说明）及对应场景；`UI-CR164-v4` 布局基线仍有效，v4 历史验证证据保留。
+- 详细版本、覆盖场景、资源指纹与验证记录见 [UI-CR194-v1](UI-CR194-FEAT027-搜索接入Keenable.md)；需求 [CR-194](../../PRD/CR-194-搜索接入Keenable引擎.md)、Story [STORY-248](../../Plan/Story/STORY-248-搜索接入Keenable引擎.md)、方案 [LLD-CR194](../../LLD/LLD-CR194-搜索接入Keenable引擎实现方案.md)。
+- 原型 `docs/UI/abilities-cr164/` 原地升级为 v5；旧 `verify-cr175-v4-design.mjs` 对 3 引擎的硬断言（`2/3`、3 张引擎卡）为历史版本断言，不再对应当前设计；本增量设计验证由 `scripts/verify-cr194-design.mjs` 承担（49/49）。

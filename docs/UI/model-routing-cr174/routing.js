@@ -196,14 +196,15 @@
     mount.innerHTML = `
       <article class="auto-card ${a.enabled ? '' : 'is-disabled'} ${invalidCount > 0 ? 'has-warning' : ''} ${expanded ? 'is-expanded' : 'is-collapsed'}" data-group-id="route-auto">
         <div class="card-head">
-          <div class="card-head-main">
-            <div class="card-title-row">
-              <h4 class="card-name">Auto</h4>
+          <button class="card-head-main card-fold-btn" type="button" data-act="toggle-expand" data-id="route-auto" aria-expanded="${expanded}">
+            <span class="card-title-row">
+              <span class="card-name">Auto</span>
               <span class="badge sys">系统默认</span>
+              <span class="badge state ${a.enabled ? 'on' : 'off'}">${a.enabled ? '已启用' : '已停用'}</span>
               ${statusBadge}
-            </div>
-            <p class="card-desc">${expanded ? '自动识别任务难度（低 / 中 / 高）分发使用对应模型；同档首位不可用时自动换下一个。' : esc(autoSummary)}</p>
-          </div>
+            </span>
+            <span class="card-desc">${expanded ? '自动识别任务难度（低 / 中 / 高）分发使用对应模型；同档首位不可用时自动换下一个。' : esc(autoSummary)}</span>
+          </button>
           <div class="card-head-ctl">
             <button class="icon-btn route-expand" type="button" data-act="toggle-expand" data-id="route-auto" aria-expanded="${expanded}" aria-label="${expanded ? '折叠' : '展开'} Auto 路由详情" title="${expanded ? '折叠详情' : '展开详情'}">${expanded ? '⌃' : '⌄'}</button>
             <button class="switch" type="button" role="switch" aria-checked="${a.enabled}" aria-label="启用默认 Auto 路由组" data-act="toggle-auto"></button>
@@ -299,14 +300,15 @@
       return `
         <article class="route-card ${g.enabled ? '' : 'is-disabled'} ${invalidCount > 0 ? 'has-warning' : ''} ${expanded ? 'is-expanded' : 'is-collapsed'}" role="listitem" data-group-id="${esc(g.id)}">
           <div class="card-head">
-            <div class="card-head-main">
-              <div class="card-title-row">
-                <h4 class="card-name">${esc(g.name)}</h4>
+            <button class="card-head-main card-fold-btn" type="button" data-act="toggle-expand" data-id="${esc(g.id)}" aria-expanded="${expanded}">
+              <span class="card-title-row">
+                <span class="card-name">${esc(g.name)}</span>
                 <span class="badge strat ${esc(g.strategy)}">${esc(strat.label)}</span>
+                <span class="badge state ${g.enabled ? 'on' : 'off'}">${g.enabled ? '已启用' : '已停用'}</span>
                 ${invalidCount > 0 ? `<span class="badge warn">⚠ ${invalidCount} 个模型失效</span>` : ''}
-              </div>
-              <p class="card-desc">${esc(expanded ? (g.description || `${g.members.length} 个模型 · 失败时自动切换`) : summary)}</p>
-            </div>
+              </span>
+              <span class="card-desc">${esc(expanded ? (g.description || `${g.members.length} 个模型 · 失败时自动切换`) : summary)}</span>
+            </button>
             <div class="card-head-ctl">
               <button class="icon-btn route-expand" type="button" data-act="toggle-expand" data-id="${esc(g.id)}" aria-expanded="${expanded}" aria-label="${expanded ? '折叠' : '展开'} ${esc(g.name)} 路由详情" title="${expanded ? '折叠详情' : '展开详情'}">${expanded ? '⌃' : '⌄'}</button>
               <button class="switch" type="button" role="switch" aria-checked="${g.enabled}" aria-label="启用路由组 ${esc(g.name)}" data-act="toggle-custom" data-id="${esc(g.id)}"></button>

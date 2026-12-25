@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta http-equiv="Content-Security-Policy" content="connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
-  <title>UI-CR164-v4 · 设置中心 · 能力管理布局统一重设计（设计稿）</title>
+  <title>UI-CR164-v5 · 设置中心 · 能力管理布局统一重设计（CR-194 搜索接入 Keenable）</title>
   <link rel="icon" type="image/png" href="../brand-assets-v2/favicon.png">
   <link rel="stylesheet" href="../workbench-v4/tokens.css">
   <link rel="stylesheet" href="abilities.css">
@@ -12,8 +12,8 @@
 <body>
   <!-- 顶部设计评审工具栏（仅设计原型展示，不属于正式软件界面） -->
   <header class="review-bar">
-    <strong>UI-CR164-v4 · 设置 → 能力管理（页签与搜索/筛选分行 · 操作栏右对齐 · tab 栏分割线 · CR-175）</strong>
-    <span class="review-pill">2026-12-21 设计修订 · 未授权编码</span>
+    <strong>UI-CR164-v5 · 设置 → 能力管理（搜索子页新增 Keenable 引擎卡与配置面板 · CR-194）</strong>
+    <span class="review-pill">2026-12-24 已授权编码 · 设计先行</span>
     <label>
       场景
       <select id="scene-select" aria-label="切换设计场景">
@@ -26,7 +26,10 @@
         <option value="mcp-scan">MCP · 右侧抽屉扫描导入</option>
         <option value="tools">Tools · 分域折叠卡组（展开展示三列对齐）</option>
         <option value="tools-collapsed">Tools · 默认全折叠与总开关关闭告警</option>
-        <option value="search">搜索 · 流水线引擎卡、就近测试结果与紧凑参数</option>
+        <option value="search">搜索 · 4 引擎流水线（Keenable 公共档）</option>
+        <option value="search-keenable-key">搜索 · Keenable 已配置 Key</option>
+        <option value="search-keenable-off">搜索 · Keenable 停用态</option>
+        <option value="search-tavily-config">搜索 · Tavily 配置面板回归</option>
         <option value="empty-error">异常与空态 · 读取失败重试 / 搜索无匹配</option>
         <option value="dark">深色主题（全页对比度）</option>
         <option value="narrow">窄屏 390px 自适应</option>
@@ -113,7 +116,7 @@
                 <button class="cap-tab" type="button" role="tab" data-tab="search" aria-selected="false" aria-controls="cap-panel">
                   <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"/><path d="M2 12h20"/></svg>
                   <span>搜索</span>
-                  <span class="cap-tab-count" id="tab-count-search">2/3</span>
+                  <span class="cap-tab-count" id="tab-count-search">2/4</span>
                 </button>
               </div>
             </div>

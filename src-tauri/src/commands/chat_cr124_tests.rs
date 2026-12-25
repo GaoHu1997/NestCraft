@@ -96,42 +96,6 @@ fn bug040_terminal_timing_survives_success_failure_and_stop_persistence() {
 }
 
 #[test]
-fn cr124_draft_reuse_preserves_configuration_and_excludes_started_scopes() {
-    let c = fixture();
-    c.execute_batch("UPDATE session SET draft='保留草稿',runner='cli',cliId='codex',modelId='chosen',permissionMode='plan' WHERE id='s';
-        INSERT INTO session(id,projectId,createdAt,updatedAt) VALUES('newer','p',10,10);
-        INSERT INTO session(id,projectId,createdAt,updatedAt) VALUES('other','q',20,20);
-        INSERT INTO session(id,projectId,serverId,createdAt,updatedAt) VALUES('server','p','host',30,30);
-        INSERT INTO session(id,projectId,sessionRole,featureId,createdAt,updatedAt) VALUES('exec','p','executor','F',40,40);").unwrap();
-    for _ in 0..5 {
-        assert_eq!(
-            reusable_project_draft(&c, "p").unwrap().as_deref(),
-            Some("s")
-        );
-    }
-    assert_eq!(c.query_row("SELECT draft||':'||runner||':'||modelId||':'||permissionMode FROM session WHERE id='s'",[],|r|r.get::<_,String>(0)).unwrap(),"保留草稿:cli:chosen:plan");
-    c.execute(
-        "INSERT INTO message VALUES('u','s','user','发送',NULL,NULL,NULL,1)",
-        [],
-    )
-    .unwrap();
-    assert_eq!(
-        reusable_project_draft(&c, "p").unwrap().as_deref(),
-        Some("newer")
-    );
-    c.execute(
-        "INSERT INTO execution_session_turn(id,sessionId,createdAt) VALUES('t','newer',2)",
-        [],
-    )
-    .unwrap();
-    assert!(reusable_project_draft(&c, "p").unwrap().is_none());
-    assert_eq!(
-        reusable_project_draft(&c, "q").unwrap().as_deref(),
-        Some("other")
-    );
-}
-
-#[test]
 fn cr125_create_persists_platform_permission_and_keeps_legacy_callers() {
     let c = fixture();
     let read = |id: &str| {
@@ -181,67 +145,6 @@ fn cr125_create_persists_platform_permission_and_keeps_legacy_callers() {
         .is_err());
     }
     assert_eq!(rows(&c), before);
-}
-
-#[test]
-fn cr125_reused_project_draft_keeps_its_saved_permission() {
-    let c = fixture();
-    c.execute("UPDATE session SET runner='platform', permissionMode='readonly', draft='未发草稿' WHERE id='s'", []).unwrap();
-    let id = create_or_reuse_session(
-        &c,
-        SessionCreateOptions {
-            project_id: Some("p"),
-            runner: Some("platform"),
-            permission_id: Some("full"),
-            ..Default::default()
-        },
-    )
-    .unwrap();
-    assert_eq!(id, "s");
-    assert_eq!(
-        c.query_row(
-            "SELECT permissionMode||':'||draft FROM session WHERE id=?1",
-            [&id],
-            |r| r.get::<_, String>(0)
-        )
-        .unwrap(),
-        "readonly:未发草稿"
-    );
-    assert_eq!(
-        c.query_row("SELECT count(*) FROM session", [], |r| r.get::<_, i64>(0))
-            .unwrap(),
-        1
-    );
-}
-
-#[test]
-fn cr124_immediate_transaction_serializes_independent_creators() {
-    let file = std::env::temp_dir().join(format!("cr124-{}.db", uuid::Uuid::new_v4()));
-    let source = fixture();
-    source
-        .execute("VACUUM INTO ?1", [file.to_string_lossy().as_ref()])
-        .unwrap();
-    {
-        let c = rusqlite::Connection::open(&file).unwrap();
-        c.execute("DELETE FROM session", []).unwrap();
-    }
-    let workers: Vec<_>=(0..6).map(|i| { let file=file.clone(); std::thread::spawn(move || {
-        let c=rusqlite::Connection::open(file).unwrap();c.busy_timeout(std::time::Duration::from_secs(5)).unwrap();
-        let tx=rusqlite::Transaction::new_unchecked(&c,rusqlite::TransactionBehavior::Immediate).unwrap();
-        let id=reusable_project_draft(&tx,"p").unwrap().unwrap_or_else(|| {
-            let id=format!("draft-{i}");tx.execute("INSERT INTO session(id,projectId,createdAt,updatedAt) VALUES(?1,'p',1,1)",[&id]).unwrap();id
-        });tx.commit().unwrap();id
-    }) }).collect();
-    let ids: Vec<_> = workers.into_iter().map(|w| w.join().unwrap()).collect();
-    assert!(ids.iter().all(|id| id == &ids[0]));
-    let c = rusqlite::Connection::open(&file).unwrap();
-    assert_eq!(
-        c.query_row("SELECT count(*) FROM session", [], |r| r.get::<_, i64>(0))
-            .unwrap(),
-        1
-    );
-    drop(c);
-    std::fs::remove_file(file).unwrap();
 }
 
 #[test]

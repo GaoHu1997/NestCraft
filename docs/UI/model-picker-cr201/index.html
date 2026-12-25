@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>UI-CR201-v1 · AI 会话模型选择器 · 默认路由 Auto 在模型列表中</title>
+  <link rel="icon" type="image/png" href="../brand-assets-v2/favicon.png">
+  <link rel="stylesheet" href="../workbench-v4/tokens.css">
+  <link rel="stylesheet" href="picker.css">
+</head>
+<body data-scene="route">
+  <header class="review-bar">
+    <strong>UI-CR201-v1 · 模型选择器：默认路由 Auto 在模型选择列表中</strong>
+    <span class="review-pill">继承 UI-CR118-v4 路由组单行契约 · UI-SCROLL-001</span>
+    <label>场景
+      <select id="scene-select" aria-label="切换设计场景"></select>
+    </label>
+    <button id="theme-toggle" type="button">切换浅/深色</button>
+    <span class="review-pill">合成夹具 · 不连接真实模型/路由</span>
+  </header>
+
+  <main class="stage">
+    <div class="mock-chat" aria-label="会话输入区示意">
+      <div class="mock-placeholder">继续输入，或引用文件与对话</div>
+      <div class="mock-tools">
+        <span class="mock-chip">栖造 NestCraft</span>
+        <span class="mock-chip">受限模式</span>
+        <span class="mock-chip model" id="triggerChip" aria-label="当前模型">模型：路由组 · <b>Auto</b></span>
+      </div>
+    </div>
+    <section class="chat-model-pop" role="dialog" aria-modal="false" aria-label="选择模型" id="pop"></section>
+  </main>
+
+  <script src="../workbench-v4/scrollbar.js"></script>
+  <script src="picker.js"></script>
+</body>
+</html>

@@ -62,12 +62,13 @@ function nameOf(select: HTMLSelectElement): string {
  * 清理函数关闭浮层、恢复增强添加的 ARIA 名称并解除所有监听/观察。
  * 不支持 HTML Popover 的 WebView 保留原生 select；非多选的 size > 1 列表框保持原生。
  */
-export function installSearchableSelects(root: SelectRoot = document): () => void {
+export function installSearchableSelects(root: SelectRoot): () => void {
   const installed = installations.get(root);
   if (installed) return installed;
   const doc = root.ownerDocument ?? root as Document;
   const win = doc.defaultView;
   if (!win || typeof HTMLElement.prototype.showPopover !== "function") return () => {};
+  const scopeRoot = root instanceof HTMLElement ? root : null;
   const listeners = new AbortController();
   const named = new Map<HTMLSelectElement, { original: string | null; assigned: string }>();
   let opened: OpenSelect | null = null;
@@ -244,8 +245,10 @@ export function installSearchableSelects(root: SelectRoot = document): () => voi
       if (max > 0) list.scrollTop = Math.min(max, Math.max(0, list.scrollTop + event.deltaY * unit));
       event.preventDefault();
     }, { passive: false });
-    // top-layer 避免 overflow 裁切；DOM 留在所属模态中，以兼容现有焦点陷阱。
-    (select.closest("dialog, [role='dialog'], .dialog") ?? doc.body).appendChild(panel);
+    // top-layer 避免 overflow 裁切；优先留在所属模态内以兼容焦点陷阱，否则挂在安装作用域根内，保证 .dbkit-root 限定样式生效。
+    const host = select.closest("dialog, [role='dialog'], .dialog") ??
+      scopeRoot ?? select.closest<HTMLElement>(".dbkit-root") ?? doc.body;
+    host.appendChild(panel);
     if (search) {
       search.addEventListener("input", () => render(state));
       search.addEventListener("compositionstart", () => { state.composing = true; });
@@ -358,7 +361,7 @@ export function installSearchableSelects(root: SelectRoot = document): () => voi
     }
   });
   scan(root);
-  observer.observe(doc, { subtree: true, childList: true, characterData: true, attributes: true,
+  observer.observe(root, { subtree: true, childList: true, characterData: true, attributes: true,
     attributeFilter: ["disabled", "inert", "multiple", "size", "hidden", "open", "style", "class", "label", "value", "selected", "required",
       "aria-busy", "aria-disabled", "aria-label", "aria-labelledby", "data-placeholder"] });
   const dispose = (): void => {

@@ -7,7 +7,7 @@ import "./overview.css";
 
 const UsageTab = lazy(() => import("./UsageTab").then(m => ({ default: m.UsageTab })));
 
-/* CR-078 / UI-CR078-v8：概览页 = 日程 / 用量 两个 Tab。
+/* CR-078 / UI-CR078-v8：日程与用量正文。
    视觉与交互以 UI-CR078-v8 设计稿为准（docs/UI/workbench-v4/cr078.js）；
    类名前缀 ov-（设计稿为 c078-），结构一致。v8：移除天气与右侧日程新建，
    日期详情改为参考图头部（竖排宜忌 + 大号公历日/农历/干支），选中描边独立覆盖日程条带。 */
@@ -61,25 +61,11 @@ function layoutWeek(week: Date[], events: api.ScheduleEvent[]) {
 const fmtTokens = (n: number) =>
   n >= 1e9 ? (n / 1e9).toFixed(2).replace(/\.?0+$/, "") + "B" : n >= 1e6 ? (n / 1e6).toFixed(1).replace(/\.0$/, "") + "M" : n >= 1e3 ? (n / 1e3).toFixed(1).replace(/\.0$/, "") + "K" : String(n);
 
-export function OverviewHome() {
-  const [tab, setTab] = useState<"schedule" | "usage">("schedule");
+export function OverviewHome({ page }: { page: "schedule" | "usage" }) {
   return (
     <div className="pagebody nc-home">
-      <div className="nc-page-heading">
-        <div>
-          <h1>概览</h1>
-          <p>日程与全平台用量集中在这里。</p>
-        </div>
-      </div>
-      <div className="ov-tabs" role="tablist" aria-label="概览页签">
-        <button className={`ov-tab ${tab === "schedule" ? "active" : ""}`} role="tab" aria-selected={tab === "schedule"} onClick={() => setTab("schedule")}>
-          <Icon name="calendar" size={16} />日程
-        </button>
-        <button className={`ov-tab ${tab === "usage" ? "active" : ""}`} role="tab" aria-selected={tab === "usage"} onClick={() => setTab("usage")}>
-          <Icon name="tokenUsage" size={16} />用量
-        </button>
-      </div>
-      {tab === "schedule" ? <ScheduleTab /> : <Suspense fallback={null}><UsageTab /></Suspense>}
+      <div className="nc-page-heading"><h1>{page === "schedule" ? "日程" : "用量统计"}</h1></div>
+      {page === "schedule" ? <ScheduleTab /> : <Suspense fallback={null}><UsageTab /></Suspense>}
     </div>
   );
 }

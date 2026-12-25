@@ -3,6 +3,8 @@ import * as api from "@/api";
 
 export type Route =
   | { page: "workbench" }
+  | { page: "usage" }
+  | { page: "workspace" }
   | { page: "projects" }
   | { page: "project"; projectId: string; tab: "workbench" | "requirements" | "design" | "tasks" | "code" | "orchestration" }
   | { page: "knowledge" }
@@ -63,7 +65,8 @@ const AppCtx = createContext<AppState>(null as unknown as AppState);
 export const useApp = () => useContext(AppCtx);
 
 export function AppProvider({ children }: { children: React.ReactNode }) {
-  const [windows, setWindows] = useState<WorkspaceWindow[]>([{ key: "home", route: { page: "workbench" } }]);
+  /* CR-198：冷启动默认首页为工作区（不记忆上次页面）；日程仍为独立主菜单入口。 */
+  const [windows, setWindows] = useState<WorkspaceWindow[]>([{ key: "home", route: { page: "workspace" } }]);
   const [activeKey, setActiveKey] = useState("home");
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [themeMode, setThemeModeState] = useState<ThemeMode>("system");

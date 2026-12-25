@@ -1571,6 +1571,57 @@ pub fn retry(
     Ok(id.into())
 }
 
+/// 从失败节点续跑：只重置失败、阻塞和取消的节点，保留成功与跳过的节点及其产物。
+/// 与 retry 的单节点重跑和 resume 的目标及下游重置不同，一次操作即可让整条运行继续。
+pub fn continue_run(conn: &Connection, pid: &str, id: &str) -> Result<String, String> {
+    store::run_access(conn, pid, id)?;
+    let detail = get(conn, pid, id)?;
+    if matches!(
+        detail.summary.status.as_str(),
+        "running" | "stopping" | "queued"
+    ) {
+        return Err("请等运行停止后再续跑".into());
+    }
+    if !matches!(detail.summary.status.as_str(), "failed" | "cancelled") {
+        return Err("只有失败或取消的运行可以从失败节点续跑".into());
+    }
+    let reset: std::collections::BTreeSet<String> = detail
+        .nodes
+        .iter()
+        .filter(|n| matches!(n.status.as_str(), "failed" | "blocked" | "cancelled"))
+        .map(|n| n.node_id.clone())
+        .collect();
+    if reset.is_empty() {
+        return Err("当前运行没有可续跑的失败或阻塞节点".into());
+    }
+    let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+    for n in detail
+        .definition
+        .nodes
+        .iter()
+        .filter(|n| reset.contains(&n.id))
+    {
+        let previous = detail
+            .nodes
+            .iter()
+            .find(|r| r.node_id == n.id)
+            .ok_or("续跑节点缺少上次尝试记录")?;
+        insert_node(&tx, pid, id, n, previous.attempt + 1)?;
+    }
+    tx.execute("UPDATE orchestration_run SET status='running',completionLevel='complete',reason=NULL,endedAt=NULL,updatedAt=?1 WHERE projectId=?2 AND id=?3",params![now_ms(),pid,id]).map_err(|e|e.to_string())?;
+    store::event(
+        &tx,
+        pid,
+        None,
+        Some(id),
+        None,
+        "run_retried",
+        json!({"nodeId":null,"mode":"continue","invalidatedDescendants":reset}),
+    )?;
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok(id.into())
+}
+
 fn acceptance_started(conn: &Connection, pid: &str, run_id: &str) -> Result<bool, String> {
     let launch: bool = conn
         .query_row(

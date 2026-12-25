@@ -21,8 +21,9 @@ async function bootstrap(): Promise<void> {
     root!.textContent = "正在安装更新并重启…";
     return;
   }
-  installSearchableSelects();
-  installSearchableInputs();
+  const scope = root!.closest<HTMLElement>(".dbkit-root") ?? root!;
+  installSearchableSelects(scope);
+  installSearchableInputs(scope);
   const app = new App(root!);
   await app.init();
   if (update.error) {

@@ -53,7 +53,22 @@
     bing: { id: 'bing', name: 'Bing', code: 'B', free: true, desc: '默认引擎，中文语义与文档检索表现稳定；无需 API Key。' },
     ddg: { id: 'ddg', name: 'DuckDuckGo', code: 'D', free: true, desc: '免 Key 备用源；偶发反爬限流，失败时自动降级到下一启用引擎。' },
     tavily: { id: 'tavily', name: 'Tavily', code: 'T', free: false, desc: 'AI 摘要与时间范围过滤友好；未配置 API Key 时测试与调用自动跳过。' },
+    keenable: { id: 'keenable', name: 'Keenable', code: 'K', free: false, publicTier: true, desc: 'AI 原生独立搜索索引；未配置 API Key 时走公共档（按 IP 限流），配置后额度更高。' },
   };
+
+  // 引擎密钥状态：free=免 Key；configured=已配置或草稿填写；public=可走公共档；missing=未配置将跳过。
+  function engineKeyState(id) {
+    const meta = ENGINE_META[id];
+    if (!meta) return 'missing';
+    if (meta.free) return 'free';
+    if (id === 'keenable') {
+      return (data.searchSaved.hasKeenableKey || searchDraft.keenableKey.trim()) ? 'configured' : 'public';
+    }
+    if (id === 'tavily') {
+      return (data.searchSaved.hasTavilyKey || searchDraft.tavilyKey.trim()) ? 'configured' : 'missing';
+    }
+    return 'missing';
+  }
 
   function makeInitialData() {
     return {
@@ -298,7 +313,7 @@
       ],
       searchSaved: {
         engines: ['bing', 'ddg'],
-        allEngines: ['bing', 'ddg', 'tavily'],
+        allEngines: ['bing', 'ddg', 'tavily', 'keenable'],
         timeoutSec: 20,
         maxResults: 10,
         cacheTtl: 5,
@@ -307,12 +322,14 @@
         webFetch: true,
         tavilyBase: 'https://api.tavily.com',
         hasTavilyKey: false,
+        keenableBase: 'https://api.keenable.ai',
+        hasKeenableKey: false,
       },
     };
   }
 
   let data = makeInitialData();
-  let searchDraft = Object.assign({}, data.searchSaved, { engines: data.searchSaved.engines.slice(), tavilyKey: '' });
+  let searchDraft = Object.assign({}, data.searchSaved, { engines: data.searchSaved.engines.slice(), tavilyKey: '', keenableKey: '' });
 
   const ui = {
     tab: 'skill',
@@ -367,7 +384,9 @@
       || s.market !== d.market
       || s.webFetch !== d.webFetch
       || s.tavilyBase !== d.tavilyBase
-      || Boolean(d.tavilyKey.trim());
+      || Boolean(d.tavilyKey.trim())
+      || s.keenableBase !== d.keenableBase
+      || Boolean(d.keenableKey.trim());
   }
 
   function renderCounts() {
@@ -1020,12 +1039,15 @@
         const id = ids[cursor++];
         ui.searchTests[id] = { state: 'running', text: '正在测试已保存配置…' };
         if (ui.tab === 'search') { renderToolbarRight(); renderPanel(); }
-        const delay = id === 'bing' ? 280 : id === 'ddg' ? 420 : 220;
+        const delay = id === 'bing' ? 280 : id === 'ddg' ? 420 : id === 'keenable' ? 360 : 220;
         window.setTimeout(() => {
           if (id === 'tavily' && !data.searchSaved.hasTavilyKey) {
             ui.searchTests[id] = { state: 'skip', text: '已跳过：未配置 Tavily API Key（保存密钥后可测试）' };
           } else if (id === 'ddg') {
             ui.searchTests[id] = { state: 'fail', text: '失败（rate_limit）· 触发反爬限流，已自动保留降级链路' };
+          } else if (id === 'keenable') {
+            const tier = data.searchSaved.hasKeenableKey ? 'API Key' : '公共档';
+            ui.searchTests[id] = { state: 'ok', text: `成功 · ${tier} · 返回 8 条结果 · ${delay}ms` };
           } else {
             ui.searchTests[id] = { state: 'ok', text: `成功 · 返回 ${id === 'bing' ? 10 : 8} 条结果 · ${delay}ms` };
           }
@@ -1066,11 +1088,14 @@
           const t = ui.searchTests[id];
           const showCfg = !meta.free && ui.searchExpandedEngine === id;
           const hasBelow = Boolean(t) || showCfg;
+          const keyState = engineKeyState(id);
           const statusCls = !enabled ? 'muted'
-            : (!meta.free && !data.searchSaved.hasTavilyKey && !searchDraft.tavilyKey.trim()) ? 'warn'
+            : keyState === 'missing' ? 'warn'
+            : keyState === 'public' ? 'blue'
             : t && t.state === 'fail' ? 'bad' : 'ok';
           const statusText = !enabled ? '已停用'
-            : (!meta.free && !data.searchSaved.hasTavilyKey && !searchDraft.tavilyKey.trim()) ? '未配置，将跳过'
+            : keyState === 'missing' ? '未配置，将跳过'
+            : keyState === 'public' ? '已启用 · 公共档'
             : t && t.state === 'fail' ? '上次测试失败' : '已启用';
           return `
             <div class="eng-wrap" data-eng-wrap="${id}" draggable="${enabled ? 'true' : 'false'}">
@@ -1081,7 +1106,7 @@
                 <div class="eng-main">
                   <div class="eng-title-row">
                     <b>${meta.name}</b>
-                    <span class="pill ${meta.free ? 'ok' : 'warn'}">${meta.free ? '免费' : 'API Key'}</span>
+                    <span class="pill ${meta.free ? 'ok' : 'warn'}">${meta.free ? '免费' : meta.publicTier ? 'API Key / 公共档' : 'API Key'}</span>
                     <span class="pill ${statusCls}">${statusText}</span>
                   </div>
                   <p class="eng-desc">${meta.desc}</p>
@@ -1103,7 +1128,18 @@
                 ${t.state === 'fail' ? `<button class="btn xs" type="button" data-eng-disable="${id}" ${enabled ? '' : 'disabled'}>${enabled ? '禁用' : '已停用'}</button>` : ''}
               </div>` : ''}
               ${showCfg ? `<div class="eng-config-panel">
-                <div class="eng-config-grid">
+                ${id === 'keenable' ? `<div class="eng-config-grid">
+                  <div class="field">
+                    <label for="keenable-base-input">API 地址</label>
+                    <input class="input mono" id="keenable-base-input" value="${esc(searchDraft.keenableBase)}" aria-label="Keenable API 地址">
+                  </div>
+                  <div class="field">
+                    <label for="keenable-key-input">API Key <span class="field-hint">${data.searchSaved.hasKeenableKey ? '已配置' : '未配置（将使用公共档）'}</span></label>
+                    <input class="input" id="keenable-key-input" type="password" value="${esc(searchDraft.keenableKey)}"
+                      placeholder="${data.searchSaved.hasKeenableKey ? '已配置（留空保持不变）' : '填写 Keenable API Key（可留空使用公共档）'}" aria-label="Keenable API Key" autocomplete="off">
+                  </div>
+                </div>
+                <p class="eng-config-note">未填写 API Key 时自动使用 Keenable 公共档（按 IP 限流、额度较低，请求携带应用标识）；密钥仅写入本机受管密钥文件，界面与日志均不回显明文；留空保存表示不改动。</p>` : `<div class="eng-config-grid">
                   <div class="field">
                     <label for="tavily-base-input">API 地址</label>
                     <input class="input mono" id="tavily-base-input" value="${esc(searchDraft.tavilyBase)}" aria-label="Tavily API 地址">
@@ -1114,7 +1150,7 @@
                       placeholder="${data.searchSaved.hasTavilyKey ? '已配置（留空保持不变）' : '填写 Tavily API Key'}" aria-label="Tavily API Key" autocomplete="off">
                   </div>
                 </div>
-                <p class="eng-config-note">密钥仅写入本机受管密钥文件，界面与日志均不回显明文；留空保存表示不改动。</p>
+                <p class="eng-config-note">密钥仅写入本机受管密钥文件，界面与日志均不回显明文；留空保存表示不改动。</p>`}
               </div>` : ''}
             </div>`;
         }).join('')}</div>
@@ -1250,6 +1286,8 @@
     const syncDock = () => renderSearchDock($('cap-dock-foot'));
     if ($('tavily-base-input')) $('tavily-base-input').oninput = (e) => { searchDraft.tavilyBase = e.target.value; syncDock(); };
     if ($('tavily-key-input')) $('tavily-key-input').oninput = (e) => { searchDraft.tavilyKey = e.target.value; syncDock(); };
+    if ($('keenable-base-input')) $('keenable-base-input').oninput = (e) => { searchDraft.keenableBase = e.target.value; syncDock(); };
+    if ($('keenable-key-input')) $('keenable-key-input').oninput = (e) => { searchDraft.keenableKey = e.target.value; syncDock(); };
     $('param-timeout').oninput = (e) => { searchDraft.timeoutSec = Number(e.target.value) || 20; syncDock(); };
     $('param-max').oninput = (e) => { searchDraft.maxResults = Number(e.target.value) || 10; syncDock(); };
     $('param-ttl').oninput = (e) => { searchDraft.cacheTtl = Number(e.target.value) || 0; syncDock(); };
@@ -1271,13 +1309,14 @@
         <button class="btn sm primary" type="button" id="search-save-btn" ${ui.searchTesting ? 'disabled' : ''}>保存搜索配置</button>
       </div>`;
     $('search-reset-btn').onclick = () => {
-      searchDraft = Object.assign({}, data.searchSaved, { engines: data.searchSaved.engines.slice(), tavilyKey: '' });
+      searchDraft = Object.assign({}, data.searchSaved, { engines: data.searchSaved.engines.slice(), tavilyKey: '', keenableKey: '' });
       ui.searchTests = {};
       renderAll();
       toast('已还原上次保存的搜索配置');
     };
     $('search-save-btn').onclick = () => {
       const hadKey = data.searchSaved.hasTavilyKey || Boolean(searchDraft.tavilyKey.trim());
+      const hadKeenableKey = data.searchSaved.hasKeenableKey || Boolean(searchDraft.keenableKey.trim());
       data.searchSaved = {
         engines: searchDraft.engines.slice(),
         allEngines: searchDraft.allEngines.slice(),
@@ -1289,8 +1328,11 @@
         webFetch: searchDraft.webFetch,
         tavilyBase: searchDraft.tavilyBase,
         hasTavilyKey: hadKey,
+        keenableBase: searchDraft.keenableBase,
+        hasKeenableKey: hadKeenableKey,
       };
       searchDraft.tavilyKey = '';
+      searchDraft.keenableKey = '';
       renderAll();
       toast('搜索配置已保存');
     };
@@ -1819,7 +1861,7 @@
      ================================================================ */
   function applyScene(scene) {
     data = makeInitialData();
-    searchDraft = Object.assign({}, data.searchSaved, { engines: data.searchSaved.engines.slice(), tavilyKey: '' });
+    searchDraft = Object.assign({}, data.searchSaved, { engines: data.searchSaved.engines.slice(), tavilyKey: '', keenableKey: '' });
     ui.skillQuery = ''; ui.skillFilter = 'all';
     ui.mcpQuery = ''; ui.mcpFilter = 'all'; ui.mcpHighlightId = null;
     ui.toolQuery = ''; ui.toolRisk = 'all'; ui.openToolGroups = new Set();
@@ -1874,11 +1916,33 @@
         break;
       case 'search':
         ui.tab = 'search';
-        ui.searchExpandedEngine = 'tavily';
+        data.searchSaved.engines = ['bing', 'ddg', 'keenable'];
+        searchDraft.engines = ['bing', 'ddg', 'keenable'];
+        ui.searchExpandedEngine = 'keenable';
         ui.searchTests = {
           bing: { state: 'ok', text: '成功 · 返回 10 条结果 · 286ms' },
           ddg: { state: 'fail', text: '失败（rate_limit）· 触发反爬限流，已自动保留降级链路' },
+          keenable: { state: 'ok', text: '成功 · 公共档 · 返回 8 条结果 · 360ms' },
         };
+        break;
+      case 'search-keenable-key':
+        ui.tab = 'search';
+        data.searchSaved.engines = ['bing', 'ddg', 'keenable'];
+        searchDraft.engines = ['bing', 'ddg', 'keenable'];
+        data.searchSaved.hasKeenableKey = true;
+        ui.searchExpandedEngine = 'keenable';
+        ui.searchTests = {
+          bing: { state: 'ok', text: '成功 · 返回 10 条结果 · 286ms' },
+          keenable: { state: 'ok', text: '成功 · API Key · 返回 8 条结果 · 360ms' },
+        };
+        break;
+      case 'search-keenable-off':
+        ui.tab = 'search';
+        ui.searchExpandedEngine = 'keenable';
+        break;
+      case 'search-tavily-config':
+        ui.tab = 'search';
+        ui.searchExpandedEngine = 'tavily';
         break;
       case 'empty-error':
         ui.tab = 'skill';

@@ -403,3 +403,12 @@ UI-SCROLL-001采用 UI-CR049-v1／700ms，规范hash见方案。图、列表、�
 - 覆盖场景：`scene=reverse-v6&state=create`、`running`、`retrying`、`partial`、`completed`、`authError`、`sourceChanged` 七态均复用新增卡片；不读取真实项目或持久化运行，全部为合成演示。无前端可没有 UI 仅为设计说明，正式行为由宿主 UI 适用性校验结算。
 - 资源 SHA-256（2026-12-24）：`reverse-v6.js` `7517685AD3F450E518E8FC0CACE0737BD60BDC73B694A23321F03E7D0CE53FA7`；`reverse-v6.css` `4E187D75F93CABE67C9DB0D52F6C4C8AE1495EDF7087D994983E5B61D67BB64F`；`index.html` `AAD5FCEE0D230ECF31FA50AEA041BF49152BBBBEE7844774A90D09867787C89F`。旧 UI-CR151-v3 的 hash 与证据保留为历史，不再作为当前 reverse@6 设计资源。
 - 验证边界：本次仅执行 `node --check docs/UI/orchestration-cr143/reverse-v6.js` 语法通过并登记设计说明；浏览器实际展示、视觉判读、UI-SCROLL-001 动态滚动与软件成对对照未执行，不能签视觉一致或用户验收。
+
+<a id="cr-202-continue"></a>
+## CR-204 从失败节点续跑（2026-12-25，UI-CR143-v1.4）
+
+- 关联：[CR-204](../../PRD/CR-204-从失败节点续跑与节点工具网关环境修复.md)、[STORY-136 AC-04](../../Plan/Story/STORY-136-流程运行观测与失败处理.md)。用户要求「流程需要可以续跑，从失败的节点继续即可，不需要每次都把成功的节点再跑一次」。
+- 设计增量：仅 `docs/UI/orchestration-cr143/app.js`。运行失败横幅在既有「重新运行」左侧新增主按钮「从失败节点续跑」（`data-action="continue-run"`），沿用既有 `.alert`、`button`、`.primary` 样式，`styles.css`、`index.html` 与其它资源未改。点击只提示设计演示说明，不执行真实任务、不伪造运行结果。节点浮层既有「重跑当前节点」「从该节点继续」与失败横幅「重新运行」保持原样。
+- 覆盖场景：`scene=run&runFixture=failed`（演示运行状态「失败」）显示失败横幅与两个按钮；其它运行状态不显示续跑按钮；窄屏沿用既有横幅换行与按钮规则。UI-SCROLL-001 不适用：横幅不是滚动容器，本次未新增或改变滚动区域。
+- 资源 SHA-256（2026-12-25）：`orchestration-cr143/app.js` `d0033ff4cbaa0e045074b9711e9001a94fedd4efa933d551d1a98af9a700a18a`。
+- 验证边界：仅执行 `node --check docs/UI/orchestration-cr143/app.js` 语法通过并登记本说明；浏览器实际展示、浅深／宽窄图审、UI-SCROLL-001 动态证据与正式软件成对对照未执行，不签视觉一致或用户验收。

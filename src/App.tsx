@@ -8,7 +8,7 @@ import { CommandPalette, type CommandPaletteCategory } from "@/components/Comman
 import { ActivityCenter, type ActivityFeedItem } from "@/components/ActivityCenter";
 import { listen } from "@tauri-apps/api/event";
 import { UserAvatar, normalizeAvatarStyle, type AvatarStyleId } from "@/components/icon-tiles";
-import { usePaneWidth, ResizeHandle, PaneToggle } from "@/components/pane-resize";
+import { usePaneWidth, ResizeHandle } from "@/components/pane-resize";
 import { TopWindowTabsDropdown, useTopWindowTabs } from "@/components/top-window-tabs";
 import { useWindowChrome } from "@/store/window-chrome";
 import { OverviewHome } from "@/modules/overview/OverviewHome";
@@ -34,15 +34,23 @@ const ChatPanel = lazy(() => import("@/modules/chat/ChatPanel").then(module => (
 /* CR-163：设置中心默认关闭，其 10 个设置子页原本被打进首屏 App chunk（约 394KB 的主因之一）。
    改为按需加载：未打开设置时不下载，也不解析这些模块。 */
 const SettingsCenter = lazy(() => import("@/modules/settings").then(module => ({ default: module.SettingsCenter })));
+const WorkspaceHome = lazy(() => import("@/modules/workspace/WorkspaceHome").then(module => ({ default: module.WorkspaceHome })));
 
-const NAV_ITEMS = [
-  // CR-078：主菜单「工作台」更名「概览」，路由键 workbench 保持不变；图标 grid → layout。
-  { page: "workbench", label: "概览", icon: "layout" },
-  { page: "projects", label: "项目管理", icon: "folder" },
-  { page: "knowledge", label: "知识库", icon: "book" },
-  { page: "servers", label: "服务器管理", icon: "server" },
-  { page: "database", label: "数据库管理", icon: "database" },
+const NAV_GROUPS = [
+  { label: "用量与日程", items: [
+    { page: "usage", label: "用量统计", icon: "gauge" },
+    { page: "workbench", label: "日程", icon: "calendar" },
+  ] },
+  { label: "工作与资源", items: [
+    { page: "workspace", label: "工作区", icon: "workspace" },
+    { page: "projects", label: "项目管理", icon: "folder" },
+    { page: "knowledge", label: "知识库", icon: "book" },
+    { page: "servers", label: "服务器管理", icon: "server" },
+    { page: "database", label: "数据库管理", icon: "database" },
+  ] },
 ] as const;
+
+type NavItem = typeof NAV_GROUPS[number]["items"][number];
 
 export default function App() {
   const { route, go, openObject, windows, activateWindow, closeWindow, discardWindow, settingsOpen, setSettingsOpen, theme, toggleTheme } = useApp();
@@ -87,6 +95,32 @@ export default function App() {
   const [closingTab, setClosingTab] = useState<string | null>(null);
   const bodyRef = useRef<HTMLDivElement>(null);
   const navigation = usePaneWidth("home", "navigation", { default: 224, min: 176, max: 320, side: "left", containerRef: bodyRef, minCenter: 480, disabled: routeKey(route) !== "home" });
+  /* CR-196：主菜单普通（224px）/ 极窄（64px）两形态；偏好持久化在 setting_default(global)。
+     ≤960px 视口固定极窄图标栏（沿用现有窄屏限制，不提供展开）。 */
+  const [navMode, setNavMode] = useState<"normal" | "narrow">("normal");
+  const [narrowViewport, setNarrowViewport] = useState(() => typeof window !== "undefined" && window.innerWidth <= 960);
+  useEffect(() => {
+    let alive = true;
+    api.getSetting("ui.mainNav.mode").then((value) => { if (alive) setNavMode(value === "narrow" ? "narrow" : "normal"); }).catch(() => {});
+    return () => { alive = false; };
+  }, []);
+  useEffect(() => {
+    const onResize = () => setNarrowViewport(window.innerWidth <= 960);
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
+  const compactNav = navMode === "narrow" || narrowViewport;
+  const toggleNavMode = useCallback(() => {
+    setNavMode((prev) => {
+      const next = prev === "narrow" ? "normal" : "narrow";
+      void api.setSetting("ui.mainNav.mode", next).catch(() => {});
+      return next;
+    });
+  }, []);
+  const navCounts = { projects: projects.length, knowledge: libraries.length, servers: hosts.length };
+  const navAriaLabel = (item: NavItem) => item.page === "projects" ? `项目管理（${projects.length} 个项目）`
+    : item.page === "knowledge" ? `知识库（${libraries.length} 个知识库）`
+      : item.page === "servers" ? `服务器管理（${hosts.length} 台服务器）` : item.label;
 
   const hostRefreshSequence = useRef(0);
   const hostRefreshTimer = useRef<number | null>(null);
@@ -427,21 +461,50 @@ export default function App() {
       {topTabs.dropdownOpen && hiddenTabItems.length > 0 && <TopWindowTabsDropdown anchorRef={topTabs.moreRef} items={hiddenTabItems} onPick={key => activateWindow(key)} onCloseTab={key => setClosingTab(key)} onClose={topTabs.closeDropdown} />}
 
       <div className="nc-body pane-container" ref={bodyRef}>
-        <aside {...navigation.paneProps} className={`${navigation.paneProps.className} sidebar nc-sidebar`} hidden={detail || !navigation.visible} style={{ ...navigation.style, flexBasis: navigation.width }}>
-          <div className="nav-label">工作空间</div>
-          {NAV_ITEMS.map(item => (
-            <button key={item.page} className={`nav-item ${activePage === item.page ? "active" : ""}`} onClick={() => go({ page: item.page })}>
-              <Icon name={item.icon} /><span>{item.label}</span>
-              {item.page !== "workbench" && item.page !== "database" && <span className="nc-nav-count">{item.page === "projects" ? projects.length : item.page === "knowledge" ? libraries.length : hosts.length}</span>}
-            </button>
-          ))}
+        <aside
+          {...(compactNav ? {} : navigation.paneProps)}
+          id="mainNav"
+          className={`${compactNav ? "resizable-pane" : navigation.paneProps.className} sidebar nc-sidebar${compactNav ? " nc-nav-narrow" : ""}`}
+          hidden={detail || (!compactNav && !navigation.visible)}
+          style={compactNav ? { width: 64, minWidth: 0, maxWidth: "none", flexShrink: 0, flexBasis: 64 } : { ...navigation.style, flexBasis: navigation.width }}
+        >
+          <div className="nc-nav-head">
+            <span className="nav-label">工作空间</span>
+            <button
+              type="button" className="nc-nav-toggle" id="navToggle"
+              aria-label={navMode === "narrow" ? "展开主菜单" : "收起主菜单"}
+              title={navMode === "narrow" ? "展开主菜单" : "收起主菜单"}
+              aria-expanded={navMode === "narrow" ? "false" : "true"}
+              aria-controls="mainNav"
+              onClick={toggleNavMode}
+            ><Icon name="panelLeft" size={17} /></button>
+          </div>
+          <nav className="nc-nav-list" aria-label="工作空间导航">
+            {NAV_GROUPS.map(group => (
+              <div key={group.label} className="nc-nav-group" role="group" aria-label={group.label}>
+                {group.items.map(item => (
+                  <button
+                    key={item.page}
+                    className={`nav-item ${activePage === item.page ? "active" : ""}`}
+                    onClick={() => go({ page: item.page })}
+                    title={navAriaLabel(item)}
+                    aria-label={navAriaLabel(item)}
+                    aria-current={activePage === item.page ? "page" : undefined}
+                  >
+                    <Icon name={item.icon} /><span>{item.label}</span>
+                    {(item.page === "projects" || item.page === "knowledge" || item.page === "servers") && <span className="nc-nav-count">{navCounts[item.page]}</span>}
+                  </button>
+                ))}
+              </div>
+            ))}
+          </nav>
           {/* CR-070：侧栏「当前项目」「快捷入口」分区删除；仅保留工作空间导航与底部头像入口。 */}
           <span className="cr51-avatar-frame nc-side-avatar-frame">
             <button className="nc-side-user" onClick={() => { setSettingsPlugin(null); setSettingsOpenConfig(false); setSettingsOpen(true); }} aria-label="设置与账户">
               <UserAvatar size={30} photo={avatarPhoto} /><span className="grow"><b>{profile.name}</b><small>{profile.role}</small></span><Icon name="settings" size={15} />
             </button>
           </span>
-          <ResizeHandle pane={navigation} label="管理导航" />
+          {!compactNav && <ResizeHandle pane={navigation} label="管理导航" />}
         </aside>
         <main className="main nc-main">
           <div className="nc-window-content">
@@ -451,7 +514,6 @@ export default function App() {
           </div>
           {preview && <div className="nc-preview-note">合成仿真 · 隔离内存数据，不连接真实 CLI／SSH／供应商</div>}
         </main>
-        {!detail && <div className="pane-controls"><PaneToggle pane={navigation} label="管理导航" /></div>}
       </div>
       {settingsOpen && <Suspense fallback={null}><SettingsCenter initialTab={settingsTab} initialPlugin={settingsPlugin} initialOpenConfig={settingsOpenConfig} onOpenTab={setSettingsTab} onClose={() => { setSettingsPlugin(null); setSettingsOpenConfig(false); setSettingsOpen(false); }} /></Suspense>}
       <CommandPalette
@@ -474,7 +536,7 @@ export default function App() {
         }}
         onOpenActivity={() => setNotificationsOpen(true)}
       />
-      {closingTab && <Modal title="关闭对象 Tab？" width={480} onClose={() => setClosingTab(null)} footer={<><button className="btn" onClick={() => setClosingTab(null)}>取消</button><button className="btn" onClick={() => { discardWindow(closingTab); setClosingTab(null); }}>释放内存并关闭</button><button className="btn primary" onClick={() => { closeWindow(closingTab); setClosingTab(null); }}>保留状态并关闭 Tab</button></>}><p>您可以选择「保留状态并关闭 Tab」（后台最多保留最近 3 个热备窗口以便秒切恢复）或「释放内存并关闭」（立即卸载该页面的编辑器与画布实例，适合长期运行省内存；已落盘的文件与对话历史均不会丢失）。关闭服务器工作台页签会断开该主机的连接。</p></Modal>}
+      {closingTab && <Modal title="关闭对象 Tab？" width={480} onClose={() => setClosingTab(null)} footer={<><button className="btn" onClick={() => setClosingTab(null)}>取消</button><button className="btn" onClick={() => { discardWindow(closingTab); setClosingTab(null); }}>释放内存并关闭</button><button className="btn primary" onClick={() => { closeWindow(closingTab); setClosingTab(null); }}>保留状态并关闭 Tab</button></>}><p>您可以选择「保留状态并关闭 Tab」（后台最多保留最近 3 个热备窗口以便秒切恢复）或「释放内存并关闭」（立即卸载该页面的编辑器与画布实例，适合长期运行省内存；已落盘的文件与对话历史均不会丢失）。{closingTab.startsWith("server:") ? "关闭服务器工作台页签会断开该主机的连接。" : closingTab.startsWith("database:") ? "关闭数据源工作区页签会断开该数据源的连接。" : ""}</p></Modal>}
       {chrome.closeToken && <Modal title="关闭栖造窗口？" width={460} onClose={() => void chrome.cancelClose()} footer={<><button className="btn" onClick={() => void chrome.cancelClose()}>取消，继续编辑</button><button className="btn danger" onClick={() => void chrome.confirmClose()}>确认退出</button></>}><p>退出会结束当前应用，尚未保存的编辑和内存仿真草稿可能丢失，正在运行的本机会话也会随进程结束。此操作不会删除项目目录。若需要保存，请取消并先保存。</p>{chrome.error && <p role="alert">{chrome.error}</p>}</Modal>}
       {chrome.error && !chrome.closeToken && <div className="nc-window-error" role="status">{chrome.error}<button aria-label="关闭窗口操作提示" onClick={chrome.clearError}><Icon name="close" size={14} /></button></div>}
       <ActivityCenter
@@ -526,27 +588,33 @@ class DeferredContent extends Component<{ children: ReactNode }, { failed: boole
 }
 
 function WindowContent({ route, visible, projects }: { route: Route; visible: boolean; projects: api.Project[] }) {
+  const { openObject } = useApp();
   /* CR-163：把顶层已加载的项目快照直接传给窗口，避免进入项目时再发一次 `list_projects`
      才能挂载页签（原实现 App / ProjectWindow / ProjectWorkspace 各拉一次，形成串行瀑布流）。 */
   if (route.page === "project") return <DeferredContent><ProjectWindow projectId={route.projectId} tab={route.tab} visible={visible} initialProject={projects.find(project => project.id === route.projectId) ?? null} /></DeferredContent>;
   if (route.page === "knowledge-lib") return <DeferredContent><KnowledgeReader libId={route.libId} noteId={route.noteId} visible={visible} /></DeferredContent>;
   if (route.page === "server") return <DeferredContent><ServerWorkbench hostId={route.hostId} visible={visible} /></DeferredContent>;
-  if (route.page === "database-source") return <DeferredContent><DbKitPage /></DeferredContent>;
-  if (route.page === "database") return <DeferredContent><DbKitPage /></DeferredContent>;
+  if (route.page === "database-source") return <DeferredContent><DbKitPage mode="source" sourceId={route.sourceId} /></DeferredContent>;
+  if (route.page === "database") return <DeferredContent><DbKitPage mode="manager" onOpenSource={source => openObject({ page: "database-source", sourceId: source.id, sourceName: source.name })} /></DeferredContent>;
   return <HomeWindow page={route.page} projects={projects} />;
 }
 
-type HomePage = Extract<Route, { page: "workbench" | "projects" | "knowledge" | "servers" | "database" }>["page"];
+type HomePage = NavItem["page"];
 
 function HomeWindow({ page, projects }: { page: HomePage; projects: api.Project[] }) {
-  const [visited, setVisited] = useState<HomePage[]>(["workbench"]);
+  /* CR-198：冷启动默认首页为工作区；其它首页级页面首次进入时才挂载并保活。 */
+  const [visited, setVisited] = useState<HomePage[]>(["workspace"]);
+  const { openObject } = useApp();
   if (!visited.includes(page)) setVisited([...visited, page]);
   return <div className="nc-home-window">
-    <section hidden={page !== "workbench"}><OverviewHome /></section>
+    {visited.includes("workbench") && <section hidden={page !== "workbench"}><OverviewHome page="schedule" /></section>}
+    {visited.includes("usage") && <section hidden={page !== "usage"}><OverviewHome page="usage" /></section>}
+    {/* CR-196：工作区（首页级页面；左侧项目→会话树 + 复用 ChatPanel + 辅助栏）。 */}
+    {visited.includes("workspace") && <section hidden={page !== "workspace"}><DeferredContent><WorkspaceHome /></DeferredContent></section>}
     {visited.includes("projects") && <section hidden={page !== "projects"}><DeferredContent><ProjectHome initialProjects={projects} /></DeferredContent></section>}
     {visited.includes("knowledge") && <section hidden={page !== "knowledge"}><DeferredContent><KnowledgeHome /></DeferredContent></section>}
     {visited.includes("servers") && <section hidden={page !== "servers"}><HostList /></section>}
-    {visited.includes("database") && <section hidden={page !== "database"}><DeferredContent><DbKitPage /></DeferredContent></section>}
+    {visited.includes("database") && <section hidden={page !== "database"}><DeferredContent><DbKitPage mode="manager" onOpenSource={source => openObject({ page: "database-source", sourceId: source.id, sourceName: source.name })} /></DeferredContent></section>}
   </div>;
 }
 

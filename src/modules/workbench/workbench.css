@@ -73,5 +73,8 @@
 @media (max-width: 960px) {
   .wb-hist { position: absolute; top: 0; bottom: 0; left: 0; z-index: 45; width: min(86vw, 320px) !important; box-shadow: var(--shadow-pop); display: none; }
   .wb-aux { position: absolute; top: 0; bottom: 0; right: 0; z-index: 45; width: min(88vw, 340px) !important; box-shadow: var(--shadow-pop); }
+  /* CR-195：工具卡片页与文件管理在抽屉形态下沿用各自宽度（文件管理为 min(偏好宽度, 100vw−24)，随 usePaneWidth overlay 结果）。 */
+  .wb-aux[data-tool="home"] { width: min(calc(100vw - 24px), 360px) !important; }
+  .wb-aux[data-tool="files"] { width: var(--pane-width, min(calc(100vw - 24px), 720px)) !important; }
   .wb-shell.wb-drawer-left .wb-hist { display: flex; }
 }

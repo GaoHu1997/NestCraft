@@ -886,6 +886,25 @@ pub async fn orchestration_run_retry(
     .map_err(|_| "重跑任务中断")?
 }
 #[tauri::command]
+pub async fn orchestration_run_continue(
+    project_id: String,
+    run_id: String,
+) -> Result<RunDetail, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let detail = with_conn(|c| {
+            let original = run::get(c, &project_id, &run_id)?;
+            store::run_access(c, &project_id, &run_id)?;
+            runtime::preflight_current(c, &project_id, &original.definition)?;
+            let id = run::continue_run(c, &project_id, &run_id)?;
+            run::get(c, &project_id, &id)
+        })?;
+        scheduler::notify();
+        Ok(detail)
+    })
+    .await
+    .map_err(|_| "续跑任务中断")?
+}
+#[tauri::command]
 pub fn orchestration_review_decide(
     app: tauri::AppHandle,
     project_id: String,

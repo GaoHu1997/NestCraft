@@ -29,6 +29,7 @@ export const runGet = (projectId: string, runId: string) => invoke<RunDetail>("o
 export const nodeMessages = (projectId: string, runId: string, nodeRunId: string) => invoke<NodeMessage[]>("orchestration_node_messages", { projectId, runId, nodeRunId });
 export const runCancel = (projectId: string, runId: string) => invoke<RunDetail>("orchestration_run_cancel", { projectId, runId });
 export const runRetry = (projectId: string, runId: string, nodeId: string, mode: "retry" | "resume" | "rerun") => invoke<RunDetail>("orchestration_run_retry", { projectId, runId, nodeId, mode });
+export const runContinue = (projectId: string, runId: string) => invoke<RunDetail>("orchestration_run_continue", { projectId, runId });
 export const reviewDecide = (projectId: string, runId: string, nodeRunId: string, verdict: "pass" | "fail", reason: string) => invoke<RunDetail>("orchestration_review_decide", { projectId, runId, nodeRunId, verdict, reason });
 export const endDecide = (projectId: string, runId: string, nodeRunId: string, status: "succeeded" | "failed", reason: string) => invoke<RunDetail>("orchestration_end_decide", { projectId, runId, nodeRunId, status, reason });
 export const reverseFieldWritePrepare = (input: ReviewedFieldPlanInput) => invoke<ReviewedFieldPlanView>("reverse_field_write_prepare", { input });

@@ -209,6 +209,8 @@ export function SettingsModelRouting() {
   const [operationError, setOperationError] = useState('');
   const [busy, setBusy] = useState(false);
   const [search, setSearch] = useState('');
+  /** CR-201：页面内展开状态（初始空集＝Auto 与全部自定义组默认折叠）；不持久化、不调接口。 */
+  const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
   const [drawer, setDrawer] = useState<DrawerState | null>(null);
   const [dirty, setDirty] = useState(false);
   const [confirm, setConfirm] = useState<{ title: string; message: string; ok: string; action: () => void } | null>(null);
@@ -291,6 +293,11 @@ export function SettingsModelRouting() {
       resize.disconnect();
     };
   }, []);
+
+  // CR-201：切换页面再次进入（组件保活在设置中心内）或重新挂载时恢复默认全部折叠。
+  useEffect(() => {
+    if (visible) setExpanded(new Set());
+  }, [visible]);
 
   const modelById = useMemo(() => new Map(models.map(m => [identity(m), m])), [models]);
   const speedById = useMemo(() => new Map(speeds.map(s => [identity(s), s])), [speeds]);
@@ -508,6 +515,27 @@ export function SettingsModelRouting() {
       .sort((a, b) => b.score - a.score || a.idx - b.idx);
   };
 
+  /** CR-201：只切换当前这一组的展开/收起，其他组保持各自状态；不改变启停与数据。 */
+  const toggleExpanded = useCallback((id: string) => {
+    setExpanded(prev => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }, []);
+
+  const autoExpanded = expanded.has(autoGroup.id);
+  const autoSummary = useMemo(
+    () =>
+      TIERS.map(t => {
+        const member = autoGroup.tiers[t][0];
+        const model = member ? modelById.get(identity(member)) : undefined;
+        return `${TIER_META[t].label.replace('难度', '')} ${model ? model.displayName || model.modelId : '未配置'}`;
+      }).join(' · '),
+    [autoGroup, modelById],
+  );
+
   return (
     <div className="cr174-routing routing-page" ref={root}>
       {/* 页头仅保留单一主按钮「＋ 新增路由组」，零试算/测试入口 */}
@@ -563,24 +591,41 @@ export function SettingsModelRouting() {
               </div>
 
               <article
-                className={`auto-card ${autoGroup.enabled ? '' : 'is-disabled'} ${autoInvalidCount > 0 ? 'has-warning' : ''}`}
+                className={`auto-card ${autoGroup.enabled ? '' : 'is-disabled'} ${autoInvalidCount > 0 ? 'has-warning' : ''} ${autoExpanded ? 'is-expanded' : 'is-collapsed'}`}
                 data-group-id={autoGroup.id}
               >
                 <div className="card-head">
-                  <div className="card-head-main">
-                    <div className="card-title-row">
-                      <h4 className="card-name">Auto</h4>
+                  <button
+                    type="button"
+                    className="card-head-main card-fold-btn"
+                    aria-expanded={autoExpanded}
+                    aria-controls={`route-details-${autoGroup.id}`}
+                    onClick={() => toggleExpanded(autoGroup.id)}
+                  >
+                    <span className="card-title-row">
+                      <span className="card-name">Auto</span>
                       <span className="badge sys">系统默认</span>
+                      <span className={`badge state ${autoGroup.enabled ? 'on' : 'off'}`}>{autoGroup.enabled ? '已启用' : '已停用'}</span>
                       {autoValidCount === 0 && <span className="badge muted">待配置模型（暂不在选择器显示）</span>}
                       {autoValidCount > 0 && autoInvalidCount > 0 && (
                         <span className="badge warn">⚠ {autoInvalidCount} 个模型失效</span>
                       )}
-                    </div>
-                    <p className="card-desc">自动识别任务难度（低 / 中 / 高）分发使用对应模型；同档首位不可用时自动换下一个。</p>
-                  </div>
+                    </span>
+                    <span className="card-desc">
+                      {autoExpanded ? '自动识别任务难度（低 / 中 / 高）分发使用对应模型；同档首位不可用时自动换下一个。' : autoSummary}
+                    </span>
+                  </button>
                   <div className="card-head-ctl">
-                    <button className="btn xs" type="button" disabled={busy} onClick={() => openAutoDrawer('medium')}>
-                      配置模型
+                    <button
+                      className="icon-btn route-expand"
+                      type="button"
+                      aria-expanded={autoExpanded}
+                      aria-controls={`route-details-${autoGroup.id}`}
+                      aria-label={`${autoExpanded ? '折叠' : '展开'} Auto 路由详情`}
+                      title={autoExpanded ? '折叠详情' : '展开详情'}
+                      onClick={() => toggleExpanded(autoGroup.id)}
+                    >
+                      {autoExpanded ? '⌃' : '⌄'}
                     </button>
                     <Toggle
                       checked={autoGroup.enabled}
@@ -596,50 +641,55 @@ export function SettingsModelRouting() {
                   </div>
                 </div>
 
-                <div className="tier-grid">
-                  {TIERS.map(t => {
-                    const list = autoGroup.tiers[t];
-                    const first = list[0];
-                    const info = first ? modelById.get(identity(first)) : undefined;
-                    const badCount = list.filter(m => !modelById.get(identity(m))?.valid).length;
-                    const isEmpty = list.length === 0;
-                    return (
-                      <button
-                        className={`tier-slot ${t} ${isEmpty ? 'is-empty' : ''}`}
-                        type="button"
-                        key={t}
-                        disabled={busy}
-                        aria-label={`配置 Auto ${TIER_META[t].label}模型`}
-                        onClick={() => openAutoDrawer(t)}
-                      >
-                        <span className="tier-slot-top">
-                          <span className={`tier-tag ${t}`}>{TIER_META[t].label}</span>
-                          <span className="tier-role-hint">{TIER_META[t].hint}</span>
-                        </span>
-                        <span
-                          className={`tier-model-name ${isEmpty ? 'is-empty' : ''}`}
-                          title={info ? `${info.providerName} · ${info.displayName}` : first?.modelId || '未配置'}
+                <div className="route-details" id={`route-details-${autoGroup.id}`} hidden={!autoExpanded}>
+                  <div className="tier-grid">
+                    {TIERS.map(t => {
+                      const list = autoGroup.tiers[t];
+                      const first = list[0];
+                      const info = first ? modelById.get(identity(first)) : undefined;
+                      const badCount = list.filter(m => !modelById.get(identity(m))?.valid).length;
+                      const isEmpty = list.length === 0;
+                      return (
+                        <button
+                          className={`tier-slot ${t} ${isEmpty ? 'is-empty' : ''}`}
+                          type="button"
+                          key={t}
+                          disabled={busy}
+                          aria-label={`配置 Auto ${TIER_META[t].label}模型`}
+                          onClick={() => openAutoDrawer(t)}
                         >
-                          {isEmpty ? '未配置模型' : info?.displayName || first.modelId}
-                        </span>
-                        <span className="tier-slot-foot">
-                          <span>{isEmpty ? '运行时自动顺延' : info?.providerName || '未知供应商'}</span>
-                          {badCount > 0 ? (
-                            <span className="bad">{badCount} 失效</span>
-                          ) : (
-                            <span>{list.length > 1 ? `备选 +${list.length - 1}` : list.length === 1 ? '1 个模型' : '点击配置'}</span>
-                          )}
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
+                          <span className="tier-slot-top">
+                            <span className={`tier-tag ${t}`}>{TIER_META[t].label}</span>
+                            <span className="tier-role-hint">{TIER_META[t].hint}</span>
+                          </span>
+                          <span
+                            className={`tier-model-name ${isEmpty ? 'is-empty' : ''}`}
+                            title={info ? `${info.providerName} · ${info.displayName}` : first?.modelId || '未配置'}
+                          >
+                            {isEmpty ? '未配置模型' : info?.displayName || first.modelId}
+                          </span>
+                          <span className="tier-slot-foot">
+                            <span>{isEmpty ? '运行时自动顺延' : info?.providerName || '未知供应商'}</span>
+                            {badCount > 0 ? (
+                              <span className="bad">{badCount} 失效</span>
+                            ) : (
+                              <span>{list.length > 1 ? `备选 +${list.length - 1}` : list.length === 1 ? '1 个模型' : '点击配置'}</span>
+                            )}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
 
-                <div className="auto-foot">
-                  <span>
-                    档位顺延：{autoGroup.escalateOnExhausted ? '本档全不可用时自动升档（低 → 中 → 高）' : '仅使用当前难度档内模型'}
-                  </span>
-                  <span>固定默认组 · 不可删除</span>
+                  <div className="auto-foot">
+                    <span>
+                      档位顺延：{autoGroup.escalateOnExhausted ? '本档全不可用时自动升档（低 → 中 → 高）' : '仅使用当前难度档内模型'}
+                    </span>
+                    <span>固定默认组 · 不可删除</span>
+                    <button className="btn xs" type="button" disabled={busy} onClick={() => openAutoDrawer('medium')}>
+                      配置模型
+                    </button>
+                  </div>
                 </div>
               </article>
             </section>
@@ -676,24 +726,47 @@ export function SettingsModelRouting() {
                     const shown = ordered.slice(0, 5);
                     const more = ordered.length - shown.length;
                     const totalWeight = g.members.reduce((sum, m) => sum + (Number(m.weight) || 100), 0);
+                    const isExpanded = expanded.has(g.id);
+                    const lead = ordered[0] ? modelById.get(identity(ordered[0].m)) : undefined;
+                    const summary = `${g.members.length} 个模型${lead ? ` · 首选 ${lead.displayName || lead.modelId}` : ''} · 失败自动切换`;
 
                     return (
                       <article
-                        className={`route-card ${g.enabled ? '' : 'is-disabled'} ${invalidCount > 0 ? 'has-warning' : ''}`}
+                        className={`route-card ${g.enabled ? '' : 'is-disabled'} ${invalidCount > 0 ? 'has-warning' : ''} ${isExpanded ? 'is-expanded' : 'is-collapsed'}`}
                         role="listitem"
                         key={g.id}
                         data-group-id={g.id}
                       >
                         <div className="card-head">
-                          <div className="card-head-main">
-                            <div className="card-title-row">
-                              <h4 className="card-name">{g.name}</h4>
+                          <button
+                            type="button"
+                            className="card-head-main card-fold-btn"
+                            aria-expanded={isExpanded}
+                            aria-controls={`route-details-${g.id}`}
+                            onClick={() => toggleExpanded(g.id)}
+                          >
+                            <span className="card-title-row">
+                              <span className="card-name">{g.name}</span>
                               <span className={`badge strat ${g.strategy}`}>{strategyLabel(g.strategy)}</span>
+                              <span className={`badge state ${g.enabled ? 'on' : 'off'}`}>{g.enabled ? '已启用' : '已停用'}</span>
                               {invalidCount > 0 && <span className="badge warn">⚠ {invalidCount} 个模型失效</span>}
-                            </div>
-                            {g.description && <p className="card-desc">{g.description}</p>}
-                          </div>
+                            </span>
+                            <span className="card-desc">
+                              {isExpanded ? g.description || `${g.members.length} 个模型 · 失败时自动切换` : summary}
+                            </span>
+                          </button>
                           <div className="card-head-ctl">
+                            <button
+                              className="icon-btn route-expand"
+                              type="button"
+                              aria-expanded={isExpanded}
+                              aria-controls={`route-details-${g.id}`}
+                              aria-label={`${isExpanded ? '折叠' : '展开'} ${g.name} 路由详情`}
+                              title={isExpanded ? '折叠详情' : '展开详情'}
+                              onClick={() => toggleExpanded(g.id)}
+                            >
+                              {isExpanded ? '⌃' : '⌄'}
+                            </button>
                             <Toggle
                               checked={g.enabled}
                               label={`启用路由组 ${g.name}`}
@@ -708,6 +781,7 @@ export function SettingsModelRouting() {
                           </div>
                         </div>
 
+                        <div className="route-details" id={`route-details-${g.id}`} hidden={!isExpanded}>
                         <div className="chain-strip" aria-label="故障切换顺序">
                           {shown.map((item, pos) => {
                             const info = modelById.get(identity(item.m));
@@ -789,6 +863,7 @@ export function SettingsModelRouting() {
                               ×
                             </button>
                           </div>
+                        </div>
                         </div>
                       </article>
                     );
