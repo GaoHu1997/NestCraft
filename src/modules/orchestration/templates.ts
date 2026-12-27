@@ -178,7 +178,9 @@ function reverseTemplate(models: ModelCandidate[], clis: SdkState[], reviewClis:
       version >= 6 ? "已自动登记的需求树与回读回执、冻结源码证据、本分类回补任务" : "已通过需求评审的封存候选、代码证据、需求阶段遗留问题、本分类回补任务",
       `${label}资料与回读回执`, version >= 6 ? [
         `仅生成 ${label}：${details} 本资料是本次逆向运行的必需交付，不得跳过或留空。每项说明关联 Story／AC、来源版本、冲突与待补充项。`,
-        `最终仅输出纯 JSON：{"documents":[{"name":"文件名.${id === "ui" ? "html" : "md"}","content":"完整正文"}],"notApplicable":null}。PRD、LLD 必须产出正文；DB 仅在确认无持久数据设计时才可 documents 为空并填写非空依据；UI 仅在项目确认没有前端时才可为空并填写非空依据，存在前端时必须生成 UI 资料。缺失必交资料视为本次运行未完成。文件由宿主限定目录写入并回读；不直接写文件，不生成测试资料。`,
+        id === "db"
+          ? `最终仅输出纯 JSON：{"documents":[{"name":"模型.md","content":"完整模型正文（不含YAML或一级标题）","modelKey":"稳定模型键","title":"简短模型名称","featureIds":["FEAT-实际登记编号"]}],"notApplicable":null}。modelKey 表示稳定业务模型，不含run/node/attempt；仅不超过80字符且完整匹配[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*的键直接用于DB编号；包含下划线、空段或其他字符的键由宿主基于原键哈希分配编号，不替换字符或压缩键。featureIds 必须逐字引用实际自动登记需求树及回读回执中的唯一Feature ID，不使用候选ID、不按名称猜测；同一模型可关联多个Feature，不复制实体。同一Feature可关联多个模型。宿主分配稳定DB编号与安全文件名，create-new写入或完全相同复用，真实回读后仅向对应Feature的“相关文档”补显式Markdown链接；同键异正文、缺Feature、歧义、人工修改或hash漂移保留原件并报真实失败，文件已写与关联待完成分别回执，不保证跨文件原子性。仅在确认无持久数据设计时documents可为空并填写非空依据。PRD、LLD 必须产出正文；UI 仅在项目确认没有前端时才可为空并填写非空依据，存在前端时必须生成 UI 资料。缺失必交资料视为本次运行未完成。不直接写文件，不生成测试资料。`
+          : `最终仅输出纯 JSON：{"documents":[{"name":"文件名.${id === "ui" ? "html" : "md"}","content":"完整正文"}],"notApplicable":null}。PRD、LLD 必须产出正文；DB 仅在确认无持久数据设计时才可 documents 为空并填写非空依据；UI 仅在项目确认没有前端时才可为空并填写非空依据，存在前端时必须生成 UI 资料。缺失必交资料视为本次运行未完成。文件由宿主限定目录写入并回读；不直接写文件，不生成测试资料。`,
       ].join("\n") : [
         `仅生成 ${label}：${details} 每项说明关联 Story／AC、来源版本、证据、冲突与待补充项。返工仅修本分类，不覆盖其它资料或改变需求确认状态。`,
         `最终仅输出纯 JSON：{"documents":[{"name":"文件名.${id === "ui" ? "html" : "md"}","content":"完整正文"}],"notApplicable":null}。不适用时 documents 为空并填写非空依据（仅 DB／UI）。文件由宿主限定目录写入并回读；不直接写文件，不生成测试资料。`,

@@ -291,10 +291,160 @@ fn content_projection(value: &Value, fields: &[&str]) -> String {
             other => clean_inline_projection(&other.to_string()),
         };
         if !body.is_empty() {
-            lines.push(format!("- {} ({field})：{body}", projection_field_label(field)));
+            lines.push(format!(
+                "- {} ({field})：{body}",
+                projection_field_label(field)
+            ));
         }
     }
     lines.join("\n")
+}
+
+fn standard_text(text: &str) -> String {
+    let text = text.trim().replace("\r\n", "\n").replace('\r', "\n");
+    let mut lines = text.split('\n');
+    let first = lines.next().unwrap_or("");
+    let mut out = if first.starts_with('#') {
+        format!("\\{first}")
+    } else {
+        first.to_owned()
+    };
+    for line in lines {
+        out.push_str("\n    ");
+        out.push_str(line);
+    }
+    out
+}
+
+fn standard_section(out: &mut String, heading: &str, value: &Value, fallback: &str) {
+    out.push_str(&format!("### {heading}\n\n"));
+    match value {
+        Value::String(text) if !text.trim().is_empty() => {
+            if text.trim_start().starts_with("```") || text.trim_start().starts_with("~~~") {
+                out.push_str("- ");
+            }
+            out.push_str(&standard_text(text));
+            out.push('\n');
+        }
+        Value::Array(items) if !items.is_empty() => {
+            for item in items {
+                if let Some(text) = item.as_str().filter(|text| !text.trim().is_empty()) {
+                    out.push_str(&format!("- {}\n", standard_text(text)));
+                }
+            }
+        }
+        _ => out.push_str(&format!("待核验：{fallback}。\n")),
+    }
+    out.push('\n');
+}
+
+fn standard_projection(value: &Value, kind: &str) -> String {
+    let mut out = String::new();
+    match kind {
+        "epic" => {
+            standard_section(&mut out, "业务目标", &value["outcome"], "业务目标未提供");
+            standard_section(
+                &mut out,
+                "目标用户与价值",
+                &value["actor"],
+                "目标角色未提供",
+            );
+            standard_section(
+                &mut out,
+                "范围与边界",
+                &value["scope"],
+                "包含与不包含范围未取证",
+            );
+            out.push_str("### 成功标准\n\n所属特性的用户故事验收标准满足后评估业务成果；实际验证未执行。\n\n");
+        }
+        "feature" => {
+            standard_section(&mut out, "能力目标", &value["title"], "能力目标未提供");
+            standard_section(&mut out, "用户价值", &value["value"], "用户价值未提供");
+            standard_section(
+                &mut out,
+                "范围与边界",
+                &value["scope"],
+                "包含与不包含范围未取证",
+            );
+            standard_section(
+                &mut out,
+                "业务规则",
+                &value["rules"],
+                "业务规则未取证，请核对所属故事的逻辑设计",
+            );
+            standard_section(
+                &mut out,
+                "依赖与约束",
+                &value["dependencies"],
+                "依赖和约束未取证",
+            );
+        }
+        "story" => {
+            let actor = value["actor"].as_str().unwrap_or("待核验角色");
+            let goal = value["goal"].as_str().unwrap_or("待核验目标");
+            let benefit = value["value"].as_str().unwrap_or("待核验价值");
+            standard_section(
+                &mut out,
+                "用户故事",
+                &json!(format!("作为{actor}，我希望{goal}，以便{benefit}。")),
+                "用户价值未提供",
+            );
+            standard_section(
+                &mut out,
+                "范围与边界",
+                &value["scope"],
+                "本故事包含与不包含范围未取证",
+            );
+            out.push_str("### 逻辑设计\n\n");
+            for (field, label) in [
+                ("inputs", "输入"),
+                ("outputs", "输出"),
+                ("calculations", "计算与规则"),
+                ("steps", "处理流程"),
+                ("branches", "分支与异常"),
+                ("precision", "精度与边界"),
+            ] {
+                out.push_str(&format!("#### {label}\n\n"));
+                if let Some(items) = value["logicalDesign"][field]
+                    .as_array()
+                    .filter(|items| !items.is_empty())
+                {
+                    for (index, item) in items.iter().enumerate() {
+                        if let Some(text) = item.as_str() {
+                            if field == "steps" {
+                                out.push_str(&format!("{}. {}\n", index + 1, standard_text(text)));
+                            } else {
+                                out.push_str(&format!("- {}\n", standard_text(text)));
+                            }
+                        }
+                    }
+                } else {
+                    out.push_str(&format!(
+                        "待核验：{label}缺少源码依据，不采用通用默认规则。\n"
+                    ));
+                }
+                out.push('\n');
+            }
+            for (field, label) in [
+                ("behavior", "可观察行为"),
+                ("rules", "业务规则"),
+                ("states", "状态流转"),
+                ("errors", "异常处理"),
+                ("recovery", "恢复策略"),
+                ("sideEffects", "副作用"),
+                ("unknowns", "待核验项"),
+            ] {
+                standard_section(
+                    &mut out,
+                    label,
+                    &value[field],
+                    &format!("{label}尚未完整取证"),
+                );
+            }
+        }
+        _ => unreachable!(),
+    }
+    out.trim().to_owned()
 }
 
 pub fn candidate_requirements(candidate: &Value) -> Result<Vec<CandidateRequirement>, String> {
@@ -304,6 +454,9 @@ pub fn candidate_requirements(candidate: &Value) -> Result<Vec<CandidateRequirem
         return Err("reverse_reconcile_candidate_invalid:envelope".into());
     }
     let evidence = evidence_catalog(candidate)?;
+    if candidate["standardVersion"] == 1 {
+        super::reverse_coverage::validate_standard_business_texts(candidate)?;
+    }
     let epics = candidate["epics"]
         .as_array()
         .ok_or("reverse_reconcile_candidate_invalid:epics")?;
@@ -347,7 +500,11 @@ pub fn candidate_requirements(candidate: &Value) -> Result<Vec<CandidateRequirem
             parent_key: None,
             fields: RequirementFields {
                 title: string_field(epic, "title")?.to_owned(),
-                content: content_projection(epic, &["actor", "outcome", "scope"]),
+                content: if candidate["standardVersion"] == 1 {
+                    standard_projection(epic, "epic")
+                } else {
+                    content_projection(epic, &["actor", "outcome", "scope"])
+                },
                 acceptance_criteria: Vec::new(),
                 acceptance_criteria_ids: Vec::new(),
             },
@@ -361,7 +518,11 @@ pub fn candidate_requirements(candidate: &Value) -> Result<Vec<CandidateRequirem
             parent_key: Some(string_field(feature, "parentId")?.to_owned()),
             fields: RequirementFields {
                 title: string_field(feature, "title")?.to_owned(),
-                content: content_projection(feature, &["value", "capabilityIds"]),
+                content: if candidate["standardVersion"] == 1 {
+                    standard_projection(feature, "feature")
+                } else {
+                    content_projection(feature, &["value", "capabilityIds"])
+                },
                 acceptance_criteria: Vec::new(),
                 acceptance_criteria_ids: Vec::new(),
             },
@@ -370,6 +531,42 @@ pub fn candidate_requirements(candidate: &Value) -> Result<Vec<CandidateRequirem
     }
     let mut story_ids = BTreeSet::new();
     for story in stories {
+        if candidate["standardVersion"] == 1 {
+            super::reverse_coverage::normalize_standard_fields(&mut story.clone())?;
+            let logic = story["logicalDesign"]
+                .as_object()
+                .ok_or("reverse_reconcile_candidate_invalid:logicalDesign")?;
+            let fields = [
+                "inputs",
+                "outputs",
+                "calculations",
+                "steps",
+                "branches",
+                "precision",
+            ];
+            if logic.keys().any(|key| !fields.contains(&key.as_str())) {
+                return Err(
+                    "reverse_reconcile_candidate_invalid:logicalDesign_unknown_field".into(),
+                );
+            }
+            for field in fields {
+                let values = logic
+                    .get(field)
+                    .and_then(Value::as_array)
+                    .filter(|values| !values.is_empty())
+                    .ok_or_else(|| {
+                        format!("reverse_reconcile_candidate_invalid:logicalDesign/{field}")
+                    })?;
+                if values
+                    .iter()
+                    .any(|value| value.as_str().is_none_or(|text| text.trim().is_empty()))
+                {
+                    return Err(format!(
+                        "reverse_reconcile_candidate_invalid:logicalDesign/{field}_text"
+                    ));
+                }
+            }
+        }
         let key = string_field(story, "id")?.to_owned();
         let criteria_keys = id_list(story, "acceptanceCriteriaIds")?;
         let story_criteria = criteria_by_story.get(&key).cloned().unwrap_or_default();
@@ -406,23 +603,27 @@ pub fn candidate_requirements(candidate: &Value) -> Result<Vec<CandidateRequirem
             parent_key: Some(string_field(story, "parentId")?.to_owned()),
             fields: RequirementFields {
                 title: string_field(story, "title")?.to_owned(),
-                content: content_projection(
-                    story,
-                    &[
-                        "actor",
-                        "goal",
-                        "value",
-                        "behavior",
-                        "rules",
-                        "states",
-                        "errors",
-                        "recovery",
-                        "sideEffects",
-                        "unknowns",
-                        "claimType",
-                        "confidence",
-                    ],
-                ),
+                content: if candidate["standardVersion"] == 1 {
+                    standard_projection(story, "story")
+                } else {
+                    content_projection(
+                        story,
+                        &[
+                            "actor",
+                            "goal",
+                            "value",
+                            "behavior",
+                            "rules",
+                            "states",
+                            "errors",
+                            "recovery",
+                            "sideEffects",
+                            "unknowns",
+                            "claimType",
+                            "confidence",
+                        ],
+                    )
+                },
                 acceptance_criteria: story_criteria
                     .iter()
                     .map(|(_, text)| text.clone())
@@ -436,7 +637,57 @@ pub fn candidate_requirements(candidate: &Value) -> Result<Vec<CandidateRequirem
     Ok(result)
 }
 
+pub(super) fn is_standard_content(content: &str) -> bool {
+    ["### 业务目标\n", "### 能力目标\n", "### 用户故事\n"]
+        .iter()
+        .any(|heading| content.starts_with(heading))
+}
+
 fn local_content(text: &str) -> String {
+    let normalized = text.replace("\r\n", "\n");
+    let body = normalized
+        .strip_prefix("---\n")
+        .and_then(|rest| rest.split_once("\n---\n").map(|(_, body)| body))
+        .unwrap_or(&normalized);
+    let mut in_section = false;
+    let mut fence: Option<(char, usize)> = None;
+    let mut section_lines = Vec::new();
+    for line in body.lines() {
+        let trimmed = line.trim();
+        let structural =
+            line.len() - line.trim_start_matches(' ').len() <= 3 && !line.starts_with('\t');
+        if structural && (trimmed.starts_with("```") || trimmed.starts_with("~~~")) {
+            let marker = trimmed.chars().next().unwrap();
+            let length = trimmed
+                .chars()
+                .take_while(|character| *character == marker)
+                .count();
+            match fence {
+                Some((opening, size))
+                    if marker == opening
+                        && length >= size
+                        && trimmed[length..].trim().is_empty() =>
+                {
+                    fence = None
+                }
+                None => fence = Some((marker, length)),
+                _ => (),
+            }
+        } else if fence.is_none() && line.starts_with("## ") {
+            if in_section {
+                break;
+            }
+            in_section = line == "## 业务说明";
+            continue;
+        }
+        if in_section {
+            section_lines.push(line);
+        }
+    }
+    let body = section_lines.join("\n");
+    if is_standard_content(body.trim()) {
+        return body.trim().to_owned();
+    }
     let mut lines = text.lines().peekable();
     if lines.peek().is_some_and(|line| line.trim() == "---") {
         lines.next();
@@ -551,7 +802,9 @@ pub fn local_requirements(root: &Path) -> Result<Vec<LocalRequirement>, String> 
         let acceptance_criteria_ids: Vec<String> =
             criteria.into_iter().map(|criterion| criterion.id).collect();
         if acceptance_criteria.len() != acceptance_criteria_ids.len()
-            || acceptance_criteria_ids.iter().any(|id| !valid_criterion_id(id))
+            || acceptance_criteria_ids
+                .iter()
+                .any(|id| !valid_criterion_id(id))
             || acceptance_criteria_ids
                 .iter()
                 .collect::<BTreeSet<_>>()
@@ -586,16 +839,18 @@ pub fn local_requirements(root: &Path) -> Result<Vec<LocalRequirement>, String> 
             .map(|item| (item.entity_id.clone(), item.kind.clone()))
             .collect();
         let before = result.len();
-        result.retain(|item| match (item.kind.as_str(), item.parent_id.as_deref()) {
-            ("epic", None) => true,
-            ("feature", Some(parent)) => {
-                kind_by_id.get(parent).map(String::as_str) == Some("epic")
-            }
-            ("story", Some(parent)) => {
-                kind_by_id.get(parent).map(String::as_str) == Some("feature")
-            }
-            _ => false,
-        });
+        result.retain(
+            |item| match (item.kind.as_str(), item.parent_id.as_deref()) {
+                ("epic", None) => true,
+                ("feature", Some(parent)) => {
+                    kind_by_id.get(parent).map(String::as_str) == Some("epic")
+                }
+                ("story", Some(parent)) => {
+                    kind_by_id.get(parent).map(String::as_str) == Some("feature")
+                }
+                _ => false,
+            },
+        );
         if result.len() == before {
             break;
         }

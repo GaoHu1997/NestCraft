@@ -20,6 +20,13 @@ const MARKER: &str = "<!-- nestcraft-reverse:";
 const LIMIT: usize = 8 * 1024 * 1024;
 type Tool<'a> = dyn FnMut(&str, &Value) -> Result<Value, String> + 'a;
 
+const MODEL_DOCUMENT_INSTRUCTION: &str = r#"宿主 reverse@6 DB 权威输出合同：本说明取代已保存节点提示词中的旧 DB JSON 示例，不修改已保存流程定义。最终仅输出纯 JSON：{"documents":[{"name":"模型.md","content":"完整模型正文","modelKey":"稳定模型键","title":"简短模型名称","featureIds":["FEAT-实际登记编号"]}],"notApplicable":null}。每项仅允许 name/content/modelKey/title/featureIds，均必填；content 不含 YAML front matter 或任何一级标题（#），宿主添加真实 DB 编号与标题。modelKey 是稳定业务模型身份，不使用 run/node/attempt；不超过80字符且完整匹配 [A-Za-z0-9]+(?:-[A-Za-z0-9]+)* 的键直接用于 DB 编号，其余键由宿主基于原键计算 SHA-256，不替换字符或压缩键。title 为简短单行名称；name 不作为身份，宿主固定安全文件名。featureIds 必须非空、不重复，逐字引用实际自动登记需求树及回读回执中已存在且唯一的真实 Feature ID，不能使用候选 key/ID、不按名称猜测映射。一个模型可关联多个 Feature，一个 Feature 可关联多个模型，不复制模型实体。无法映射须明确报告阻断，不伪造 Feature、不用不适用掩盖缺映射；仅确认无持久数据设计时允许 documents=[] 且 notApplicable 为非空具体依据。宿主 create-new 或完全相同复用 DB，回读后通过 CAS 向 Feature 的“相关文档”补 ../../DB/<实际文件名.md> 显式 Markdown 链接；同键异内容、人工修改、歧义、哈希漂移、停止与失败保留原件，区分文件已写和关联待完成，不保证跨文件原子性。不直接写需求/DB 文件，不生成测试资料。"#;
+
+pub(super) fn model_document_instruction(node: &NodeRun) -> Option<&'static str> {
+    (node.config["resultAction"] == "write-design-documents" && node.config["documentKind"] == "db")
+        .then_some(MODEL_DOCUMENT_INSTRUCTION)
+}
+
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Requirement {
@@ -56,6 +63,26 @@ struct Document {
 struct Documents {
     documents: Vec<Document>,
     not_applicable: Option<String>,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ModelDocument {
+    name: String,
+    content: String,
+    model_key: String,
+    title: String,
+    feature_ids: Vec<String>,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ModelDocuments {
+    documents: Vec<ModelDocument>,
+    not_applicable: Option<String>,
+}
+struct ModelFeature {
+    relative: String,
+    content: String,
+    hash: String,
 }
 
 pub(super) fn materialize_checked(
@@ -1017,6 +1044,418 @@ fn read_document(pinned: &guard::RootedPath) -> Result<String, String> {
     pinned.verify()?;
     Ok(text)
 }
+fn model_id(key: &str) -> Result<String, String> {
+    if key.trim() != key || key.is_empty() || key.len() > 512 || key.chars().any(char::is_control) {
+        return Err("reverse_model_invalid：稳定模型键无效".into());
+    }
+    let segment = if key.len() <= 80
+        && key.split('-').all(|part| {
+            !part.is_empty()
+                && part
+                    .bytes()
+                    .all(|character| character.is_ascii_alphanumeric())
+        }) {
+        key.to_ascii_lowercase()
+    } else {
+        format!("h-{}", store::hash(key).trim_start_matches("sha256:"))
+    };
+    Ok(format!("DB-{segment}"))
+}
+fn feature_id(id: &str) -> bool {
+    id.strip_prefix("FEAT-")
+        .is_some_and(|number| !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit()))
+}
+fn model_features(
+    root: &Path,
+    ids: &BTreeSet<String>,
+) -> Result<BTreeMap<String, ModelFeature>, String> {
+    let sources = crate::commands::projects::collect_requirement_sources(root)?;
+    if !sources.complete {
+        return Err("reverse_model_feature_invalid：需求源清单不完整，无法核验唯一Feature".into());
+    }
+    let mut features = BTreeMap::new();
+    for id in ids {
+        let matches: Vec<_> = sources
+            .sources
+            .iter()
+            .filter(|source| {
+                source
+                    .node
+                    .as_ref()
+                    .is_some_and(|node| node.entity_id == *id)
+            })
+            .collect();
+        if matches.len() != 1 {
+            return Err(format!(
+                "reverse_model_feature_invalid：{id}缺失或存在歧义（{}个源），不猜测关联",
+                matches.len()
+            ));
+        }
+        let source = matches[0];
+        if source
+            .node
+            .as_ref()
+            .is_none_or(|node| node.kind != "feature")
+            || source.error.is_some()
+            || !source.relative_uri.starts_with("docs/Plan/Feature/")
+            || !safe_relative(&source.relative_uri)
+            || !source.relative_uri.ends_with(".md")
+        {
+            return Err(format!(
+                "reverse_model_feature_invalid：{id}不是有效Feature原件"
+            ));
+        }
+        let pinned = guard::RootedPath::new(
+            root.to_str().ok_or("项目路径不是UTF-8")?,
+            &source.relative_uri,
+            false,
+        )?;
+        let content = read_document(&pinned)?;
+        let hash = crate::commands::projects::document_hash(&content);
+        if source.document_hash.as_deref() != Some(hash.as_str()) {
+            return Err(format!("reverse_model_feature_changed：{id}源哈希漂移"));
+        }
+        features.insert(
+            id.clone(),
+            ModelFeature {
+                relative: source.relative_uri.clone(),
+                content,
+                hash,
+            },
+        );
+    }
+    Ok(features)
+}
+fn check_model_features(
+    root: &Path,
+    expected: &BTreeMap<String, ModelFeature>,
+    ids: &BTreeSet<String>,
+) -> Result<(), String> {
+    let actual = model_features(root, ids)?;
+    for id in ids {
+        if actual[id].relative != expected[id].relative || actual[id].hash != expected[id].hash {
+            return Err(format!(
+                "reverse_model_feature_changed：{id}人工编辑或CAS哈希漂移，原件保留"
+            ));
+        }
+    }
+    Ok(())
+}
+fn model_link_patch(content: &str, id: &str, title: &str, name: &str) -> Result<String, String> {
+    let newline = if content.contains("\r\n") {
+        "\r\n"
+    } else {
+        "\n"
+    };
+    let target = format!("../../DB/{name}");
+    let mut section = None;
+    let mut end = content.len();
+    let mut offset = 0;
+    let mut frontmatter = content.starts_with("---\n") || content.starts_with("---\r\n");
+    let mut fence: Option<(char, usize)> = None;
+    let mut linked = false;
+    for line in content.split_inclusive('\n') {
+        let trimmed = line.trim();
+        if frontmatter {
+            if offset > 0 && trimmed == "---" {
+                frontmatter = false;
+            }
+            offset += line.len();
+            continue;
+        }
+        let unindented = line.trim_start_matches(' ');
+        let structural = line.len() - unindented.len() <= 3 && !unindented.starts_with('\t');
+        if structural && (trimmed.starts_with("```") || trimmed.starts_with("~~~")) {
+            let marker = trimmed.chars().next().unwrap();
+            let count = trimmed
+                .chars()
+                .take_while(|character| *character == marker)
+                .count();
+            match fence {
+                Some((opening, length))
+                    if opening == marker
+                        && count >= length
+                        && trimmed[count..].trim().is_empty() =>
+                {
+                    fence = None
+                }
+                None => fence = Some((marker, count)),
+                _ => (),
+            }
+            offset += line.len();
+            continue;
+        }
+        if fence.is_none() && structural {
+            if trimmed == "## 相关文档" {
+                if section.is_some() {
+                    return Err("reverse_model_feature_conflict：相关文档章节重复，原件保留".into());
+                }
+                section = Some(offset + line.len());
+            } else if section.is_some()
+                && end == content.len()
+                && (trimmed.starts_with("## ") || trimmed.starts_with("# "))
+            {
+                end = offset;
+            }
+            if section.is_some() && offset < end && line.contains(&format!("]({target})")) {
+                linked = true;
+            }
+        }
+        offset += line.len();
+    }
+    if frontmatter || fence.is_some() {
+        return Err("reverse_model_feature_conflict：原件YAML或代码围栏未闭合，保留待核验".into());
+    }
+    if linked {
+        return Ok(content.to_owned());
+    }
+    let label = title
+        .replace('\\', "\\\\")
+        .replace('[', "\\[")
+        .replace(']', "\\]");
+    let link = format!("- [{id}：{label}]({target}){newline}");
+    let addition = if section.is_some() {
+        format!(
+            "{}{link}{newline}",
+            if content[..end].ends_with('\n') {
+                ""
+            } else {
+                newline
+            }
+        )
+    } else {
+        format!("{newline}{newline}## 相关文档{newline}{newline}{link}")
+    };
+    let mut result = content.to_owned();
+    result.insert_str(end, &addition);
+    if result.len() > LIMIT {
+        return Err("reverse_model_feature_conflict：补链后原件超过8MiB".into());
+    }
+    Ok(result)
+}
+fn model_feature_cas(
+    root: &Path,
+    id: &str,
+    target: &ModelFeature,
+    desired: &str,
+    before: &mut dyn FnMut() -> Result<(), String>,
+) -> Result<(), String> {
+    let root_text = root.to_str().ok_or("项目路径不是UTF-8")?;
+    let pinned = guard::RootedPath::new(root_text, &target.relative, false)?;
+    let _writer = guard::lock_file(&format!("reverse-model-feature:{}", pinned.path.display()))?;
+    let temporary_relative = format!(
+        "{}.reverse-{}.tmp",
+        target.relative,
+        uuid::Uuid::new_v4().simple()
+    );
+    let temporary = guard::RootedPath::new(root_text, &temporary_relative, true)?;
+    let result = (|| {
+        before()?;
+        // The native lock file is shared with automatic reconciliation, regardless of the permit label.
+        let _lease =
+            crate::commands::sync::reverse_fields::project_write_lease(root, "reverse-model-db")?;
+        let current = model_features(root, &BTreeSet::from([id.to_owned()]))?;
+        if current[id].relative != target.relative
+            || current[id].hash != target.hash
+            || crate::commands::projects::document_hash(&read_document(&pinned)?) != target.hash
+        {
+            return Err("reverse_model_feature_changed：CAS哈希漂移，原件保留".into());
+        }
+        temporary.verify()?;
+        let mut file = guard::exclusive(&temporary.path, true)?;
+        file.write_all(desired.as_bytes())
+            .and_then(|_| file.sync_all())
+            .map_err(|e| format!("reverse_model_feature_stage：{e}"))?;
+        drop(file);
+        if read_document(&temporary)? != desired {
+            return Err("reverse_model_feature_stage：暂存回读不一致".into());
+        }
+        before()?;
+        pinned.verify()?;
+        temporary.verify()?;
+        let current = model_features(root, &BTreeSet::from([id.to_owned()]))?;
+        if current[id].relative != target.relative
+            || current[id].hash != target.hash
+            || crate::commands::projects::document_hash(&read_document(&pinned)?) != target.hash
+        {
+            return Err("reverse_model_feature_changed：CAS哈希漂移，原件保留".into());
+        }
+        // The last hash check is point-in-time; this is not a cross-process atomic CAS.
+        std::fs::rename(&temporary.path, &pinned.path)
+            .map_err(|e| format!("reverse_model_feature_replace：{e}"))?;
+        if read_document(&pinned)? != desired {
+            return Err("reverse_model_feature_changed：写后回读不一致".into());
+        }
+        Ok(())
+    })();
+    result.map_err(|error: String| {
+        format!("{error}；Feature关联未确认；若存在暂存件则保留于{temporary_relative}")
+    })
+}
+fn write_model_documents(
+    run: &str,
+    node: &NodeRun,
+    root: &Path,
+    output: &str,
+    before: &mut dyn FnMut() -> Result<(), String>,
+) -> Result<String, String> {
+    let batch: ModelDocuments = serde_json::from_str(output)
+        .map_err(|e| format!("reverse_model_invalid：文档JSON：{e}"))?;
+    if batch.documents.is_empty() {
+        if batch
+            .not_applicable
+            .as_deref()
+            .is_some_and(|reason| !reason.trim().is_empty())
+        {
+            return Ok(json!({"resultAction":"write-design-documents","documentKind":"db","documents":[],"notApplicable":batch.not_applicable}).to_string());
+        }
+        return Err("reverse_model_invalid：DB模型不能为空；无持久数据设计须给出不适用依据".into());
+    }
+    if batch.not_applicable.is_some() || !token(run) || !token(&node.node_id) || node.attempt < 1 {
+        return Err("reverse_model_invalid：不适用与文档同时提交或运行身份无效".into());
+    }
+    let mut keys = BTreeSet::new();
+    let mut feature_ids = BTreeSet::new();
+    let mut prepared = vec![];
+    for mut doc in batch.documents {
+        let id = model_id(&doc.model_key)?;
+        let name = format!("{id}.md");
+        let ids: BTreeSet<_> = doc.feature_ids.iter().cloned().collect();
+        if !safe_name(&doc.name, "md")
+            || !safe_name(&name, "md")
+            || !keys.insert(id.clone())
+            || doc.content.trim().is_empty()
+            || doc.content.trim_start().starts_with("---")
+            || doc.content.trim_start().starts_with("# ")
+            || doc.title.trim() != doc.title
+            || doc.title.is_empty()
+            || doc.title.chars().count() > 80
+            || doc.title.chars().any(char::is_control)
+            || ids.is_empty()
+            || ids.len() != doc.feature_ids.len()
+            || ids.iter().any(|id| !feature_id(id))
+        {
+            return Err(
+                "reverse_model_invalid：模型文件名、正文、标题、重复模型键或Feature ID清单无效"
+                    .into(),
+            );
+        }
+        doc.feature_ids = ids.into_iter().collect();
+        feature_ids.extend(doc.feature_ids.iter().cloned());
+        let content = format!("---\nid: {id}\ntype: db\nmodelKey: {}\ntitle: {}\nfeatureIds: {}\n---\n# {id}：{}\n\n{}\n", json!(doc.model_key), json!(doc.title), json!(doc.feature_ids), doc.title, doc.content.trim_end_matches('\n'));
+        if content.len() > LIMIT {
+            return Err("reverse_model_invalid：模型文档超过8MiB".into());
+        }
+        prepared.push((id, name, content, doc.title, doc.feature_ids));
+    }
+    let mut features = model_features(root, &feature_ids)?;
+    let mut progress = vec![];
+    let result = (|| {
+        mkdir(root, Path::new("docs/DB"), before)?;
+        for (id, name, content, title, ids) in prepared {
+            let relative = format!("docs/DB/{name}");
+            let pinned =
+                guard::RootedPath::new(root.to_str().ok_or("项目路径不是UTF-8")?, &relative, true)?;
+            let _writer = guard::lock_file(&format!("reverse-document:{}", pinned.path.display()))?;
+            let mut reused = pinned.path.exists();
+            let index = progress.len();
+            progress.push(json!({"modelId":id,"path":relative,"fileState":"not-written","associationState":"pending","featureIds":ids,"associations":[]}));
+            if !reused {
+                before()?;
+                pinned.verify()?;
+                check_model_features(root, &features, &feature_ids)?;
+                reused = pinned.path.exists();
+                if !reused {
+                    progress[index]["fileState"] = json!("write-requested");
+                    let mut file = guard::exclusive(&pinned.path, true)?;
+                    file.write_all(content.as_bytes())
+                        .and_then(|_| file.sync_all())
+                        .map_err(|e| format!("reverse_model_partial：{e}；保留残件供对账"))?;
+                    drop(file);
+                    progress[index]["fileState"] = json!("written");
+                }
+            }
+            let actual = read_document(&pinned)?;
+            if actual != content {
+                progress[index]["fileState"] = json!(if reused {
+                    "existing-conflict"
+                } else {
+                    "readback-conflict"
+                });
+                return Err(format!(
+                    "reverse_model_conflict：{id}同键异内容或原件人工修改，文件保留"
+                ));
+            }
+            progress[index]["fileState"] = json!("read-back");
+            progress[index]["mode"] = json!(if reused { "reused" } else { "created" });
+            progress[index]["sourceUri"] = json!(pinned.path);
+            progress[index]["hash"] = json!(store::hash(&actual));
+            progress[index]["content"] = json!(actual);
+            for feature_id in ids {
+                check_model_features(root, &features, &feature_ids)?;
+                let target = &features[&feature_id];
+                let desired = model_link_patch(&target.content, &id, &title, &name)?;
+                let associations = progress[index]["associations"].as_array_mut().unwrap();
+                let association = associations.len();
+                associations
+                    .push(json!({"featureId":feature_id,"path":target.relative,"state":"pending"}));
+                let mode = if desired == target.content {
+                    "reused"
+                } else {
+                    progress[index]["associations"][association]["state"] =
+                        json!("write-requested");
+                    model_feature_cas(root, &feature_id, target, &desired, &mut || {
+                        before()?;
+                        if read_document(&pinned)? != content {
+                            return Err(
+                                "reverse_model_conflict：DB原件在关联前漂移，关联未完成".into()
+                            );
+                        }
+                        Ok(())
+                    })?;
+                    "updated"
+                };
+                let pinned = guard::RootedPath::new(
+                    root.to_str().ok_or("项目路径不是UTF-8")?,
+                    &target.relative,
+                    false,
+                )?;
+                let actual = read_document(&pinned)?;
+                if actual != desired {
+                    return Err("reverse_model_feature_changed：关联回读不一致".into());
+                }
+                let hash = crate::commands::projects::document_hash(&actual);
+                progress[index]["associations"][association] = json!({"featureId":feature_id,"path":target.relative,"state":"read-back","mode":mode,"documentHash":hash});
+                let relative = target.relative.clone();
+                features.insert(
+                    feature_id,
+                    ModelFeature {
+                        relative,
+                        content: actual,
+                        hash,
+                    },
+                );
+            }
+            progress[index]["associationState"] = json!("complete");
+        }
+        check_model_features(root, &features, &feature_ids)?;
+        for receipt in &mut progress {
+            let pinned = guard::RootedPath::new(
+                root.to_str().ok_or("项目路径不是UTF-8")?,
+                receipt["path"].as_str().ok_or("缺模型路径")?,
+                false,
+            )?;
+            if read_document(&pinned)? != receipt["content"].as_str().ok_or("缺模型回读")? {
+                receipt["fileState"] = json!("readback-conflict");
+                return Err(
+                    "reverse_model_conflict：最终模型原件漂移，保留已写关联，需重新对账".into(),
+                );
+            }
+        }
+        Ok(json!({"resultAction":"write-design-documents","documentKind":"db","runId":run,"documents":progress,"receipt":{"readBack":true,"associationsComplete":true,"atomic":false}}).to_string())
+    })();
+    result.map_err(|error| json!({"error":error,"partial":true,"progress":progress,"receipt":{"atomic":false,"associationsComplete":false},"note":"文件与Feature关联分别回执；已写文件与暂存件保留，未确认关联需重试对账，不保证原子性"}).to_string())
+}
 fn write_documents(
     run: &str,
     node: &NodeRun,
@@ -1025,6 +1464,9 @@ fn write_documents(
     before: &mut dyn FnMut() -> Result<(), String>,
     v6_frontend: Option<bool>,
 ) -> Result<String, String> {
+    if v6_frontend.is_some() && node.config["documentKind"] == "db" {
+        return write_model_documents(run, node, root, output, before);
+    }
     let batch: Documents = serde_json::from_str(output)
         .map_err(|e| format!("reverse_document_invalid：文档JSON：{e}"))?;
     let kind = node.config["documentKind"]
@@ -1040,7 +1482,9 @@ fn write_documents(
     };
     if batch.documents.is_empty() {
         if kind == "ui" && v6_frontend == Some(true) {
-            return Err("reverse_document_invalid：项目存在前端，UI资料为必交，不能用不适用代替".into());
+            return Err(
+                "reverse_document_invalid：项目存在前端，UI资料为必交，不能用不适用代替".into(),
+            );
         }
         if matches!(kind, "db" | "ui")
             && batch
@@ -1114,6 +1558,507 @@ fn write_documents(
         Ok(json!({"resultAction":"write-design-documents","documentKind":kind,"runId":run,"documents":progress,"receipt":{"readBack":true,"atomic":false}}).to_string())
     })();
     result.map_err(|error| partial(error, &progress))
+}
+
+#[cfg(test)]
+mod cr207_model_tests {
+    use super::*;
+
+    fn node(kind: &str, attempt: i64) -> NodeRun {
+        serde_json::from_value(json!({"id":"nr","nodeId":kind,"title":"资料","type":"execute","status":"running","attempt":attempt,"reason":null,"failureClass":null,"startedAt":null,"endedAt":null,"executionTaskId":null,"executionAttemptId":null,"output":null,"input":null,"consumed":{},"usage":{},"config":{"documentKind":kind},"artifact":null,"review":null})).unwrap()
+    }
+    fn model(key: &str, ids: &[&str]) -> Value {
+        json!({"name":"模型.md","content":"## 实体\n\n账户本金与收益明细。\n","modelKey":key,"title":"账户模型","featureIds":ids})
+    }
+    #[test]
+    fn cr207_model_metadata_is_v6_db_only() {
+        let output = json!({"documents":[model("account", &["FEAT-001"])]}).to_string();
+        for (kind, version) in [
+            ("db", None),
+            ("prd", Some(false)),
+            ("lld", Some(true)),
+            ("ui", Some(true)),
+        ] {
+            let error = write_documents(
+                "run",
+                &node(kind, 1),
+                Path::new("."),
+                &output,
+                &mut || panic!("metadata leaked into writes"),
+                version,
+            )
+            .unwrap_err();
+            assert!(error.contains("unknown field"), "{error}");
+        }
+        let legacy = json!({"documents":[{"name":"model.md","content":"Legacy"}]}).to_string();
+        let error = write_documents(
+            "run",
+            &node("db", 1),
+            Path::new("."),
+            &legacy,
+            &mut || panic!("missing v6 metadata"),
+            Some(false),
+        )
+        .unwrap_err();
+        assert!(error.contains("missing field"));
+        let mut unknown = model("account", &["FEAT-001"]);
+        unknown["guessedFeature"] = json!("利息计算");
+        assert!(serde_json::from_value::<ModelDocuments>(json!({"documents":[unknown]})).is_err());
+    }
+    #[test]
+    fn cr207_model_keys_are_stable_safe_and_not_run_scoped() {
+        assert_eq!(model_id("Account-01").unwrap(), "DB-account-01");
+        let hashed = model_id("共享账户/模型").unwrap();
+        assert_eq!(hashed, model_id("共享账户/模型").unwrap());
+        assert!(hashed.starts_with("DB-h-"));
+        assert!(safe_name(&format!("{hashed}.md"), "md"));
+        for key in ["", " account", "account\nother"] {
+            assert!(model_id(key).is_err());
+        }
+    }
+    #[test]
+    fn cr207_underscore_model_keys_keep_distinct_full_consumer_identities() {
+        let first = model_id("account_01").unwrap();
+        let second = model_id("account_02").unwrap();
+        assert_ne!(first, second);
+        assert_ne!(first, model_id("account-01").unwrap());
+        assert_eq!(
+            first,
+            format!(
+                "DB-h-{}",
+                store::hash("account_01").trim_start_matches("sha256:")
+            )
+        );
+        assert_eq!(
+            second,
+            format!(
+                "DB-h-{}",
+                store::hash("account_02").trim_start_matches("sha256:")
+            )
+        );
+        let consumer = regex::Regex::new(r"DB-[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*").unwrap();
+        for id in [
+            first,
+            second,
+            model_id("account--01").unwrap(),
+            model_id("-account").unwrap(),
+            model_id("account-").unwrap(),
+        ] {
+            assert_eq!(consumer.find(&id).unwrap().as_str(), id);
+            assert!(safe_name(&format!("{id}.md"), "md"));
+        }
+    }
+    #[test]
+    fn cr207_host_model_contract_upgrades_saved_v6_db_prompt_without_mutation() {
+        let mut saved = node("db", 1);
+        saved.config["resultAction"] = json!("write-design-documents");
+        saved.config["prompt"] = json!(
+            r##"最终仅输出纯JSON：{"documents":[{"name":"model.md","content":"# 数据模型"}],"notApplicable":null}"##
+        );
+        let original = saved.config.clone();
+        let instruction = model_document_instruction(&saved).unwrap();
+        for text in [
+            "modelKey",
+            "title",
+            "featureIds",
+            "实际自动登记需求树及回读回执",
+            "唯一",
+            "不按名称猜测",
+            "content 不含 YAML front matter 或任何一级标题",
+            "[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*",
+            "不替换字符",
+            "旧 DB JSON 示例",
+        ] {
+            assert!(instruction.contains(text), "{text}");
+        }
+        assert_eq!(saved.config, original);
+        for kind in ["prd", "lld", "ui"] {
+            saved.config["documentKind"] = json!(kind);
+            assert!(model_document_instruction(&saved).is_none());
+        }
+        saved.config["documentKind"] = json!("db");
+        saved.config["resultAction"] = json!("register-requirements");
+        assert!(model_document_instruction(&saved).is_none());
+        assert!(model_document_instruction(&node("db", 1)).is_none());
+    }
+    #[test]
+    fn cr207_model_link_patch_preserves_manual_metadata_and_is_idempotent() {
+        let original = "---\r\nid: FEAT-001\r\ntype: feature\r\nstatus: 已完成\r\ncustom: {keep: true}\r\n---\r\n# FEAT-001：账户\r\n\r\n## 业务说明\r\n手工规则。\r\n\r\n## 相关文档\r\n- [人工资料](../../LLD/manual.md)\r\n\r\n## 验证结果\r\n人工验收记录。\r\n";
+        let patched =
+            model_link_patch(original, "DB-account", "账户模型", "DB-account.md").unwrap();
+        let insertion = "- [DB-account：账户模型](../../DB/DB-account.md)\r\n\r\n";
+        assert_eq!(patched.replace(insertion, ""), original);
+        assert_eq!(
+            model_link_patch(&patched, "DB-account", "账户模型", "DB-account.md").unwrap(),
+            patched
+        );
+        assert!(patched.find(insertion).unwrap() < patched.find("## 验证结果").unwrap());
+        let absent = model_link_patch(
+            "# Feature\n手工正文。",
+            "DB-account",
+            "账户",
+            "DB-account.md",
+        )
+        .unwrap();
+        assert!(absent.starts_with("# Feature\n手工正文。"));
+        assert!(absent.contains("## 相关文档\n"));
+        let fenced = "# Feature\n```md\n## 相关文档\n- [例子](../../DB/DB-account.md)\n```\n";
+        assert_eq!(
+            model_link_patch(fenced, "DB-account", "账户", "DB-account.md")
+                .unwrap()
+                .matches("../../DB/DB-account.md")
+                .count(),
+            2
+        );
+        assert!(model_link_patch(
+            "## 相关文档\n## 相关文档\n",
+            "DB-account",
+            "账户",
+            "DB-account.md"
+        )
+        .is_err());
+    }
+    #[cfg(windows)]
+    struct Fixture {
+        root: PathBuf,
+    }
+    #[cfg(windows)]
+    impl Fixture {
+        fn new() -> Self {
+            let root = std::env::temp_dir().join(format!("cr207-model-{}", uuid::Uuid::new_v4()));
+            for directory in ["docs/Plan/Epic", "docs/Plan/Feature", "docs/DB"] {
+                std::fs::create_dir_all(root.join(directory)).unwrap();
+            }
+            std::fs::write(
+                root.join("docs/Plan/Epic/EPIC-001-收益核算.md"),
+                "---\nid: EPIC-001\ntype: epic\ntitle: 收益核算\n---\n# EPIC-001：收益核算\n",
+            )
+            .unwrap();
+            Self { root }
+        }
+        fn feature(&self, id: &str) -> PathBuf {
+            let path = self
+                .root
+                .join(format!("docs/Plan/Feature/{id}-账户能力.md"));
+            std::fs::write(&path, format!("---\nid: {id}\ntype: feature\nparent: EPIC-001\ntitle: 账户能力\nstatus: 已完成\nowner: 人工维护者\ncustom: keep-me\n---\n# {id}：账户能力\n\n## 业务说明\n人工业务规则。\n\n## 相关文档\n- [人工资料](../../LLD/manual.md)\n\n## 验证结果\n已有人工作业记录。\n")).unwrap();
+            path
+        }
+        fn execute(
+            &self,
+            run: &str,
+            attempt: i64,
+            docs: Vec<Value>,
+            before: &mut dyn FnMut() -> Result<(), String>,
+        ) -> Result<Value, String> {
+            write_documents(
+                run,
+                &node("db", attempt),
+                &self.root,
+                &json!({"documents":docs,"notApplicable":null}).to_string(),
+                before,
+                Some(false),
+            )
+            .map(|text| serde_json::from_str(&text).unwrap())
+        }
+    }
+    #[cfg(windows)]
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.root);
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn cr207_shared_model_and_multiple_models_link_real_features_once() {
+        let fixture = Fixture::new();
+        let first = fixture.feature("FEAT-001");
+        let second = fixture.feature("FEAT-002");
+        let first_original = std::fs::read_to_string(&first).unwrap();
+        let docs = vec![
+            model("account", &["FEAT-002", "FEAT-001"]),
+            model("interest", &["FEAT-001"]),
+        ];
+        let receipt = fixture
+            .execute("run-one", 1, docs.clone(), &mut || Ok(()))
+            .unwrap();
+        assert_eq!(receipt["receipt"]["atomic"], false);
+        assert_eq!(receipt["receipt"]["associationsComplete"], true);
+        assert_eq!(receipt["documents"][0]["path"], "docs/DB/DB-account.md");
+        let first_after = std::fs::read_to_string(&first).unwrap();
+        let second_after = std::fs::read_to_string(&second).unwrap();
+        assert_eq!(first_after.matches("](../../DB/DB-account.md)").count(), 1);
+        assert_eq!(first_after.matches("](../../DB/DB-interest.md)").count(), 1);
+        assert_eq!(second_after.matches("](../../DB/DB-account.md)").count(), 1);
+        assert!(!second_after.contains("DB-interest"));
+        assert_eq!(
+            first_after
+                .replace("- [DB-account：账户模型](../../DB/DB-account.md)\n\n", "")
+                .replace("- [DB-interest：账户模型](../../DB/DB-interest.md)\n\n", ""),
+            first_original
+        );
+        let mut reordered = docs;
+        reordered[0]["featureIds"] = json!(["FEAT-001", "FEAT-002"]);
+        reordered[0]["name"] = json!("忽略运行文件名.md");
+        let retry = fixture
+            .execute("run-two", 7, reordered, &mut || {
+                panic!("idempotent retry must not write")
+            })
+            .unwrap();
+        assert_eq!(retry["documents"][0]["mode"], "reused");
+        assert_eq!(std::fs::read_to_string(first).unwrap(), first_after);
+        assert_eq!(std::fs::read_to_string(second).unwrap(), second_after);
+        assert_eq!(
+            std::fs::read_dir(fixture.root.join("docs/DB"))
+                .unwrap()
+                .count(),
+            2
+        );
+        let model_text =
+            std::fs::read_to_string(fixture.root.join("docs/DB/DB-account.md")).unwrap();
+        assert!(model_text.contains("id: DB-account\n"));
+        assert!(model_text.contains("# DB-account：账户模型\n"));
+        assert!(!model_text.contains("run-one"));
+    }
+    #[cfg(windows)]
+    #[test]
+    fn cr207_underscore_models_write_distinct_files_and_feature_links() {
+        let fixture = Fixture::new();
+        let first = fixture.feature("FEAT-001");
+        let second = fixture.feature("FEAT-002");
+        let receipt = fixture
+            .execute(
+                "run",
+                1,
+                vec![
+                    model("account_01", &["FEAT-001"]),
+                    model("account_02", &["FEAT-002"]),
+                ],
+                &mut || Ok(()),
+            )
+            .unwrap();
+        let first_id = model_id("account_01").unwrap();
+        let second_id = model_id("account_02").unwrap();
+        assert_ne!(
+            receipt["documents"][0]["path"],
+            receipt["documents"][1]["path"]
+        );
+        for (feature, own, other) in [
+            (first, &first_id, &second_id),
+            (second, &second_id, &first_id),
+        ] {
+            let text = std::fs::read_to_string(feature).unwrap();
+            assert!(text.contains(&format!("../../DB/{own}.md")));
+            assert!(!text.contains(&format!("../../DB/{other}.md")));
+            assert!(fixture.root.join(format!("docs/DB/{own}.md")).is_file());
+        }
+        assert_eq!(
+            std::fs::read_dir(fixture.root.join("docs/DB"))
+                .unwrap()
+                .count(),
+            2
+        );
+    }
+    #[cfg(windows)]
+    #[test]
+    fn cr207_missing_ambiguous_and_invalid_feature_ids_do_not_write() {
+        let fixture = Fixture::new();
+        fixture.feature("FEAT-001");
+        for ids in [
+            &["FEAT-999"][..],
+            &["candidate-feature"][..],
+            &["FEAT-001", "FEAT-001"][..],
+            &[][..],
+        ] {
+            assert!(fixture
+                .execute("run", 1, vec![model("account", ids)], &mut || panic!(
+                    "invalid mapping must not write"
+                ))
+                .is_err());
+        }
+        std::fs::copy(
+            fixture.root.join("docs/Plan/Feature/FEAT-001-账户能力.md"),
+            fixture.root.join("docs/Plan/Feature/FEAT-001-重名.md"),
+        )
+        .unwrap();
+        let error = fixture
+            .execute("run", 1, vec![model("account", &["FEAT-001"])], &mut || {
+                panic!("ambiguous mapping must not write")
+            })
+            .unwrap_err();
+        assert!(error.contains("歧义"), "{error}");
+        assert_eq!(
+            std::fs::read_dir(fixture.root.join("docs/DB"))
+                .unwrap()
+                .count(),
+            0
+        );
+    }
+    #[cfg(windows)]
+    #[test]
+    fn cr207_same_key_changed_content_preserves_existing_model_and_feature() {
+        let fixture = Fixture::new();
+        let feature = fixture.feature("FEAT-001");
+        fixture
+            .execute("run", 1, vec![model("account", &["FEAT-001"])], &mut || {
+                Ok(())
+            })
+            .unwrap();
+        let original = std::fs::read_to_string(fixture.root.join("docs/DB/DB-account.md")).unwrap();
+        let feature_original = std::fs::read_to_string(&feature).unwrap();
+        let mut changed = model("account", &["FEAT-001"]);
+        changed["content"] = json!("另一份模型正文");
+        let error = fixture
+            .execute("retry", 2, vec![changed], &mut || {
+                panic!("existing conflict must not write")
+            })
+            .unwrap_err();
+        let partial: Value = serde_json::from_str(&error).unwrap();
+        assert_eq!(partial["progress"][0]["fileState"], "existing-conflict");
+        assert_eq!(
+            std::fs::read_to_string(fixture.root.join("docs/DB/DB-account.md")).unwrap(),
+            original
+        );
+        assert_eq!(std::fs::read_to_string(feature).unwrap(), feature_original);
+    }
+    #[cfg(windows)]
+    #[test]
+    fn cr207_feature_cas_drift_preserves_manual_edit_and_written_db() {
+        for change_at in [2, 3] {
+            let fixture = Fixture::new();
+            let feature = fixture.feature("FEAT-001");
+            let original = std::fs::read_to_string(&feature).unwrap();
+            let manual = format!("{original}\n手工并发编辑。\n");
+            let mut calls = 0;
+            let error = fixture
+                .execute("run", 1, vec![model("account", &["FEAT-001"])], &mut || {
+                    calls += 1;
+                    if calls == change_at {
+                        std::fs::write(&feature, &manual).unwrap();
+                    }
+                    Ok(())
+                })
+                .unwrap_err();
+            let partial: Value = serde_json::from_str(&error).unwrap();
+            assert!(error.contains("CAS"), "{error}");
+            assert_eq!(partial["progress"][0]["fileState"], "read-back");
+            assert_eq!(partial["progress"][0]["associationState"], "pending");
+            assert_eq!(std::fs::read_to_string(&feature).unwrap(), manual);
+            assert!(fixture.root.join("docs/DB/DB-account.md").exists());
+        }
+    }
+    #[cfg(windows)]
+    #[test]
+    fn cr207_feature_cas_respects_automatic_reconcile_project_lease() {
+        let fixture = Fixture::new();
+        let feature = fixture.feature("FEAT-001");
+        let original = std::fs::read_to_string(&feature).unwrap();
+        let lease = crate::commands::sync::reverse_fields::project_write_lease(
+            &fixture.root,
+            "automatic-reconcile-project",
+        )
+        .unwrap();
+        let error = fixture
+            .execute("run", 1, vec![model("account", &["FEAT-001"])], &mut || {
+                Ok(())
+            })
+            .unwrap_err();
+        assert!(error.contains("Feature关联未确认"), "{error}");
+        let partial: Value = serde_json::from_str(&error).unwrap();
+        assert_eq!(partial["progress"][0]["associationState"], "pending");
+        assert!(fixture.root.join("docs/DB/DB-account.md").exists());
+        assert_eq!(std::fs::read_to_string(feature).unwrap(), original);
+        drop(lease);
+        let retry = fixture
+            .execute(
+                "retry",
+                2,
+                vec![model("account", &["FEAT-001"])],
+                &mut || Ok(()),
+            )
+            .unwrap();
+        assert_eq!(retry["receipt"]["associationsComplete"], true);
+    }
+    #[cfg(windows)]
+    #[test]
+    fn cr207_stop_before_db_and_during_feature_cas_reports_actual_progress() {
+        for stop_at in [1, 2, 3] {
+            let fixture = Fixture::new();
+            let feature = fixture.feature("FEAT-001");
+            let original = std::fs::read_to_string(&feature).unwrap();
+            let mut calls = 0;
+            let error = fixture
+                .execute("run", 1, vec![model("account", &["FEAT-001"])], &mut || {
+                    calls += 1;
+                    if calls == stop_at {
+                        Err("cancelled".into())
+                    } else {
+                        Ok(())
+                    }
+                })
+                .unwrap_err();
+            let partial: Value = serde_json::from_str(&error).unwrap();
+            assert!(error.contains("cancelled"));
+            assert_eq!(partial["receipt"]["atomic"], false);
+            assert_eq!(partial["progress"][0]["associationState"], "pending");
+            assert_eq!(
+                fixture.root.join("docs/DB/DB-account.md").exists(),
+                stop_at != 1
+            );
+            assert_eq!(std::fs::read_to_string(&feature).unwrap(), original);
+            if stop_at != 1 {
+                let retry = fixture
+                    .execute(
+                        "retry",
+                        2,
+                        vec![model("account", &["FEAT-001"])],
+                        &mut || Ok(()),
+                    )
+                    .unwrap();
+                assert_eq!(retry["documents"][0]["mode"], "reused");
+                assert_eq!(retry["receipt"]["associationsComplete"], true);
+            }
+        }
+    }
+    #[cfg(windows)]
+    #[test]
+    fn cr207_db_drift_during_link_and_manual_related_section_conflict_are_retained() {
+        let fixture = Fixture::new();
+        let feature = fixture.feature("FEAT-001");
+        let original = std::fs::read_to_string(&feature).unwrap();
+        let mut calls = 0;
+        let error = fixture
+            .execute("run", 1, vec![model("account", &["FEAT-001"])], &mut || {
+                calls += 1;
+                if calls == 2 {
+                    std::fs::write(fixture.root.join("docs/DB/DB-account.md"), "人工模型修改")
+                        .unwrap();
+                }
+                Ok(())
+            })
+            .unwrap_err();
+        assert!(error.contains("DB原件"));
+        assert_eq!(std::fs::read_to_string(&feature).unwrap(), original);
+        assert_eq!(
+            std::fs::read_to_string(fixture.root.join("docs/DB/DB-account.md")).unwrap(),
+            "人工模型修改"
+        );
+        let fixture = Fixture::new();
+        let feature = fixture.feature("FEAT-001");
+        let manual = format!(
+            "{}\n## 相关文档\n人工重复章节。\n",
+            std::fs::read_to_string(&feature).unwrap()
+        );
+        std::fs::write(&feature, &manual).unwrap();
+        let error = fixture
+            .execute("run", 1, vec![model("account", &["FEAT-001"])], &mut || {
+                Ok(())
+            })
+            .unwrap_err();
+        assert!(error.contains("章节重复"));
+        assert!(fixture.root.join("docs/DB/DB-account.md").exists());
+        assert_eq!(std::fs::read_to_string(feature).unwrap(), manual);
+    }
 }
 
 #[cfg(test)]
@@ -1940,11 +2885,29 @@ mod tests {
     fn v6_ui_not_applicable_is_rejected_when_frontend_exists() {
         let node: NodeRun=serde_json::from_value(json!({"id":"nr","nodeId":"ui","title":"UI资料","type":"execute","status":"running","attempt":1,"reason":null,"failureClass":null,"startedAt":null,"endedAt":null,"executionTaskId":null,"executionAttemptId":null,"output":null,"input":null,"consumed":{},"usage":{},"config":{"documentKind":"ui"},"artifact":null,"review":null})).unwrap();
         let output = json!({"documents":[],"notApplicable":"项目没有前端界面"}).to_string();
-        let error = write_documents("run", &node, Path::new("."), &output, &mut || Ok(()), Some(true)).unwrap_err();
+        let error = write_documents(
+            "run",
+            &node,
+            Path::new("."),
+            &output,
+            &mut || Ok(()),
+            Some(true),
+        )
+        .unwrap_err();
         assert!(error.contains("项目存在前端"), "{error}");
-        let ok = write_documents("run", &node, Path::new("."), &output, &mut || Ok(()), Some(false)).unwrap();
+        let ok = write_documents(
+            "run",
+            &node,
+            Path::new("."),
+            &output,
+            &mut || Ok(()),
+            Some(false),
+        )
+        .unwrap();
         assert!(ok.contains("notApplicable"));
-        assert!(write_documents("run", &node, Path::new("."), &output, &mut || Ok(()), None).is_ok());
+        assert!(
+            write_documents("run", &node, Path::new("."), &output, &mut || Ok(()), None).is_ok()
+        );
     }
     #[cfg(windows)]
     #[test]
@@ -1955,8 +2918,15 @@ mod tests {
         let output = json!({"documents":[{"name":"draft.md","content":"Full design"}]}).to_string();
         let first = write_documents("run", &node, &root, &output, &mut || Ok(()), None).unwrap();
         assert!(first.contains("docs/PRD/reverse-run-node-1-draft.md"));
-        write_documents("run", &node, &root, &output, &mut || panic!("retry writes"), None)
-            .unwrap();
+        write_documents(
+            "run",
+            &node,
+            &root,
+            &output,
+            &mut || panic!("retry writes"),
+            None,
+        )
+        .unwrap();
         assert!(write_documents(
             "run",
             &node,

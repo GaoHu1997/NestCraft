@@ -263,11 +263,19 @@ pub(crate) fn automatic_reconcile(
     let mut blocked_targets = BTreeMap::<String, Value>::new();
     let mut finished = false;
     let mut verified_source_hash: Option<String> = None;
+    let mut parent_ids = BTreeSet::new();
 
     for _ in 0..MAX_AUTO_BATCHES {
         let mut review =
             load_review_with_source_cache(conn, project_id, run_id, &mut verified_source_hash)?;
         resolve_claimed_sibling_false_renames(&mut review);
+        for item in &review.items {
+            if item.comparison.kind != "story" {
+                if let Some(id) = &item.comparison.local_entity_id {
+                    parent_ids.insert(id.clone());
+                }
+            }
+        }
         let (decisions, unresolved) = automatic_decisions(&review.items, &blocked_targets);
         needs_review = unresolved;
         review.decisions = decisions;
@@ -320,6 +328,13 @@ pub(crate) fn automatic_reconcile(
                 }
             }
         }
+        for target in &receipt_targets {
+            if target["state"] == "applied" && target["kind"] != "story" {
+                if let Some(id) = target["entityId"].as_str() {
+                    parent_ids.insert(id.to_owned());
+                }
+            }
+        }
         targets.extend(receipt_targets.iter().cloned());
         batch_count += 1;
         if receipt["state"] == "conflict" {
@@ -369,6 +384,12 @@ pub(crate) fn automatic_reconcile(
             "limit":MAX_AUTO_BATCHES.saturating_mul(MAX_TARGETS)
         }));
     }
+    let parent_associations = repair_parent_links(conn, project_id, run_id, &root, &parent_ids)?;
+    for association in &parent_associations {
+        if association["state"] != "applied" && association["state"] != "unchanged" {
+            needs_review.push(association.clone());
+        }
+    }
     let read_back = targets.iter().all(|target| target["state"] == "applied");
     let status = if finished && first_error.is_none() && needs_review.is_empty() && read_back {
         "succeeded"
@@ -389,9 +410,265 @@ pub(crate) fn automatic_reconcile(
             "needsReview":needs_review,
             "readBack":read_back,
             "batchCount":batch_count,
+            "parentAssociations":parent_associations,
             "partial":status=="partial"
         }
     }))
+}
+
+fn visible_child_links(section: &str) -> BTreeSet<String> {
+    let mut links = BTreeSet::new();
+    let mut fence: Option<(char, usize)> = None;
+    let mut comment = false;
+    for line in section.lines() {
+        let trimmed = line.trim();
+        if comment || line.contains("<!--") {
+            comment = !line.contains("-->");
+            continue;
+        }
+        if line.len() - line.trim_start_matches(' ').len() > 3 || line.starts_with('\t') {
+            continue;
+        }
+        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+            let marker = trimmed.chars().next().unwrap();
+            let size = trimmed.chars().take_while(|value| *value == marker).count();
+            match fence {
+                Some((opening, length))
+                    if opening == marker && size >= length && trimmed[size..].trim().is_empty() =>
+                {
+                    fence = None
+                }
+                None => fence = Some((marker, size)),
+                _ => (),
+            }
+            continue;
+        }
+        if fence.is_none() && trimmed.starts_with("- [") {
+            if let Some((_, suffix)) = trimmed.split_once("](") {
+                if let Some((href, _)) = suffix.split_once(')') {
+                    links.insert(href.to_owned());
+                }
+            }
+        }
+    }
+    links
+}
+
+fn child_href(child: &engine::LocalRequirement) -> Result<String, String> {
+    let relative = format!(
+        "../{}",
+        child
+            .source_uri
+            .strip_prefix("docs/Plan/")
+            .ok_or("REVERSE_RECONCILE_CHILD_PATH_INVALID")?
+    );
+    Ok(relative
+        .replace('%', "%25")
+        .replace('#', "%23")
+        .replace('?', "%3F")
+        .replace('(', "%28")
+        .replace(')', "%29"))
+}
+
+fn child_links_patch(
+    content: &str,
+    children: &[&engine::LocalRequirement],
+) -> Result<String, String> {
+    let (start, end) = section_span(content, "子项")?;
+    let newline = if content.contains("\r\n") {
+        "\r\n"
+    } else {
+        "\n"
+    };
+    let mut addition = String::new();
+    let visible = visible_child_links(&content[start..end]);
+    for child in children {
+        let href = child_href(child)?;
+        if visible.contains(&href) {
+            continue;
+        }
+        let label = child
+            .fields
+            .title
+            .replace('\\', "\\\\")
+            .replace('[', "\\[")
+            .replace(']', "\\]");
+        addition.push_str(&format!(
+            "- [{}：{label}]({href}){newline}",
+            child.entity_id
+        ));
+    }
+    if addition.is_empty() {
+        return Ok(content.to_owned());
+    }
+    let section = content[start..end].replace("待核验：尚无本轮已登记子项。", "");
+    Ok(format!(
+        "{}{}{newline}{}{newline}{}",
+        &content[..start],
+        section.trim_end(),
+        addition,
+        &content[end..]
+    ))
+}
+
+fn repair_parent_links(
+    conn: &Connection,
+    project_id: &str,
+    run_id: &str,
+    root: &Path,
+    parent_ids: &BTreeSet<String>,
+) -> Result<Vec<Value>, String> {
+    let local = engine::local_requirements(root)?;
+    let mut recorded = BTreeMap::<String, BTreeSet<String>>::new();
+    let mut statement = conn.prepare("SELECT payloadJson FROM orchestration_event WHERE projectId=?1 AND eventType='reverse_parent_links_recorded'").map_err(|error| error.to_string())?;
+    let events = statement
+        .query_map([project_id], |row| row.get::<_, String>(0))
+        .map_err(|error| error.to_string())?;
+    for event in events {
+        let event: Value = serde_json::from_str(&event.map_err(|error| error.to_string())?)
+            .map_err(|error| error.to_string())?;
+        let parent = event["parentId"]
+            .as_str()
+            .ok_or("REVERSE_RECONCILE_PARENT_LINK_LEDGER_INVALID")?;
+        for child in event["childIds"]
+            .as_array()
+            .ok_or("REVERSE_RECONCILE_PARENT_LINK_LEDGER_INVALID")?
+        {
+            recorded.entry(parent.to_owned()).or_default().insert(
+                child
+                    .as_str()
+                    .ok_or("REVERSE_RECONCILE_PARENT_LINK_LEDGER_INVALID")?
+                    .to_owned(),
+            );
+        }
+    }
+    let mut receipts = Vec::new();
+    for parent in local.iter().filter(|item| {
+        parent_ids.contains(&item.entity_id)
+            && item.kind != "story"
+            && engine::is_standard_content(&item.fields.content)
+    }) {
+        let children: Vec<_> = local
+            .iter()
+            .filter(|item| item.parent_id.as_deref() == Some(parent.entity_id.as_str()))
+            .collect();
+        if children.is_empty() {
+            continue;
+        }
+        let result = (|| {
+            store::run_access(conn, project_id, run_id)?;
+            let rooted = crate::commands::fs::guard::RootedPath::new(
+                &root.to_string_lossy(),
+                &parent.source_uri,
+                false,
+            )?;
+            let original =
+                std::fs::read_to_string(&rooted.path).map_err(|error| error.to_string())?;
+            rooted.verify()?;
+            if crate::commands::projects::document_hash(&original) != parent.document_hash {
+                return Err("REVERSE_RECONCILE_PARENT_LINK_CHANGED".into());
+            }
+            let verify_children = || -> Result<(), String> {
+                for child in &children {
+                    let path = crate::commands::fs::guard::RootedPath::new(
+                        &root.to_string_lossy(),
+                        &child.source_uri,
+                        false,
+                    )?;
+                    let text =
+                        std::fs::read_to_string(&path.path).map_err(|error| error.to_string())?;
+                    path.verify()?;
+                    if crate::commands::projects::document_hash(&text) != child.document_hash {
+                        return Err("REVERSE_RECONCILE_CHILD_LINK_CHANGED".into());
+                    }
+                }
+                Ok(())
+            };
+            verify_children()?;
+            let (start, end) = section_span(&original, "子项")?;
+            let visible = visible_child_links(&original[start..end]);
+            for child in &children {
+                if recorded
+                    .get(&parent.entity_id)
+                    .is_some_and(|ids| ids.contains(&child.entity_id))
+                    && !visible.contains(&child_href(child)?)
+                {
+                    return Err("REVERSE_RECONCILE_PARENT_LINK_MANUALLY_REMOVED：曾登记的子项链接已被移除或移动，保留待核验".into());
+                }
+            }
+            let record = || {
+                store::event(
+                    conn,
+                    project_id,
+                    None,
+                    Some(run_id),
+                    None,
+                    "reverse_parent_links_recorded",
+                    json!({"parentId":parent.entity_id,"childIds":children.iter().map(|child| &child.entity_id).collect::<Vec<_>>()}),
+                )
+            };
+            let desired = child_links_patch(&original, &children)?;
+            if desired == original {
+                if recorded
+                    .get(&parent.entity_id)
+                    .is_none_or(|ids| children.iter().any(|child| !ids.contains(&child.entity_id)))
+                {
+                    record()?;
+                }
+                return Ok(
+                    json!({"entityId":parent.entity_id,"path":parent.source_uri,"state":"unchanged"}),
+                );
+            }
+            let plan_hash = store::hash(
+                json!([run_id, parent.entity_id, parent.document_hash, desired]).to_string(),
+            );
+            let plan_id = format!("parent-links-{}", plan_hash.trim_start_matches("sha256:"));
+            let input = crate::commands::sync::reverse_fields::ReviewedFieldPlanInput {
+                project_id: project_id.to_owned(),
+                plan_id: plan_id.clone(),
+                plan_hash: plan_hash.clone(),
+                targets: vec![crate::commands::sync::reverse_fields::ReviewedFieldTarget {
+                    target_id: parent.entity_id.clone(),
+                    relative_path: parent.source_uri.clone(),
+                    expected_document_hash: parent.document_hash.clone(),
+                    proposed_content: desired.clone(),
+                }],
+            };
+            let mut prepared =
+                crate::commands::sync::reverse_fields::prepare_reviewed_fields(conn, &input)?;
+            if matches!(prepared.state.as_str(), "applying" | "partial" | "unknown") {
+                prepared = crate::commands::sync::reverse_fields::reconcile_reviewed_fields(
+                    conn, project_id, &plan_id, &plan_hash,
+                )?;
+            }
+            if !matches!(prepared.state.as_str(), "prepared" | "ready" | "applied") {
+                return Err(format!(
+                    "REVERSE_RECONCILE_PARENT_LINK_PENDING:{plan_id}:{plan_hash}:{}",
+                    prepared.state
+                ));
+            }
+            store::run_access(conn, project_id, run_id)?;
+            verify_children()?;
+            let applied = crate::commands::sync::reverse_fields::apply_reviewed_fields(
+                conn, project_id, &plan_id, &plan_hash,
+            )
+            .map_err(|error| format!("{error};planId={plan_id};planHash={plan_hash}"))?;
+            let actual =
+                std::fs::read_to_string(&rooted.path).map_err(|error| error.to_string())?;
+            rooted.verify()?;
+            if applied.state != "applied" || actual != desired {
+                return Err(format!(
+                    "REVERSE_RECONCILE_PARENT_LINK_PENDING:planId={plan_id};planHash={plan_hash}"
+                ));
+            }
+            record()?;
+            Ok(
+                json!({"entityId":parent.entity_id,"path":parent.source_uri,"state":"applied","planId":plan_id,"documentHash":crate::commands::projects::document_hash(&actual)}),
+            )
+        })();
+        receipts.push(result.unwrap_or_else(|error: String| json!({"entityId":parent.entity_id,"path":parent.source_uri,"state":"pending","error":error,"note":"子项已登记，父项关联待完成；原文保留"})));
+    }
+    Ok(receipts)
 }
 
 fn persist_plan(
@@ -1763,6 +2040,28 @@ fn create_document(
     fields: &engine::RequirementFields,
     evidence: &[Value],
 ) -> Result<String, String> {
+    if engine::is_standard_content(fields.content.trim()) {
+        let title = serde_json::to_string(&fields.title).map_err(|error| error.to_string())?;
+        let parent = parent
+            .map(|id| format!("parent: {id}\n"))
+            .unwrap_or_default();
+        let mut content = format!("---\nid: {entity_id}\ntype: {kind}\n{parent}title: {title}\nstatus: 待确认\n---\n\n# {entity_id}：{}\n\n## 业务说明\n\n{}\n\n", fields.title, fields.content.trim());
+        if kind == "story" {
+            content.push_str("## 验收标准\n\n");
+            for (index, criterion) in fields.acceptance_criteria.iter().enumerate() {
+                content.push_str(&format!(
+                    "- AC-{entity_id}-{:02}：{}\n",
+                    index + 1,
+                    criterion_body(criterion)
+                ));
+            }
+            content.push('\n');
+        } else {
+            content.push_str("## 子项\n\n待核验：尚无本轮已登记子项。\n\n");
+        }
+        content.push_str("## 相关文档\n\n待核验：适用的 PRD／LLD／UI／DB 资料及不适用依据尚未登记。\n\n## 验证结果\n\n未执行；生成和登记不代表技术验证通过或用户验收。\n");
+        return Ok(content);
+    }
     let mut content = format!("---\nid: {entity_id}\ntype: {kind}\n");
     if let Some(parent) = parent {
         content.push_str(&format!("parent: {parent}\n"));
@@ -1842,21 +2141,47 @@ fn line_text<'a>(text: &'a str, span: LineSpan) -> &'a str {
 fn section_span(text: &str, title: &str) -> Result<(usize, usize), String> {
     let spans = line_spans(text);
     let marker = format!("## {title}");
-    let starts: Vec<_> = spans
+    let mut fence: Option<(char, usize)> = None;
+    let mut headings = Vec::new();
+    for (index, span) in spans.iter().enumerate() {
+        let line = line_text(text, *span);
+        let trimmed = line.trim();
+        let structural =
+            line.len() - line.trim_start_matches(' ').len() <= 3 && !line.starts_with('\t');
+        if structural && (trimmed.starts_with("```") || trimmed.starts_with("~~~")) {
+            let character = trimmed.chars().next().unwrap();
+            let size = trimmed
+                .chars()
+                .take_while(|value| *value == character)
+                .count();
+            match fence {
+                Some((opening, length))
+                    if opening == character
+                        && size >= length
+                        && trimmed[size..].trim().is_empty() =>
+                {
+                    fence = None
+                }
+                None => fence = Some((character, size)),
+                _ => (),
+            }
+        } else if fence.is_none() && line.starts_with("## ") {
+            headings.push(index);
+        }
+    }
+    let starts: Vec<_> = headings
         .iter()
-        .enumerate()
-        .filter(|(_, span)| line_text(text, **span).trim() == marker)
-        .map(|(index, _)| index)
+        .copied()
+        .filter(|index| line_text(text, spans[*index]) == marker)
         .collect();
     if starts.len() != 1 {
         return Err("REVERSE_RECONCILE_FIELD_NOT_UNIQUELY_LOCATED".into());
     }
     let heading = spans[starts[0]];
-    let end = spans
+    let end = headings
         .iter()
-        .skip(starts[0] + 1)
-        .find(|span| line_text(text, **span).starts_with("## "))
-        .map(|span| span.start)
+        .find(|index| **index > starts[0])
+        .map(|index| spans[*index].start)
         .unwrap_or(text.len());
     Ok((heading.end, end))
 }
@@ -2141,7 +2466,7 @@ fn patch_document(
             return Err("REVERSE_RECONCILE_CONTENT_NOT_SAFELY_MAPPABLE".into());
         }
         let (content_start, content_end) = section_content_span(original, "业务说明")?;
-        let replacement = next
+        let mut replacement = next
             .content
             .replace("\r\n", "\n")
             .replace('\r', "\n")
@@ -2153,6 +2478,13 @@ fn patch_document(
                     "\n"
                 },
             );
+        if original[content_start..content_end].ends_with('\n') && !replacement.ends_with('\n') {
+            replacement.push_str(if original.contains("\r\n") {
+                "\r\n"
+            } else {
+                "\n"
+            });
+        }
         append_span_edit(&mut edits, content_start, content_end, replacement);
     }
     apply_span_edits(original, edits)

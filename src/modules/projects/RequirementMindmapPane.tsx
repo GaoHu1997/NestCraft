@@ -7,7 +7,7 @@ import {
   type MindmapNode, type MindmapSourceNode,
 } from "./requirementMindmap";
 import type { ReadingSource } from "./requirementSources";
-import type { DesignModel } from "./requirementModels";
+import { resolveDeclaredModels, type DesignModel } from "./requirementModels";
 
 /** UI-CR073：拖拽判定位移阈值（像素）。 */
 const PAN_THRESHOLD = 4;
@@ -161,11 +161,12 @@ export function RequirementMindmapPane(props: MindmapPaneProps) {
     );
   }, [vision, nodes, collapsed, childIndex, rootId]);
 
-  /* CR-187／CR-189：没有显式 Feature 关联的模型收纳在默认收起的「未关联模型」面板；关系来源未加载完前不误归为未关联。 */
+  /* CR-187／CR-189：没有显式 Feature 关联的模型收纳在默认收起的「未关联模型」面板；关系来源未加载完前不误归为未关联。
+   * CR-187 修订：按解析后的实际模型身份判断已关联（含文件名别名与重名编号多文档），避免已悬挂的模型仍出现在未关联面板。 */
   const unlinkedModels = useMemo(() => {
     if (featureModelIds === undefined) return [];
     const referenced = new Set<string>();
-    for (const ids of Object.values(featureModelIds)) for (const id of ids) referenced.add(id);
+    for (const ids of Object.values(featureModelIds)) for (const id of ids) for (const model of resolveDeclaredModels(models, id)) referenced.add(model.id);
     return models.filter(model => !referenced.has(model.id));
   }, [models, featureModelIds]);
   const showUnlinked = featureModelIds !== undefined && unlinkedModels.length > 0;

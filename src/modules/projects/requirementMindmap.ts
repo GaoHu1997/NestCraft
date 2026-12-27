@@ -289,22 +289,29 @@ export function mindmapSource(
     parentId: source.node?.parentId ?? null,
     title: source.title,
   }));
-  const modelById = new Map(models.map(model => [model.id, model]));
   for (const feature of nodes) {
     if (feature.kind !== "feature" || !feature.id) continue;
     for (const modelId of featureModelIds[feature.id] ?? []) {
-      const relationId = `MODEL-LINK:${feature.id}:${modelId}`;
-      if (nodes.some(node => node.id === relationId)) continue;
-      const model = modelById.get(modelId);
-      nodes.push({
-        id: relationId,
-        kind: "model",
-        parentId: feature.id,
-        title: model?.title ?? "未找到模型文档（待核对）",
-        modelId,
-        relationFeatureId: feature.id,
-        missingModel: !model,
-      });
+      /* CR-187 修订：与 requirementModels.resolveDeclaredModels 同一口径（编号精确匹配或文件名别名匹配），
+       * 本模块保持无运行时依赖的纯投影，供只读布局验证脚本直接加载。
+       * 同一编号命中多篇模型文档时逐篇生成独立灯笼；没有匹配到任何模型文档时保留一个待核对占位。 */
+      const matched = models.filter(model => model.id === modelId || (model.aliasIds?.includes(modelId) ?? false));
+      const targets = matched.length
+        ? matched.map(model => ({ id: model.id, title: model.title, missingModel: false }))
+        : [{ id: modelId, title: "未找到模型文档（待核对）", missingModel: true }];
+      for (const target of targets) {
+        const relationId = `MODEL-LINK:${feature.id}:${target.id}`;
+        if (nodes.some(node => node.id === relationId)) continue;
+        nodes.push({
+          id: relationId,
+          kind: "model",
+          parentId: feature.id,
+          title: target.title,
+          modelId: target.id,
+          relationFeatureId: feature.id,
+          missingModel: target.missingModel,
+        });
+      }
     }
   }
   return nodes;

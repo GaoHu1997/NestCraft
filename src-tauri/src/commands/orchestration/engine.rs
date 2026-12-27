@@ -323,6 +323,52 @@ fn system_output(
         _ => Err("本地动作无效".into()),
     }
 }
+/// UI 资料节点（documentKind=ui）执行失败时，不阻塞资料汇总：宿主为其新建尝试并标为跳过。
+/// 原失败尝试保留在历史中，后续可从历史查看失败原因。
+pub fn ui_failure_skips(def: &FlowDefinition, nodes: &[NodeRun]) -> Vec<Move> {
+    let mut moves = vec![];
+    for node in nodes.iter().filter(|n| n.status == "failed") {
+        let Some(spec) = def.nodes.iter().find(|spec| spec.id == node.node_id) else {
+            continue;
+        };
+        if cfg_str(&spec.config, "documentKind", "") != "ui" {
+            continue;
+        }
+        moves.push(Move {
+            node_id: node.id.clone(),
+            status: "skipped".into(),
+            reason: Some(format!(
+                "UI 资料节点执行失败，按无 UI 跳过，不阻塞资料汇总：{}",
+                node.reason.as_deref().unwrap_or("未记录原因")
+            )),
+            output: None,
+        });
+    }
+    moves
+}
+
+/// 被上游失败阻塞、但当前已不存在阻塞入边的节点应重新评估（例如 UI 节点按不适用跳过后）。
+/// 仅返回节点 id，由调用方创建新的待执行尝试。
+pub fn blocked_without_blocking_upstream(def: &FlowDefinition, nodes: &[NodeRun]) -> Vec<String> {
+    let edges = edge_states(def, nodes);
+    nodes
+        .iter()
+        .filter(|node| node.status == "blocked")
+        .filter(|node| {
+            let incoming: Vec<_> = def
+                .edges
+                .iter()
+                .filter(|edge| edge.to == node.node_id && !edge.is_return())
+                .collect();
+            !incoming.is_empty()
+                && incoming
+                    .iter()
+                    .all(|edge| edges.get(&edge.id).map(String::as_str) != Some("blocked"))
+        })
+        .map(|node| node.node_id.clone())
+        .collect()
+}
+
 pub fn outcome(nodes: &[NodeRun]) -> Option<&'static str> {
     if nodes.iter().any(|n| n.status == "waiting_human") {
         return Some("waiting_human");

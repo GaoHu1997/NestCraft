@@ -299,6 +299,350 @@ fn candidate(story_behavior: &str) -> Value {
     })
 }
 
+fn standard_interest_candidate() -> Value {
+    let mut value = candidate("按单利公式计算并返回利息明细");
+    value["standardVersion"] = json!(1);
+    value["epics"][0]["title"] = json!("资金收益核算");
+    value["epics"][0]["outcome"] = json!("获得可复核的资金收益");
+    value["features"][0]["title"] = json!("利息计算");
+    value["stories"][0]["title"] = json!("计算定期存款利息");
+    value["stories"][0]["actor"] = json!("财务人员");
+    value["stories"][0]["goal"] = json!("计算定期存款利息");
+    value["stories"][0]["value"] = json!("核对资金收益");
+    value["stories"][0]["logicalDesign"] = json!({
+        "inputs":["本金P=10000元，年利率r=0.036，计息天数d=30，基数B=365"],
+        "outputs":["利息29.59元及计算明细"],
+        "calculations":["单利I=P×r×d/B；百分数利率先转小数"],
+        "steps":["核对参数和单位","确定计息天数及基数","计算未舍入利息","最终金额舍入并返回明细"],
+        "branches":["待核验：日期倒置、缺参数与权限失败处理未在样例代码实现"],
+        "precision":["最终金额两位小数；待核验：负值舍入、起止日计入和闰年基数"]
+    });
+    value["acceptanceCriteria"][0]["given"] = json!("本金10000元、年利率3.6%、计息30天、基数365");
+    value["acceptanceCriteria"][0]["when"] = json!("计算单利并最终保留两位小数");
+    value["acceptanceCriteria"][0]["then"] = json!("返回利息29.59元");
+    value
+}
+
+#[test]
+fn cr207_actual_auto_documents_keep_logic_omit_evidence_and_preserve_manual_edits() {
+    let mut fixture = Fixture::new_with_version(6);
+    std::fs::write(fixture.root.join(SOURCE_PATH), "pub fn interest(p: f64, r: f64, d: f64, b: f64) -> f64 {\n    let raw = p * r * d / b;\n    (raw * 100.0).round() / 100.0\n}\n").unwrap();
+    let candidate = standard_interest_candidate();
+    let run_id = fixture.automatic_candidate(&candidate);
+    let receipt = automatic_reconcile(&fixture.conn, PID, &run_id).unwrap();
+    assert_eq!(receipt["state"], "succeeded", "{receipt:#}");
+    assert!(receipt["targets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|target| target["state"] == "applied"));
+    let local = engine::local_requirements(&fixture.root).unwrap();
+    assert_eq!(local.len(), 3);
+    let projected = engine::candidate_requirements(&candidate).unwrap();
+    let mut exported = Vec::new();
+    for item in &local {
+        let text = std::fs::read_to_string(fixture.root.join(&item.source_uri)).unwrap();
+        assert!(text.contains(&format!("# {}：{}", item.entity_id, item.fields.title)));
+        assert!(!text.contains("源码证据"));
+        assert!(!text.contains(SOURCE_PATH));
+        assert!(!text.contains("（V1）"));
+        assert_eq!(
+            item.fields.content,
+            projected
+                .iter()
+                .find(|row| row.kind == item.kind)
+                .unwrap()
+                .fields
+                .content
+        );
+        if item.kind != "story" {
+            assert!(text.contains("## 子项"));
+            assert!(!text.contains("## 验收标准"));
+            assert!(text.contains(if item.kind == "epic" {
+                "../Feature/FEAT-001-利息计算.md"
+            } else {
+                "../Story/STORY-001-计算定期存款利息.md"
+            }));
+        }
+        exported.push(json!({"path":item.source_uri,"content":text}));
+    }
+    let story = local.iter().find(|row| row.kind == "story").unwrap();
+    for text in [
+        "### 逻辑设计",
+        "#### 输入",
+        "#### 输出",
+        "#### 计算与规则",
+        "#### 处理流程",
+        "#### 分支与异常",
+        "#### 精度与边界",
+        "P×r×d/B",
+        "29.59",
+        "待核验",
+    ] {
+        assert!(story.fields.content.contains(text), "{text}");
+    }
+    assert_eq!(candidate["evidenceRefs"][0]["id"], "V1");
+    let before = fixture.document_snapshot(
+        &local
+            .iter()
+            .map(|row| row.source_uri.clone())
+            .collect::<Vec<_>>(),
+    );
+    automatic_reconcile(&fixture.conn, PID, &run_id).unwrap();
+    assert_eq!(
+        before,
+        fixture.document_snapshot(
+            &local
+                .iter()
+                .map(|row| row.source_uri.clone())
+                .collect::<Vec<_>>()
+        )
+    );
+    let path = fixture.root.join(&story.source_uri);
+    let manual = std::fs::read_to_string(&path)
+        .unwrap()
+        .replace("核对参数和单位", "人工规定：先确认合同利率");
+    std::fs::write(&path, &manual).unwrap();
+    let repeated_run = fixture.automatic_candidate(&candidate);
+    automatic_reconcile(&fixture.conn, PID, &repeated_run).unwrap();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), manual);
+    if let Ok(directory) = std::env::var("NESTCRAFT_CR207_EXPORT_DIR") {
+        let directory = PathBuf::from(directory);
+        assert!(directory.is_dir());
+        std::fs::write(
+            directory.join("cr207-actual-documents.json"),
+            serde_json::to_string_pretty(&exported).unwrap(),
+        )
+        .unwrap();
+    }
+}
+
+#[test]
+fn cr207_incremental_child_links_follow_actual_registration_and_keep_manual_notes() {
+    let mut fixture = Fixture::new_with_version(6);
+    let mut candidate = standard_interest_candidate();
+    let first = fixture.automatic_candidate(&candidate);
+    automatic_reconcile(&fixture.conn, PID, &first).unwrap();
+    let local = engine::local_requirements(&fixture.root).unwrap();
+    let feature = local.iter().find(|item| item.kind == "feature").unwrap();
+    let path = fixture.root.join(&feature.source_uri);
+    let original = std::fs::read_to_string(&path).unwrap();
+    let manual = original.replace("## 子项\n", "## 子项\n\n人工说明：这段必须保留。\n");
+    std::fs::write(&path, &manual).unwrap();
+    let mut story = candidate["stories"][0].clone();
+    story["id"] = json!("T2");
+    story["title"] = json!("查询利息计算明细");
+    story["goal"] = json!("查询已有计息记录");
+    story["behavior"] = json!("按计息记录编号返回已经保存的利息明细，不重新计算");
+    story["logicalDesign"]["inputs"] = json!(["已存在的计息记录编号"]);
+    story["logicalDesign"]["outputs"] = json!(["已保存的利息明细及计息参数"]);
+    story["logicalDesign"]["calculations"] = json!(["按记录编号精确查询，不重新计算金额"]);
+    story["logicalDesign"]["steps"] =
+        json!(["校验计息记录编号", "查询已经保存的计息记录并返回明细"]);
+    story["acceptanceCriteriaIds"] = json!(["A2"]);
+    candidate["stories"].as_array_mut().unwrap().push(story);
+    let mut criterion = candidate["acceptanceCriteria"][0].clone();
+    criterion["id"] = json!("A2");
+    criterion["storyId"] = json!("T2");
+    criterion["given"] = json!("已存在计息记录");
+    criterion["when"] = json!("查询计息明细");
+    criterion["then"] = json!("返回该记录已保存的参数与利息金额，不重新计算");
+    candidate["acceptanceCriteria"]
+        .as_array_mut()
+        .unwrap()
+        .push(criterion);
+    let next = fixture.automatic_candidate(&candidate);
+    let result = automatic_reconcile(&fixture.conn, PID, &next).unwrap();
+    assert_eq!(result["state"], "succeeded", "{result:#}");
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(text.contains("人工说明：这段必须保留。"));
+    assert!(text.contains("STORY-002-查询利息计算明细.md"));
+    assert_eq!(
+        text.matches("](../Story/STORY-002-查询利息计算明细.md)")
+            .count(),
+        1
+    );
+    automatic_reconcile(&fixture.conn, PID, &next).unwrap();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+}
+
+#[test]
+fn cr207_parent_link_examples_are_not_visible_and_manual_removals_are_preserved() {
+    let mut fixture = Fixture::new_with_version(6);
+    let candidate = standard_interest_candidate();
+    let run_id = fixture.automatic_candidate(&candidate);
+    automatic_reconcile(&fixture.conn, PID, &run_id).unwrap();
+    let local = engine::local_requirements(&fixture.root).unwrap();
+    let feature = local.iter().find(|item| item.kind == "feature").unwrap();
+    let story = local.iter().find(|item| item.kind == "story").unwrap();
+    let original = std::fs::read_to_string(fixture.root.join(&feature.source_uri)).unwrap();
+    let href = child_href(story).unwrap();
+    let example = format!("## 子项\n\n```md\n- [示例]({href})\n```\n\n## 验证结果\n");
+    let patched = child_links_patch(&example, &[story]).unwrap();
+    assert_eq!(patched.matches(&href).count(), 2);
+    let (start, end) = section_span(&patched, "子项").unwrap();
+    assert_eq!(
+        visible_child_links(&patched[start..end]),
+        BTreeSet::from([href.clone()])
+    );
+    let removed = original
+        .lines()
+        .filter(|line| !line.contains(&format!("]({href})")))
+        .collect::<Vec<_>>()
+        .join("\n")
+        + "\n";
+    std::fs::write(fixture.root.join(&feature.source_uri), &removed).unwrap();
+    let result = automatic_reconcile(&fixture.conn, PID, &run_id).unwrap();
+    assert_eq!(result["state"], "partial");
+    assert!(result.to_string().contains("PARENT_LINK_MANUALLY_REMOVED"));
+    assert_eq!(
+        std::fs::read_to_string(fixture.root.join(&feature.source_uri)).unwrap(),
+        removed
+    );
+}
+
+#[test]
+fn cr207_parent_link_partial_plan_reconciles_before_same_run_retry() {
+    let mut fixture = Fixture::new_with_version(6);
+    let candidate = standard_interest_candidate();
+    let run_id = fixture.automatic_candidate(&candidate);
+    automatic_reconcile(&fixture.conn, PID, &run_id).unwrap();
+    let local = engine::local_requirements(&fixture.root).unwrap();
+    let feature = local.iter().find(|item| item.kind == "feature").unwrap();
+    let mut next = local
+        .iter()
+        .find(|item| item.kind == "story")
+        .unwrap()
+        .clone();
+    next.entity_id = "STORY-002".into();
+    next.source_uri = "docs/Plan/Story/STORY-002-额外计息记录.md".into();
+    next.fields.title = "查询额外计息记录".into();
+    let content = create_document(
+        &next.entity_id,
+        "story",
+        next.parent_id.as_deref(),
+        &next.fields,
+        &[],
+    )
+    .unwrap();
+    std::fs::write(fixture.root.join(&next.source_uri), &content).unwrap();
+    next.document_hash = crate::commands::projects::document_hash(&content);
+    let story = local.iter().find(|item| item.kind == "story").unwrap();
+    let original = std::fs::read_to_string(fixture.root.join(&feature.source_uri)).unwrap();
+    let desired = child_links_patch(&original, &[story, &next]).unwrap();
+    let plan_hash =
+        store::hash(json!([run_id, feature.entity_id, feature.document_hash, desired]).to_string());
+    let plan_id = format!("parent-links-{}", plan_hash.trim_start_matches("sha256:"));
+    crate::commands::sync::reverse_fields::prepare_reviewed_fields(
+        &fixture.conn,
+        &crate::commands::sync::reverse_fields::ReviewedFieldPlanInput {
+            project_id: PID.into(),
+            plan_id: plan_id.clone(),
+            plan_hash: plan_hash.clone(),
+            targets: vec![crate::commands::sync::reverse_fields::ReviewedFieldTarget {
+                target_id: feature.entity_id.clone(),
+                relative_path: feature.source_uri.clone(),
+                expected_document_hash: feature.document_hash.clone(),
+                proposed_content: desired.clone(),
+            }],
+        },
+    )
+    .unwrap();
+    fixture
+        .conn
+        .execute(
+            "UPDATE reverse_field_write_plan SET state='partial' WHERE projectId=?1 AND planId=?2",
+            params![PID, plan_id],
+        )
+        .unwrap();
+    let result = repair_parent_links(
+        &fixture.conn,
+        PID,
+        &run_id,
+        &fixture.root,
+        &BTreeSet::from([feature.entity_id.clone()]),
+    )
+    .unwrap();
+    assert_eq!(result[0]["state"], "applied", "{result:#?}");
+    assert_eq!(
+        std::fs::read_to_string(fixture.root.join(&feature.source_uri)).unwrap(),
+        desired
+    );
+}
+
+#[test]
+fn cr207_multiline_logic_isolated_from_document_sections_including_crlf() {
+    let mut fixture = Fixture::new_with_version(6);
+    let mut candidate = standard_interest_candidate();
+    candidate["stories"][0]["logicalDesign"]["steps"] = json!([
+        "按阶段处理：\r\n## 参数校验\r\n核对本金与利率",
+        "```text\n## 示例伪代码\nP * r * d / B\n```"
+    ]);
+    let run = fixture.automatic_candidate(&candidate);
+    let result = automatic_reconcile(&fixture.conn, PID, &run).unwrap();
+    assert_eq!(result["state"], "succeeded", "{result:#}");
+    let story = engine::local_requirements(&fixture.root)
+        .unwrap()
+        .into_iter()
+        .find(|item| item.kind == "story")
+        .unwrap();
+    let projected = engine::candidate_requirements(&candidate)
+        .unwrap()
+        .into_iter()
+        .find(|item| item.kind == "story")
+        .unwrap();
+    assert_eq!(story.fields.content, projected.fields.content);
+    assert!(story.fields.content.contains("#### 精度与边界"));
+    assert!(story.fields.content.contains("    ## 参数校验"));
+    let actual = std::fs::read_to_string(fixture.root.join(&story.source_uri)).unwrap();
+    let crlf = actual.replace('\n', "\r\n");
+    std::fs::write(fixture.root.join(&story.source_uri), &crlf).unwrap();
+    let reread = engine::local_requirements(&fixture.root)
+        .unwrap()
+        .into_iter()
+        .find(|item| item.kind == "story")
+        .unwrap();
+    assert_eq!(reread.fields.content, projected.fields.content);
+}
+
+#[test]
+fn cr207_standard_logic_rejects_missing_and_nontext_fields() {
+    let candidate = standard_interest_candidate();
+    for field in ["given", "when", "then"] {
+        let mut leak = candidate.clone();
+        leak["acceptanceCriteria"][0][field] = json!("返回利息明细（源码证据V1：src/main.rs:1-4）");
+        assert!(engine::candidate_requirements(&leak)
+            .unwrap_err()
+            .contains("source_evidence_in_business_text"));
+    }
+    let mut leak = candidate.clone();
+    leak["stories"][0]["logicalDesign"]["inputs"] = json!(["源码证据V1：src/main.rs:1-4"]);
+    assert!(engine::candidate_requirements(&leak)
+        .unwrap_err()
+        .contains("source_evidence_in_business_text"));
+    for field in [
+        "inputs",
+        "outputs",
+        "calculations",
+        "steps",
+        "branches",
+        "precision",
+    ] {
+        let mut bad = candidate.clone();
+        bad["stories"][0]["logicalDesign"]
+            .as_object_mut()
+            .unwrap()
+            .remove(field);
+        assert!(engine::candidate_requirements(&bad)
+            .unwrap_err()
+            .contains("logicalDesign"));
+        bad["stories"][0]["logicalDesign"][field] = json!([42]);
+        assert!(engine::candidate_requirements(&bad)
+            .unwrap_err()
+            .contains("logicalDesign"));
+    }
+}
+
 fn story_item(review: &Value) -> &Value {
     review["items"]
         .as_array()

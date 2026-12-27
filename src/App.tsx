@@ -97,11 +97,12 @@ export default function App() {
   const navigation = usePaneWidth("home", "navigation", { default: 224, min: 176, max: 320, side: "left", containerRef: bodyRef, minCenter: 480, disabled: routeKey(route) !== "home" });
   /* CR-196：主菜单普通（224px）/ 极窄（64px）两形态；偏好持久化在 setting_default(global)。
      ≤960px 视口固定极窄图标栏（沿用现有窄屏限制，不提供展开）。 */
-  const [navMode, setNavMode] = useState<"normal" | "narrow">("normal");
+  /* 主菜单默认极窄（64px）；仅当用户显式保存过 normal 才展开为 224px。 */
+  const [navMode, setNavMode] = useState<"normal" | "narrow">("narrow");
   const [narrowViewport, setNarrowViewport] = useState(() => typeof window !== "undefined" && window.innerWidth <= 960);
   useEffect(() => {
     let alive = true;
-    api.getSetting("ui.mainNav.mode").then((value) => { if (alive) setNavMode(value === "narrow" ? "narrow" : "normal"); }).catch(() => {});
+    api.getSetting("ui.mainNav.mode").then((value) => { if (alive) setNavMode(value === "normal" ? "normal" : "narrow"); }).catch(() => {});
     return () => { alive = false; };
   }, []);
   useEffect(() => {
@@ -117,6 +118,25 @@ export default function App() {
       return next;
     });
   }, []);
+  /* 极窄图标栏的悬浮提示：自绘快速浮层（60ms 出现），替代浏览器原生 title 的秒级延迟。 */
+  const [navTip, setNavTip] = useState<{ text: string; top: number; left: number } | null>(null);
+  const navTipTimer = useRef<number | null>(null);
+  const hideNavTip = useCallback(() => {
+    if (navTipTimer.current !== null) { window.clearTimeout(navTipTimer.current); navTipTimer.current = null; }
+    setNavTip(null);
+  }, []);
+  const showNavTip = useCallback((target: HTMLElement, text: string) => {
+    if (navTipTimer.current !== null) window.clearTimeout(navTipTimer.current);
+    navTipTimer.current = window.setTimeout(() => {
+      navTipTimer.current = null;
+      const rect = target.getBoundingClientRect();
+      const nav = target.closest("#mainNav")?.getBoundingClientRect();
+      const anchorRight = Math.max(rect.right, nav ? nav.right : 0);
+      setNavTip({ text, top: Math.round(rect.top + rect.height / 2), left: Math.round(anchorRight + 10) });
+    }, 60);
+  }, []);
+  useEffect(() => () => { if (navTipTimer.current !== null) window.clearTimeout(navTipTimer.current); }, []);
+  useEffect(() => { if (!compactNav) hideNavTip(); }, [compactNav, hideNavTip]);
   const navCounts = { projects: projects.length, knowledge: libraries.length, servers: hosts.length };
   const navAriaLabel = (item: NavItem) => item.page === "projects" ? `项目管理（${projects.length} 个项目）`
     : item.page === "knowledge" ? `知识库（${libraries.length} 个知识库）`
@@ -468,28 +488,25 @@ export default function App() {
           hidden={detail || (!compactNav && !navigation.visible)}
           style={compactNav ? { width: 64, minWidth: 0, maxWidth: "none", flexShrink: 0, flexBasis: 64 } : { ...navigation.style, flexBasis: navigation.width }}
         >
+          {/* 主菜单折叠开关已移至底部头像上方；顶部仅保留「工作空间」标题（极窄时隐藏）。 */}
           <div className="nc-nav-head">
             <span className="nav-label">工作空间</span>
-            <button
-              type="button" className="nc-nav-toggle" id="navToggle"
-              aria-label={navMode === "narrow" ? "展开主菜单" : "收起主菜单"}
-              title={navMode === "narrow" ? "展开主菜单" : "收起主菜单"}
-              aria-expanded={navMode === "narrow" ? "false" : "true"}
-              aria-controls="mainNav"
-              onClick={toggleNavMode}
-            ><Icon name="panelLeft" size={17} /></button>
           </div>
-          <nav className="nc-nav-list" aria-label="工作空间导航">
+          <nav className="nc-nav-list" aria-label="工作空间导航" onScroll={hideNavTip}>
             {NAV_GROUPS.map(group => (
               <div key={group.label} className="nc-nav-group" role="group" aria-label={group.label}>
                 {group.items.map(item => (
                   <button
                     key={item.page}
                     className={`nav-item ${activePage === item.page ? "active" : ""}`}
-                    onClick={() => go({ page: item.page })}
-                    title={navAriaLabel(item)}
+                    onClick={() => { hideNavTip(); go({ page: item.page }); }}
+                    title={compactNav ? undefined : navAriaLabel(item)}
                     aria-label={navAriaLabel(item)}
                     aria-current={activePage === item.page ? "page" : undefined}
+                    onMouseEnter={compactNav ? event => showNavTip(event.currentTarget, navAriaLabel(item)) : undefined}
+                    onMouseLeave={compactNav ? hideNavTip : undefined}
+                    onFocus={compactNav ? event => showNavTip(event.currentTarget, navAriaLabel(item)) : undefined}
+                    onBlur={compactNav ? hideNavTip : undefined}
                   >
                     <Icon name={item.icon} /><span>{item.label}</span>
                     {(item.page === "projects" || item.page === "knowledge" || item.page === "servers") && <span className="nc-nav-count">{navCounts[item.page]}</span>}
@@ -499,11 +516,30 @@ export default function App() {
             ))}
           </nav>
           {/* CR-070：侧栏「当前项目」「快捷入口」分区删除；仅保留工作空间导航与底部头像入口。 */}
-          <span className="cr51-avatar-frame nc-side-avatar-frame">
-            <button className="nc-side-user" onClick={() => { setSettingsPlugin(null); setSettingsOpenConfig(false); setSettingsOpen(true); }} aria-label="设置与账户">
-              <UserAvatar size={30} photo={avatarPhoto} /><span className="grow"><b>{profile.name}</b><small>{profile.role}</small></span><Icon name="settings" size={15} />
-            </button>
-          </span>
+          <div className="nc-nav-foot">
+            <button
+              type="button" className="nc-nav-toggle" id="navToggle"
+              aria-label={navMode === "narrow" ? "展开主菜单" : "收起主菜单"}
+              aria-expanded={navMode === "narrow" ? "false" : "true"}
+              aria-controls="mainNav"
+              onClick={() => { hideNavTip(); toggleNavMode(); }}
+              onMouseEnter={compactNav ? event => showNavTip(event.currentTarget, "展开主菜单") : undefined}
+              onMouseLeave={compactNav ? hideNavTip : undefined}
+              onBlur={compactNav ? hideNavTip : undefined}
+            ><NavChevrons dir={navMode === "narrow" ? "right" : "left"} /></button>
+            <span className="cr51-avatar-frame nc-side-avatar-frame">
+              <button
+                className="nc-side-user"
+                onClick={() => { hideNavTip(); setSettingsPlugin(null); setSettingsOpenConfig(false); setSettingsOpen(true); }}
+                aria-label="设置与账户"
+                onMouseEnter={compactNav ? event => showNavTip(event.currentTarget, "设置与账户") : undefined}
+                onMouseLeave={compactNav ? hideNavTip : undefined}
+                onBlur={compactNav ? hideNavTip : undefined}
+              >
+                <UserAvatar size={30} photo={avatarPhoto} /><span className="grow"><b>{profile.name}</b><small>{profile.role}</small></span><Icon name="settings" size={15} />
+              </button>
+            </span>
+          </div>
           {!compactNav && <ResizeHandle pane={navigation} label="管理导航" />}
         </aside>
         <main className="main nc-main">
@@ -560,7 +596,18 @@ export default function App() {
             hostId:view.hostId,planId:view.planId,jobId:view.jobId});
           setApprovalQueueOpen(false);openObject({page:"server",hostId:view.hostId});}}
         decide={(item, decision) => void decideApproval(item, decision)} onClose={closeApprovalQueue} />
+      {navTip && compactNav && <div className="nc-nav-tip" role="tooltip" style={{ top: navTip.top, left: navTip.left }}>{navTip.text}</div>}
     </div>
+  );
+}
+
+function NavChevrons({ dir }: { dir: "left" | "right" }) {
+  return (
+    <svg className="nc-nav-chevrons" width={16} height={16} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      {dir === "left"
+        ? <><path d="M13 6l-6 6 6 6" /><path d="M19 6l-6 6 6 6" /></>
+        : <><path d="M11 6l6 6-6 6" /><path d="M5 6l6 6-6 6" /></>}
+    </svg>
   );
 }
 

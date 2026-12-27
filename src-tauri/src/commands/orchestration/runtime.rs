@@ -477,6 +477,15 @@ fn exec_prompt_with_shard_instruction(
     )
 }
 
+fn append_model_document_instruction(reverse_v6: bool, node: &NodeRun, prompt: &mut String) {
+    if reverse_v6 {
+        if let Some(instruction) = super::reverse_template::model_document_instruction(node) {
+            prompt.push_str("\n\n");
+            prompt.push_str(instruction);
+        }
+    }
+}
+
 fn exec_prompt_with_shard_instruction_policy(
     official_reverse: bool,
     reverse_v6: bool,
@@ -4042,6 +4051,7 @@ async fn execute_node(
                 prompt,
             )?
         };
+        append_model_document_instruction(is_reverse_v6(&detail.definition), node, &mut prompt);
         if source_index.is_some() && reverse_v5_fact_task.is_none() && reverse_candidate.is_none() {
             prompt.push_str(&frozen_source_instruction(source_index.as_deref()));
         }
@@ -6135,6 +6145,13 @@ async fn process(
         std::fs::write(path, prompt).map_err(|_| "exec_failed：无法写入 CLI 提示词文件")?;
     }
     use crate::commands::chat::CliLaunch;
+    /* BUG-066：Claude Code 在 Windows 读 stdin 管道偶发竞态（约 3 秒后报 “no stdin data received …
+       Input must be provided” 并退出 1）；提示词在命令行上限内时改用 `-p <prompt>` 直接传入，
+       超长提示词与评审通道保持 stdin。原生 claude.exe 上限 32767 字符，留出参数余量取 28000。 */
+    let claude_prompt_arg = (cli == "claude"
+        && !review_only
+        && prompt.chars().count() <= CLAUDE_PROMPT_ARG_MAX_CHARS)
+        .then_some(prompt);
     let launch = if review_gateway.is_some() {
         CliLaunch::RestrictedArtifactReview
     } else if review_only {
@@ -6146,12 +6163,14 @@ async fn process(
             final_message: final_message.as_deref(),
             prompt_file: prompt_file.as_deref(),
             file_output,
+            prompt_arg: claude_prompt_arg,
         }
     } else {
         CliLaunch::OrchestrationBroker {
             final_message: final_message.as_deref(),
             prompt_file: prompt_file.as_deref(),
             file_output,
+            prompt_arg: claude_prompt_arg,
         }
     };
     let mut child = crate::commands::chat::spawn_cli_scoped(
@@ -6224,17 +6243,22 @@ async fn process(
                 String::from_utf8(bytes).map_err(|_| "exec_failed：CLI 结果不是 UTF-8 文本")?;
             return Ok(());
         }
-        let mut stdin = child.stdin.take().ok_or("CLI输入管道不可用")?;
-        stdin
-            .write_all(prompt.as_bytes())
-            .await
-            .map_err(|_| "CLI输入写入失败")?;
-        stdin
-            .write_all(b"\n")
-            .await
-            .map_err(|_| "CLI输入写入失败")?;
-        stdin.flush().await.map_err(|_| "CLI输入写入失败")?;
-        drop(stdin);
+        if claude_prompt_arg.is_some() {
+            // BUG-066：提示词已经通过 `-p <prompt>` 传入，不再写 stdin。
+            drop(child.stdin.take());
+        } else {
+            let mut stdin = child.stdin.take().ok_or("CLI输入管道不可用")?;
+            stdin
+                .write_all(prompt.as_bytes())
+                .await
+                .map_err(|_| "CLI输入写入失败")?;
+            stdin
+                .write_all(b"\n")
+                .await
+                .map_err(|_| "CLI输入写入失败")?;
+            stdin.flush().await.map_err(|_| "CLI输入写入失败")?;
+            drop(stdin);
+        }
         let mut stream = tokio::io::BufReader::new(child.stdout.take().ok_or("CLI输出管道不可用")?);
         let mut line = Vec::new();
         let event_limit = cli_event_limit(review_only);
@@ -6487,6 +6511,8 @@ fn append_cli_exit_code(error: String, exit_code: Option<i32>) -> String {
 fn safe_process_failure(raw: &str, exit_code: Option<i32>) -> String {
     append_cli_exit_code(safe_error(raw), exit_code)
 }
+/// BUG-066：Claude `-p <prompt>` 作为命令行参数时，Windows CreateProcess 总上限 32767 字符，留出参数余量。
+const CLAUDE_PROMPT_ARG_MAX_CHARS: usize = 28_000;
 const MAX_NODE_MESSAGE_BYTES: usize = 64 * 1024;
 const MAX_NODE_MESSAGES: usize = 500;
 
@@ -6792,6 +6818,21 @@ fn usage(value: &Value) -> Usage {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cr207_saved_v6_db_prompt_receives_host_contract_without_mutation() {
+        let node: NodeRun = serde_json::from_value(json!({"id":"n","nodeId":"db","title":"DB资料","type":"exec","status":"running","attempt":1,"consumed":[],"usage":{},"config":{"resultAction":"write-design-documents","documentKind":"db","prompt":"旧合同 documents name content"}})).unwrap();
+        let original = node.config.clone();
+        let mut prompt = "旧合同 documents name content".to_owned();
+        append_model_document_instruction(true, &node, &mut prompt);
+        assert!(prompt.starts_with("旧合同 documents name content"));
+        assert!(prompt.contains("modelKey"));
+        assert!(prompt.contains("featureIds"));
+        assert_eq!(node.config, original);
+        let mut legacy = "旧合同".to_owned();
+        append_model_document_instruction(false, &node, &mut legacy);
+        assert_eq!(legacy, "旧合同");
+    }
 
     #[test]
     fn review_gate_failure_keeps_original_member_failure() {

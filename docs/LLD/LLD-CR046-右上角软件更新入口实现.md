@@ -1,5 +1,14 @@
 # LLD-CR046：右上角软件更新入口实现方案
 
+## v0.0.18 发布集成（2026-12-26）
+
+- 授权：用户原话「版本号+1，推送到gjthub，需要通过ci检测，触发构建」。同步五处版本并发布当前正式工作区成果；排除本地临时文件、应用数据及忽略的验证证据，不替换本机便携版。
+- 起点：本地与远端 `main` 均为 `a941d96c83cda75dc551a36d31dd2bfbcaba5461`，版本 0.0.17；package.json、package-lock.json、src-tauri/Cargo.toml、Cargo.lock、tauri.conf.json 统一升为 0.0.18。依赖、CI 和 Release 工作流不改。
+- 工作区范围：纳入已存在的 BUG-066 Claude stdin 竞态修复、CR-206 UI 资料失败处理、CR-207 逆向需求标准化与逻辑设计、CR-205／CR-196 相关界面与文档更新及其现有正式源码／需求／设计／验证脚本。遵照各源文件记录的状态与未验项；尤其 CR-207 Rust 定向测试程序本地受 `0xC0000006 STATUS_IN_PAGE_ERROR` 阻断、真实模型和完整视觉未验证，CI 不等同逐项验收。
+- 本地检查：`npm run build` 通过；`cargo check --manifest-path src-tauri/Cargo.toml --offline --locked --all-targets` 通过（3 分 40 秒）；`npm ci --dry-run --ignore-scripts --no-audit --no-fund` 通过。Vite 分包与既有 Rust 警告保留；`git diff --check` 发现 CR-192 LLD 文件末尾多余空行，已移除。
+- 发布顺序：暂存并审查正式改动 → 普通提交和推送 main → 等待同一提交 CI 成功 → 推送新 `v0.0.18` 标签 → 核对 Release Windows Portable 构建与资产。失败则修复后重新 CI；不强推、不移动旧标签。
+- 当前状态：版本同步与本地构建检查已通过；远端提交、CI、标签与 Release 结果待实际执行后回填。
+
 ## v0.0.17 发布集成（2026-12-25）
 
 - 授权：用户本轮原话「版本号+1，提交代码到 github,需要通过 ci 检测，并触发构建」。本次为既有成果发布集成；允许同步版本、提交推送现有正式成果、执行检查及触发既有构建，不启动跨 Feature 新业务开发，不替换本机便携版或用户数据。

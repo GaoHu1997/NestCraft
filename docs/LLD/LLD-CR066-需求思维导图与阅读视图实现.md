@@ -126,6 +126,21 @@
 - 实际流程缺口：原型资源与书面设计已更新，但进入软件修改前未完成可视核验／覆盖准入及总览登记；后续尝试受浏览器点击超时与截图不可用阻塞。本增量不满足完整 UI 准入与视觉验收门槛，不记为完成；需补齐可视核验后复检实现。
 - 2026-12-17 续验：专用打开文档统一切阅读方式；原型排序／折叠／目录共用展示父关系，布局使用副本。导图按完整源关系而非折叠可见性分析可达；对不可达分量先沿父链找到代表，再向下标记分量，单代表挂根并标 broken，不改源关系。覆盖缺父、可达／不可达循环、后代先出现及正常折叠，45 项专项和 60 项 CR-153 回归通过；浏览器仍点击超时／截图不可用，R3-03/04 保持未验证。
 
+## 3.6 2026-12-26 模型关联解析修复（CR-187 修订）
+
+- 关联需求：[CR-187](../PRD/CR-187-需求导图节点详情与模型特性关联.md) 2026-12-26 修订、[STORY-010 AC-49](../Plan/Story/STORY-010-需求树与详细文档预览.md#cr-187-模型关联解析修复2026-12-26)。
+- 触发与授权：用户 2026-12-26 反馈「产生的导图中为什么模型没有挂在特性下面」并指令「修复一下，会不会是反复执行流程导致的」。核实与反复执行流程无关：挂接关系只由当前 Feature 源文档的编号解析决定，`declaredModelIds` 为纯函数、`readDesignModels` 在途请求完成后即清除、模型与编号每次从磁盘重读，没有跨次累加或被流程改写的状态。直接修复授权来自该指令；本次只改关联解析，不改 UI 布局、需求层级或持久化。
+- 修复前的解析缺口（三处都在只读投影层）：
+  1. `declaredModelIds` 用 `\]\([^)]*\)` 剥掉了 Markdown 链接目标，而本仓 Feature 文档绝大多数把模型写成 `[DB](../../DB/DB-CR174-xxx.md)`／`[数据](../DB/DB-CR078-xxx.md)`，`DB-编号` 只在链接地址里，导致 68 个 Feature 只有 13 个、65 篇模型只有 10 篇能挂上，其余 55 个进入未关联面板。
+  2. `parseModelTitle` 要求 `DB-编号：标题` 带冒号；`# DB-CR130 新会话默认值数据契约`、`# DB-CR133 …`、`# DB-CR136 / FEAT-031：…` 会退化成文件名派生 id（尾部带 `--`），与 Feature 写的编号无法匹配。
+  3. `modelById` 以模型编号为键，`DB-CR032`（逆向分片检查点／同步基线与语义追踪）与 `DB-CR107-FEAT020`（产物证据绑定／阶段证据计划）两组同编号文档后者覆盖前者；`DB-CR088-知识库链接索引.md` 标题编号是 `DB-CR086`，Feature 按文件名写 `DB-CR088` 也匹配不上。
+- 选定方案（实现位置）：
+  - `src/modules/projects/requirementModels.ts`：`declaredModelIds` 仅剔除代码围栏与 http(s) URL，保留正文、标题、链接文字和链接目标中的 `DB-编号`；`parseModelTitle` 识别以 `DB-编号` 开头的标题（编号后可为结尾／空白／冒号／顿号／斜杠）并清理分隔符；`DesignModel` 增加 `aliasIds`（文件名携带的其它 DB 编号）；新增 `resolveDeclaredModels(models, declaredId)` 按精确编号或别名解析；`loadDesignModels` 对重名编号的后续文档给出 `编号#序号` 唯一 id 并把原编号记入 `aliasIds`。
+  - `src/modules/projects/requirementMindmap.ts`：`mindmapSource` 用同一口径（模块保持只读、无运行时 import，供 vm 加载的 `verify-cr066-project-root` 直接运行）逐篇生成 `MODEL-LINK:<featureId>:<modelId>` 灯笼，命中多篇各生成一条；只有声明编号匹配不到任何模型文档时才生成 `missingModel` 待核对占位。
+  - `src/modules/projects/RequirementMindmapPane.tsx`：`unlinkedModels` 改为按解析后的实际模型 id 判定已关联，避免别名或重名文档已悬挂仍出现在「未关联模型」。
+- 验证：`npx tsc --noEmit`、`npm run build` 通过；新增 `node scripts/verify-requirement-model-links.mjs` **8/8**（链接目标／围栏／URL、冒号／无冒号／斜杠标题、文件名别名、重名多文档、投影与灯笼布局）；`verify-bug023-models.mjs` 6/6、`verify-cr066-project-root.mjs` 45/45、`verify-cr189-software.mjs` **36/36** 通过。本仓真实 `docs/` 模拟：65 篇模型文档（含 `DB-CR032#2`、`DB-CR107-FEAT020#2` 重名）、68 个 Feature 中 28 个挂灯笼共 59 条、关联 32 个模型、未关联 33 个（修复前 13 Feature／14 条／10 模型／55 未关联）。`verify-cr187-cr188-software.mjs` 是 CR-189 之前的老脚本（等待默认展开的未关联面板与 Story 同列断言），超时属既有历史脚本失配，不是本次回归依据。
+- 未验与边界：真实 Tauri／WebView2、真实项目源界面操作与用户验收未执行；未重新打包或替换便携版。数据库：不适用（仍为只读投影，无持久化变更）。
+
 ## 4. 兼容性与风险
 
 - **命名改动范围**：仅显示层。`kind` 取值仍是 `vision`，编号规则不变，后端协议不变。

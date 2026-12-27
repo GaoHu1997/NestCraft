@@ -52,3 +52,19 @@
 | 界面设计 | `docs/UI/orchestration-cr143/reverse-v6.js`、[UI-CR143 §CR-192](../UI/文档/UI-CR143-通用编排与节点会话.md#cr-192-reverse6-补全设计资料2026-12-24ui-cr151-v4) | 脚本语法检查与设计说明；完整桌面视觉／动态滚动未验证 |
 
 未执行／未验证：真实模型端到端逆向运行、文档实际落盘的 CLI 全链路、桌面视觉与 UI-SCROLL-001 动态对照。以上保持待验证，不因脚本或编译通过而宣称已完成。
+
+<a id="cr207"></a>
+
+## CR-207：逆向需求标准化（本轮授权，不替换便携版）
+
+- 单特性执行身份：项目 a387421a-3117-4522-bc4c-9c2c059fdb4c／FEAT-005／STORY-142 AC-36～40；main@a941d96 加既有未提交修改。范围与授权以 [CR-207](../PRD/CR-207-逆向需求统一格式与逻辑设计.md) 为准。本轮用户同时明确授权生成、校验、写入与模型关联的跨文件必要改动；归属仍为逆向生成责任，不编码 FEAT-003 导图或通用编排功能。
+- 真正 v6 路径：reverse_facts → reverse_synthesis → reverse_reconcile::candidate_requirements → reverse_reconcile_store::create_document。旧 §2.2 的 registration_batch_v6 去证据不是实际自动落盘唯一路径，保持历史结果，本轮补上实际路径。
+- 名称：事实合同增加可选但新提示词必需的 epicTitle/featureTitle/storyTitle，分别是业务领域目标、完整能力、动作＋业务对象；宿主不将触发条件直接作为新标准名称。旧封存事实缺字段保留旧身份，并明确未知，不猜测归并或截断名称。新字段不进入现有 actor/outcome/goal/trigger 身份哈希，避免纯显示变化漂移身份。
+- 逻辑：结构化 logicalDesign 含 inputs/outputs/calculations/steps/branches/precision 六个字符串数组，各项须有具体内容或明确待核验/不适用依据。新增字段完整贯通严格字段白名单、跨组归并、capability、candidate与渲染。未知不套用示例参数，不把缺源标逻辑完成。
+- 正文：候选投影与本地投影对称保留三级/四级章节，外层保留唯一“业务说明”以复用受管字段CAS；create_document按kind产生真实编号标题、Story AC、相关文档/验证结果，不再给Epic/Feature空AC，不再嵌入证据。已保存旧文档不批量迁移；安全对账保人工变更。
+- 模型：v6 DB生成项增加 modelKey/title/featureIds；外层documents仍为原合同，旧资料不自动补造关联。host按稳定键分配 DB编号，校验实际登记的Feature，create-new与读回后安全补Feature相关文档；内部证据仍保留。已有同键异正文、人工冲突或CAS变化不覆盖；两次文件副作用不是原子事务。关联补丁保留所有原元数据/正文、幂等去重，读取源hash后再次比对；停止与权限复检继承before_write。
+- UI准入：先建立并实际查看 [UI-CR207-v1](../UI/文档/UI-CR207-逆向需求标准正文.md)，唯一入口 ?design=requirement-standard-cr207，登记总览后改源码。UI-SCROLL-001采用UI-CR049-v1，700ms，正文/模型表/窄屏动态验证；不改正式滚动机制。
+- 允许源码：reverse_facts.rs、reverse_synthesis.rs、reverse_reconcile.rs、reverse_reconcile_store.rs、reverse_coverage.rs、reverse_template.rs、templates.ts及对应定向测试；必要模块注册仅本生成helper。runtime/run的既有改动不回退、不覆盖；F003三导图文件不修改；无数据库迁移、依赖或便携data变更。
+- 验证：定向Rust测试贯通事实→实际Plan文件，缺项/非法字段/证据/旧版本/人工保护/重复执行；DB模型编号→Feature链接→既有F003 parser；前端类型检查；合成生成正文在真实阅读器隔离渲染，同条件设计对照。真实模型、真实Tauri和用户验收未执行时保持未验证。
+- 独审收敛：新DB合同通过runtime的v6专用追加进入实际prompt，已保存定义不改；编号不符合消费端完整语法的原键按hash分配。父子链接不写入预计划正文，实际子项落盘回读后独立CAS补链，回执为parentAssociations；已写关系记录在既有orchestration_event，人工删除保留待核验；不确定字段计划先reconcile到ready/applied再应用。链接去重忽略围栏/缩进代码/注释。业务/AC字段证据过滤覆盖所有实际渲染值；数据续行隔离与围栏感知回读保留逻辑章节。
+- 最终状态：TypeScript类型、CR143 38/38、CR155 8/8、既有模型解析8/8通过；Cargo正式库及测试类型检查最终38.88秒exit0。Rust运行测试未启动：测试程序编译此前两次超时，隔离manifest构建后rustc以0xC0000006退出。软件视觉/真实模型未验证，见[REPORT-CR207](../Test/REPORT-CR207-逆向需求标准化验证.md)。源码已修改，不替换便携版；原记录的未提交状态截至本次发布集成前，提交/CI结果以v0.0.18发布记录为准。

@@ -15,6 +15,404 @@ const PATH_STATES: &[&str] = &[
 ];
 const MAX_BYTES: usize = 8 * 1024 * 1024;
 const ERROR_PREFIX: &str = "reverse_contract_invalid：";
+pub(super) const LOGICAL_DESIGN_FIELDS: &[&str] = &[
+    "inputs",
+    "outputs",
+    "calculations",
+    "steps",
+    "branches",
+    "precision",
+];
+const STANDARD_TITLES: &[&str] = &["epicTitle", "featureTitle", "storyTitle"];
+
+fn pending(text: &str) -> bool {
+    text.starts_with("待核验：") || text.starts_with("待核验:")
+}
+
+pub(super) fn business_title_valid(text: &str, kind: &str) -> bool {
+    let text = text.trim();
+    if pending(text) {
+        return text.chars().count() > 5
+            && !text.contains(['\n', '\r', '\t', '\0', '#', '/', '\\'])
+            && !["sha256", "nestcraft-reverse", "EPIC-", "FEAT-", "STORY-"]
+                .iter()
+                .any(|s| text.contains(*s));
+    }
+    if text.chars().count() < (if kind == "storyTitle" { 4 } else { 2 })
+        || text.chars().count() > 32
+        || text.contains([
+            '\n', '\r', '\t', '\0', '：', ':', '，', ',', '；', ';', '#', '/', '\\',
+        ])
+        || text.contains("sha256")
+        || text.contains("nestcraft-reverse")
+        || [
+            "EPIC-",
+            "FEAT-",
+            "STORY-",
+            "指定参数",
+            "当用户",
+            "之后",
+            "一键生成",
+        ]
+        .iter()
+        .any(|s| text.contains(*s))
+    {
+        return false;
+    }
+    if kind != "storyTitle" {
+        return !["发起", "触发", "指定", "调用函数", "部署"]
+            .iter()
+            .any(|s| text.starts_with(*s));
+    }
+    let actions = [
+        "计算",
+        "核算",
+        "创建",
+        "新建",
+        "查询",
+        "查看",
+        "修改",
+        "更新",
+        "删除",
+        "保存",
+        "提交",
+        "审核",
+        "审批",
+        "导入",
+        "导出",
+        "生成",
+        "执行",
+        "取消",
+        "配置",
+        "管理",
+        "分配",
+        "绑定",
+        "解除",
+        "启用",
+        "停用",
+        "发送",
+        "接收",
+        "同步",
+        "恢复",
+        "重试",
+        "获取",
+        "筛选",
+        "校验",
+        "验证",
+        "登记",
+        "统计",
+        "结算",
+        "支付",
+        "退款",
+        "上传",
+        "下载",
+        "打开",
+        "关闭",
+        "选择",
+        "添加",
+        "移除",
+        "运行",
+        "暂停",
+        "终止",
+        "连接",
+        "断开",
+        "归档",
+        "搜索",
+        "复制",
+        "重命名",
+    ];
+    actions.iter().any(|action| {
+        text.strip_prefix(*action).is_some_and(|object| {
+            object.chars().count() >= 2
+                && ![
+                    "操作", "处理", "结果", "参数", "内容", "流程", "功能", "请求", "数据",
+                ]
+                .contains(&object)
+        })
+    })
+}
+
+fn logical_item_valid(text: &str) -> bool {
+    let text = text.trim();
+    if text.is_empty() || text.contains('\0') {
+        return false;
+    }
+    for prefix in ["待核验", "不适用"] {
+        if let Some(reason) = text.strip_prefix(prefix) {
+            return reason.trim_start_matches(['：', ':', ' ']).chars().count() >= 2;
+        }
+    }
+    ![
+        "输入",
+        "输出",
+        "计算",
+        "规则",
+        "处理流程",
+        "分支",
+        "精度",
+        "无",
+        "未知",
+        "TODO",
+        "待补充",
+    ]
+    .contains(&text)
+        && text.chars().count() >= 4
+}
+
+fn visit_business_texts(row: &Value, location: &str, visit: &mut impl FnMut(&str, &str)) {
+    fn walk(value: &Value, location: &str, visit: &mut impl FnMut(&str, &str)) {
+        match value {
+            Value::String(text) => visit(location, text),
+            Value::Array(items) => {
+                for (index, item) in items.iter().enumerate() {
+                    walk(item, &format!("{location}/{index}"), visit);
+                }
+            }
+            Value::Object(fields) => {
+                for (field, value) in fields {
+                    if field != "evidenceRefs" {
+                        let field = field.replace('~', "~0").replace('/', "~1");
+                        walk(value, &format!("{location}/{field}"), visit);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    if let Some(fields) = row.as_object() {
+        for (field, value) in fields {
+            if ![
+                "id",
+                "parentId",
+                "capabilityIds",
+                "surfaceIds",
+                "acceptanceCriteriaIds",
+                "evidenceRefs",
+                "evidenceIds",
+                "claimType",
+                "confidence",
+            ]
+            .contains(&field.as_str())
+            {
+                let field = field.replace('~', "~0").replace('/', "~1");
+                walk(value, &format!("{location}/{field}"), visit);
+            }
+        }
+    }
+}
+
+fn source_evidence_marker(text: &str) -> Option<&'static str> {
+    if text.contains("冻结源码证据") {
+        return Some("业务文本包含冻结源码证据标记");
+    }
+    if text.contains("源码证据") {
+        return Some("业务文本包含源码证据标记");
+    }
+    let lowercase = text.to_ascii_lowercase();
+    if [
+        "sha256:",
+        "sha256：",
+        "sha256=",
+        "sourcehash=",
+        "sourcehash:",
+        "sourcehash：",
+    ]
+    .iter()
+    .any(|marker| lowercase.contains(*marker))
+    {
+        return Some("业务文本包含内部源码哈希清单标记");
+    }
+    None
+}
+
+fn check_standard_business_texts(check: &mut Check, candidate: &Value) {
+    let mut paths = BTreeSet::new();
+    let mut hashes = BTreeSet::new();
+    for reference in candidate["evidenceRefs"].as_array().into_iter().flatten() {
+        if let Some(path) = reference["path"].as_str().filter(|path| !path.is_empty()) {
+            paths.insert(path.replace('\\', "/").to_ascii_lowercase());
+        }
+        if let Some(hash) = reference["sourceHash"]
+            .as_str()
+            .filter(|hash| !hash.is_empty())
+        {
+            hashes.insert(hash.to_ascii_lowercase());
+            if let Some(digest) = hash.strip_prefix("sha256:").filter(|digest| {
+                digest.len() == 64 && digest.bytes().all(|byte| byte.is_ascii_hexdigit())
+            }) {
+                hashes.insert(digest.to_ascii_lowercase());
+            }
+        }
+    }
+    for field in ["epics", "features", "stories", "acceptanceCriteria"] {
+        for (index, row) in candidate[field]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .enumerate()
+        {
+            visit_business_texts(row, &format!("/{field}/{index}"), &mut |location, text| {
+                let normalized = text.replace('\\', "/").to_ascii_lowercase();
+                let lowercase = text.to_ascii_lowercase();
+                let reason = source_evidence_marker(text).or_else(|| {
+                    if paths.iter().any(|path| normalized.contains(path)) {
+                        Some("业务文本包含当前候选的内部源码证据路径")
+                    } else if hashes.iter().any(|hash| lowercase.contains(hash)) {
+                        Some("业务文本包含当前候选的内部源码证据哈希")
+                    } else {
+                        None
+                    }
+                });
+                if let Some(reason) = reason {
+                    check.fail("source_evidence_in_business_text", location, reason);
+                }
+            });
+        }
+    }
+}
+
+pub(super) fn validate_standard_business_texts(candidate: &Value) -> Result<(), String> {
+    let mut check = Check::default();
+    check_standard_business_texts(&mut check, candidate);
+    check.finish(Value::Null).map(|_| ())
+}
+
+pub(super) fn normalize_standard_fields(row: &mut Value) -> Result<(), String> {
+    if !row.is_object() {
+        return Err("standard_fields_object_required".into());
+    }
+    let mut leak = None;
+    visit_business_texts(row, "", &mut |location, text| {
+        if leak.is_none() {
+            if let Some(reason) = source_evidence_marker(text) {
+                leak = Some(format!(
+                    "source_evidence_in_business_text:{location}:{reason}"
+                ));
+            }
+        }
+    });
+    if let Some(reason) = leak {
+        return Err(reason);
+    }
+    let mut unknowns = Vec::new();
+    for field in STANDARD_TITLES {
+        let title = match row.get(*field) {
+            None => format!("待核验：缺少{field}业务名称"),
+            Some(value) => {
+                let text = value
+                    .as_str()
+                    .ok_or_else(|| format!("{field}_text_required"))?;
+                if text.contains('\0') {
+                    return Err(format!("{field}_invalid_text"));
+                }
+                if business_title_valid(text, field) {
+                    text.trim().to_owned()
+                } else {
+                    format!("待核验：{field}缺少合格业务名称或具体业务对象")
+                }
+            }
+        };
+        if pending(&title) {
+            unknowns.push(title.clone());
+        }
+        row[*field] = json!(title);
+    }
+    match row.get("logicalDesign") {
+        None => row["logicalDesign"] = json!({}),
+        Some(value) if value.is_object() => {}
+        _ => return Err("logicalDesign_object_required".into()),
+    }
+    if row["logicalDesign"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .any(|key| !LOGICAL_DESIGN_FIELDS.contains(&key.as_str()))
+    {
+        return Err("logicalDesign_unknown_field".into());
+    }
+    for field in LOGICAL_DESIGN_FIELDS {
+        let rows = match row["logicalDesign"].get(*field) {
+            None => vec![json!(format!(
+                "待核验：缺少logicalDesign.{field}的源码可证设计"
+            ))],
+            Some(value) => {
+                let rows = value
+                    .as_array()
+                    .ok_or_else(|| format!("logicalDesign.{field}_array_required"))?;
+                for item in rows {
+                    if item.as_str().is_none_or(|text| !logical_item_valid(text)) {
+                        return Err(format!("logicalDesign.{field}_specific_text_required"));
+                    }
+                }
+                if rows.is_empty() {
+                    vec![json!(format!(
+                        "待核验：logicalDesign.{field}没有可核验设计内容"
+                    ))]
+                } else {
+                    rows.clone()
+                }
+            }
+        };
+        for item in &rows {
+            if item.as_str().is_some_and(pending) {
+                unknowns.push(item.as_str().unwrap().to_owned());
+            }
+        }
+        row["logicalDesign"][*field] = json!(rows);
+    }
+    if row.get("unknowns").is_none() {
+        row["unknowns"] = json!([]);
+    }
+    let target = row["unknowns"]
+        .as_array_mut()
+        .ok_or("unknowns_array_required")?;
+    for unknown in unknowns {
+        let unknown = json!(unknown);
+        if !target.contains(&unknown) {
+            target.push(unknown);
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn merge_standard_fields(target: &mut Value, incoming: &Value) -> Result<(), String> {
+    if target.get("logicalDesign").is_none() && incoming.get("logicalDesign").is_none() {
+        return Ok(());
+    }
+    let mut source = incoming.clone();
+    normalize_standard_fields(target)?;
+    normalize_standard_fields(&mut source)?;
+    for field in STANDARD_TITLES {
+        let left = target[*field].as_str().unwrap();
+        let right = source[*field].as_str().unwrap();
+        let title = if left.contains("跨组业务名称不一致") {
+            left.to_owned()
+        } else if right.contains("跨组业务名称不一致") {
+            right.to_owned()
+        } else if left == right || pending(right) {
+            left.to_owned()
+        } else if pending(left) {
+            right.to_owned()
+        } else {
+            let mut names = [left, right];
+            names.sort();
+            format!(
+                "待核验：{field}跨组业务名称不一致（{}／{}）",
+                names[0], names[1]
+            )
+        };
+        target[*field] = json!(title);
+    }
+    for field in LOGICAL_DESIGN_FIELDS {
+        let rows = target["logicalDesign"][*field].as_array_mut().unwrap();
+        for item in source["logicalDesign"][*field].as_array().unwrap() {
+            if !rows.contains(item) {
+                rows.push(item.clone());
+            }
+        }
+    }
+    Ok(())
+}
 
 #[derive(Default)]
 struct Check {
@@ -587,6 +985,23 @@ fn validate_shard_with_policy(
     }
     let assigned = c.refs(&value, "surfaceIds", "", None, false);
     same_set(&mut c, &assigned, &expected, "/surfaceIds");
+    if allow_unresolved_empty_facet {
+        for (index, row) in value
+            .get_mut("capabilities")
+            .and_then(Value::as_array_mut)
+            .into_iter()
+            .flatten()
+            .enumerate()
+        {
+            if let Err(reason) = normalize_standard_fields(row) {
+                c.fail(
+                    "invalid_standard_fields",
+                    &format!("/capabilities/{index}"),
+                    reason,
+                );
+            }
+        }
+    }
     let caps = c.rows(&value, "capabilities", "");
     if expected.is_empty() {
         c.text(&value["notApplicable"], "reason", "/notApplicable");
@@ -785,6 +1200,57 @@ fn validate_requirements_with_policy(
     let f = frozen(&mut c, snapshots);
     let mut value = candidate.clone();
     let evidence = bind(&mut c, &mut value, &f);
+    if allow_unresolved_empty_facet {
+        if value
+            .get("standardVersion")
+            .is_some_and(|version| version.as_u64() != Some(1))
+        {
+            c.fail(
+                "invalid_standard_version",
+                "/standardVersion",
+                "只支持standardVersion:1",
+            );
+        }
+        if value["standardVersion"] == 1 {
+            check_standard_business_texts(&mut c, &value);
+            for (index, row) in value["stories"]
+                .as_array_mut()
+                .into_iter()
+                .flatten()
+                .enumerate()
+            {
+                if let Err(reason) = normalize_standard_fields(row) {
+                    c.fail(
+                        "invalid_standard_fields",
+                        &format!("/stories/{index}"),
+                        reason,
+                    );
+                }
+            }
+            for (field, kind) in [
+                ("epics", "epicTitle"),
+                ("features", "featureTitle"),
+                ("stories", "storyTitle"),
+            ] {
+                for (index, row) in value[field]
+                    .as_array_mut()
+                    .into_iter()
+                    .flatten()
+                    .enumerate()
+                {
+                    if let Some(text) = row["title"].as_str() {
+                        if !business_title_valid(text, kind) {
+                            c.fail(
+                                "invalid_business_title",
+                                &format!("/{field}/{index}/title"),
+                                "标题必须是简短业务名称；Story须含动作和业务对象",
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
     let epics = c.rows(&value, "epics", "");
     let features = c.rows(&value, "features", "");
     let stories = c.rows(&value, "stories", "");
@@ -935,6 +1401,9 @@ fn validate_requirements_with_policy(
     for (id, row) in &epics {
         let loc = format!("/epics/{id}");
         title(&mut c, row, &loc);
+        if allow_unresolved_empty_facet && value["standardVersion"] == 1 {
+            gaps_from(&mut gaps, row, &loc);
+        }
         c.texts(row, &["actor", "outcome"], &loc);
         if row.get("parentId").is_some_and(|v| !v.is_null()) {
             c.fail("invalid_parent", &loc, "Epic不能有父项");
@@ -944,6 +1413,9 @@ fn validate_requirements_with_policy(
     for (id, row) in &features {
         let loc = format!("/features/{id}");
         title(&mut c, row, &loc);
+        if allow_unresolved_empty_facet && value["standardVersion"] == 1 {
+            gaps_from(&mut gaps, row, &loc);
+        }
         c.text(row, "value", &loc);
         let parent = c.text(row, "parentId", &loc);
         if !epic_ids.contains(parent) {
@@ -1456,6 +1928,22 @@ fn merge_fact_pages(c: &mut Check, pages: &[Value], kind: &str, snapshots: &Valu
 fn merge_pages(c: &mut Check, pages: &[Value], snapshots: &Value) -> Value {
     let f = frozen(c, snapshots);
     let mut merged = json!({"kind":"requirements_candidate","schemaVersion":1});
+    for (index, page) in pages.iter().enumerate() {
+        if let Some(version) = page.get("standardVersion") {
+            if merged
+                .get("standardVersion")
+                .is_some_and(|previous| previous != version)
+            {
+                c.fail(
+                    "page_metadata_conflict",
+                    &format!("/pages/{index}/standardVersion"),
+                    "跨页正文标准版本冲突",
+                );
+            } else {
+                merged["standardVersion"] = version.clone();
+            }
+        }
+    }
     for field in [
         "epics",
         "features",
@@ -1715,7 +2203,12 @@ fn render(
             if include_evidence {
                 out.push_str(&format!("## {id}\n\n- Given：{}\n- When：{}\n- Then：{}\n- 验证状态：unverified\n- 证据：{}\n\n",ac["given"].as_str().unwrap_or(""),ac["when"].as_str().unwrap_or(""),ac["then"].as_str().unwrap_or(""),ac["evidenceRefs"]));
             } else {
-                out.push_str(&format!("## {id}\n\n- Given：{}\n- When：{}\n- Then：{}\n- 验证状态：unverified\n\n",ac["given"].as_str().unwrap_or(""),ac["when"].as_str().unwrap_or(""),ac["then"].as_str().unwrap_or("")));
+                out.push_str(&format!(
+                    "## {id}\n\n- Given：{}\n- When：{}\n- Then：{}\n- 验证状态：unverified\n\n",
+                    ac["given"].as_str().unwrap_or(""),
+                    ac["when"].as_str().unwrap_or(""),
+                    ac["then"].as_str().unwrap_or("")
+                ));
             }
         }
     }
@@ -1858,6 +2351,230 @@ fn registration_batch_with_policy(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cr207_standard_facts_reject_evidence_markers_in_business_texts_only() {
+        for (field, value, location) in [
+            ("epicTitle", json!("源码证据任务领域"), "/epicTitle"),
+            ("actor", json!("冻结源码证据管理员"), "/actor"),
+            (
+                "rules",
+                json!(["## 源码证据\nV1：src/interest.rs:1-4"]),
+                "/rules/0",
+            ),
+            (
+                "unknowns",
+                json!(["SHA256：内部源码哈希清单"]),
+                "/unknowns/0",
+            ),
+            (
+                "logicalDesign",
+                json!({"inputs":["源码证据V1：src/interest.rs:1-4"]}),
+                "/logicalDesign/inputs/0",
+            ),
+        ] {
+            let mut row = json!({});
+            row[field] = value;
+            let error = normalize_standard_fields(&mut row).unwrap_err();
+            assert!(
+                error.contains("source_evidence_in_business_text") && error.contains(location),
+                "{error}"
+            );
+        }
+        let evidence =
+            json!([{"id":"V1","path":"src/interest.rs","sourceHash":"sha256:private-source"}]);
+        let mut row = json!({"evidenceRefs":evidence,"evidenceIds":["V1"],"logicalDesign":{"inputs":["业务版本V1用于利息规则选择"]}});
+        normalize_standard_fields(&mut row).unwrap();
+        assert_eq!(row["evidenceRefs"], evidence);
+    }
+
+    #[test]
+    fn cr207_standard_candidate_rejects_current_source_paths_in_all_business_fields() {
+        let (snapshots, inventory, shards, original) = fixture();
+        for (entity, field, value, suffix) in [
+            ("epics", "title", json!("src/main.rs业务成果"), "/title"),
+            ("epics", "actor", json!("src/main.rs管理员"), "/actor"),
+            ("epics", "outcome", json!("处理src/main.rs来源"), "/outcome"),
+            ("features", "value", json!("读取SRC\\MAIN.RS源码"), "/value"),
+            (
+                "features",
+                "rules",
+                json!(["读取src/main.rs:1-4"]),
+                "/rules/0",
+            ),
+            (
+                "features",
+                "dependencies",
+                json!(["依赖src/main.rs源码"]),
+                "/dependencies/0",
+            ),
+            (
+                "stories",
+                "behavior",
+                json!("完成src/main.rs处理"),
+                "/behavior",
+            ),
+            (
+                "stories",
+                "unknowns",
+                json!(["待核验：src/main.rs处理规则"]),
+                "/unknowns/0",
+            ),
+            (
+                "stories",
+                "logicalDesign",
+                json!({"inputs":["输入来自src/main.rs:1-4"]}),
+                "/logicalDesign/inputs/0",
+            ),
+        ] {
+            let mut candidate = original.clone();
+            candidate["standardVersion"] = json!(1);
+            candidate[entity][0][field] = value;
+            let error =
+                validate_requirements_v6(&candidate, &inventory, &shards, &snapshots).unwrap_err();
+            assert!(
+                error.contains("source_evidence_in_business_text"),
+                "{error}"
+            );
+            assert!(error.contains(&format!("/{entity}/0{suffix}")), "{error}");
+            assert!(error.contains("内部源码证据路径"), "{error}");
+            assert_eq!(candidate["evidenceRefs"], original["evidenceRefs"]);
+        }
+    }
+
+    #[test]
+    fn cr207_standard_candidate_rejects_hash_digest_after_frozen_binding() {
+        let (mut snapshots, inventory, shards, mut candidate) = fixture();
+        let digest = "a".repeat(64);
+        snapshots["__sourceScope"]["evidenceFiles"]["src/main.rs"]["hash"] =
+            json!(format!("sha256:{digest}"));
+        candidate["standardVersion"] = json!(1);
+        candidate["stories"][0]["logicalDesign"] =
+            json!({"precision":[format!("内部校验值{}", digest.to_uppercase())]});
+        assert!(candidate["evidenceRefs"][0].get("sourceHash").is_none());
+        let error =
+            validate_requirements_v6(&candidate, &inventory, &shards, &snapshots).unwrap_err();
+        assert!(
+            error.contains("source_evidence_in_business_text"),
+            "{error}"
+        );
+        assert!(
+            error.contains("/stories/0/logicalDesign/precision/0"),
+            "{error}"
+        );
+        assert!(error.contains("内部源码证据哈希"), "{error}");
+        assert!(!error.contains(&digest.to_uppercase()));
+    }
+
+    #[test]
+    fn cr207_standard_candidate_preserves_internal_evidence_and_business_short_ids() {
+        let (snapshots, inventory, shards, mut candidate) = fixture();
+        candidate["standardVersion"] = json!(1);
+        candidate["epics"][0]["outcome"] = json!("支持业务版本V1完成任务");
+        candidate["features"][0]["rules"] = json!(["业务编号V1选择任务规则"]);
+        candidate["stories"][0]["behavior"] = json!("返回V1版任务结果");
+        candidate["stories"][0]["logicalDesign"] =
+            json!({"inputs":["输入业务版本V1以选择任务规则"]});
+        let checked =
+            validate_requirements_v6(&candidate, &inventory, &shards, &snapshots).unwrap();
+        assert_eq!(checked["stories"][0]["behavior"], "返回V1版任务结果");
+        assert_eq!(checked["stories"][0]["evidenceRefs"], json!(["V1"]));
+        assert_eq!(checked["evidenceRefs"][0]["path"], "src/main.rs");
+        assert_eq!(checked["evidenceRefs"][0]["sourceHash"], "sha256:source");
+    }
+
+    #[test]
+    fn cr207_source_evidence_business_rejection_does_not_upgrade_legacy_candidates() {
+        let (snapshots, inventory, shards, mut candidate) = fixture();
+        candidate["stories"][0]["rules"] = json!(["源码证据V1：src/main.rs:1-4"]);
+        assert!(validate_requirements(&candidate, &inventory, &shards, &snapshots).is_ok());
+        assert!(validate_requirements_v6(&candidate, &inventory, &shards, &snapshots).is_ok());
+        candidate["standardVersion"] = json!(1);
+        let error =
+            validate_requirements_v6(&candidate, &inventory, &shards, &snapshots).unwrap_err();
+        assert!(error.contains("source_evidence_in_business_text"));
+        assert!(error.contains("/stories/0/rules/0"));
+    }
+
+    #[test]
+    fn cr207_standard_candidate_accepts_marker_and_explicit_missing_logic_gaps() {
+        let (snapshots, inventory, shards, mut candidate) = fixture();
+        let legacy = validate_requirements(&candidate, &inventory, &shards, &snapshots).unwrap();
+        candidate["standardVersion"] = json!(1);
+        let checked =
+            validate_requirements_v6(&candidate, &inventory, &shards, &snapshots).unwrap();
+        assert_eq!(checked["standardVersion"], 1);
+        assert_eq!(checked["validation"]["status"], "partial");
+        assert_eq!(legacy["validation"]["status"], "valid");
+        assert!(legacy["stories"][0].get("logicalDesign").is_none());
+        for field in LOGICAL_DESIGN_FIELDS {
+            assert!(checked["stories"][0]["logicalDesign"][*field][0]
+                .as_str()
+                .unwrap()
+                .starts_with("待核验："));
+        }
+        assert!(candidate["stories"][0].get("logicalDesign").is_none());
+    }
+
+    #[test]
+    fn cr207_standard_candidate_rejects_missing_business_object_and_invalid_logic_types() {
+        let (snapshots, inventory, shards, mut candidate) = fixture();
+        candidate["standardVersion"] = json!(1);
+        candidate["stories"][0]["title"] = json!("发起一键生成");
+        assert!(
+            validate_requirements_v6(&candidate, &inventory, &shards, &snapshots)
+                .unwrap_err()
+                .contains("invalid_business_title")
+        );
+        candidate["stories"][0]["title"] = json!("执行合法任务");
+        for invalid in [
+            json!(null),
+            json!([]),
+            json!("逻辑正文"),
+            json!({"inputs":[true]}),
+            json!({"precision":"两位小数"}),
+            json!({"formulas":[]}),
+        ] {
+            candidate["stories"][0]["logicalDesign"] = invalid;
+            assert!(
+                validate_requirements_v6(&candidate, &inventory, &shards, &snapshots)
+                    .unwrap_err()
+                    .contains("invalid_standard_fields")
+            );
+        }
+        candidate["stories"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("logicalDesign");
+        candidate["standardVersion"] = json!(2);
+        assert!(
+            validate_requirements_v6(&candidate, &inventory, &shards, &snapshots)
+                .unwrap_err()
+                .contains("invalid_standard_version")
+        );
+    }
+
+    #[test]
+    fn cr207_standard_logic_requires_specific_unknown_or_not_applicable_reasons() {
+        for invalid in ["不适用", "待核验", "待核验：", "输入", "未知", ""] {
+            let mut row = json!({"logicalDesign":{"inputs":[invalid]}});
+            assert!(normalize_standard_fields(&mut row).is_err(), "{invalid}");
+        }
+        let mut row = json!({"logicalDesign":{"inputs":["待核验：源码没有展开输入参数"],"precision":["不适用：此故事没有数值计算和日期处理"]}});
+        normalize_standard_fields(&mut row).unwrap();
+        assert_eq!(
+            row["logicalDesign"]["precision"][0],
+            "不适用：此故事没有数值计算和日期处理"
+        );
+        assert_eq!(row["logicalDesign"]["outputs"].as_array().unwrap().len(), 1);
+        let mut empty = json!({"logicalDesign":{"inputs":[]}});
+        normalize_standard_fields(&mut empty).unwrap();
+        assert!(empty["logicalDesign"]["inputs"][0]
+            .as_str()
+            .unwrap()
+            .starts_with("待核验："));
+    }
+
     fn fixture() -> (Value, Value, Vec<Value>, Value) {
         let snapshots = json!({"__sourceScope":{"snapshotId":"snapshot-fixture","manifestHash":"sha256:manifest","paths":["src/main.rs"],"evidenceFiles":{"src/main.rs":{"hash":"sha256:source","totalLines":20}}}});
         let refs = json!([{"id":"V1","path":"src/main.rs","startLine":1,"endLine":4}]);

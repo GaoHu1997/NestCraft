@@ -4142,6 +4142,8 @@ pub(crate) enum CliLaunch<'a> {
         final_message: Option<&'a std::path::Path>,
         prompt_file: Option<&'a std::path::Path>,
         file_output: bool,
+        /// Claude 提示词直接作为 `-p <prompt>` 传入（避免 Windows 下 stdin 管道竞态）；None 仍走 stdin。
+        prompt_arg: Option<&'a str>,
     },
     /// Ordinary node execution with the host-owned MCP broker. This is kept
     /// separate from the legacy orchestration launch so a broker setup failure
@@ -4150,7 +4152,33 @@ pub(crate) enum CliLaunch<'a> {
         final_message: Option<&'a std::path::Path>,
         prompt_file: Option<&'a std::path::Path>,
         file_output: bool,
+        prompt_arg: Option<&'a str>,
     },
+}
+
+/// BUG-066：npm 安装登记的是 `claude.cmd` 垫片，经 cmd.exe 的命令行上限只有 8191 字符；
+/// 提示词作为 `-p <prompt>` 传入时改为直接启动包内 `claude.exe`（CreateProcess 上限 32767）。
+/// 找不到原生可执行文件时保持原路径，不改变其他环境的启动方式。
+fn claude_native_binary(cli_bin: &str) -> String {
+    let path = std::path::Path::new(cli_bin);
+    let is_shim = path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("cmd") || ext.eq_ignore_ascii_case("bat"));
+    if is_shim {
+        if let Some(dir) = path.parent() {
+            let native = dir
+                .join("node_modules")
+                .join("@anthropic-ai")
+                .join("claude-code")
+                .join("bin")
+                .join("claude.exe");
+            if native.is_file() {
+                return native.to_string_lossy().into_owned();
+            }
+        }
+    }
+    cli_bin.to_string()
 }
 
 /// 编排评审使用关闭工具的通道；普通会话保持原有参数与权限语义。
@@ -4203,7 +4231,7 @@ pub(crate) fn spawn_cli_scoped(
 
     let mut cmd = match cli_id {
         "claude" => {
-            let mut c = Command::new(&cli_bin);
+            let mut c = Command::new(claude_native_binary(&cli_bin));
             // CR-099：五档与界面一致。plan/agent/auto/full 均映射到 CLI 原生 --permission-mode，
             // 沿用 Claude Code 自身语义（auto 由原生审核通道裁决，不在此另加旗标）。
             let permission_mode = match permission_id {
@@ -4213,8 +4241,19 @@ pub(crate) fn spawn_cli_scoped(
                 Some("full") => "bypassPermissions",
                 _ => "default",
             };
-            c.arg("-p")
-                .arg("--output-format")
+            /* BUG-066：Claude Code 2.1.357 在 Windows 读取 stdin 管道存在竞态，偶发 3 秒后
+               “no stdin data received … Input must be provided” 退出 1；提示词能放进命令行时
+               由调用方用 `-p <prompt>` 直接传入，不再依赖 stdin。 */
+            let prompt_arg = match launch {
+                CliLaunch::Orchestration { prompt_arg, .. }
+                | CliLaunch::OrchestrationBroker { prompt_arg, .. } => prompt_arg,
+                _ => None,
+            };
+            c.arg("-p");
+            if let Some(prompt) = prompt_arg {
+                c.arg(prompt);
+            }
+            c.arg("--output-format")
                 .arg("stream-json")
                 .arg("--verbose")
                 .arg("--include-partial-messages")

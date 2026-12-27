@@ -182,7 +182,12 @@ fn build_actor_canonical_map(raw_actors: &BTreeSet<String>) -> BTreeMap<String, 
         let group_key = if key.is_empty() { &clean } else { &key };
         let canonical = groups[group_key]
             .iter()
-            .min_by(|a, b| a.chars().count().cmp(&b.chars().count()).then_with(|| a.cmp(b)))
+            .min_by(|a, b| {
+                a.chars()
+                    .count()
+                    .cmp(&b.chars().count())
+                    .then_with(|| a.cmp(b))
+            })
             .cloned()
             .unwrap_or(clean);
         map.insert(actor.clone(), canonical);
@@ -225,7 +230,12 @@ fn build_phrase_canonical_map(raw_phrases: &BTreeSet<String>) -> BTreeMap<String
     for members in clusters.into_values() {
         let canonical = members
             .iter()
-            .min_by(|a, b| a.chars().count().cmp(&b.chars().count()).then_with(|| a.cmp(b)))
+            .min_by(|a, b| {
+                a.chars()
+                    .count()
+                    .cmp(&b.chars().count())
+                    .then_with(|| a.cmp(b))
+            })
             .cloned()
             .unwrap_or_default();
         for member in members {
@@ -235,13 +245,44 @@ fn build_phrase_canonical_map(raw_phrases: &BTreeSet<String>) -> BTreeMap<String
     let mut map = BTreeMap::new();
     for raw in raw_phrases {
         let clean = clean_label(raw);
-        let canonical = clean_to_canonical
-            .get(&clean)
-            .cloned()
-            .unwrap_or(clean);
+        let canonical = clean_to_canonical.get(&clean).cloned().unwrap_or(clean);
         map.insert(raw.clone(), canonical);
     }
     map
+}
+
+fn standard_title<'a>(capabilities: impl Iterator<Item = &'a Value>, field: &str) -> String {
+    let mut names = BTreeSet::new();
+    let mut unknowns = BTreeSet::new();
+    for capability in capabilities {
+        if let Some(text) = capability[field].as_str() {
+            if text.starts_with("待核验") {
+                unknowns.insert(text.to_owned());
+            } else {
+                names.insert(text.to_owned());
+            }
+        }
+    }
+    if names.len() == 1 {
+        return names.into_iter().next().unwrap();
+    }
+    if names.len() > 1 {
+        return format!(
+            "待核验：{field}业务名称不一致（{}）",
+            names.into_iter().collect::<Vec<_>>().join("／")
+        );
+    }
+    unknowns
+        .into_iter()
+        .next()
+        .unwrap_or_else(|| format!("待核验：缺少{field}业务名称"))
+}
+
+fn apply_standard_title(row: &mut Value, title: String) {
+    if title.starts_with("待核验") {
+        row["unknowns"] = json!([title.clone()]);
+    }
+    row["title"] = json!(title);
 }
 
 /// Build a structurally valid candidate from already verified facets.
@@ -467,6 +508,15 @@ fn synthesize_candidate_with_policy(
             "outcome": outcome,
             "evidenceRefs": references.into_iter().collect::<Vec<_>>(),
         }));
+        if allow_empty_facts {
+            apply_standard_title(
+                epics.last_mut().unwrap(),
+                standard_title(
+                    capability_ids.iter().map(|id| &capabilities[id]),
+                    "epicTitle",
+                ),
+            );
+        }
     }
 
     let surfaces = inventory["surfaces"]
@@ -532,6 +582,20 @@ fn synthesize_candidate_with_policy(
             "capabilityIds": capability_ids,
             "evidenceRefs": references.into_iter().collect::<Vec<_>>(),
         }));
+        if allow_empty_facts {
+            apply_standard_title(
+                features.last_mut().unwrap(),
+                standard_title(
+                    capability_ids.iter().map(|id| &capabilities[id]),
+                    "featureTitle",
+                ),
+            );
+            let mut rules = BTreeSet::new();
+            for capability_id in capability_ids {
+                rules.extend(strings(&capabilities[capability_id], "rules")?);
+            }
+            features.last_mut().unwrap()["rules"] = json!(rules);
+        }
     }
 
     let mut stories = Vec::with_capacity(story_groups.len());
@@ -539,6 +603,20 @@ fn synthesize_candidate_with_policy(
     let mut capability_entities = BTreeMap::<String, (String, String, String)>::new();
     for ((feature_id, trigger), capability_ids) in story_groups {
         let first = &capabilities[capability_ids[0]];
+        let mut standard = first.clone();
+        let selected_titles = if allow_empty_facts {
+            ["epicTitle", "featureTitle", "storyTitle"]
+                .into_iter()
+                .map(|field| {
+                    (
+                        field,
+                        standard_title(capability_ids.iter().map(|id| &capabilities[*id]), field),
+                    )
+                })
+                .collect::<BTreeMap<_, _>>()
+        } else {
+            BTreeMap::new()
+        };
         let raw_actor = first["actor"].as_str().unwrap_or_default();
         let actor = actor_map
             .get(raw_actor)
@@ -566,6 +644,10 @@ fn synthesize_candidate_with_policy(
         let mut observed = true;
         for capability_id in capability_ids {
             let capability = &capabilities[capability_id];
+            if allow_empty_facts {
+                reverse_coverage::merge_standard_fields(&mut standard, capability)
+                    .map_err(|reason| format!("reverse_synthesis_invalid:{reason}"))?;
+            }
             let behavior = capability["behavior"]
                 .as_str()
                 .ok_or_else(|| "reverse_synthesis_invalid:behavior_required".to_owned())?;
@@ -657,6 +739,20 @@ fn synthesize_candidate_with_policy(
             "recovery": facts["recovery"],
             "sideEffects": facts["sideEffects"],
         }));
+        if allow_empty_facts {
+            let story = stories.last_mut().unwrap();
+            for field in ["epicTitle", "featureTitle", "storyTitle", "logicalDesign"] {
+                story[field] = standard[field].clone();
+            }
+            for (field, title) in selected_titles {
+                story[field] = json!(title);
+            }
+            story["trigger"] = json!(trigger);
+            story["value"] = json!(outcome);
+            story["title"] = story["storyTitle"].clone();
+            reverse_coverage::normalize_standard_fields(story)
+                .map_err(|reason| format!("reverse_synthesis_invalid:{reason}"))?;
+        }
     }
 
     let mut coverage = Vec::new();
@@ -723,6 +819,9 @@ fn synthesize_candidate_with_policy(
         "omissions": omissions,
         "issueReceipts": receipts.into_values().collect::<Vec<_>>(),
     });
+    if allow_empty_facts {
+        candidate["standardVersion"] = json!(1);
+    }
     if !allow_empty_facts && candidate["unknowns"].as_array().is_none_or(Vec::is_empty) {
         candidate["unknowns"] = json!(["结构化验收条件须经语义审核，不能仅凭源码结构视为已确认。"]);
     }
@@ -789,6 +888,121 @@ fn no_facts_summary(inventory: &Value, shards: &[Value], snapshots: &Value) -> V
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn add_standard_fields(capability: &mut Value) {
+        capability["epicTitle"] = json!("任务管理");
+        capability["featureTitle"] = json!("任务创建");
+        capability["storyTitle"] = json!("创建任务");
+        capability["logicalDesign"] = json!({
+            "inputs":["任务标题来自提交字段，必须非空"],
+            "outputs":["返回新任务编号并写入任务记录"],
+            "calculations":["任务标题为空则返回校验错误，不创建任务"],
+            "steps":["先检查必填字段，再写入任务记录并返回编号"],
+            "branches":["无效字段→返回校验错误→不返回新任务编号"],
+            "precision":["不适用：任务创建不涉及数值计算或日期舍入"]
+        });
+    }
+
+    fn candidate_v6(inventory: &Value, shards: &[Value], snapshots: &Value) -> Value {
+        let CandidateSynthesis::Candidate(candidate) =
+            synthesize_candidate_v6(inventory, shards, snapshots).unwrap()
+        else {
+            panic!("预期生成已验证能力候选");
+        };
+        candidate
+    }
+
+    #[test]
+    fn cr207_v6_titles_and_logic_reach_candidate_without_identity_drift() {
+        let (snapshots, mut shards, inventory) = fixture();
+        let legacy = synthesize_candidate(&inventory, &shards, &snapshots).unwrap();
+        add_standard_fields(&mut shards[1]["capabilities"][0]);
+        let candidate = candidate_v6(&inventory, &shards, &snapshots);
+        assert_eq!(candidate["standardVersion"], 1);
+        assert_eq!(candidate["epics"][0]["title"], "任务管理");
+        assert_eq!(candidate["features"][0]["title"], "任务创建");
+        assert_eq!(candidate["features"][0]["rules"], json!(["校验必填字段"]));
+        assert_eq!(candidate["stories"][0]["title"], "创建任务");
+        assert_eq!(candidate["stories"][0]["trigger"], "提交合法任务");
+        assert_eq!(candidate["stories"][0]["value"], "完成任务管理");
+        assert_eq!(
+            candidate["stories"][0]["logicalDesign"],
+            shards[1]["capabilities"][0]["logicalDesign"]
+        );
+        for field in ["epics", "features", "stories"] {
+            assert_eq!(candidate[field][0]["id"], legacy[field][0]["id"]);
+        }
+        assert!(legacy.get("standardVersion").is_none());
+        assert!(legacy["stories"][0].get("logicalDesign").is_none());
+        shards[1]["capabilities"][0]["storyTitle"] = json!("登记任务");
+        let renamed = candidate_v6(&inventory, &shards, &snapshots);
+        assert_eq!(renamed["stories"][0]["id"], candidate["stories"][0]["id"]);
+        assert_eq!(
+            renamed["acceptanceCriteria"],
+            candidate["acceptanceCriteria"]
+        );
+    }
+
+    #[test]
+    fn cr207_v6_old_facts_remain_partial_with_six_explicit_unknowns() {
+        let (snapshots, shards, inventory) = fixture();
+        let candidate = candidate_v6(&inventory, &shards, &snapshots);
+        let story = &candidate["stories"][0];
+        assert_eq!(candidate["validation"]["status"], "partial");
+        assert!(story["title"].as_str().unwrap().starts_with("待核验："));
+        for field in reverse_coverage::LOGICAL_DESIGN_FIELDS {
+            assert!(story["logicalDesign"][*field][0]
+                .as_str()
+                .unwrap()
+                .contains(field));
+        }
+        assert!(!story["logicalDesign"].to_string().contains("P×r"));
+        assert!(story["unknowns"].as_array().unwrap().len() >= 9);
+    }
+
+    #[test]
+    fn cr207_v6_cross_facet_logic_merge_keeps_every_item_and_is_order_independent() {
+        let (snapshots, mut shards, mut inventory) = fixture();
+        add_interaction(&mut shards, &mut inventory, "展示任务详情");
+        add_standard_fields(&mut shards[0]["capabilities"][0]);
+        add_standard_fields(&mut shards[1]["capabilities"][0]);
+        shards[0]["capabilities"][0]["logicalDesign"]["steps"] =
+            json!(["提交创建任务表单后展示任务详情"]);
+        shards[0]["capabilities"][0]["logicalDesign"]["outputs"] =
+            json!(["界面展示已创建任务的详情状态"]);
+        let candidate = candidate_v6(&inventory, &shards, &snapshots);
+        assert_eq!(candidate["stories"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            candidate["stories"][0]["logicalDesign"]["steps"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
+        assert_eq!(
+            candidate["stories"][0]["logicalDesign"]["outputs"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
+        shards.reverse();
+        let reordered = candidate_v6(&inventory, &shards, &snapshots);
+        assert_eq!(candidate["stories"], reordered["stories"]);
+        assert_eq!(candidate["epics"], reordered["epics"]);
+        assert_eq!(candidate["features"], reordered["features"]);
+    }
+
+    #[test]
+    fn cr207_v6_rejects_invalid_logic_types_before_synthesis() {
+        let (snapshots, mut shards, inventory) = fixture();
+        add_standard_fields(&mut shards[1]["capabilities"][0]);
+        shards[1]["capabilities"][0]["logicalDesign"]["precision"] = json!("HALF_UP");
+        assert!(synthesize_candidate_v6(&inventory, &shards, &snapshots)
+            .err()
+            .unwrap()
+            .contains("precision_array_required"));
+    }
 
     fn fixture() -> (Value, Vec<Value>, Value) {
         let path = "src/service.rs";
@@ -1047,7 +1261,10 @@ mod tests {
             summary["coverage"]["dispositions"][0]["status"],
             "unresolved"
         );
-        assert_eq!(summary["coverage"]["shardGaps"][1]["unknowns"][0], "服务行为尚未核实");
+        assert_eq!(
+            summary["coverage"]["shardGaps"][1]["unknowns"][0],
+            "服务行为尚未核实"
+        );
     }
 
     #[test]

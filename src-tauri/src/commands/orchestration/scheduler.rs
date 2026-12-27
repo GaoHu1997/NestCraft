@@ -540,15 +540,12 @@ fn tick(app: &tauri::AppHandle, restarting: bool) -> Result<(), String> {
             let max_ms =
                 cfg_u64(&start_config(&detail.definition), "maxRunMinutes", 120) as i64 * 60_000;
             let default_reverse = super::reverse_default::is_default(&detail.definition);
-            let window_start = if default_reverse {
-                let retried: Option<i64> = conn.query_row(
-                    "SELECT MAX(createdAt) FROM orchestration_event WHERE projectId=?1 AND runId=?2 AND eventType='run_retried'",
-                    params![pid, id], |row| row.get(0),
-                ).map_err(|error| error.to_string())?;
-                retried.or(detail.summary.started_at)
-            } else {
-                detail.summary.started_at
-            };
+            let window_start = run::run_window_start(
+                conn,
+                &pid,
+                &id,
+                detail.summary.started_at,
+            )?;
             if window_start.is_some_and(|at| now - at > max_ms)
                 && (detail.summary.status == "running"
                     || (detail.summary.status == "waiting_human" && !default_reverse))

@@ -1,0 +1,15 @@
+const task=await useTaskSpace('cr207-standard-content');
+const page=task.page('p1');
+await page.click("loc=role:link[name='Story／逻辑设计']");
+await page.waitForFunction(()=>!document.documentElement.classList.contains('scrollbar-active'));
+console.log(await page.screenshot({path:'D:/github/AI_Delelovelop/docs/Test/cr207-design-story.png'}));
+await page.mouse.move(600,440,{label:'scroll story logic section'});
+await page.mouse.wheel(0,180,{label:'scroll story logic section'});
+await page.waitForFunction(()=>document.documentElement.classList.contains('scrollbar-active'));
+console.log(await page.screenshot({path:'D:/github/AI_Delelovelop/docs/Test/cr207-design-scrolling.png'}));
+await page.waitForFunction(()=>!document.documentElement.classList.contains('scrollbar-active'));
+console.log(await page.screenshot({path:'D:/github/AI_Delelovelop/docs/Test/cr207-design-stopped.png'}));
+await page.evaluate(()=>document.body.classList.add('dark'));
+await page.cdp('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:false});
+console.log(await page.screenshot({path:'D:/github/AI_Delelovelop/docs/Test/cr207-design-dark-narrow.png'}));
+console.log(await page.evaluate(()=>({overflow:document.documentElement.scrollWidth>innerWidth,logicalHeadings:[...document.querySelectorAll('#story h4')].map(el=>el.textContent),sourceEvidence:document.querySelector('main').textContent.includes('源码证据')})));

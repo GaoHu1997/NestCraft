@@ -172,7 +172,7 @@
     scene: SCENE,
     theme: qs.get("theme") === "dark" ? "dark" : "light",
     page: "workspace",
-    navMode: "normal",
+    navMode: "narrow",
     workspace: PROJECT_FIXTURES.filter((p) => p.inWorkspace).map((p) => p.id),
     collapsed: new Set(),
     expandedMore: new Set(),
@@ -277,9 +277,15 @@
     { id: "database", label: "数据库管理", icon: "database" }
   ];
 
+  function chevrons(dir) {
+    return '<svg class="mnav-chevrons" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
+      + (dir === "left" ? '<path d="M13 6l-6 6 6 6"/><path d="M19 6l-6 6 6 6"/>' : '<path d="M11 6l6 6-6 6"/><path d="M5 6l6 6-6 6"/>') + '</svg>';
+  }
+
   function renderMnav() {
     const narrow = state.navMode === "narrow";
     const toggleLabel = narrow ? "展开主菜单" : "收起主菜单";
+    const tip = (text) => narrow ? ' data-nav-tip="' + esc(text) + '"' : ' title="' + esc(text) + '"';
     const groups = [
       { label: "用量与日程", items: NAV_FIXTURES.slice(0, 2) },
       { label: "工作与资源", items: NAV_FIXTURES.slice(2) }
@@ -288,20 +294,20 @@
       const active = state.page === item.id;
       const itemCount = item.id === "projects" ? PROJECT_FIXTURES.length : item.count;
       const itemTitle = item.id === "projects" ? "项目管理（" + PROJECT_FIXTURES.length + " 个项目）" : (item.title || item.label);
-      return '<button type="button" class="nav-item' + (active ? " active" : "") + '" data-act="nav-page" data-page="' + item.id + '" title="' + esc(itemTitle) + '" aria-label="' + esc(itemTitle) + '"' + (active ? ' aria-current="page"' : "") + '>'
+      return '<button type="button" class="nav-item' + (active ? " active" : "") + '" data-act="nav-page" data-page="' + item.id + '"' + tip(itemTitle) + ' aria-label="' + esc(itemTitle) + '"' + (active ? ' aria-current="page"' : "") + '>'
         + '<span class="nav-ico">' + ic(item.icon, 17) + '</span><span class="nav-txt">' + esc(item.label) + '</span>'
         + (itemCount ? '<span class="nc-nav-count">' + itemCount + '</span>' : '')
         + '</button>';
     }).join("") + '</div>').join("");
     return '<aside class="mnav" id="mainNav" data-mode="' + state.navMode + '" aria-label="主菜单">'
-      + '<div class="mnav-head"><span class="nav-label">工作空间</span>'
-      + '<button type="button" class="mnav-toggle" id="navToggle" data-act="toggle-nav" aria-label="' + toggleLabel + '" title="' + toggleLabel + '" aria-expanded="' + (narrow ? "false" : "true") + '" aria-controls="mainNav">' + ic(narrow ? "panelOpen" : "panelClose", 17) + '</button>'
-      + '</div>'
+      + '<div class="mnav-head"><span class="nav-label">工作空间</span></div>'
       + '<nav class="mnav-list" id="mainNavScroll" data-scrollbar aria-label="工作空间导航">' + items + '</nav>'
       + '<div class="mnav-spacer"></div>'
-      + '<button type="button" class="mnav-user" id="openSettingsBtn" data-act="open-settings" aria-label="设置与账户" title="设置与账户">'
+      + '<div class="mnav-foot">'
+      + '<button type="button" class="mnav-toggle" id="navToggle" data-act="toggle-nav"' + tip(toggleLabel) + ' aria-label="' + toggleLabel + '" aria-expanded="' + (narrow ? "false" : "true") + '" aria-controls="mainNav">' + chevrons(narrow ? "right" : "left") + '</button>'
+      + '<button type="button" class="mnav-user" id="openSettingsBtn" data-act="open-settings" data-nav-tip="设置与账户" aria-label="设置与账户" title="设置与账户">'
       + '<span class="mnav-avatar" aria-hidden="true">林</span><span class="grow"><b>林知夏</b><small>个人工作台</small></span><span class="gear">' + ic("settings", 15) + '</span>'
-      + '</button></aside>';
+      + '</button></div></aside>';
   }
 
   /* ---------------- 概览等沿用页面（仅用于验证主菜单折叠） ---------------- */
@@ -1172,6 +1178,7 @@
 
   /* ---------------- 渲染入口 ---------------- */
   function render() {
+    hideNavTip();
     const focus = captureFocus();
     captureScroll();
     document.documentElement.dataset.theme = state.theme;
@@ -1309,6 +1316,35 @@
   window.addEventListener("resize", () => {
     if (resizeRaf) return;
     resizeRaf = requestAnimationFrame(() => { resizeRaf = 0; render(); });
+  });
+
+  /* 极窄图标栏悬浮提示：自绘浮层，60ms 出现（与原型的鼠标操作同步验证）。 */
+  let navTipTimer = 0;
+  function hideNavTip() {
+    if (navTipTimer) { clearTimeout(navTipTimer); navTipTimer = 0; }
+    const el = document.getElementById("ncNavTip");
+    if (el) el.remove();
+  }
+  document.addEventListener("mouseover", (e) => {
+    const t = e.target instanceof Element ? e.target.closest(".mnav [data-nav-tip]") : null;
+    if (!t) return;
+    if (navTipTimer) clearTimeout(navTipTimer);
+    navTipTimer = window.setTimeout(() => {
+      navTipTimer = 0;
+      const cur = document.querySelector(".mnav [data-nav-tip]:hover");
+      if (!cur) return;
+      let tip = document.getElementById("ncNavTip");
+      if (!tip) { tip = document.createElement("div"); tip.id = "ncNavTip"; tip.className = "nc-nav-tip"; tip.setAttribute("role", "tooltip"); document.body.appendChild(tip); }
+      const r = cur.getBoundingClientRect();
+      const nav = cur.closest("#mainNav")?.getBoundingClientRect();
+      tip.textContent = cur.dataset.navTip;
+      tip.style.top = Math.round(r.top + r.height / 2) + "px";
+      tip.style.left = Math.round(Math.max(r.right, nav ? nav.right : 0) + 10) + "px";
+    }, 60);
+  });
+  document.addEventListener("mouseout", (e) => {
+    const t = e.target instanceof Element ? e.target.closest(".mnav [data-nav-tip]") : null;
+    if (t && !(e.relatedTarget instanceof Node && t.contains(e.relatedTarget))) hideNavTip();
   });
 
   applyScene();

@@ -756,6 +756,62 @@ pub fn advance(conn: &Connection, pid: &str, id: &str) -> Result<RunDetail, Stri
         if reconcile_automatic_candidate(conn, &detail)? {
             detail = get(conn, pid, id)?;
         }
+        let ui_skips = engine::ui_failure_skips(&detail.definition, &detail.nodes);
+        if !ui_skips.is_empty() {
+            for skip in ui_skips {
+                let Some(target) = detail
+                    .nodes
+                    .iter()
+                    .find(|node| node.id == skip.node_id)
+                    .cloned()
+                else {
+                    continue;
+                };
+                let Some(spec) = detail
+                    .definition
+                    .nodes
+                    .iter()
+                    .find(|spec| spec.id == target.node_id)
+                else {
+                    continue;
+                };
+                let new_attempt = insert_node(conn, pid, id, spec, target.attempt + 1)?;
+                update_node(
+                    conn,
+                    pid,
+                    id,
+                    &new_attempt,
+                    "skipped",
+                    skip.reason.as_deref(),
+                    None,
+                    None,
+                )?;
+            }
+            detail = get(conn, pid, id)?;
+        }
+        let blocked = engine::blocked_without_blocking_upstream(&detail.definition, &detail.nodes);
+        if !blocked.is_empty() {
+            for node_id in blocked {
+                let Some(previous) = detail
+                    .nodes
+                    .iter()
+                    .find(|node| node.node_id == node_id)
+                    .cloned()
+                else {
+                    continue;
+                };
+                let Some(spec) = detail
+                    .definition
+                    .nodes
+                    .iter()
+                    .find(|spec| spec.id == node_id)
+                else {
+                    continue;
+                };
+                insert_node(conn, pid, id, spec, previous.attempt + 1)?;
+            }
+            detail = get(conn, pid, id)?;
+        }
         let now = now_ms();
         let moves = engine::advance(&detail.definition, &detail.nodes, &snapshots)
             .into_iter()
@@ -2030,22 +2086,38 @@ fn max_acceptance_rounds(detail: &RunDetail) -> u64 {
     configured.clamp(1, 20)
 }
 
-/// 产物修正与调度器使用同一个运行总预算窗口；默认逆向允许一次显式 run_retried
-/// 重新计时，但修正调用本身不会刷新窗口。预算耗尽时不再开始新的修正调用。
+/// 运行总时长窗口起点：最近一次显式重跑事件（run_retried）重新计时，没有显式重跑时
+/// 从首次启动时刻算。所有流程类型统一使用，避免非默认模板续跑后立刻被判超时。
+pub fn run_window_start(
+    conn: &Connection,
+    project_id: &str,
+    run_id: &str,
+    started_at: Option<i64>,
+) -> Result<Option<i64>, String> {
+    let retried: Option<i64> = conn
+        .query_row(
+            "SELECT MAX(createdAt) FROM orchestration_event WHERE projectId=?1 AND runId=?2 AND eventType='run_retried'",
+            params![project_id, run_id],
+            |row| row.get(0),
+        )
+        .map_err(|error| error.to_string())?;
+    Ok(match (retried, started_at) {
+        (Some(retried), Some(started)) => Some(retried.max(started)),
+        (Some(retried), None) => Some(retried),
+        (None, started) => started,
+    })
+}
+
+/// 产物修正与调度器使用同一个运行总预算窗口；显式 run_retried 重新计时，
+/// 但修正调用本身不会刷新窗口。预算耗尽时不再开始新的修正调用。
 pub(super) fn run_budget_exhausted(conn: &Connection, detail: &RunDetail) -> Result<bool, String> {
     let max_ms = cfg_u64(&start_config(&detail.definition), "maxRunMinutes", 120) as i64 * 60_000;
-    let window_start = if super::reverse_default::is_default(&detail.definition) {
-        let retried: Option<i64> = conn
-            .query_row(
-                "SELECT MAX(createdAt) FROM orchestration_event WHERE projectId=?1 AND runId=?2 AND eventType='run_retried'",
-                params![detail.summary.project_id, detail.summary.id],
-                |row| row.get(0),
-            )
-            .map_err(|error| error.to_string())?;
-        retried.or(detail.summary.started_at)
-    } else {
-        detail.summary.started_at
-    };
+    let window_start = run_window_start(
+        conn,
+        &detail.summary.project_id,
+        &detail.summary.id,
+        detail.summary.started_at,
+    )?;
     Ok(window_start.is_some_and(|start| now_ms() - start > max_ms))
 }
 
