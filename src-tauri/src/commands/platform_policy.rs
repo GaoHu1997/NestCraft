@@ -151,6 +151,7 @@ pub(crate) fn is_write_tool(name: &str) -> bool {
                 | "search_context"
                 | "read_context"
                 | "open_panel"
+                | "orchestration_template_draft"
                 | "enable_tool_group"
                 | "knowledge_operation_status"
                 | "compress_context"

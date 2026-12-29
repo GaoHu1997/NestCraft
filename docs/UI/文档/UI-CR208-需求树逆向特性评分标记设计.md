@@ -1,6 +1,8 @@
 # UI-CR208-v1：需求树逆向特性评分标记设计
 
-- 归属：[FEAT-003](../../Plan/Feature/FEAT-003-需求维护与交付验收.md)／[STORY-010 AC-51～55](../../Plan/Story/STORY-010-需求树与详细文档预览.md#cr208)；[CR-208](../../PRD/CR-208-逆向特性评分节点与需求树评分标记.md)。授权：本轮用户确认「DB 台账 + 树内展示」「仅 Feature」「先登记需求与设计稿」，**未授权编码**；正式软件未修改。
+> 2026-12-29 CR-217 修订说明：本稿为 CR-208 历史设计基线（旧资源 `requirement-score-cr208` 保留不改）。受影响部分——需求树评分标记位置（改到标题下方实体编码右侧）、文档内评分块（移除）与评分详情展示（改为点击评分悬浮）——以 [UI-CR217-v1](UI-CR217-需求树评分位置与悬浮详情设计.md)／[仿真原型UI.html?design=requirement-score-cr217](../仿真原型UI.html?design=requirement-score-cr217) 为准；本稿其余标记状态、配色、文案、只读声明与降级规则继续沿用。CR-217 已于 2026-12-29 获「授权编码」并实现（隔离验证 59/59，待验收；见 [REPORT-CR217-软件实现验证](../../Test/REPORT-CR217-软件实现验证.md)）。
+
+- 归属：[FEAT-003](../../Plan/Feature/FEAT-003-需求维护与交付验收.md)／[STORY-010 AC-51～55](../../Plan/Story/STORY-010-需求树与详细文档预览.md#cr208)；[CR-208](../../PRD/CR-208-逆向特性评分节点与需求树评分标记.md)。授权：初版确认「DB 台账 + 树内展示」「仅 Feature」「先登记需求与设计稿」，首版仅需求与设计；2026-12-28 用户「授权编码」后已实现，展示层自 2026-12-29 由 [CR-217](UI-CR217-需求树评分位置与悬浮详情设计.md) 修订并实现。
 - 当前状态：**已实现 · 隔离组件验证通过 · 待验收**（2026-12-28 授权编码）。实现落盘：`reverseScore.ts`、`ReverseScoreView.tsx`、`RequirementsReading.tsx`、`RequirementMindmapPane.tsx`、`projects.css`、`src/api/index.ts`；软件隔离验证 `node scripts/verify-cr208-software.mjs` **59/59、0 页面错误、20 图**（[REPORT-CR208-软件实现验证](../../Test/REPORT-CR208-软件实现验证.md)）。设计稿对照差异与遗留：D-208-01 色值取软件主题语义令牌；D-208-02「已确认」附加标未实现（无数据字段）；D-208-04 导图节点紧凑标记（18px/9.5px）本稿未定义，属设计缺口待补；真实桌面与完整成对视觉未验收。唯一入口：[仿真原型UI.html?design=requirement-score-cr208](../仿真原型UI.html?design=requirement-score-cr208)。内部资源：`requirement-score-cr208/index.html`（单文件，无外部依赖）。
 - 页面数据全部为**合成业务情景夹具**（资金收益核算：利息计算／结算／分段等），不代表真实项目需求、真实评分或用户验收；评分分项数值与公式展示对应 [LLD-CR208 §2.2](../../LLD/LLD-CR208-逆向特性评分节点与需求树评分标记实现方案.md)。
 

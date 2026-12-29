@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import type { NodeCommandCapabilities, NodeToolApproval } from "./types";
-import type { AiDraftInput, AiDraftResult, Artifact, Capabilities, FlowDefinition, FlowDetail, FlowSummary, NodeMessage, PlanPrepare, ProjectFile, ReviewedFieldPlanInput, ReviewedFieldPlanView, ReverseDefaultDraft, ReverseReconcileDecision, ReverseReconcilePlan, ReverseReconcileReceipt, ReverseReconcileSnapshot, RunDetail, RunSummary, SaveFlowInput, SourceScope, ValidationIssue } from "./types";
+import type { AiDraftInput, AiDraftResult, Artifact, Capabilities, ConfirmTemplatePreviewInput, CreateFlowFromTemplateInput, FlowDefinition, FlowDetail, FlowSummary, NodeMessage, OrchestrationTemplateDetail, OrchestrationTemplateSummary, PlanPrepare, ProjectFile, ReviewedFieldPlanInput, ReviewedFieldPlanView, ReverseDefaultDraft, ReverseReconcileDecision, ReverseReconcilePlan, ReverseReconcileReceipt, ReverseReconcileSnapshot, RunDetail, RunSummary, SaveFlowInput, SaveTemplateInput, SourceScope, ValidationIssue } from "./types";
 
 export const capabilities = (projectId: string) => invoke<Capabilities>("orchestration_capabilities", { projectId });
 export const nodeCommandCapabilities = (projectId: string) => invoke<NodeCommandCapabilities>("orchestration_node_command_capabilities", { projectId });
@@ -50,3 +50,13 @@ export const nodeToolApprovals = (projectId: string, runId: string) =>
   invoke<NodeToolApproval[]>("orchestration_tool_approvals", { projectId, runId });
 export const decideNodeToolApproval = (projectId: string, runId: string, approvalId: string, expectedArgsHash: string, decision: "approved" | "rejected") =>
   invoke<NodeToolApproval>("orchestration_tool_approval_decide", { projectId, runId, approvalId, expectedArgsHash, decision });
+
+/* CR-213：模板管理与任务行操作。 */
+export const templateList = (projectId: string) => invoke<OrchestrationTemplateSummary[]>("orchestration_template_list", { projectId });
+export const templateGet = (projectId: string, templateId: string) => invoke<OrchestrationTemplateDetail>("orchestration_template_get", { projectId, templateId });
+export const templateSave = (input: SaveTemplateInput) => invoke<OrchestrationTemplateDetail>("orchestration_template_save", { input });
+export const templateDelete = (projectId: string, templateId: string) => invoke<void>("orchestration_template_delete", { projectId, templateId });
+export const templateConfirmPreview = (input: ConfirmTemplatePreviewInput) => invoke<OrchestrationTemplateDetail>("orchestration_template_confirm_preview", { input });
+export const flowCreateFromTemplate = (input: CreateFlowFromTemplateInput) => invoke<FlowDetail>("orchestration_flow_create_from_template", { input });
+export const flowDelete = (projectId: string, flowId: string) => invoke<void>("orchestration_flow_delete", { projectId, flowId });
+export const flowDuplicate = (projectId: string, flowId: string) => invoke<FlowDetail>("orchestration_flow_duplicate", { projectId, flowId });

@@ -4,6 +4,11 @@ import type { ModelCandidate } from "@/api";
 export type NodeKind = "start" | "exec" | "review" | "branch" | "join" | "system" | "human" | "end";
 export type FlowDirection = "forward" | "reverse";
 export type FlowOrigin = "manual" | "ai";
+export const refactorAssessmentTemplateRef = "refactor-assessment";
+export function isRefactorAssessmentFlow(definition: FlowDefinition | undefined): boolean {
+  const start = definition?.nodes.find(node => node.type === "start");
+  return start?.config.templateRef === refactorAssessmentTemplateRef;
+}
 export type ReverseMode = "augment-existing" | "source-only";
 export const reverseAugmentationVersion = 1 as const;
 export function isReverseAugmentationStart(node: FlowNode | undefined): boolean {
@@ -374,3 +379,53 @@ export const duration = (start: number | null, end: number | null) => {
   const seconds = Math.max(0, Math.floor(((end ?? Date.now()) - start) / 1000));
   return seconds < 60 ? `${seconds} 秒` : `${Math.floor(seconds / 60)} 分 ${seconds % 60} 秒`;
 };
+
+/* CR-213：任务模板（项目模板/全局模板）与 AI 预览确认。 */
+export type TemplateScope = "project" | "global";
+export interface OrchestrationTemplateSummary {
+  id: string;
+  scope: TemplateScope;
+  projectId: string | null;
+  name: string;
+  description: string;
+  direction: FlowDirection;
+  nodeCount: number;
+  steps: string[];
+  createdAt: number;
+  updatedAt: number;
+}
+export interface OrchestrationTemplateDetail extends OrchestrationTemplateSummary {
+  definition: FlowDefinition;
+}
+export interface SaveTemplateInput {
+  projectId?: string | null;
+  scope: TemplateScope;
+  id?: string | null;
+  name: string;
+  description?: string;
+  definition?: FlowDefinition;
+}
+export interface CreateFlowFromTemplateInput {
+  projectId: string;
+  scope: "code" | "work";
+  templateId: string;
+  name: string;
+}
+export interface TemplatePreviewPayload {
+  name: string;
+  scope: TemplateScope;
+  description: string;
+  steps: string[];
+  definition: FlowDefinition;
+}
+export interface TemplateDraftPreview extends TemplatePreviewPayload {
+  kind: "orchestration_template_preview";
+  previewHash: string;
+  warnings: string[];
+  scopeNotice: string;
+}
+export interface ConfirmTemplatePreviewInput {
+  projectId?: string | null;
+  payload: TemplatePreviewPayload;
+  previewHash: string;
+}

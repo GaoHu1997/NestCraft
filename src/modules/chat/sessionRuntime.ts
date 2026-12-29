@@ -898,6 +898,7 @@ const WORKBENCH_TOOL_LABELS: Record<string, string> = {
   ssh_exec_status: "工作台·审批结论",
   // CR-054 / STORY-073：右栏请求
   open_panel: "工作台·打开预览面板",
+  orchestration_template_draft: "工作台·起草任务模板",
   // CR-069 / STORY-091：派发工作给受管执行（与后端 ai_tools.rs TOOL_LABELS 一致）
   dispatch_work: "工作台·派发工作",
 };

@@ -725,7 +725,7 @@ fn validate_tool_arguments(name: &str, args: &Value) -> Result<(), String> {
 /// 13 个工作台业务工具 + 6 个原有内置工具（BUG-CR059-01）+ 1 个右栏请求工具（CR-054／STORY-073）
 /// + 1 个派发工具（CR-069／STORY-091：只建批次与任务，不执行、不推进状态）
 /// + 2 个服务器连接工具（CR-105：ssh_connect / ssh_disconnect）。
-const TOOL_COUNT: usize = 89;
+const TOOL_COUNT: usize = 90;
 #[cfg(test)]
 const LEGACY_TOOL_COUNT: usize = TOOL_COUNT - 16;
 
@@ -1121,6 +1121,22 @@ pub(crate) fn workbench_tools() -> [ToolDef; TOOL_COUNT] {
             ),
             risk: "low",
         },
+        // CR-213：AI 只读起草任务模板，返回预览；用户确认后由宿主界面调用普通命令保存。
+        ToolDef {
+            name: "orchestration_template_draft",
+            registry_id: "workbench.orchestration_template_draft",
+            description: "根据用户描述起草任务编排模板并返回可读预览（不保存、不创建任务、不运行）。scope 为 project（默认当前项目）或 global（所有项目可见，需用户明确要求）；project 需要当前会话绑定项目。用户需在界面预览并点击确认后才保存。",
+            schema: schema_obj(
+                json!({
+                    "name": { "type": "string", "description": "模板名称，1～100字" },
+                    "scope": { "type": "string", "enum": ["project", "global"], "description": "保存范围：project 仅当前项目，global 全局共享" },
+                    "description": { "type": "string", "description": "模板说明，可选" },
+                    "steps": { "type": "array", "items": { "type": "string" }, "description": "按顺序排列的步骤标题，1～12项；含“评审/复核”的步骤会生成评审节点" }
+                }),
+                &["name", "scope", "steps"],
+            ),
+            risk: "low",
+        },
         // CR-089：知识库链接与图谱（只读，projectId 由 run_tool 注入以复用项目授权）
         ToolDef {
             name: "knowledge_links",
@@ -1457,6 +1473,7 @@ pub const TOOL_LABELS: [(&str, &str); TOOL_COUNT] = [
     ("ssh_exec_status", "工作台·审批结论"),
     // CR-054 / STORY-073：右栏请求
     ("open_panel", "工作台·打开预览面板"),
+    ("orchestration_template_draft", "工作台·起草任务模板"),
     ("knowledge_links", "知识库·反向链接"),
     ("knowledge_graph", "知识库·知识图谱"),
     ("knowledge_entities", "知识库·实体图查询"),
@@ -2518,6 +2535,7 @@ fn run_tool_with_scope(
         "ssh_exec_status" => tool_ssh_exec_status(ctx, args),
 
         "open_panel" => tool_open_panel(args),
+        "orchestration_template_draft" => tool_orchestration_template_draft(ctx, args),
         "knowledge_links" => {
             let project = knowledge_project_id(ctx, args)?;
             crate::commands::knowledge::ai_gateway(&project, "knowledge.links", args)
@@ -4175,6 +4193,35 @@ fn tool_open_panel(args: &Value) -> Result<Value, String> {
         "title": title,
         "note": "已提交右栏打开请求；是否真正打开、以及用户关闭后是否重开由前端规则决定，本工具不获得额外权限。",
     }))
+}
+
+/// CR-213：AI 只读起草任务模板；返回预览与哈希，不写库，确认保存由宿主界面普通命令完成。
+fn tool_orchestration_template_draft(ctx: &ToolContext, args: &Value) -> Result<Value, String> {
+    let name = req_str(args, "name")?;
+    let scope = req_str(args, "scope")?;
+    let description = str_arg(args, "description").unwrap_or("");
+    let steps = args
+        .get("steps")
+        .and_then(Value::as_array)
+        .ok_or("steps 必须是字符串数组")?
+        .iter()
+        .map(|value| {
+            value
+                .as_str()
+                .map(str::to_owned)
+                .ok_or_else(|| "steps 每项必须是字符串".to_string())
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let guard = db::conn()?;
+    let conn = guard.as_ref().ok_or("db not initialized")?;
+    super::orchestration::template::draft_preview(
+        conn,
+        ctx.project_id.as_deref(),
+        &name,
+        &scope,
+        description,
+        &steps,
+    )
 }
 
 // ---------- 测试 ----------

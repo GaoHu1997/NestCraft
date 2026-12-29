@@ -4,6 +4,7 @@ import { AppProvider } from "@/store/app";
 import { ToastProvider } from "@/components/ui";
 import { installScrollbarReveal } from "@/components/scrollbar";
 import { OrchestrationPanel } from "@/modules/orchestration/OrchestrationPanel";
+import { TemplateDraftCard } from "@/modules/chat/TemplateDraftCard";
 import type { FlowDefinition, FlowDetail, SaveFlowInput } from "@/modules/orchestration/types";
 import type { ModelCandidate, Project, SdkState } from "@/api";
 import "@/theme/tokens.css";
@@ -12,11 +13,19 @@ import "@/theme/workbench.css";
 import "@/theme/icons.css";
 
 const query = new URLSearchParams(location.search), theme = query.get("theme") ?? "light", scene = query.get("scene") ?? "edit";
+const refactorFixture = query.get("cr214") === "1";
+const cr213Fixture = query.get("cr213") === "1";
 const fixtureWindow = window as any;
 const projectId = "cr143-panel-project";
 const time = Date.UTC(2026, 11, 7, 10, 5, 13);
 const models: ModelCandidate[] = [["openai", "GPT-5.2 Codex"], ["openai", "GPT-5.2"], ["anthropic", "Claude Sonnet 4.5"], ["anthropic", "Claude Opus 4.5"], ["openai", "Grok Code"]].map(([protocol, modelId]) => ({ providerId: protocol, providerName: "示例供应商", protocol, modelId, modelRowId: modelId, displayName: modelId, vision: false, defaultEffort: "", efforts: { low: "low", medium: "medium", high: "high" }, contextWindow: 128000, maxTokens: 8192 }));
 const clis: SdkState[] = ["claude", "codex", "grok"].map(id => ({ id, package: "合成目录", enabled: true, installState: "installed", version: "fixture", path: null }));
+const planPermission = (name = "规划模式") => ({ id: "plan", name, description: "只读执行边界，不落盘修改。" });
+const cr214Executors = [
+  { id: "claude", displayName: "Claude", available: true, reason: null, models: models.filter(model => model.protocol === "anthropic"), permissions: [{ id: "default", name: "默认模式", description: "默认" }, planPermission(), { id: "agent", name: "代理模式", description: "写入" }], defaultPermission: "agent" },
+  { id: "codex", displayName: "Codex", available: true, reason: null, models: models.filter(model => model.protocol === "openai").slice(0, 2), permissions: [{ id: "default", name: "默认模式", description: "默认" }, planPermission(), { id: "agent", name: "代理模式", description: "写入" }], defaultPermission: "agent" },
+  { id: "mimo", displayName: "MiMo", available: true, reason: null, models: models.filter(model => model.protocol === "openai").slice(2), permissions: [{ id: "default", name: "默认模式", description: "逐次审批" }], defaultPermission: "default" },
+];
 const calls: Array<{ command: string; args: any }> = [];
 let flows: FlowDetail[] = [];
 let failSave = scene === "save-error", failStart = false, saveDelay = 0, listDelay = scene === "focus-race" ? 650 : 0;
@@ -40,6 +49,25 @@ function fromDesign(task: any, index: number): FlowDetail {
   return { id: `panel-flow-${index + 1}`, projectId, scope: "code", name: task.name, description: task.description, definition, direction: definition.direction ?? "forward", enabled: task.enabled, revision: task.revision, publishedVersionId: null, publishedDefinition: null, versionNo: null, draftPlanHash: "fixture", publishedPlanHash: null, trigger: task.schedule.mode, cron: null, nextRuns: [], lastStartedAt: null, lastStatus: null, updatedAt: time };
 }
 flows = (fixtureWindow.__CR143_DESIGN_TASKS__ ?? []).map(fromDesign);
+type FixtureTemplate = { id: string; scope: "project" | "global"; projectId: string | null; name: string; description: string; direction: string; nodeCount: number; steps: string[]; createdAt: number; updatedAt: number; definition: FlowDefinition };
+let templates: FixtureTemplate[] = [];
+const templateSummary = (item: FixtureTemplate) => { const { definition: _definition, ...summary } = item; return summary; };
+let draftPreview: any = null;
+if (cr213Fixture && flows[0]) {
+  const templateDefinition = structuredClone(flows[0].definition);
+  const templateSteps = templateDefinition.nodes.filter(node => !["start", "end"].includes(node.type)).map(node => node.title);
+  templates = [
+    { id: "tpl-project-1", scope: "project", projectId, name: "需求交付七步", description: "项目模板：从需求理解到评审收口。", direction: "forward", nodeCount: templateDefinition.nodes.length, steps: templateSteps, createdAt: time, updatedAt: time, definition: templateDefinition },
+    { id: "tpl-global-1", scope: "global", projectId: null, name: "跨项目接入检查", description: "全局模板：任一项目可管理同一份。", direction: "forward", nodeCount: templateDefinition.nodes.length, steps: templateSteps, createdAt: time, updatedAt: time, definition: structuredClone(templateDefinition) },
+  ];
+  const scope = query.get("scope") === "global" ? "global" : "project";
+  draftPreview = {
+    kind: "orchestration_template_preview", previewHash: "preview-hash-1", name: "AI 交付模板", scope,
+    description: "由 AI 根据描述起草：收集、实现、评审。", steps: ["收集输入与约束", "实现任务", "评审结果", "汇总输出与未解决项"],
+    definition: structuredClone(flows[0].definition), warnings: ["评审节点尚未配置评审 CLI；套用模板后请补全评审成员。"],
+    scopeNotice: scope === "global" ? "保存为全局模板后，其他项目也可见、可用，有权限者可管理；只包含通用配置。" : "保存为项目模板后，仅当前项目可见、可用。",
+  };
+}
 if (scene.startsWith("requirement-")) {
   const blockers = scene === "requirement-ready" ? [] : [{ storyId: "STORY-0104", title: "取消预约与名额回补", reasons: ["缺少可执行场景与界面设计，补齐后才能运行。"] }];
   const source = { schemaVersion: 2, scope: { kind: "feature", id: "FEAT-011", name: "预约主流程" }, storyIds: ["STORY-0104"], planningStoryIds: ["STORY-0104"], eligibleStoryIds: blockers.length ? [] : ["STORY-0104"], executionBlockers: blockers, excluded: [] };
@@ -56,7 +84,67 @@ const invoke = async (command: string, args: any = {}) => {
   if (command === "get_theme") return theme;
   if (command === "model_candidates") return models;
   if (command === "sdk_cli_candidates") return clis;
-  if (command === "orchestration_capabilities") return { authorized: true, root: "D:/isolated/cr143", scope: "code", reasons: [], reviewClis: ["claude", "codex"], note: "" };
+  if (command === "orchestration_capabilities") return { authorized: true, root: "D:/isolated/cr143", scope: "code", reasons: [], reviewClis: ["claude", "codex"], note: "", ...(refactorFixture ? { executors: cr214Executors } : {}) };
+  if (command === "orchestration_template_list") return cr213Fixture ? structuredClone(templates.map(templateSummary)) : [];
+  if (command === "orchestration_template_get") {
+    const found = templates.find(item => item.id === args.templateId && (item.scope === "global" || item.projectId === args.projectId));
+    if (!found) throw new Error("隔离夹具：模板不存在或不属于当前项目");
+    return structuredClone(found);
+  }
+  if (command === "orchestration_template_save") {
+    const input = args.input as any;
+    const existing = input.id ? templates.find(item => item.id === input.id) : undefined;
+    if (input.id && !existing) throw new Error("隔离夹具：模板不存在");
+    if (existing && existing.scope !== input.scope) throw new Error("模板适用范围创建后不可更改，请另存为新模板。");
+    if (templates.some(item => item.id !== input.id && item.name === input.name.trim() && item.scope === input.scope && (input.scope === "global" || item.projectId === input.projectId))) throw new Error(`${input.scope === "global" ? "全局模板" : "项目模板"}中已存在同名模板「${input.name.trim()}」`);
+    const definition = structuredClone(input.definition ?? existing?.definition);
+    const steps = definition.nodes.filter((node: any) => !["start", "end"].includes(node.type)).map((node: any) => node.title);
+    const saved: FixtureTemplate = { id: input.id ?? `tpl-created-${templates.length + 1}`, scope: input.scope, projectId: input.scope === "project" ? input.projectId : null, name: input.name.trim(), description: input.description ?? "", direction: definition.direction ?? "forward", nodeCount: definition.nodes.length, steps, createdAt: existing?.createdAt ?? time, updatedAt: time, definition };
+    templates = existing ? templates.map(item => item.id === saved.id ? saved : item) : [...templates, saved];
+    return structuredClone(saved);
+  }
+  if (command === "orchestration_template_delete") {
+    const found = templates.find(item => item.id === args.templateId);
+    if (!found) throw new Error("隔离夹具：模板不存在");
+    if (flows.some(flow => (flow as any).templateId === args.templateId && (flow.enabled || flow.lastStatus === "running"))) throw new Error("任务正在运行或已启用定时，请先停止并关闭定时后再删除模板。");
+    templates = templates.filter(item => item.id !== args.templateId);
+    return null;
+  }
+  if (command === "orchestration_template_confirm_preview") {
+    const input = args.input as any;
+    if (input.previewHash !== "preview-hash-1") throw new Error("预览内容已变化，请重新生成预览后再确认保存。");
+    const definition = structuredClone(input.payload.definition);
+    const steps = input.payload.steps as string[];
+    const saved: FixtureTemplate = { id: `tpl-ai-${templates.length + 1}`, scope: input.payload.scope, projectId: input.payload.scope === "project" ? (input.projectId ?? projectId) : null, name: input.payload.name, description: input.payload.description, direction: definition.direction ?? "forward", nodeCount: definition.nodes.length, steps, createdAt: time, updatedAt: time, definition };
+    templates = [...templates, saved];
+    return structuredClone(saved);
+  }
+  if (command === "orchestration_flow_create_from_template") {
+    const input = args.input as any;
+    const tpl = templates.find(item => item.id === input.templateId && (item.scope === "global" || item.projectId === input.projectId));
+    if (!tpl) throw new Error("模板不存在或不属于当前项目");
+    if (flows.some(flow => flow.name === input.name.trim())) throw new Error("已有同名任务，请更换任务名称。");
+    const created: FlowDetail = { ...structuredClone(flows[0]), id: `flow-from-template-${flows.length + 1}`, projectId: input.projectId, scope: input.scope, name: input.name.trim(), description: tpl.description, definition: structuredClone(tpl.definition), direction: "forward", enabled: false, revision: 1, publishedVersionId: null, publishedDefinition: null, versionNo: null, lastStatus: null, lastStartedAt: null, updatedAt: time, ...( { templateId: tpl.id } as any) };
+    flows = [created, ...flows];
+    return structuredClone(created);
+  }
+  if (command === "orchestration_flow_duplicate") {
+    const source = flows.find(flow => flow.id === args.flowId && flow.projectId === args.projectId);
+    if (!source) throw new Error("隔离夹具：任务不存在");
+    let name = `${source.name} 副本`; let index = 2;
+    while (flows.some(flow => flow.name === name)) name = `${source.name} 副本 ${index++}`;
+    const duplicated: FlowDetail = { ...structuredClone(source), id: `flow-copy-${flows.length + 1}`, name, enabled: false, revision: 1, publishedVersionId: null, publishedDefinition: null, versionNo: null, lastStatus: null, lastStartedAt: null, updatedAt: time };
+    flows = [duplicated, ...flows];
+    return structuredClone(duplicated);
+  }
+  if (command === "orchestration_flow_delete") {
+    const flow = flows.find(item => item.id === args.flowId && item.projectId === args.projectId);
+    if (!flow) throw new Error("隔离夹具：任务不存在");
+    if (flow.enabled) throw new Error("任务已启用定时，请先暂停定时后再删除。");
+    if (flow.lastStatus === "running") throw new Error("任务正在运行（running），请先停止后再删除。");
+    flows = flows.filter(item => item.id !== args.flowId);
+    return null;
+  }
   if (command === "orchestration_flow_list") {
     if (scene === "loading") return new Promise(() => {});
     if (scene === "error") throw new Error("隔离夹具：任务读取失败");
@@ -118,6 +206,8 @@ function Fixture() {
   const [currentProject, setProject] = useState(project);
   const [revision, setRevision] = useState(0);
   fixtureWindow.CR143Panel = { calls, flows: () => structuredClone(flows), status: (id: string, status: string) => { const flow = flows.find(item => item.id === id); if (flow) flow.lastStatus = status; }, focus: setRunFocus, legacyFocus: (id: string, repeat = false) => { setLegacyFocus(id); if (repeat) setLegacyFocusNonce(value => value + 1); }, rerender: () => { setRunFocus((focus: any) => focus ? { ...focus } : null); setRevision(value => value + 1); }, switchProject: (id: string) => setProject({ ...project, id }), options: (value: any) => { if (value.failSave !== undefined) failSave = value.failSave; if (value.saveDelay !== undefined) saveDelay = value.saveDelay; if (value.failStart !== undefined) failStart = value.failStart; if (value.startDelay !== undefined) startDelay = value.startDelay; if (value.listDelay !== undefined) listDelay = value.listDelay; if (value.detailFailures !== undefined) detailFailures = value.detailFailures; generationFailure = value.generationFailure ?? generationFailure; generationError = value.generationError ?? generationError; }, add: (count: number) => { flows.push(...Array.from({ length: count }, (_, index) => ({ ...structuredClone(flows[0]), id: `extra-${revision}-${index}`, name: `合成任务 ${index + 1}` }))); } };
+  fixtureWindow.CR213Panel = { templates: () => structuredClone(templates), setFlowEnabled: (id: string, enabled: boolean) => { const flow = flows.find(item => item.id === id); if (flow) flow.enabled = enabled; }, setFlowStatus: (id: string, status: string) => { const flow = flows.find(item => item.id === id); if (flow) flow.lastStatus = status; } };
+  if (query.get("draft") === "1" && draftPreview) return <><header className="fixture-appbar"><span className="fixture-brand"><b>栖造</b></span><span className="fixture-project">预约服务</span></header><div className="fixture-body" style={{ padding: 24, overflow: "auto" }}><TemplateDraftCard preview={draftPreview} projectId={projectId} /></div></>;
   return <><header className="fixture-appbar"><span className="fixture-brand"><img src="/docs/UI/brand-assets-v2/favicon.png" alt="" /><b>栖造</b></span><span className="fixture-project">预约服务</span><nav><button>需求</button><button className="on">任务</button></nav><span style={{ flex: 1 }} /><small>组件验证 · 合成样例</small><button className="fixture-theme" aria-label="主题">◐</button></header><div className="fixture-body"><OrchestrationPanel project={currentProject} runFocus={runFocus} legacyFocus={legacyFocus} legacyFocusNonce={legacyFocusNonce} requirementAdapter={{ Picker, generate: async input => { calls.push({ command: "fixture_requirement_generate", args: structuredClone(input) }); if (generationFailure) throw new Error(generationError); if (!detached) throw new Error("隔离夹具无设计任务"); flows.push(detached); return { flowId: detached.id }; } }} legacyItems={scene === "legacy" ? [{ id: "legacy-1", name: "历史派发记录", status: "succeeded" }] : []} legacyDetail={id => id === "legacy-1" ? <article data-legacy={id}>历史记录只读内容，保留原始尝试与来源。</article> : null} /></div></>;
 }
 createRoot(document.getElementById("root")!).render(<AppProvider><ToastProvider><Fixture /></ToastProvider></AppProvider>);

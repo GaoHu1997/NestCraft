@@ -17,6 +17,8 @@ import { changedInputPaths, classifyTool, formatMessageDuration, formatWorkDurat
 import { TurnNavigator, type TurnNavItem } from "./TurnNavigator";
 import { presentTerminalError, promoteLastTerminalFailure } from "./chatErrors";
 import { approvalForTurn, approvalKey, approvalReceiptText, isApprovalStatus, readServerApprovalFacts, type ApprovalStatus, type PendingApproval, type ServerApprovalFacts } from "./chatApprovals";
+import { TemplateDraftCard } from "./TemplateDraftCard";
+import type { TemplateDraftPreview } from "@/modules/orchestration/types";
 import "./message-zcode.css";
 
 /**
@@ -768,7 +770,23 @@ function ProcessIconGlyph({ kind }: { kind: ToolCategory | "thinking" | "agent" 
   return <svg viewBox="0 0 16 16" {...common}><path d="M9.5 2.5a3.4 3.4 0 0 0-4 4.5L2.7 10a1.6 1.6 0 0 0 2.3 2.3L8 9.5a3.4 3.4 0 0 0 4.5-4l-2 2-2-.5-.5-2Z" /></svg>;
 }
 
-function ToolBlock({ pair, part, sessionKey }: ToolItem & { sessionKey?: string }) {
+function parseTemplateDraft(content: string | null | undefined): TemplateDraftPreview | null {
+  if (!content) return null;
+  const text = content.trim();
+  const start = text.indexOf("{"), end = text.lastIndexOf("}");
+  const candidates = start >= 0 && end > start ? [text, text.slice(start, end + 1)] : [text];
+  for (const candidate of candidates) {
+    try {
+      const value = JSON.parse(candidate) as Partial<TemplateDraftPreview> | null;
+      if (value && value.kind === "orchestration_template_preview" && typeof value.previewHash === "string" && value.definition && Array.isArray(value.steps)) {
+        return value as TemplateDraftPreview;
+      }
+    } catch { /* 非模板预览输出保持原有工具结果展示。 */ }
+  }
+  return null;
+}
+
+function ToolBlock({ pair, part, sessionKey, projectId }: ToolItem & { sessionKey?: string; projectId?: string }) {
   const item = { pair, part };
   const [fullOutput, setFullOutput] = useState<string | null>(null);
   const [loadingFull, setLoadingFull] = useState(false);
@@ -787,6 +805,9 @@ function ToolBlock({ pair, part, sessionKey }: ToolItem & { sessionKey?: string 
   const isTruncatedPreview = fullOutput === null && !!rawOutput && rawOutput.includes("[输出较大，已折叠预览") && !!sessionKey && !!pair.resultMsg?.id;
   const exitCode = part === "call" ? null : pair.resultMsg?.exitCode ?? pair.useMsg?.exitCode;
   const summary = summarizeTools([item]);
+  const templateDraft = !failed && (pair.name === "orchestration_template_draft" || pair.name?.endsWith("__orchestration_template_draft"))
+    ? parseTemplateDraft(pair.result?.content ?? pair.useMsg?.toolOutput)
+    : null;
   return (
     <div className="chat-msg">
       <div className={`chat-toolblock ${status}`}>
@@ -821,6 +842,7 @@ function ToolBlock({ pair, part, sessionKey }: ToolItem & { sessionKey?: string 
             {exitCode != null && <div className="chat-tool-exit">退出码 {exitCode}</div>}
           </div>
         </details>
+        {templateDraft && <TemplateDraftCard preview={templateDraft} projectId={projectId} />}
         {/* CR-179：生成的图片不受工具详情折叠影响，直接在会话中可见。 */}
         {!failed && <ToolImages output={pair.result?.content ?? pair.useMsg?.toolOutput} />}
       </div>
@@ -869,7 +891,7 @@ function FirstWorkingRow({ submittedAt, phase }: { submittedAt: number; phase: F
   </div>;
 }
 
-function ExecutionProcess({ blocks, working, visible, startedAt, recordedDuration, durationSource, firstRunning, renderMessage }: {
+function ExecutionProcess({ blocks, working, visible, startedAt, recordedDuration, durationSource, firstRunning, renderMessage, projectId }: {
   blocks: Block[];
   working: boolean;
   visible: boolean;
@@ -877,6 +899,7 @@ function ExecutionProcess({ blocks, working, visible, startedAt, recordedDuratio
   startedAt?: number;
   recordedDuration?: number | null;
   durationSource?: string | null;
+  projectId?: string;
   renderMessage: (m: UiMessage, opts?: MessageRenderOptions) => React.ReactNode;
 }) {
   const [open, setOpen] = useState(working);
@@ -923,12 +946,12 @@ function ExecutionProcess({ blocks, working, visible, startedAt, recordedDuratio
     <summary title={timingTitle}><span className="chat-process-label">{label}</span><Icon className="chat-process-chevron" name="chevronRight" size={16} /></summary>
     <div className="chat-turn-process-body">
       {steps.map(step => {
-        if (!Array.isArray(step)) return "pair" in step ? <ToolBlock key={toolKey(step)} {...step} /> : renderMessage(step);
-        if (step.length < 2) return <ToolBlock key={toolKey(step[0])} {...step[0]} />;
+        if (!Array.isArray(step)) return "pair" in step ? <ToolBlock key={toolKey(step)} {...step} projectId={projectId} /> : renderMessage(step);
+        if (step.length < 2) return <ToolBlock key={toolKey(step[0])} {...step[0]} projectId={projectId} />;
         const summary = summarizeTools(step);
         return <details className="chat-tool-group" key={toolKey(step[0])}>
           <summary aria-label={summary.text}><ProcessIcon kind="group" /><span>{summary.text}</span><Icon className="chat-group-chevron" name="chevronRight" size={14} /></summary>
-          <div className="chat-tool-group-body">{step.map(item => <ToolBlock key={toolKey(item)} {...item} />)}</div>
+          <div className="chat-tool-group-body">{step.map(item => <ToolBlock key={toolKey(item)} {...item} projectId={projectId} />)}</div>
         </details>;
       })}
     </div>
@@ -1216,7 +1239,8 @@ export function MessageList(props: {
                 startedAt={firstRunning ? undefined : user?.workStartedAt ?? user?.createdAt}
                 recordedDuration={user?.submittedDurationMs ?? user?.workDurationMs}
                 durationSource={user?.submittedDurationMs != null ? "submitted" : user?.workDurationSource}
-                renderMessage={renderMessage} /> : process.map(block => "pair" in block ? <ToolBlock key={toolKey(block)} {...block} sessionKey={props.sessionKey} /> : renderMessage(block))}
+                projectId={props.projectId}
+                renderMessage={renderMessage} /> : process.map(block => "pair" in block ? <ToolBlock key={toolKey(block)} {...block} sessionKey={props.sessionKey} projectId={props.projectId} /> : renderMessage(block))}
               {flowNotes.map(b => renderMessage(b))}
               {approvals.map(b => <ApprovalReceipt key={b.id} message={b} />)}
               {changedFiles.length > 0 && <details className="chat-turn-files">

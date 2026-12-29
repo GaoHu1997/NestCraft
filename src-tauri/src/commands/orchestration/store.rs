@@ -10,6 +10,7 @@ pub fn ensure_schema(conn: &Connection) -> Result<(), String> {
         enabled INTEGER NOT NULL DEFAULT 0 CHECK(enabled IN (0,1)), draftRevision INTEGER NOT NULL CHECK(draftRevision>=1),
         draftJson TEXT NOT NULL CHECK(json_valid(draftJson)), publishedVersionId TEXT,
         lastPlannedAt INTEGER, nextPlannedAt INTEGER, createdAt INTEGER NOT NULL, updatedAt INTEGER NOT NULL,
+        deletedAt INTEGER, templateId TEXT,
         UNIQUE(id,projectId), UNIQUE(projectId,scope,name),
         FOREIGN KEY(publishedVersionId,projectId) REFERENCES orchestration_flow_version(id,projectId) ON DELETE RESTRICT
     );
@@ -195,6 +196,20 @@ pub fn ensure_schema(conn: &Connection) -> Result<(), String> {
         FOREIGN KEY(nodeRunId,projectId) REFERENCES orchestration_node_run(id,projectId) ON DELETE RESTRICT
     );
     CREATE INDEX IF NOT EXISTS orchestration_review_partition_run ON orchestration_review_partition(runId,reviewNodeRunId,partitionId);
+    -- CR-213：任务模板与全局模板共享同一表；全局模板 projectId 为 NULL，任一项目可管理同一行。
+    CREATE TABLE IF NOT EXISTS orchestration_template (
+        id TEXT PRIMARY KEY,
+        scope TEXT NOT NULL CHECK(scope IN ('project','global')),
+        projectId TEXT REFERENCES project(id) ON DELETE RESTRICT,
+        name TEXT NOT NULL,
+        description TEXT NOT NULL DEFAULT '',
+        definitionJson TEXT NOT NULL CHECK(json_valid(definitionJson)),
+        createdAt INTEGER NOT NULL,
+        updatedAt INTEGER NOT NULL,
+        CHECK ((scope='project' AND projectId IS NOT NULL) OR (scope='global' AND projectId IS NULL))
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS orchestration_template_project_name ON orchestration_template(projectId,name) WHERE scope='project';
+    CREATE UNIQUE INDEX IF NOT EXISTS orchestration_template_global_name ON orchestration_template(name) WHERE scope='global';
     "#).map_err(|e|e.to_string())?;
     let has_root = conn
         .prepare("PRAGMA table_info(orchestration_authorization)")
@@ -215,6 +230,23 @@ pub fn ensure_schema(conn: &Connection) -> Result<(), String> {
         .any(|name| name == "completionLevel");
     if !has_completion_level {
         conn.execute_batch("ALTER TABLE orchestration_run ADD COLUMN completionLevel TEXT NOT NULL DEFAULT 'complete' CHECK(completionLevel IN ('complete','partial'));")
+            .map_err(|error| error.to_string())?;
+    }
+    let has_flow_column = |name: &str| -> Result<bool, String> {
+        Ok(conn
+            .prepare("PRAGMA table_info(orchestration_flow)")
+            .map_err(|error| error.to_string())?
+            .query_map([], |row| row.get::<_, String>(1))
+            .map_err(|error| error.to_string())?
+            .filter_map(Result::ok)
+            .any(|column| column == name))
+    };
+    if !has_flow_column("deletedAt")? {
+        conn.execute_batch("ALTER TABLE orchestration_flow ADD COLUMN deletedAt INTEGER;")
+            .map_err(|error| error.to_string())?;
+    }
+    if !has_flow_column("templateId")? {
+        conn.execute_batch("ALTER TABLE orchestration_flow ADD COLUMN templateId TEXT;")
             .map_err(|error| error.to_string())?;
     }
     // 旧版 rootUri 迁移曾把历史记录统一写成 enabled=0；它来自默认未授权，不是用户显式撤销。

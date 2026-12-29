@@ -10,7 +10,7 @@ import { readRequirementSource, RequirementSourceDetails } from "./requirement-s
 import { normalizePrompt, promptHash, type PromptCandidate } from "./prompt-normalize";
 import type { ReviewMember } from "./review-types";
 import type { FlowDefinition, FlowEdge, FlowNode, ProjectFile, ValidationIssue } from "./types";
-import { isParallelBranch, isReverseAugmentationStart, reverseAugmentationVersion, reverseModeFor, reworkTargetIds, systemActions, usesExecutionCli } from "./types";
+import { isParallelBranch, isRefactorAssessmentFlow, isReverseAugmentationStart, reverseAugmentationVersion, reverseModeFor, reworkTargetIds, systemActions, usesExecutionCli } from "./types";
 
 export function InputFiles({ projectId, value, onChange, disabled }: { projectId: string; value: unknown; onChange: (paths: string[]) => void; disabled: boolean }) {
   const [files, setFiles] = useState<ProjectFile[]>([]);
@@ -135,6 +135,7 @@ export function NodeInspector({ projectId, node, edge, definition, onChange, onE
   </div>;
   if (!node) return <div className="orch-empty"><b>选择节点或连线</b><p>查看并编辑触发方式、任务配置和连接条件。</p></div>;
   const config = node.config;
+  const readOnlyAnalysis = isRefactorAssessmentFlow(definition);
   const patch = (changes: Record<string, unknown>) => onChange({ ...node, config: { ...config, ...changes } });
   const members = Array.isArray(config.members) ? config.members as ReviewMember[] : [];
   const primary = node.type === "review" ? members[0] : undefined;
@@ -168,7 +169,7 @@ export function NodeInspector({ projectId, node, edge, definition, onChange, onE
   const supportsReverseAugmentation = isReverseAugmentationStart(node);
   const reverseMode = supportsReverseAugmentation ? reverseModeFor(config) : undefined;
   const invalidReverseMode = supportsReverseAugmentation && reverseMode === undefined;
-  const availableExecutorList = executors.filter(item => item.available && item.models.length > 0);
+  const availableExecutorList = executors.filter(item => item.available && item.models.length > 0 && (!readOnlyAnalysis || item.permissions.some(permission => permission.id === "plan")));
   const hasAnyCandidate = availableExecutorList.length > 0 || (!executors.length && clis.some(item => item.enabled && item.installState === "installed"));
   const selectorDisabled = disabled || capabilitiesLoading || !hasAnyCandidate;
 
@@ -176,8 +177,8 @@ export function NodeInspector({ projectId, node, edge, definition, onChange, onE
     {executionNode && (capabilitiesLoading
       ? <p className="cr155-inline-loading" role="status">正在读取 AI 会话中的执行器和模型配置…</p>
       : !hasAnyCandidate
-        ? <p className="cr155-inline-empty" role="status">暂无可发送组合；请重新读取普通会话能力。</p>
-        : <p className="cr155-inline-note">沿用 AI 会话中的执行器和模型配置。</p>)}
+        ? <p className="cr155-inline-empty" role="status">{readOnlyAnalysis ? "没有支持规划模式（只读）的可用执行器；请先在设置中配置。" : "暂无可发送组合；请重新读取普通会话能力。"}</p>
+        : <p className="cr155-inline-note">{readOnlyAnalysis ? "重构前分析模板固定使用规划模式，只读取冻结源码，不写项目文件。" : "沿用 AI 会话中的执行器和模型配置。"}</p>)}
     {!["start", "end"].includes(node.type) && <div className="orch-field"><label htmlFor="orch-node-title">节点名称</label><input id="orch-node-title" value={node.title} onChange={event => onChange({ ...node, title: event.target.value })} maxLength={100} />{!node.title.trim() && <span className="orch-error">请输入节点名称。</span>}</div>}
     {issues.filter(issue => issue.focus === node.id).map((issue, index) => <p className="orch-error" role="alert" key={`${issue.code}:${index}`}>{issue.message}</p>)}
     {resultNotConnected && <p className="orch-note" role="status">{resultNotConnected}可以编辑并保存草稿，暂不能运行或启用定时。</p>}
@@ -205,7 +206,7 @@ export function NodeInspector({ projectId, node, edge, definition, onChange, onE
         {staleEffort && <option value={effort} disabled>{effort}（不支持）</option>}
         <option value="">默认</option>{effortOptions.map(level => <option key={level} value={level}>{level}</option>)}
       </select>{staleEffort && <span className="orch-error">当前 CLI 或模型不支持所选等级，请重新选择。</span>}</div>
-      {node.type === "review" && <details className="orch-node-reviewers"><summary>参与评审的 CLI（{members.length}）</summary><ReviewInspector value={config} onChange={value => onChange({ ...node, config: value })} disabled={selectorDisabled} models={models} clis={clis} executors={executors} reviewClis={reviewClis} compact /></details>}
+      {node.type === "review" && <details className="orch-node-reviewers"><summary>参与评审的 CLI（{members.length}）</summary><ReviewInspector value={config} onChange={value => onChange({ ...node, config: value })} disabled={selectorDisabled} models={models} clis={clis} executors={executors} reviewClis={reviewClis} compact lockedPermission={readOnlyAnalysis} /></details>}
       <PromptEditor node={node} disabled={disabled} normalizeOnOpen={normalizeOnOpen} onChange={prompt => patch({ prompt })} />
       <h3 className="orch-node-section-title">资料与结果</h3>
       <div className="orch-field"><label htmlFor="orch-node-input">输入资料</label><textarea id="orch-node-input" rows={2} value={String(config.input ?? "")} onChange={event => patch({ input: event.target.value })} /></div>
@@ -213,14 +214,14 @@ export function NodeInspector({ projectId, node, edge, definition, onChange, onE
       <div className="orch-field"><label htmlFor="orch-node-output">输出结果</label><input id="orch-node-output" aria-description="输出文件或结果名称" value={String(config.outputLabel ?? "")} onChange={event => patch({ outputLabel: event.target.value })} /></div>
       <details className="orch-execution-advanced"><summary>执行范围与重试</summary>
         <InputFiles projectId={projectId} value={config.inputFiles} onChange={paths => patch({ inputFiles: paths })} disabled={disabled} />
-        {usesExecutionCli(node) && <><div className="orch-field"><label htmlFor="orch-permission">文件权限</label><select id="orch-permission" disabled={selectorDisabled} value={permission} aria-invalid={selection.stalePermission} onChange={event => patchExecutor({ permission: event.target.value })}>
+        {usesExecutionCli(node) && <><div className="orch-field"><label htmlFor="orch-permission">文件权限</label>{readOnlyAnalysis ? <><input id="orch-permission" readOnly value="规划模式 · 只读" /><span className="orch-hint">此模板固定只读，只能读取冻结源码，不能写入项目或需求。</span></> : <><select id="orch-permission" disabled={selectorDisabled} value={permission} aria-invalid={selection.stalePermission} onChange={event => patchExecutor({ permission: event.target.value })}>
           {!permissions.some(item => item.id === permission) && <option value={permission} disabled>{permission}（不支持）</option>}
           {permissions.map(option => <option key={option.id} value={option.id}>{option.name}</option>)}
-        </select>{selection.stalePermission && <span className="orch-error">当前执行器不支持所选权限，请选择可用范围。</span>}</div>
-          {node.type === "exec" && <NodeTerminalConfig projectId={projectId} node={node} definition={definition} permission={permission} disabled={disabled} onPatch={patch} />}
+        </select>{selection.stalePermission && <span className="orch-error">当前执行器不支持所选权限，请选择可用范围。</span>}</>}</div>
+          {node.type === "exec" && !readOnlyAnalysis && <NodeTerminalConfig projectId={projectId} node={node} definition={definition} permission={permission} disabled={disabled} onPatch={patch} />}
           <div className="orch-fields-row"><div className="orch-field"><label htmlFor="orch-timeout">超时（分钟）</label><input id="orch-timeout" type="number" min={1 / 60} max={1440} step="any" value={Number(config.timeoutSec ?? 1800) / 60} onChange={event => patch({ timeoutSec: Math.round(Number(event.target.value) * 60) })} /></div><div className="orch-field"><label htmlFor="orch-retries">失败重试次数</label><input id="orch-retries" type="number" min={0} max={3} value={Number(config.retries ?? 0)} onChange={event => patch({ retries: Number(event.target.value) })} /></div></div>
-          <label className="orch-check"><input type="checkbox" checked={config.outputDraft === true} onChange={event => patch({ outputDraft: event.target.checked })} />输出存为新 Markdown 草稿</label>
-          <p className="orch-hint">使用独立文件，不覆盖输入；未接纳的结果保持草稿状态。</p>
+          {readOnlyAnalysis ? <p className="orch-note">分析结果只在本次运行中返回，不生成项目 Markdown 草稿，也不写入需求树。</p> : <><label className="orch-check"><input type="checkbox" checked={config.outputDraft === true} onChange={event => patch({ outputDraft: event.target.checked })} />输出存为新 Markdown 草稿</label>
+          <p className="orch-hint">使用独立文件，不覆盖输入；未接纳的结果保持草稿状态。</p></>}
         </>}
         <div className="orch-field"><label htmlFor="orch-node-description">节点说明</label><textarea id="orch-node-description" rows={2} value={String(config.description ?? "")} onChange={event => patch({ description: event.target.value })} /></div>
         <div className="orch-field"><label htmlFor="orch-node-rationale">选择理由</label><textarea id="orch-node-rationale" rows={2} value={String(config.rationale ?? "")} onChange={event => patch({ rationale: event.target.value })} /></div>

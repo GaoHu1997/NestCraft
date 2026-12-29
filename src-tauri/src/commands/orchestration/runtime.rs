@@ -551,8 +551,16 @@ fn frozen_source_instruction(source_index: Option<&str>) -> String {
 
 /// 是否读取冻结源码由运行快照决定，与节点的原生权限档位无关。
 /// 每次尝试独立投影，节点写入不会污染启动快照或其它尝试。
+fn source_workspace_requested(node: &NodeRun) -> bool {
+    node.kind != "review" || cfg_str(&node.config, "sourceScope", "") == "project-source"
+}
+
 fn source_execution_root(node: &NodeRun, snapshots: &Value) -> Result<Option<Scratch>, String> {
-    if node.kind == "review" || snapshots["__sourceScope"]["snapshotId"].as_str().is_none() {
+    // 常规评审没有源码工作区；重构前分析评审显式要求与两条分析分支共用冻结源码，才能在
+    // 同一基线上独立核实证据。其它历史模板不设置该字段，保持原行为。
+    if !source_workspace_requested(node)
+        || snapshots["__sourceScope"]["snapshotId"].as_str().is_none()
+    {
         return Ok(None);
     }
     let scratch = Scratch::new("reverse-source")?;
@@ -10518,6 +10526,29 @@ mod tests {
         assert_eq!(output.messages[1].meta["toolId"], "t1");
         assert_eq!(output.messages[2].role, "tool_result");
         assert_eq!(output.messages[2].content, "fn main() {}");
+    }
+}
+
+#[cfg(test)]
+mod cr214_source_tests {
+    use super::*;
+
+    fn node(kind: &str, config: Value) -> NodeRun {
+        serde_json::from_value(json!({
+            "id":"n","nodeId":"n","title":"n","type":kind,"status":"running","attempt":1,
+            "consumed":[],"usage":{},"config":config
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn only_assessment_review_opts_into_frozen_source() {
+        assert!(source_workspace_requested(&node("exec", json!({}))));
+        assert!(!source_workspace_requested(&node("review", json!({}))));
+        assert!(source_workspace_requested(&node(
+            "review",
+            json!({"sourceScope":"project-source"})
+        )));
     }
 }
 

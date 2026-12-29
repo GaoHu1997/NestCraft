@@ -1,24 +1,26 @@
 # UI-CR143-v1：通用编排与节点会话
 
 <a id="cr214"></a>
-## UI-CR214-v1 重构前重大问题分析模板（2026-12-29，仅设计）
+## UI-CR214-v1 重构前重大问题分析模板（2026-12-29，已授权编码并实现）
 
-状态：设计中，设计验证 73/73、0 页面异常；未授权正式开发、真实代码分析或正式软件视觉验收。需求与 AC 见 [CR-214](../../PRD/CR-214-重构前重大问题分析编排模板.md)／[STORY-170 AC-72～77](../../Plan/Story/STORY-170-统一正逆向编排与AI草稿.md#cr214)。唯一入口仍为 [仿真原型UI.html](../仿真原型UI.html?design=orchestration)，在「新建 → 流程模板」中选择内置「重构前重大问题分析」；不改默认「无模板」，不新增并列入口或任务类型。
+状态：设计验证 73/73、正式组件隔离验证 6 组（0 页面异常、8 图）、前端构建通过；真实编排运行、可运行环境的后端断言与用户验收待执行。需求与 AC 见 [CR-214](../../PRD/CR-214-重构前重大问题分析编排模板.md)／[STORY-170 AC-72～77](../../Plan/Story/STORY-170-统一正逆向编排与AI草稿.md#cr214)。唯一入口仍为 [仿真原型UI.html](../仿真原型UI.html?design=orchestration)，在「新建 → 流程模板」中选择内置「重构前重大问题分析」；不改默认「无模板」，不新增并列入口或任务类型。
 
-设计资源：`orchestration-cr143/refactor-assessment.js`（模板数据、节点提示词与自主编辑区）、`app.js`（共用下拉、编辑器、运行画布的增量接入）、`styles.css`（报告正文长词换行）。验证时 SHA-256：模板 `2B400E2354F0CB63854A478EE0245D4EBD41A0F5AF2A8A3BD4CD2B0C5A07FDE3`、app `12B4BD7030D3371280F10180810FFD668430DC7DFCF4B764E329915EB255A64C`、共享执行器 `cr155.js` `F926D6092779A212D43865171CC9CB3CAAEE618007E32033419EB11C9D2C5138`、index `9402859518D5DBA64DEC1528E22029AEA6A11D2C73E1F7148CBE0CCF92628099`、styles `3C82246343F085F751E54C46C05812368C34E44D794C4260CACBE765CD340ED1`。合成场景：`scene=refactor-edit`（可编辑草稿）、`scene=refactor`（完整报告）、`scene=refactor-zero`（零发现）、`scene=refactor-partial`（部分覆盖）、`scene=refactor-blocked`（无有效基线）；建议带 `fresh=1`，可加 `theme=dark`。所有演示代码路径、结论与运行状态均为合成夹具，不读取当前项目，不代表实际审查结果。
+设计资源：`orchestration-cr143/refactor-assessment.js`（模板数据、节点提示词与自主编辑区）、`app.js`（共用下拉、编辑器、运行画布的增量接入）、`styles.css`（报告正文长词换行）。验证时 SHA-256：模板 `2B400E2354F0CB63854A478EE0245D4EBD41A0F5AF2A8A3BD4CD2B0C5A07FDE3`、app `2628E187B01DC06538D4F9F24394B2381405C1C7FF79890A8A19EB59E7D4B10C`、共享执行器 `cr155.js` `E03F78A5D32D6AEAAD1CBF464A5D316B1E19BB9E4A98744F1A98712FA2CB6507`、index `9402859518D5DBA64DEC1528E22029AEA6A11D2C73E1F7148CBE0CCF92628099`、styles `3C82246343F085F751E54C46C05812368C34E44D794C4260CACBE765CD340ED1`。合成场景：`scene=refactor-edit`（可编辑草稿）、`scene=refactor`（完整报告）、`scene=refactor-zero`（零发现）、`scene=refactor-partial`（部分覆盖）、`scene=refactor-blocked`（无有效基线）；建议带 `fresh=1`，可加 `theme=dark`。所有演示代码路径、结论与运行状态均为合成夹具，不读取当前项目，不代表实际审查结果。
 
 | 场景 | 设计行为 |
 | --- | --- |
 | 新建入口 | 模板下拉默认「无模板」；内置「重构前重大问题分析」与 CR-213 的项目／全局模板同列。选中后只显示说明，不展示需求关联或逆向目标。创建后为新任务草稿。 |
 | 草稿与配置 | 9 个节点：开始 → 锁定当前代码与核心链路 → 并行〔重大设计问题分析／重大缺陷分析〕→ 按根因合并与补证 → 独立证据复核 → 判断 → 重构设计输入报告 → 结束。模板默认手动运行、定时关闭。业务节点名称、提示词、输入、参考和输出可编辑，可增删并改依赖；执行／评审节点沿用通用 CLI、模型、思考等级与评审角色配置，新增业务节点继承只读。开始／结束保留为结构节点。 |
-| 只读边界 | 所有节点权限固定为只读，编辑器不提供改为工作区写入的控件；插入节点不改变模板骨架。演示不写源码、需求树或报告文件。 |
+| 只读边界 | 执行与评审权限固定为规划模式，不提供改为写入的控件；后端启动校验同时拒绝非规划模式、项目草稿、终端／构建配置与非冻结源码范围。演示不写源码、需求树或报告文件。 |
 | 补证判断 | 仅关键证据缺口可沿一条退回边回到「按根因合并与补证」再复核；次数可调 0～2，默认 2；非法值内联提示且不保存。耗尽后隔离缺证项、保留已证实项继续，不以问题数量决定通过。 |
 | 运行结果 | 完整／零发现／部分覆盖／阻塞分别由状态与文字区分；报告从「重构设计输入报告」节点查看。完整报告按设计决策、重大回归约束、未核范围分段；局部重缺陷只给防回归约束。阻塞时不生成报告，不以空报告冒充零发现。 |
 | 修改与历史 | 运行使用启动快照；运行后修改草稿不改变历史快照。其他既有任务、草稿、运行记录和定时设置保留。 |
 | 视口与主题 | 1280×720 浅／深、390×844 窄屏已检查；窄屏编辑器与报告可滚动，正文无横向溢出。 |
 | UI-SCROLL-001 | 沿用 [UI-CR049-v1](UI-CR049-滚动条按需显示.md)（SHA-256 `A7CFE6449D07A76B0C83C9F3C6DB280A3F42EB4AFE00DEB4D3882AF7EA3FBD7C`，700ms）。受影响滚动区域：`.graph-scroll`、`.drawer-body`、`.modal-body`、任务／模板列表。已验证初始及悬停／聚焦不显示、实际滚动显示、连续滚动续时、停止后隐藏、相邻列表不被唤醒、滚动前后容器宽度不变；深色截图不替代行为验证。 |
 
-差异与未验：本版只扩展可操作设计资源，正式 `templates.ts`／Rust 模板、持久化、真实只读工具、真实 CLI 分析、软件同条件视觉对照及用户验收均未执行。原正向、逆向、空白、项目模板与全局模板继续存在；CR-213 的模板管理其他功能不属于本版设计依据。验证证据：[REPORT-CR214](../../Test/REPORT-CR214-设计验证.md)／[结果 JSON](../../Test/cr214-design-results.json)／截图 `docs/Test/screenshots/cr214-design/`。
+正式实现（用户 2026-12-29「授权编码」）：[templates.ts](../../../src/modules/orchestration/templates.ts) 生成 9 节点模板并只选支持规划模式的执行器；[OrchestrationPanel.tsx](../../../src/modules/orchestration/OrchestrationPanel.tsx) 接入新建下拉且无只读执行器时阻止创建；[NodeInspector.tsx](../../../src/modules/orchestration/NodeInspector.tsx)／[ReviewInspector.tsx](../../../src/modules/orchestration/ReviewInspector.tsx) 锁定执行与评审只读界面；[flow.rs](../../../src-tauri/src/commands/orchestration/flow.rs) 增加 `REFACTOR_READ_ONLY` 启动校验；[runtime.rs](../../../src-tauri/src/commands/orchestration/runtime.rs) 让评审与分析共用冻结源码。模板结构脚本 9/9、组件隔离验证 6 组、`npm run build` 通过；后端在加入本功能时 `cargo check --lib --tests` 通过，测试二进制运行受本机既有 `0xC0000139` 限制，后续并行 CR-213 的测试文件暂缺导入也阻断当前全量 test target 编译，均不计为本功能通过。
+
+差异与未验：真实编排运行、真实 CLI 连接、真实源码冻结复制、报告实际生成、正式软件完整桌面视觉、Rust 测试断言与用户验收均未执行。设计／软件已在 1280×720 深色下目视对照入口、只读提示和节点字段层级；合成执行器与任务名不同，未做像素 diff，不宣称完全一致。验证证据：[REPORT-CR214-设计验证](../../Test/REPORT-CR214-设计验证.md)／[REPORT-CR214-软件实现验证](../../Test/REPORT-CR214-软件实现验证.md)／截图 `docs/Test/screenshots/cr214-design/`、`docs/Test/screenshots/cr214-software/`。
 
 
 <a id="cr151"></a>

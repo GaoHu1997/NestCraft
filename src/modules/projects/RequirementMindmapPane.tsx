@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Icon } from "@/components/icons";
 import { Empty, renderMarkdown } from "@/components/ui";
 import {
@@ -10,7 +10,7 @@ import type { ReverseRequirementScoreItem } from "@/api";
 import type { ReadingSource } from "./requirementSources";
 import { modelFieldsMarkdown, resolveDeclaredModels, type DesignModel } from "./requirementModels";
 import { deriveFeatureScoreView } from "./reverseScore";
-import { ReverseScoreDetail, ReverseScoreLocalNote, ReverseScoreMark } from "./ReverseScoreView";
+import { ReverseScoreMark, ReverseScorePopover, REVERSE_SCORE_POPOVER_ID } from "./ReverseScoreView";
 
 /** UI-CR073：拖拽判定位移阈值（像素）。 */
 const PAN_THRESHOLD = 4;
@@ -35,8 +35,6 @@ interface MindmapPaneProps {
   featureModelIds?: Record<string, string[]>;
   /** CR-208：逆向评分台账只读索引（entityId → 台账条目）；缺省/失败时按原结构展示，不阻塞导图。 */
   reverseScores?: Record<string, ReverseRequirementScoreItem>;
-  /** CR-208：台账查询状态；仅 ready 且无台账条目时才在详情说明本地人工创建。 */
-  reverseScoreState?: "loading" | "ready" | "error";
   vision: ReadingSource | null;
   zoom: number;
   collapsed: Set<string>;
@@ -131,6 +129,28 @@ export function RequirementMindmapPane(props: MindmapPaneProps) {
   const [unlinkedOpen, setUnlinkedOpen] = useState(false);
   /* 画布滚动位置按项目保留；切换阅读方式回来时回到原处。 */
   const scrollRef = useRef<[number, number]>([0, 0]);
+  /* CR-217：导图节点评分标记点击后悬浮显示只读详情；不改变选中节点与右侧文档详情。 */
+  const [scorePopover, setScorePopover] = useState<{ nodeId: string; anchor: HTMLButtonElement } | null>(null);
+  const scorePopoverRef = useRef<{ nodeId: string; anchor: HTMLButtonElement } | null>(null);
+  const closeScorePopover = useCallback((restoreFocus = false) => {
+    const previous = scorePopoverRef.current;
+    scorePopoverRef.current = null;
+    setScorePopover(null);
+    if (restoreFocus && previous) previous.anchor.focus();
+  }, []);
+  const toggleScorePopover = useCallback((nodeId: string, anchor: HTMLButtonElement) => {
+    const current = scorePopoverRef.current;
+    if (current && current.nodeId === nodeId && current.anchor === anchor) {
+      closeScorePopover(false);
+      return;
+    }
+    const next = { nodeId, anchor };
+    scorePopoverRef.current = next;
+    setScorePopover(next);
+  }, [closeScorePopover]);
+  useEffect(() => {
+    closeScorePopover(false);
+  }, [selectedId, collapsed, props.creating, props.editPanel, closeScorePopover]);
 
   const nodes = useMemo<MindmapSourceNode[]>(() => {
     const entries = mindmapSource(sources, models, featureModelIds);
@@ -335,8 +355,6 @@ export function RequirementMindmapPane(props: MindmapPaneProps) {
       const node = source.node;
       const read = selectedRead;
       const stateError = source.error ?? null;
-      const scoreItem = source.kind === "feature" && source.entityId ? props.reverseScores?.[source.entityId] : undefined;
-      const scoreView = deriveFeatureScoreView(scoreItem);
       return <aside className="req-map-detail" role="dialog" aria-label={`${source.title}详情`}>
         <header className="req-map-detail-head">
           <span className={`req-kind ${source.kind}`}>{mindmapKindLabel(source.kind)}</span>
@@ -346,11 +364,6 @@ export function RequirementMindmapPane(props: MindmapPaneProps) {
         </header>
         <div className="req-map-detail-scroll">
           <h3>{source.title}</h3>
-          {scoreView && scoreItem
-            ? <ReverseScoreDetail item={scoreItem} />
-            : source.kind === "feature" && props.reverseScoreState === "ready"
-              ? <ReverseScoreLocalNote />
-              : null}
           {source.warning && <p className="req-source-warning">{source.warning}</p>}
           {stateError && <div className="req-source-error" role="alert">{stateError}</div>}
           {read?.state === "error"
@@ -496,7 +509,7 @@ export function RequirementMindmapPane(props: MindmapPaneProps) {
                     <small>{labelKind}{displayId ? ` · ${displayId}` : ""}</small>
                     <b>{node.title}</b>
                   </button>
-                  {scoreView && <ReverseScoreMark mark={scoreView.mark} className="req-map-score" onActivate={() => props.onSelect(node.id)} />}
+                  {scoreView && <ReverseScoreMark mark={scoreView.mark} className="req-map-score" expanded={scorePopover?.nodeId === node.id} controlsId={REVERSE_SCORE_POPOVER_ID} onActivate={anchor => toggleScorePopover(node.id, anchor)} />}
                   <span className="req-map-node-tools">
                     {childKind && source && <button aria-label={`在${node.title}下新增${mindmapKindLabel(childKind)}`} title={`新增${mindmapKindLabel(childKind)}`} onClick={() => props.onAddChild(source)}><Icon name="plus" size={14} /></button>}
                     {source && <button aria-label={`在文档中打开${node.title}`} title="在文档中打开" onClick={() => props.onOpenDoc(source)}><Icon name="fileText" size={14} /></button>}
@@ -540,5 +553,6 @@ export function RequirementMindmapPane(props: MindmapPaneProps) {
       </div>}
       <div className="req-map-help">需求实线：{vision.displayRoot ? "项目名称" : "Vision"} → Epic → Feature → Story；模型虚线：Feature 下方灯笼式附属悬挂（不是需求子级）。点击节点查看源正文；点击「编辑」后修改需求。</div>
     </section>
+    {scorePopover && props.reverseScores?.[scorePopover.nodeId] && <ReverseScorePopover item={props.reverseScores[scorePopover.nodeId]} anchor={scorePopover.anchor} onClose={closeScorePopover} repositionKey={zoom} />}
   </>;
 }

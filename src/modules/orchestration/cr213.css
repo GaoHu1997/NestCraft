@@ -1,0 +1,55 @@
+/* CR-213 / UI-CR213-v1：极窄双菜单、模板管理与任务行操作。仅正式软件样式，不改既有画布布局。 */
+.orch-cr143.orch213{grid-template-columns:58px 230px minmax(0,1fr)}
+.orch-cr143.orch213.orch213-templates-mode{grid-template-columns:58px minmax(0,1fr)}
+.orch-cr143.orch213.session-open{grid-template-columns:minmax(0,1fr)}
+.orch213-rail{background:var(--or-panel);border-right:1px solid var(--or-line);display:flex;flex-direction:column;align-items:center;gap:2px;padding:8px 0;min-height:0;min-width:0}
+.orch213-rail button{width:46px;padding:7px 2px 6px;border:0;background:transparent;border-radius:7px;display:flex;flex-direction:column;align-items:center;gap:3px;font-size:10px;line-height:1.25;color:var(--or-sub);letter-spacing:0;cursor:pointer}
+.orch213-rail button span{font-size:15px;line-height:1}
+.orch213-rail button b{font-weight:500;white-space:nowrap}
+.orch213-rail button:hover{background:var(--or-bg);color:var(--or-text)}
+.orch213-rail button.on{background:color-mix(in srgb,var(--or-accent) 9%,transparent);color:var(--or-accent);font-weight:600}
+.orch213-task-row{position:relative;display:flex;align-items:center;gap:0;margin:2px 0;border-radius:6px}
+.orch213-task-row .orch143-task{flex:1;min-width:0;width:auto;margin:0}
+.orch213-task-more{width:24px;height:26px;padding:0;border:1px solid transparent;border-radius:5px;background:transparent;color:var(--or-sub);display:grid;place-items:center;font-size:15px;line-height:1;flex-shrink:0;opacity:0;cursor:pointer}
+.orch213-task-row:hover .orch213-task-more,.orch213-task-row:focus-within .orch213-task-more,.orch213-task-row.on .orch213-task-more,.orch213-task-more[aria-expanded="true"]{opacity:1}
+.orch213-task-more:hover{background:var(--or-panel);border-color:var(--or-line);color:var(--or-text)}
+.orch213-row-menu{position:absolute;left:28px;top:34px;z-index:40;min-width:186px;background:var(--or-panel);border:1px solid var(--or-line);border-radius:9px;box-shadow:0 14px 42px #15203826;padding:5px;display:flex;flex-direction:column;gap:1px}
+.orch213-row-menu button{border:0;background:transparent;text-align:left;padding:8px 10px;border-radius:6px;font-size:12px;display:flex;align-items:center;gap:8px;color:var(--or-text);cursor:pointer}
+.orch213-row-menu button:hover{background:var(--or-bg)}
+.orch213-row-menu button.danger{color:#c84b56}
+.orch213-row-menu button.danger:hover{background:color-mix(in srgb,#c84b56 9%,transparent)}
+.orch213-row-menu hr{border:0;border-top:1px solid var(--or-line);margin:4px 2px;width:100%}
+.orch213-templates{height:100%;min-height:0;overflow:auto;padding:24px 28px 40px;background:var(--or-bg);color:var(--or-text)}
+.orch213-templates-head{display:flex;align-items:flex-start;gap:14px;flex-wrap:wrap;margin-bottom:6px}
+.orch213-templates-head h1{font-size:19px;font-weight:650;letter-spacing:-.3px;margin:0}
+.orch213-templates-head p{color:var(--or-sub);font-size:12px;margin:4px 0 0;max-width:680px;line-height:1.7}
+.orch213-alert{display:flex;gap:8px;align-items:center;padding:9px 12px;border-radius:7px;margin:10px 0;font-size:12px;background:color-mix(in srgb,#d25762 9%,var(--or-panel));border:1px solid var(--or-line)}
+.orch213-alert span{flex:1;min-width:0;overflow-wrap:anywhere}
+.orch213-tpl-group{margin-top:22px}
+.orch213-tpl-group-head{display:flex;align-items:center;gap:9px;margin-bottom:9px;flex-wrap:wrap}
+.orch213-tpl-group-head h2{font-size:13px;font-weight:650;margin:0}
+.orch213-tpl-group-head small{color:var(--or-sub);font-size:11px}
+.orch213-tpl-table{border:1px solid var(--or-line);border-radius:9px;background:var(--or-panel);overflow:hidden}
+.orch213-tpl-line{display:grid;grid-template-columns:minmax(0,1fr) 108px 110px 104px;gap:12px;align-items:center;padding:11px 14px;border-top:1px solid var(--or-line);font-size:12px}
+.orch213-tpl-line:first-child{border-top:0}
+.orch213-tpl-line.head{background:var(--or-bg);color:var(--or-sub);font-size:11px;padding:8px 14px}
+.orch213-tpl-line .orch213-tpl-name{display:flex;align-items:center;gap:8px;min-width:0;flex-wrap:wrap}
+.orch213-tpl-line .orch213-tpl-name b{font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.orch213-tpl-line .orch213-tpl-name small{color:var(--or-sub);font-size:11px;flex-basis:100%;line-height:1.55;overflow-wrap:anywhere}
+.orch213-scope-tag{font-size:10px;padding:1px 5px;border-radius:4px;border:1px solid var(--or-line);color:var(--or-sub);white-space:nowrap;flex-shrink:0}
+.orch213-scope-tag.global{color:#7a5fc0;border-color:#7a5fc033;background:#7a5fc00f}
+.orch213-scope-tag.project{color:#2f7f6a;border-color:#2f7f6a33;background:#2f7f6a0f}
+.orch213-tpl-actions{display:flex;gap:6px;justify-content:flex-end;flex-wrap:wrap}
+.orch213-tpl-actions .orch-btn{font-size:11px;padding:3px 8px;border-radius:6px}
+.orch213-tpl-actions .orch-btn.danger{color:#c84b56}
+.orch213-tpl-empty{padding:26px 14px;text-align:center;color:var(--or-sub);font-size:12px;border-top:1px solid var(--or-line);margin:0}
+.orch213-template-dialog .orch-field{margin-bottom:15px}
+.orch213-template-dialog textarea{border:1px solid var(--or-line);border-radius:6px;padding:8px 10px;background:var(--or-panel);color:var(--or-text);font:inherit;resize:vertical;min-height:72px}
+.orch213-scope-choice{display:flex;gap:8px}
+.orch213-scope-choice label{flex:1;display:flex;align-items:center;gap:6px;border:1px solid var(--or-line);border-radius:6px;padding:8px 10px;font-size:12px;cursor:pointer}
+.orch213-scope-choice label.on{border-color:var(--or-accent);background:color-mix(in srgb,var(--or-accent) 5%,transparent)}
+.orch213-scope-choice input{width:auto;margin:0}
+.orch213-template-dialog .orch-note{margin:10px 0;line-height:1.7}
+.orch213-template-dialog .orch-error{color:#c84b56;font-size:12px;margin:8px 0 0;overflow-wrap:anywhere}
+@media(max-width:1100px){.orch-cr143.orch213{grid-template-columns:58px 200px minmax(0,1fr)}.orch-cr143.orch213.orch213-templates-mode{grid-template-columns:58px minmax(0,1fr)}.orch213-templates{padding:20px}.orch213-tpl-line{grid-template-columns:minmax(0,1fr) 96px 96px 92px;gap:9px}}
+@media(max-width:720px){.orch-cr143.orch213{display:grid;grid-template-columns:50px minmax(0,1fr);grid-template-rows:auto minmax(0,1fr)}.orch-cr143.orch213 .orch213-rail{grid-row:1/-1;width:50px}.orch-cr143.orch213 .orch143-sidebar{grid-column:2;grid-row:1;height:auto;max-height:172px;flex:none}.orch-cr143.orch213 .orch143-main{grid-column:2;grid-row:2}.orch-cr143.orch213.orch213-templates-mode{grid-template-columns:50px minmax(0,1fr);grid-template-rows:minmax(0,1fr)}.orch-cr143.orch213.orch213-templates-mode .orch213-templates{grid-column:2;grid-row:1}.orch213-rail button{width:42px;padding:6px 2px 5px;font-size:9px}.orch213-templates{padding:16px}.orch213-tpl-line{grid-template-columns:minmax(0,1fr);gap:7px}.orch213-tpl-line.head{display:none}.orch213-tpl-actions{justify-content:flex-start}}

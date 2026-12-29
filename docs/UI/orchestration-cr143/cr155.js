@@ -125,7 +125,7 @@
     removeMessage(body,'loading');removeMessage(body,'empty');removeMessage(body,'note');
     if(state.state==='loading')message(body,'loading','正在读取 AI 会话中的执行器和模型配置…');
     if(state.state==='empty')message(body,'empty','暂无可发送组合；请重新读取普通会话能力。');
-    if(state.state!=='loading' && state.state!=='empty')message(body,'note','沿用 AI 会话中的执行器和模型配置。');
+    if(state.state!=='loading' && state.state!=='empty')message(body,'note',readOnlyTemplate(body)?'重构前分析模板固定使用规划模式，只读取冻结源码，不写项目文件。':'沿用 AI 会话中的执行器和模型配置。');
     patchMain(body,state);
     body.querySelectorAll('.reviewer').forEach(member=>patchReviewMember(member,state));
     body.querySelectorAll('.cr155-inline-error').forEach(line=>{if(!line.textContent)line.remove();});

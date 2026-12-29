@@ -17,26 +17,28 @@ export interface ReviewInspectorProps {
   /** 仅兼容旧保存字段，不再作为生产评审品牌白名单。 */
   reviewClis?: string[];
   compact?: boolean;
+  /** 重构前分析等只读模板：成员固定规划模式，不允许改成写入权限。 */
+  lockedPermission?: boolean;
 }
 
 const legacyModels = (models: ModelCandidate[] | undefined, cli: string) => (models ?? []).filter(model => model.protocol === (cli === "claude" ? "anthropic" : "openai"));
 const modelKey = (provider: string, model: string) => JSON.stringify([provider, model]);
 
-export function ReviewInspector({ value, onChange, disabled = false, models = [], clis = [], executors = [], compact = false }: ReviewInspectorProps) {
+export function ReviewInspector({ value, onChange, disabled = false, models = [], clis = [], executors = [], compact = false, lockedPermission = false }: ReviewInspectorProps) {
   const prefix = useId();
   const config = value as unknown as Partial<ReviewConfig>;
   const members = Array.isArray(config.members) ? config.members : [];
   const rounds = config.rounds ?? 1;
   const rule = config.rule ?? "all_pass";
+  const selectableExecutors = executors.filter(item => item.available && item.models.length > 0 && (!lockedPermission || item.permissions.some(permission => permission.id === "plan")));
   const patch = (changes: Partial<ReviewConfig>) => onChange({ ...value, ...changes });
   const patchMember = (id: string, changes: Partial<ReviewMember>) => patch({ members: members.map(member => member.id === id ? { ...member, ...changes } : member) });
   const addMember = () => {
-    const executor = executors.find(item => item.available && item.models.length > 0);
+    const executor = selectableExecutors[0];
     const model = executor?.models[0];
     const legacyCli = clis.find(cli => cli.enabled && cli.installState === "installed")?.id ?? "";
-    const cli = executor?.id ?? legacyCli;
-    const perms = permissionOptions(executor);
-    patch({ members: [...members, { id: crypto.randomUUID(), cli, providerId: model?.providerId ?? "", model: model?.modelId ?? "", role: "", effort: model?.defaultEffort ?? "", permission: executor ? executor.defaultPermission : undefined }] });
+    const cli = executor?.id ?? (lockedPermission ? "" : legacyCli);
+    patch({ members: [...members, { id: crypto.randomUUID(), cli, providerId: model?.providerId ?? "", model: model?.modelId ?? "", role: "", effort: model?.defaultEffort ?? "", permission: lockedPermission ? "plan" : executor ? executor.defaultPermission : undefined }] });
   };
   return <div className="orch-review-config" data-testid="review-inspector">
     <fieldset disabled={disabled}>
@@ -57,7 +59,7 @@ export function ReviewInspector({ value, onChange, disabled = false, models = []
             <label>{compact && <span>CLI</span>}<select aria-label={`成员 ${index + 1} CLI`} value={member.cli} onChange={event => patchMember(member.id, { cli: event.target.value })}>
               {!member.cli && <option value="" disabled>请选择 CLI</option>}
               {member.cli && !available && <option value={member.cli} disabled>{executorLabel(executor, member.cli)}（当前不可用）</option>}
-              {(executors.length ? executors.filter(item => item.available && item.models.length > 0) : clis.filter(cli => cli.enabled && cli.installState === "installed").map(cli => ({ id: cli.id, displayName: cli.id, available: true, reason: null, models: legacyModels(models, cli.id), permissions: [], defaultPermission: "" }))).map(item => <option value={item.id} key={item.id}>{item.displayName}</option>)}
+              {(executors.length ? selectableExecutors : clis.filter(cli => cli.enabled && cli.installState === "installed").map(cli => ({ id: cli.id, displayName: cli.id, available: true, reason: null, models: legacyModels(models, cli.id), permissions: [], defaultPermission: "" }))).map(item => <option value={item.id} key={item.id}>{item.displayName}</option>)}
             </select></label>
             <label>{compact && <span>模型</span>}<select aria-label={`成员 ${index + 1} 模型`} value={modelKey(member.providerId, member.model)} onChange={event => { const identity = parseModelIdentity(event.target.value); if (identity) patchMember(member.id, { providerId: identity.providerId, model: identity.modelId }); }}>
               {!selectedModel && <option value={modelKey(member.providerId, member.model)} disabled>{member.model ? `${member.model}（不可用）` : "请选择模型"}</option>}
@@ -67,7 +69,7 @@ export function ReviewInspector({ value, onChange, disabled = false, models = []
               {staleEffort && <option value={member.effort} disabled>{member.effort}（不支持）</option>}
               <option value="">默认</option>{effortOptions.map(level => <option key={level} value={level}>{level}</option>)}
             </select></label>
-            {(permissions.length > 0 || stalePermission) && <label>{compact && <span>权限</span>}<select aria-label={`成员 ${index + 1} 权限`} value={member.permission ?? ""} aria-invalid={stalePermission} onChange={event => patchMember(member.id, { permission: event.target.value })}>
+            {lockedPermission ? <label>{compact && <span>权限</span>}<input aria-label={`成员 ${index + 1} 权限`} readOnly value="规划模式 · 只读" /></label> : (permissions.length > 0 || stalePermission) && <label>{compact && <span>权限</span>}<select aria-label={`成员 ${index + 1} 权限`} value={member.permission ?? ""} aria-invalid={stalePermission} onChange={event => patchMember(member.id, { permission: event.target.value })}>
               {stalePermission && <option value={member.permission} disabled>{member.permission}（不支持）</option>}
               <option value="">默认（{executor?.defaultPermission || "未指定"}）</option>{permissions.map(option => <option key={option.id} value={option.id}>{option.name}</option>)}
             </select></label>}

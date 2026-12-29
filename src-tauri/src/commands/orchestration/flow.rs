@@ -34,6 +34,11 @@ pub fn validate(def: &FlowDefinition) -> Vec<ValidationIssue> {
         add("SIZE", "流程至少需要开始与结束节点".into(), None);
     }
     let mut nodes = BTreeMap::new();
+    let read_only_assessment = def
+        .nodes
+        .iter()
+        .find(|node| node.kind == "start")
+        .is_some_and(|node| cfg_str(&node.config, "templateRef", "") == "refactor-assessment");
     for n in &def.nodes {
         if n.id.trim().is_empty() || nodes.insert(n.id.clone(), n).is_some() {
             add("NODE_ID", "节点编号为空或重复".into(), Some(n.id.clone()));
@@ -68,6 +73,44 @@ pub fn validate(def: &FlowDefinition) -> Vec<ValidationIssue> {
                     "重试0～3次，节点超时1～86400秒".into(),
                     Some(n.id.clone()),
                 );
+            }
+        }
+        if read_only_assessment && matches!(n.kind.as_str(), "exec" | "review") {
+            let mut block = |reason: String| add("REFACTOR_READ_ONLY", reason, Some(n.id.clone()));
+            if cfg_str(&n.config, "sourceScope", "") != "project-source" {
+                block("重构前分析必须在冻结源码范围内执行".into());
+            }
+            if n.config.get("outputDraft").and_then(Value::as_bool) == Some(true) {
+                block("重构前分析不得写入项目草稿".into());
+            }
+            let terminal_configured = n
+                .config
+                .get("selectedInstallationId")
+                .and_then(Value::as_str)
+                .is_some_and(|value| !value.trim().is_empty())
+                || n.config
+                    .get("trustedPrograms")
+                    .and_then(Value::as_array)
+                    .is_some_and(|items| !items.is_empty());
+            if terminal_configured {
+                block("重构前分析不得配置终端或构建程序".into());
+            }
+            if n.kind == "exec" && cfg_str(&n.config, "permission", "") != "plan" {
+                block("重构前分析的执行节点只能使用规划模式（只读）".into());
+            }
+            if n.kind == "review" {
+                let members = n
+                    .config
+                    .get("members")
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default();
+                for member in members {
+                    if member.get("permission").and_then(Value::as_str) != Some("plan") {
+                        block("重构前分析的评审成员只能使用规划模式（只读）".into());
+                        break;
+                    }
+                }
             }
         }
         match n.kind.as_str() {
@@ -488,7 +531,7 @@ pub fn save(conn: &Connection, input: &SaveFlowInput) -> Result<FlowDetail, Stri
     let definition = serde_json::to_string(&input.definition).map_err(|e| e.to_string())?;
     let now = now_ms();
     let id = if let Some(id) = &input.id {
-        let changed=conn.execute("UPDATE orchestration_flow SET name=?1,description=?2,draftJson=?3,draftRevision=draftRevision+1,enabled=0,nextPlannedAt=NULL,updatedAt=?4 WHERE id=?5 AND projectId=?6 AND scope=?7 AND draftRevision=?8",params![input.name.trim(),input.description,definition,now,id,input.project_id,input.scope,input.revision]).map_err(|e|e.to_string())?;
+        let changed=conn.execute("UPDATE orchestration_flow SET name=?1,description=?2,draftJson=?3,draftRevision=draftRevision+1,enabled=0,nextPlannedAt=NULL,updatedAt=?4 WHERE id=?5 AND projectId=?6 AND scope=?7 AND draftRevision=?8 AND deletedAt IS NULL",params![input.name.trim(),input.description,definition,now,id,input.project_id,input.scope,input.revision]).map_err(|e|e.to_string())?;
         if changed != 1 {
             return Err("REVISION_CONFLICT：草稿已更新或不属于本项目，请重新载入".into());
         }
@@ -505,7 +548,7 @@ pub fn save(conn: &Connection, input: &SaveFlowInput) -> Result<FlowDetail, Stri
 }
 pub fn get(conn: &Connection, pid: &str, id: &str) -> Result<FlowDetail, String> {
     store::project(conn, pid, None)?;
-    let mut detail=conn.query_row("SELECT f.id,f.projectId,f.scope,f.name,f.description,f.draftRevision,f.enabled,f.publishedVersionId,v.versionNo,f.updatedAt,f.draftJson,v.definitionJson FROM orchestration_flow f LEFT JOIN orchestration_flow_version v ON v.id=f.publishedVersionId AND v.projectId=f.projectId WHERE f.id=?1 AND f.projectId=?2",params![id,pid],|r|{
+    let mut detail=conn.query_row("SELECT f.id,f.projectId,f.scope,f.name,f.description,f.draftRevision,f.enabled,f.publishedVersionId,v.versionNo,f.updatedAt,f.draftJson,v.definitionJson FROM orchestration_flow f LEFT JOIN orchestration_flow_version v ON v.id=f.publishedVersionId AND v.projectId=f.projectId WHERE f.id=?1 AND f.projectId=?2 AND f.deletedAt IS NULL",params![id,pid],|r|{
         let draft:String=r.get(10)?;let published:Option<String>=r.get(11)?;
         Ok((FlowSummary{id:r.get(0)?,project_id:r.get(1)?,scope:r.get(2)?,name:r.get(3)?,description:r.get(4)?,revision:r.get(5)?,enabled:r.get(6)?,published_version_id:r.get(7)?,version_no:r.get(8)?,updated_at:r.get(9)?,trigger:String::new(),cron:None,next_runs:vec![],last_status:None,last_started_at:None,direction:String::new()},draft,published))
     }).map_err(|_|"流程不存在或不属于本项目".to_string()).and_then(|(mut summary,draft,published)|{
@@ -533,7 +576,7 @@ pub fn get(conn: &Connection, pid: &str, id: &str) -> Result<FlowDetail, String>
 }
 pub fn list(conn: &Connection, pid: &str, scope: &str) -> Result<Vec<FlowSummary>, String> {
     store::project(conn, pid, Some(scope))?;
-    let mut q=conn.prepare("SELECT id FROM orchestration_flow WHERE projectId=?1 AND scope=?2 ORDER BY updatedAt DESC,id").map_err(|e|e.to_string())?;
+    let mut q=conn.prepare("SELECT id FROM orchestration_flow WHERE projectId=?1 AND scope=?2 AND deletedAt IS NULL ORDER BY updatedAt DESC,id").map_err(|e|e.to_string())?;
     let ids = q
         .query_map(params![pid, scope], |r| r.get::<_, String>(0))
         .map_err(|e| e.to_string())?
@@ -592,4 +635,226 @@ pub(crate) fn freeze_current(
         json!({"versionId":version,"revision":revision,"versionNo":next}),
     )?;
     get(conn, pid, id)
+}
+
+/// CR-213：删除任务采用软删除，保留不可变版本、运行与事件用于追溯。
+pub fn delete(conn: &Connection, pid: &str, id: &str) -> Result<(), String> {
+    let detail = get(conn, pid, id)?;
+    if detail.summary.enabled {
+        return Err("任务已启用定时，请先暂停定时后再删除。".into());
+    }
+    let active: Option<String> = conn
+        .query_row(
+            "SELECT status FROM orchestration_run WHERE projectId=?1 AND flowId=?2 AND status IN ('queued','running','stopping','waiting_human') LIMIT 1",
+            params![pid, id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|error| error.to_string())?;
+    if let Some(status) = active {
+        return Err(format!("任务正在运行（{status}），请先停止后再删除。"));
+    }
+    let now = now_ms();
+    let changed = conn
+        .execute(
+            "UPDATE orchestration_flow SET deletedAt=?1,enabled=0,nextPlannedAt=NULL,updatedAt=?1 WHERE id=?2 AND projectId=?3 AND deletedAt IS NULL",
+            params![now, id, pid],
+        )
+        .map_err(|error| error.to_string())?;
+    if changed != 1 {
+        return Err("任务不存在或已被删除。".into());
+    }
+    store::event(
+        conn,
+        pid,
+        Some(id),
+        None,
+        None,
+        "flow_deleted",
+        json!({"deletedAt":now}),
+    )?;
+    Ok(())
+}
+
+/// CR-213：复制为独立任务；只复用安全配置，不带运行记录、已发布版本或已启用的定时。
+pub fn duplicate(conn: &Connection, pid: &str, id: &str) -> Result<FlowDetail, String> {
+    let source = get(conn, pid, id)?;
+    let definition = super::template::sanitize_definition(&source.definition);
+    let name = unique_flow_name(
+        conn,
+        pid,
+        &source.summary.scope,
+        &format!("{} 副本", source.summary.name),
+    )?;
+    let data = serde_json::to_string(&definition).map_err(|error| error.to_string())?;
+    let new_flow_id = new_id("flow");
+    let now = now_ms();
+    conn.execute(
+        "INSERT INTO orchestration_flow(id,projectId,scope,name,description,draftRevision,draftJson,createdAt,updatedAt) VALUES(?1,?2,?3,?4,?5,1,?6,?7,?7)",
+        params![new_flow_id, pid, source.summary.scope, name, source.summary.description, data, now],
+    )
+    .map_err(|error| error.to_string())?;
+    store::event(
+        conn,
+        pid,
+        Some(&new_flow_id),
+        None,
+        None,
+        "flow_created",
+        json!({"copiedFrom": id}),
+    )?;
+    get(conn, pid, &new_flow_id)
+}
+
+pub(super) fn unique_flow_name(
+    conn: &Connection,
+    pid: &str,
+    scope: &str,
+    base: &str,
+) -> Result<String, String> {
+    for index in 0..1000u32 {
+        let suffix = if index == 0 {
+            String::new()
+        } else {
+            format!(" {}", index + 1)
+        };
+        let max_base = 100usize.saturating_sub(suffix.chars().count());
+        let trimmed: String = base.chars().take(max_base).collect();
+        let candidate = format!("{}{}", trimmed.trim_end(), suffix);
+        let exists: bool = conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM orchestration_flow WHERE projectId=?1 AND scope=?2 AND name=?3)",
+                params![pid, scope, candidate],
+                |row| row.get(0),
+            )
+            .map_err(|error| error.to_string())?;
+        if !exists {
+            return Ok(candidate);
+        }
+    }
+    Err("无法生成唯一任务名称，请重命名后重试。".into())
+}
+
+#[cfg(test)]
+mod refactor_assessment_tests {
+    use super::*;
+
+    fn node(id: &str, kind: &str, config: serde_json::Value) -> FlowNode {
+        FlowNode {
+            id: id.into(),
+            kind: kind.into(),
+            title: id.into(),
+            x: 0.0,
+            y: 0.0,
+            config,
+        }
+    }
+
+    fn assessment() -> FlowDefinition {
+        FlowDefinition {
+            schema_version: 1,
+            direction: "forward".into(),
+            origin: "manual".into(),
+            nodes: vec![
+                node(
+                    "start",
+                    "start",
+                    json!({"templateRef":"refactor-assessment","trigger":"manual"}),
+                ),
+                node(
+                    "baseline",
+                    "exec",
+                    json!({
+                        "cli":"claude","providerId":"p","model":"m","prompt":"read only","permission":"agent",
+                        "sourceScope":"project-source","outputDraft":true,"trustedPrograms":["node.exe"]
+                    }),
+                ),
+                node(
+                    "review",
+                    "review",
+                    json!({
+                        "members":[{"id":"r","cli":"claude","providerId":"p","model":"m","role":"verify","permission":"agent"}],
+                        "sourceScope":"project-source"
+                    }),
+                ),
+                node("end", "end", json!({"status":"succeeded"})),
+            ],
+            edges: vec![
+                FlowEdge {
+                    id: "a".into(),
+                    from: "start".into(),
+                    to: "baseline".into(),
+                    condition: None,
+                    kind: None,
+                },
+                FlowEdge {
+                    id: "b".into(),
+                    from: "baseline".into(),
+                    to: "review".into(),
+                    condition: None,
+                    kind: None,
+                },
+                FlowEdge {
+                    id: "c".into(),
+                    from: "review".into(),
+                    to: "end".into(),
+                    condition: None,
+                    kind: None,
+                },
+            ],
+        }
+    }
+
+    fn read_only_issues(def: &FlowDefinition) -> Vec<ValidationIssue> {
+        validate(def)
+            .into_iter()
+            .filter(|issue| issue.code == "REFACTOR_READ_ONLY")
+            .collect()
+    }
+
+    #[test]
+    fn writable_or_unfrozen_assessment_nodes_are_rejected() {
+        let issues = read_only_issues(&assessment());
+        assert!(issues
+            .iter()
+            .any(|issue| issue.message.contains("规划模式")));
+        assert!(issues
+            .iter()
+            .any(|issue| issue.message.contains("冻结源码")));
+        assert!(issues
+            .iter()
+            .any(|issue| issue.message.contains("项目草稿")));
+        assert!(issues.iter().any(|issue| issue.message.contains("终端")));
+    }
+
+    #[test]
+    fn plan_mode_and_frozen_sources_pass_the_read_only_gate() {
+        let mut def = assessment();
+        let baseline = def
+            .nodes
+            .iter_mut()
+            .find(|node| node.id == "baseline")
+            .unwrap();
+        baseline.config["permission"] = json!("plan");
+        baseline.config["outputDraft"] = json!(false);
+        baseline.config["trustedPrograms"] = json!([]);
+        let review = def
+            .nodes
+            .iter_mut()
+            .find(|node| node.id == "review")
+            .unwrap();
+        review.config["members"][0]["permission"] = json!("plan");
+        assert!(read_only_issues(&def).is_empty());
+    }
+
+    #[test]
+    fn the_same_nodes_are_not_restricted_outside_the_assessment_template() {
+        let mut def = assessment();
+        def.nodes
+            .iter_mut()
+            .find(|node| node.id == "start")
+            .unwrap()
+            .config["templateRef"] = json!("forward");
+        assert!(read_only_issues(&def).is_empty());
+    }
 }

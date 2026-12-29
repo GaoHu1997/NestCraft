@@ -1,19 +1,27 @@
+import { useEffect, useLayoutEffect, useRef } from "react";
+import { createPortal } from "react-dom";
 import type { ReverseRequirementScoreItem, ReverseScoreHistoryRow } from "@/api";
 import {
   currentReasonLabel, deriveFeatureScoreView, failureReasonLabel, formatScoreTime,
   scoreBandLabel, scoreMarkClass, type ScoreMark,
 } from "./reverseScore";
 
-/** CR-208 / UI-CR208-v1：需求树与导图右侧详情共用的评分只读展示组件。
+/** CR-208 / UI-CR208-v1：需求树与导图节点共用的评分只读展示组件。
+ *  CR-217 / UI-CR217-v1：评分详情只在点击评分标记后由 ReverseScorePopover 悬浮展示；不进入文档内容区。
  *  不包含任何写操作入口：标记按钮只做选中/查看，详情面板不提供按分覆盖、采纳、删除、验收操作。 */
 
 export const REVERSE_SCORE_POLICY =
   "评分仅为观测参考：不提供按分覆盖／采纳／删除／验收操作；来源与评分存平台台账，需求文档不含机器字段。";
 
-export function ReverseScoreMark({ mark, onActivate, className = "" }: {
+/** 全页同一时刻只渲染一个评分详情浮层，供标记的 aria-controls 引用。 */
+export const REVERSE_SCORE_POPOVER_ID = "req-score-pop";
+
+export function ReverseScoreMark({ mark, onActivate, className = "", expanded = false, controlsId }: {
   mark: ScoreMark;
-  onActivate?: () => void;
+  onActivate?: (element: HTMLButtonElement) => void;
   className?: string;
+  expanded?: boolean;
+  controlsId?: string;
 }) {
   const scored = mark.state === "high" || mark.state === "mid" || mark.state === "low";
   const stateText = mark.state === "stale" ? "评分已过期" : mark.state === "none" ? "未评分" : String(mark.score);
@@ -22,7 +30,10 @@ export function ReverseScoreMark({ mark, onActivate, className = "" }: {
     className={`req-score-mark ${scoreMarkClass(mark.state)}${className ? ` ${className}` : ""}`}
     aria-label={mark.ariaLabel}
     data-score-state={mark.state}
-    onClick={onActivate}
+    aria-haspopup="dialog"
+    aria-expanded={expanded}
+    aria-controls={controlsId}
+    onClick={event => onActivate?.(event.currentTarget)}
   >
     {scored && <span className="req-score-dot" aria-hidden="true" />}
     <span className="req-score-src">AI逆向</span> · {stateText}
@@ -102,12 +113,92 @@ export function ReverseScoreDetail({ item }: { item: ReverseRequirementScoreItem
   </section>;
 }
 
-/** 本地人工创建（无来源台账）特性的只读说明：不显示评分标记，也没有评分历史。 */
-export function ReverseScoreLocalNote() {
-  return <section className="req-score-detail req-score-local" aria-label="评分详情">
-    <h4 className="req-score-detail-title">评分详情</h4>
-    <p className="req-score-sub">本地人工创建 · 无来源台账记录</p>
-    <p className="req-score-empty-note">该特性不是由逆向自动创建或写入，需求树不显示评分标记，也没有评分历史。</p>
-    <p className="req-score-policy">{REVERSE_SCORE_POLICY}</p>
-  </section>;
+/** CR-217：把评分详情浮层固定定位在触发标记旁，并按视口可用空间夹取最大高度。 */
+function placeScorePopover(pop: HTMLElement, anchor: HTMLElement) {
+  const rect = anchor.getBoundingClientRect();
+  const vw = document.documentElement.clientWidth || window.innerWidth;
+  const vh = window.innerHeight || document.documentElement.clientHeight;
+  const margin = 8, gap = 6, maxWanted = 560;
+  pop.style.left = "0px";
+  pop.style.top = "0px";
+  pop.style.maxHeight = `${Math.max(0, Math.min(maxWanted, vh - margin * 2))}px`;
+  const pw = pop.offsetWidth;
+  const below = vh - rect.bottom - gap - margin;
+  const above = rect.top - gap - margin;
+  const wanted = pop.offsetHeight;
+  let placement: "below" | "above";
+  if (wanted <= below) placement = "below";
+  else if (wanted <= above) placement = "above";
+  else placement = below >= above ? "below" : "above";
+  const available = placement === "below" ? below : above;
+  pop.style.maxHeight = `${Math.max(120, Math.min(maxWanted, Math.floor(available)))}px`;
+  const ph = pop.offsetHeight;
+  const left = Math.max(margin, Math.min(rect.left, vw - pw - margin));
+  let top = placement === "below" ? rect.bottom + gap : rect.top - gap - ph;
+  top = Math.max(margin, Math.min(top, vh - margin - ph));
+  pop.style.left = `${Math.round(left)}px`;
+  pop.style.top = `${Math.round(top)}px`;
+}
+
+/** CR-217 / UI-CR217-v1：点击评分标记后悬浮显示的只读评分详情。
+ *  挂载在顶层（body）避免被需求树滚动容器或导图缩放变换裁切；同一时间父组件只渲染一个实例。
+ *  onClose(true) 由 Esc 触发（父组件负责把焦点还给触发标记）；onClose(false) 为外部点击或切换关闭。 */
+export function ReverseScorePopover({ item, anchor, onClose, repositionKey }: {
+  item: ReverseRequirementScoreItem;
+  anchor: HTMLElement | null;
+  onClose: (restoreFocus: boolean) => void;
+  repositionKey?: string | number;
+}) {
+  const popRef = useRef<HTMLDivElement>(null);
+  const closeRef = useRef(onClose);
+  closeRef.current = onClose;
+
+  useLayoutEffect(() => {
+    const pop = popRef.current;
+    if (!pop || !anchor) return;
+    placeScorePopover(pop, anchor);
+  }, [anchor, item, repositionKey]);
+
+  useEffect(() => {
+    if (!anchor) return;
+    const pop = popRef.current;
+    const reposition = () => {
+      if (pop && anchor && popRef.current) placeScorePopover(pop, anchor);
+    };
+    const onScroll = (event: Event) => {
+      const target = event.target;
+      if (target instanceof Node && pop?.contains(target)) return;
+      reposition();
+    };
+    const onPointerDown = (event: MouseEvent) => {
+      const target = event.target instanceof Node ? event.target : null;
+      if (!target || pop?.contains(target) || anchor.contains(target)) return;
+      closeRef.current(false);
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      closeRef.current(true);
+    };
+    window.addEventListener("resize", reposition);
+    document.addEventListener("scroll", onScroll, true);
+    document.addEventListener("mousedown", onPointerDown, true);
+    document.addEventListener("keydown", onKeyDown, true);
+    return () => {
+      window.removeEventListener("resize", reposition);
+      document.removeEventListener("scroll", onScroll, true);
+      document.removeEventListener("mousedown", onPointerDown, true);
+      document.removeEventListener("keydown", onKeyDown, true);
+    };
+  }, [anchor]);
+
+  if (!anchor) return null;
+  return createPortal(
+    <div ref={popRef} id={REVERSE_SCORE_POPOVER_ID} className="req-score-popover" role="dialog" aria-label="评分详情" aria-modal="false">
+      <div className="req-score-popover-scroll">
+        <ReverseScoreDetail item={item} />
+      </div>
+    </div>,
+    document.body,
+  );
 }

@@ -1,6 +1,6 @@
 # UI-CR213-v1：任务编排模板管理与任务行操作
 
-- 状态：仅需求与可操作设计，设计验证 40/40 通过；未授权正式编码，未修改正式软件、依赖、数据库或构建产物。
+- 状态：用户 2026-12-29「授权编码」后已按本稿实现正式软件与数据库迁移；设计验证 40/40、软件隔离验证 35/35、后端模板单测 5/5，待真实桌面与用户验收。
 - 归属：[CR-213](../../PRD/CR-213-任务编排模板管理与任务行操作.md) · [FEAT-031](../../Plan/Feature/FEAT-031-流程编排与定时触发.md) · [STORY-170 AC-64～71](../../Plan/Story/STORY-170-统一正逆向编排与AI草稿.md#cr213)。
 - 设计版本：`UI-CR213-v1`。唯一入口：[仿真原型UI.html?design=orchestration](../仿真原型UI.html?design=orchestration)；内部资源目录 `docs/UI/orchestration-cr143/`（`cr213.css` 为本次增量，`app.js` 复用既有渲染状态机）。
 - 设计定位参数（均为合成演示）：`scene=templates` 模板管理、`scene=task-menu` 任务行菜单、`scene=ai-draft` AI 模板预览、`theme=dark` 深色。
@@ -77,7 +77,14 @@ AI 侧栏可由顶栏「✦」或模板管理页「让 AI 创建模板」打开�
 
 以下为代理采用的可逆设计建议，未获用户单独确认：编辑模板时锁定适用范围；同模板创建的任务运行中或定时启用时阻止删除；AI 预览名称按描述关键词启发式生成；模板行显示「可见范围」列。需要在正式实现前确认的还有：模板持久化位置与索引、全局模板的管理权限模型、模板版本历史／回滚策略、删除与引用的审计要求，以及真实 AI 工具确认契约。
 
-## 10. 变更记录
+## 10. 正式实现记录
+
+- 正式前端：`OrchestrationPanel.tsx` 接入极窄双菜单、模板下拉、任务行菜单、任务派生模板弹窗与删除确认；`TemplateManager.tsx` 提供项目／全局模板管理与内置起点另存为；`TemplateDraftCard.tsx` 在 AI 侧栏渲染只读预览与确认保存；顶部任务名称后的复制按钮已移除。
+- 正式后端：新增 `orchestration_template` 表与 `orchestration_flow.templateId/deletedAt` 列（`SCHEMA_VERSION` 5→6）；新增 `template.rs` 模板 CRUD、安全裁剪、从模板创建任务、任务复制与软删除；AI 平台工具 `orchestration_template_draft` 只读返回预览，确认后由 `orchestration_template_confirm_preview` 校验哈希并保存。
+- 验证：`npm run build` 通过；`node scripts/verify-cr213-software.mjs` 35/35 通过、0 页面异常；后端 `template_tests` 5/5、AI 工具目录同步测试通过。详见 [REPORT-CR213-软件实现验证](../../Test/REPORT-CR213-软件实现验证.md)。
+- 未验证：真实 Tauri/WebView2 桌面整窗、真实磁盘 SQLite 迁移与真实模型／CLI 工具调用、跨项目真实权限服务、全状态设计／软件逐像素对照与用户验收。
+
+## 11. 变更记录
 
 | 日期 | 版本 | 内容 | 依据 |
 | --- | --- | --- | --- |

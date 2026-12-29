@@ -64,6 +64,7 @@ pub const TOOL_GROUPS: &[ToolGroup] = &[
             "list_kbs",
             "create_kb",
             "dispatch_work",
+            "orchestration_template_draft",
             "requirement_sources",
             "requirement_manifest",
             "reverse_generate",

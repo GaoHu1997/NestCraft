@@ -27,7 +27,7 @@ pub const BUSY_TIMEOUT_MS: u64 = 5000;
 /// **任何新增或修改 `migrate()`、`deployment::migrate`、`knowledge::{entities,auto,compile,
 /// compile_host}::migrate` 的 DDL 或一次性回填后，必须递增 `SCHEMA_VERSION`**，否则已升级
 /// 的库会跳过新迁移，导致运行期缺表/缺列。
-pub const SCHEMA_VERSION: i64 = 5;
+pub const SCHEMA_VERSION: i64 = 6;
 
 /// BUG-046：是否可识别的并发写冲突。SQLite 的 busy/snapshot 两类扩展码都归到这里，
 /// 供上层给出「可直接重试」的提示，而不是伪装成配置损坏。

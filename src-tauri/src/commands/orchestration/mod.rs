@@ -2,6 +2,8 @@
 #[cfg(test)]
 mod acceptance_tests;
 #[cfg(test)]
+mod template_tests;
+#[cfg(test)]
 mod reverse_v6_e2e_tests;
 mod actions;
 pub(super) use actions::capture_inputs;
@@ -42,6 +44,7 @@ pub mod runtime;
 pub mod scheduler;
 pub mod scope;
 pub mod store;
+pub mod template;
 #[cfg(test)]
 mod tests;
 pub mod types;
@@ -199,6 +202,53 @@ pub fn orchestration_flow_schedule(
         scheduler::notify();
     }
     Ok(detail)
+}
+/// CR-213：模板列表（当前项目可见的项目模板 + 全局模板）。
+#[tauri::command]
+pub fn orchestration_template_list(
+    project_id: String,
+) -> Result<Vec<template::TemplateSummary>, String> {
+    with_conn(|c| template::list(c, &project_id))
+}
+#[tauri::command]
+pub fn orchestration_template_get(
+    project_id: String,
+    template_id: String,
+) -> Result<template::TemplateDetail, String> {
+    with_conn(|c| template::get(c, &project_id, &template_id))
+}
+#[tauri::command]
+pub fn orchestration_template_save(
+    input: template::SaveTemplateInput,
+) -> Result<template::TemplateDetail, String> {
+    with_conn(|c| template::save(c, &input))
+}
+#[tauri::command]
+pub fn orchestration_template_delete(project_id: String, template_id: String) -> Result<(), String> {
+    with_conn(|c| template::delete(c, &project_id, &template_id))
+}
+#[tauri::command]
+pub fn orchestration_template_confirm_preview(
+    input: template::ConfirmTemplatePreviewInput,
+) -> Result<template::TemplateDetail, String> {
+    with_conn(|c| template::confirm_preview(c, &input))
+}
+#[tauri::command]
+pub fn orchestration_flow_create_from_template(
+    input: template::CreateFlowFromTemplateInput,
+) -> Result<FlowDetail, String> {
+    with_conn(|c| template::create_flow(c, &input))
+}
+#[tauri::command]
+pub fn orchestration_flow_delete(project_id: String, flow_id: String) -> Result<(), String> {
+    with_conn(|c| flow::delete(c, &project_id, &flow_id))
+}
+#[tauri::command]
+pub fn orchestration_flow_duplicate(
+    project_id: String,
+    flow_id: String,
+) -> Result<FlowDetail, String> {
+    with_conn(|c| flow::duplicate(c, &project_id, &flow_id))
 }
 #[tauri::command]
 pub async fn orchestration_source_scope(

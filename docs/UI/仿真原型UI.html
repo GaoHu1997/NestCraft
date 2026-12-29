@@ -122,6 +122,8 @@
     resources['requirement-standard-cr207'] = 'requirement-standard-cr207/index.html';
     // CR-208：逆向特性评分节点与需求树评分标记（UI-CR208-v1，仅需求与设计，未授权编码）。
     resources['requirement-score-cr208'] = 'requirement-score-cr208/index.html';
+    // CR-217：需求树评分标记移至编码旁、文档去评分、点击评分悬浮显示详情（UI-CR217-v1，仅需求与设计，未授权编码）。
+    resources['requirement-score-cr217'] = 'requirement-score-cr217/index.html';
     // CR-210：新会话临时列表项、消息框全项目只读标识与空会话欢迎态（UI-CR210-v1，仅需求与设计，未授权编码）。
     resources['chat-new-cr210'] = 'chat-new-cr210/index.html';
     // CR-212：AI 会话框四项体验调整——新建不弹成功提醒、底部预留降低、变更摘要同一基线、输入框浮层与卡片同宽（UI-CR212-v1，仅需求与设计，未授权编码）。
@@ -143,6 +145,12 @@
       }
     }
     if (scene === 'chat-composer-cr215') {
+      const query = new URLSearchParams(location.search);
+      for (const key of ['scene', 'theme']) {
+        if (query.has(key)) target.searchParams.set(key, query.get(key));
+      }
+    }
+    if (scene === 'requirement-score-cr217') {
       const query = new URLSearchParams(location.search);
       for (const key of ['scene', 'theme']) {
         if (query.has(key)) target.searchParams.set(key, query.get(key));

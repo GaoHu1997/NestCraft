@@ -1,5 +1,15 @@
 # LLD-CR046：右上角软件更新入口实现方案
 
+## v0.0.21 发布集成（2026-12-29）
+
+- 授权：用户原话「版本号+1，推送到gjthub，需要通过ci检测，触发构建」。本轮为既有正式成果的发布集成：同步五处版本、提交并推送当前工作区正式改动、通过 CI、推送新标签触发既有 Windows x64 免安装构建；不新增业务功能、不替换本机便携版或用户数据。
+- 起点：本地 `main` 与远端 `origin/main` 均为 `ba9a7186381f97764129c5e796da02f40ec89c71`（`docs(release): 回填 v0.0.20 CI 与构建结果`），版本 0.0.20；package.json、package-lock.json、src-tauri/Cargo.toml、Cargo.lock、tauri.conf.json 统一升为 0.0.21。依赖、CI 与 Release 工作流不改，不推送旧标签，`v0.0.20` 保持不动。
+- 收录范围：v0.0.20 发布之后工作区新增的正式成果——CR-213 任务编排模板管理与任务行操作（已授权实现：项目与全局模板、任务双菜单与行操作、AI 只读起草工具 `orchestration_template_draft` 预览确认制模）、CR-214 重构前重大问题分析编排模板（软件实现与内置 `refactor-assessment@1`）、CR-217 需求树评分标记位置调整、文档去评分与点击评分悬浮详情、CR-208 相关实现／文档同步，及相应需求／设计／方案／原型／验证脚本。根目录临时文件、`.local`、参考资料、忽略的验证证据和构建产物不纳入；各成果验收状态沿用源文档，不因发布自动转为已验收。
+- CI 失败预防修复：CR-213 新增工具使 `TOOL_COUNT` 89→90（未绑定旧工具 73→74），`ai_catalog_budget_cr111_tests.rs` 的固定清单与计数断言仍为旧值，本地定向运行 158 passed／1 failed。已同步该测试夹具：`CB_UNBOUND_TOOLS` 补 `orchestration_template_draft`（长度 74），`canonical`／`BUILTIN_TOOLS`／`TOOL_LABELS`／`registered`／`registries` 计数 90，`tools/list` 发布数 89；不改产品逻辑与断言标准，修复后该用例 1 passed。
+- 本地检查：`npm run build`（tsc + Vite）通过（23.76s）；`cargo check --manifest-path src-tauri/Cargo.toml --offline --locked --all-targets` exit 0（3 分 51 秒）；改动相关模块定向单测（template_tests、flow、runtime、orchestration tests、capabilities、tool_groups、platform_policy、ai_tools）同步夹具后 159 passed／0 failed；`git diff --check` 通过。
+- 发布顺序：暂存并审查正式改动 → 普通提交和推送 main → 等待同一提交 CI 成功 → 推送新 `v0.0.21` 标签 → 核对 Release Windows Portable 构建与资产。失败则修复后重新 CI；不强推、不移动旧标签。
+- 当前状态：版本同步、夹具同步与本地检查已通过；远端提交、CI、标签与 Release 结果待执行后回填。
+
 ## v0.0.20 发布集成（2026-12-29）
 
 - 授权：用户原话「版本号+1，推送到gjthub，需要通过ci检测，触发构建」。本轮为既有正式成果的发布集成：同步五处版本、提交并推送当前工作区正式改动、通过 CI、推送新标签触发既有 Windows x64 免安装构建；不新增业务功能、不替换本机便携版或用户数据。

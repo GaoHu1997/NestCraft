@@ -1,0 +1,19 @@
+/* CR-213：AI 侧栏模板预览卡片（只读预览 + 用户确认保存）。 */
+.chat-template-draft{margin:8px 0 2px;border:1px solid color-mix(in srgb,var(--primary,#3972e8) 45%,var(--line,#e4e7ec));border-radius:9px;padding:12px 14px;background:color-mix(in srgb,var(--primary,#3972e8) 3%,var(--surface,#fff));color:var(--ink,#202630);font-size:12px;line-height:1.65}
+.chat-template-draft header{display:flex;flex-direction:column;gap:3px;margin-bottom:6px}
+.chat-template-draft header>div{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.chat-template-draft header b{font-size:13px;font-weight:650}
+.chat-template-draft header small{font-size:11px;color:var(--muted,#7a8492)}
+.chat-template-scope{font-size:10px;padding:1px 6px;border-radius:4px;border:1px solid var(--line,#e4e7ec);white-space:nowrap}
+.chat-template-scope.global{color:#7a5fc0;border-color:#7a5fc033;background:#7a5fc00f}
+.chat-template-scope.project{color:#2f7f6a;border-color:#2f7f6a33;background:#2f7f6a0f}
+.chat-template-desc{color:var(--muted,#7a8492);margin:0 0 6px;overflow-wrap:anywhere}
+.chat-template-draft ol{margin:4px 0 0;padding-left:20px;color:var(--muted,#7a8492);font-size:11.5px;line-height:1.85}
+.chat-template-warning{margin-top:9px;border-radius:6px;padding:7px 9px;font-size:11.5px;color:#a5751f;background:color-mix(in srgb,#d69a34 12%,transparent)}
+.chat-template-warning p{margin:0}
+.chat-template-error{margin:8px 0 0;color:#c84b56;font-size:11.5px;overflow-wrap:anywhere}
+.chat-template-saved{margin:8px 0 0;color:#22866b;font-size:12px;overflow-wrap:anywhere}
+.chat-template-draft footer{display:flex;gap:8px;flex-wrap:wrap;margin-top:11px}
+.chat-template-draft footer button{font:inherit;font-size:11.5px;padding:5px 11px;border:1px solid var(--line,#e4e7ec);border-radius:6px;background:var(--surface,#fff);color:var(--ink,#202630);cursor:pointer}
+.chat-template-draft footer button.primary{background:var(--primary,#3972e8);border-color:var(--primary,#3972e8);color:#fff}
+.chat-template-draft footer button:disabled{opacity:.55;cursor:not-allowed}

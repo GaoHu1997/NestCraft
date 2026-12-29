@@ -2,9 +2,9 @@ import type { ModelCandidate, SdkState } from "@/api";
 import type { FlowDefinition, FlowDirection, FlowEdge, FlowNode, NodeKind, OrchestrationExecutor } from "./types";
 import { applyCronForm, defaultCronForm } from "./cron-form";
 import { defaultEffortForModel, defaultPermissionForExecutor, executorModels, findExecutor, modelEfforts } from "./executors";
-import { nodeLabels } from "./types";
+import { nodeLabels, refactorAssessmentTemplateRef } from "./types";
 
-export type FlowTemplate = "forward" | "reverse" | "blank";
+export type FlowTemplate = "forward" | "reverse" | "blank" | "refactor-assessment";
 
 function isExecutorList(value: ModelCandidate[] | OrchestrationExecutor[]): value is OrchestrationExecutor[] {
   return value.length === 0 || value.every(item => "models" in item && "permissions" in item);
@@ -63,6 +63,8 @@ export function newNode(kind: NodeKind, count: number, models: ModelCandidate[],
 }
 
 export const reverseTemplateDescription = "按源码逆向生成史诗、特性与用户故事并自动对账写入需求树，同时补齐 PRD、方案（LLD）、数据模型（DB）与适用的 UI 设计资料；无前端项目可省略 UI。歧义和失败范围记录在运行结果中，其余可确定内容继续完成。无需人工确认，运行结束后可直接在需求页查看。运行末尾附带非阻断评分节点：按宿主封存的已登记材料为每个逆向 Feature 计算可证性、覆盖与语义评分并写入只读评分台账，仅作观测，不阻断流程，不写入需求文档。";
+
+export const refactorAssessmentTemplateDescription = "只读分析当前代码中的重大设计问题与重大缺陷，按根因合并、独立复核后形成重构设计输入；排除代码写法与小问题，不修改代码或需求。";
 
 export function reverseTemplate(models: ModelCandidate[], clis: SdkState[], reviewClis: string[], version: 5 | 6 | 7 = 7, exactExecutors?: OrchestrationExecutor[]): FlowDefinition {
   const node = (id: string, type: NodeKind, title: string, row: number, config: Record<string, unknown> = {}, column = 0): FlowNode => ({
@@ -272,8 +274,100 @@ export function reverseTemplate(models: ModelCandidate[], clis: SdkState[], revi
   };
 }
 
+export function refactorAssessmentExecutors(executors: OrchestrationExecutor[] = []): OrchestrationExecutor[] {
+  return executors.filter(executor => executor.available && executor.models.length > 0 && executor.permissions.some(permission => permission.id === "plan"));
+}
+
+export function refactorAssessmentTemplate(models: ModelCandidate[], clis: SdkState[], reviewClis: string[], exactExecutors?: OrchestrationExecutor[]): FlowDefinition {
+  const executors = refactorAssessmentExecutors(exactExecutors);
+  const configFor = (kind: NodeKind) => defaultConfig(kind, models, clis, reviewClis, executors);
+  const readOnly = { permission: "plan", sourceScope: "project-source", readOnlyAnalysis: true, outputDraft: false, retries: 0 };
+  const node = (id: string, type: NodeKind, title: string, x: number, y: number, config: Record<string, unknown>): FlowNode => ({
+    id, type, title, x, y,
+    config: { ...configFor(type), ...(["exec", "review"].includes(type) ? readOnly : {}), ...config },
+  });
+  const start = node("start", "start", "开始", 375, 20, {
+    templateRef: refactorAssessmentTemplateRef, templateId: `${refactorAssessmentTemplateRef}@1`, templateVersion: 1,
+    trigger: "manual", parallelism: 2, maxRunMinutes: 120,
+  });
+  const baseline = node("baseline", "exec", "锁定当前代码与核心链路", 375, 159, {
+    input: "当前项目工作树（含已暂存、未暂存和授权范围内相关未跟踪源码）及用户指定的分析范围",
+    reference: "项目入口、调用关系、状态写入、持久化、外部副作用、事务边界、失败恢复、既有保护与测试",
+    outputLabel: "工作树基线与核心链路清单",
+    prompt: "只读分析当前项目。先记录当前版本和含本地变更的工作树指纹，不使用提交版本代替工作树。按业务目标定位核心入口，沿真实调用链追踪状态写入、持久化、外部副作用、失败、重试与恢复，列出每条链路应始终成立的业务规则与已有保护。不能读取或写入授权范围外内容，不运行项目、脚本、安装或联网。分列已核范围、未核范围及原因；无法形成有效基线时明确阻塞。",
+    timeoutSec: 1800,
+  });
+  const design = node("design", "exec", "重大设计问题分析", 220, 298, {
+    input: "工作树基线与核心链路清单、同一快照源码",
+    reference: "职责边界、状态所有权、依赖方向、一致性与事务边界；上游和评审补证问题",
+    outputLabel: "重大设计问题候选与证据",
+    prompt: "沿核心链路核对谁负责决定状态、谁持有事实、谁承担失败恢复。只保留能证明会让关键业务约束无法稳定成立的结构性问题，例如终态由多个入口冲突决定、同一事实存在多个所有者、恢复路径绕过事实来源。必须给出可达业务场景、证据定位（相对路径、符号、行号）、现有隔离为何不足、局部修补为何不能消除根因，以及必须重新决定和可以保留的边界。文件大、调用多、命名或代码写法本身不是证据。仅返回有证据候选和未核范围。",
+    timeoutSec: 1800,
+    parallelGroup: "refactor-assessment-analysis",
+  });
+  const defects = node("defects", "exec", "重大缺陷分析", 530, 298, {
+    input: "工作树基线与核心链路清单、同一快照源码",
+    reference: "正常、失败、重试、取消、并发完成和中断恢复路径；校验、幂等、回滚与补偿",
+    outputLabel: "重大缺陷候选与触发证据",
+    prompt: "从正常入口追踪到最终结果和失败恢复，逐一检查实际可达的边界输入、并发交错、重试、部分成功与中断恢复。只保留会导致核心流程不可用、结果严重错误、重复关键操作、数据损坏或无法恢复的具体缺陷；说明触发前提和操作顺序、预期依据、当前代码推导结果、证据定位、影响与可恢复性，并核对已有保护为什么不足。不可达路径、已修复问题和无证据猜测不列入；写法、命名、普通重复和小优化直接排除。",
+    timeoutSec: 1800,
+    parallelGroup: "refactor-assessment-analysis",
+  });
+  const merge = node("merge", "exec", "按根因合并与补证", 375, 437, {
+    input: "两路分析结果或明确的失败／未核状态；评审退回时附缺证项与缺口",
+    reference: "同一快照源码；根因、触发链、反证和覆盖记录",
+    outputLabel: "根因清单、原始证据、反证与待补证项",
+    prompt: "等待两路结果或明确失败／未核状态，不把缺失分支当作没有问题。按根因而不是文件、现象或分支去重，给每个根因稳定编号，保留各触发链与影响，区分结构性设计问题与重大局部缺陷，剔除轻微项和被保护机制否定的推测。每个根因给出证据定位、触发条件、预期依据、实际后果、影响面、反证与仍缺证据；同根因下的多个症状只保留一项并列出各自路径。退回时只补充指定缺口并沿用同一快照；部分覆盖只陈述已核范围。",
+    timeoutSec: 1800,
+  });
+  const review = node("review", "review", "独立证据复核", 375, 576, {
+    input: "根因清单、原始证据、反证、覆盖记录与同一快照源码",
+    reference: "已核与未核范围、两路分析状态",
+    outputLabel: "逐项复核结论与证据缺口",
+    prompt: "不采信上游结论。独立回读同一快照源码，复原每条触发链，主动寻找能推翻结论的保护、替代路径或不可达前提。逐项判断已证实、排除或缺证；核对严重性、同根因合并、设计问题与局部缺陷的分类。只有关键证据缺口需要定向补证；无有效核查范围时报告阻塞。按证据和覆盖作结论，不按发现问题数量投票，也不把静态推导写成已经复现。",
+    timeoutSec: 1800,
+    rule: "all_pass",
+    members: (configFor("review").members as Record<string, unknown>[]).map((member, index) => ({
+      ...member,
+      permission: "plan",
+      role: index === 0
+        ? "独立核实设计边界、状态所有权、触发链与影响，提出可推翻结论的反证。"
+        : "独立复核缺陷触发条件、已有保护、覆盖范围和证据引用，拒绝没有证据的结论。",
+    })),
+  });
+  const decision = node("decision", "branch", "证据是否充分", 375, 715, {
+    source: "review",
+    expression: 'verdict == "pass"',
+    maxReturns: 2,
+    onReturnLimit: "continue",
+  });
+  const report = node("report", "exec", "重构设计输入报告", 375, 854, {
+    input: "已证实根因、触发链、已核与未核范围、隔离项与补证结论",
+    reference: "证据定位、优先级、前置依赖、必须保留的行为和失败恢复边界",
+    outputLabel: "重构设计输入报告",
+    prompt: "只把已证实根因写入正文，按严重性和前置依赖排序。每个设计决策说明要解决的业务冲突、证据、必须重新划分的职责或边界、仅局部修改为何不足。按“给定条件、操作、预期结果”给出可验收场景，至少覆盖原失效路径与一条正常路径。局部重大缺陷单独列为重构后防回归约束，不要求整体重写。单列未核范围、隔离项、原因与补证建议；仅全部约定范围核完且无重大问题时写“本次已核范围内未发现符合门槛的重大问题”，部分覆盖不得写成全项目无问题。报告只在本次运行中返回，不自动写入项目或需求。",
+    timeoutSec: 1800,
+  });
+  const end = node("end", "end", "结束", 375, 993, {});
+  const edge = (from: string, to: string, condition?: "true" | "false"): FlowEdge => ({
+    id: `e-${from}-${to}`, from, to, ...(condition ? { condition } : {}), ...(condition === "false" ? { kind: "return" as const } : {}),
+  });
+  return {
+    schemaVersion: 1,
+    direction: "forward",
+    origin: "manual",
+    nodes: [start, baseline, design, defects, merge, review, decision, report, end],
+    edges: [
+      edge("start", "baseline"), edge("baseline", "design"), edge("baseline", "defects"),
+      edge("design", "merge"), edge("defects", "merge"), edge("merge", "review"), edge("review", "decision"),
+      edge("decision", "report", "true"), edge("decision", "merge", "false"), edge("report", "end"),
+    ],
+  };
+}
+
 export function flowTemplate(template: FlowTemplate, models: ModelCandidate[], clis: SdkState[], reviewClis: string[], exactExecutors?: OrchestrationExecutor[]): FlowDefinition {
   if (template === "reverse") return reverseTemplate(models, clis, reviewClis, 7, exactExecutors);
+  if (template === "refactor-assessment") return refactorAssessmentTemplate(models, clis, reviewClis, exactExecutors);
   const prompt = (title: string) => `目标：${title}。\n\n输入：已选择的需求、设计与上游输出。\n\n执行要求：\n1. 核对本节点的输入资料和参考信息。\n2. 在当前任务范围内完成工作，说明依据与未解决项。\n3. 保留用户已有修改；缺少必要信息时明确说明。\n\n输出：完成本节点指定结果，附简要说明，供下游继续使用。`;
   const node = (id: string, type: NodeKind, title: string, index: number, extra: Record<string, unknown> = {}): FlowNode => ({ id, type, title, x: 220, y: 20 + index * 139, config: { ...defaultConfig(type, models, clis, reviewClis, exactExecutors), ...(!["start", "end", "branch"].includes(type) ? { prompt: prompt(title), input: "当前项目资料", outputLabel: `${title}.md` } : {}), ...extra } });
   const start = node("start", "start", "开始", 0, { templateRef: template, templateVersion: 1 });
