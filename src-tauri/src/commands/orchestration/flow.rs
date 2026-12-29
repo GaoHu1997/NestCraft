@@ -766,15 +766,14 @@ mod refactor_assessment_tests {
                     "exec",
                     json!({
                         "cli":"claude","providerId":"p","model":"m","prompt":"read only","permission":"agent",
-                        "sourceScope":"project-source","outputDraft":true,"trustedPrograms":["node.exe"]
+                        "outputDraft":true,"trustedPrograms":["node.exe"]
                     }),
                 ),
                 node(
                     "review",
                     "review",
                     json!({
-                        "members":[{"id":"r","cli":"claude","providerId":"p","model":"m","role":"verify","permission":"agent"}],
-                        "sourceScope":"project-source"
+                        "members":[{"id":"r","cli":"claude","providerId":"p","model":"m","role":"verify","permission":"agent"}]
                     }),
                 ),
                 node("end", "end", json!({"status":"succeeded"})),
@@ -836,6 +835,7 @@ mod refactor_assessment_tests {
             .find(|node| node.id == "baseline")
             .unwrap();
         baseline.config["permission"] = json!("plan");
+        baseline.config["sourceScope"] = json!("project-source");
         baseline.config["outputDraft"] = json!(false);
         baseline.config["trustedPrograms"] = json!([]);
         let review = def
@@ -844,6 +844,7 @@ mod refactor_assessment_tests {
             .find(|node| node.id == "review")
             .unwrap();
         review.config["members"][0]["permission"] = json!("plan");
+        review.config["sourceScope"] = json!("project-source");
         assert!(read_only_issues(&def).is_empty());
     }
 
