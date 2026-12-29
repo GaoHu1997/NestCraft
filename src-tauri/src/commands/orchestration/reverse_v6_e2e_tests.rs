@@ -357,7 +357,7 @@ fn reverse_v6_full_pipeline_auto_reconciles_fullstack_repo_protects_manual_edits
 
     // 三槽并行取证 prepare_v6（同样测试非围栏带前后解释文本的容错 + 跨槽近似短语语义合并！）
     let mut shards_v1 = Vec::new();
-    for (facet, node_id, actor_label, outcome_label, goal_label, trigger_label, behavior_label) in [
+    for (facet, node_id, actor_label, outcome_label, goal_label, trigger_label, behavior_label, story_title_label) in [
         (
             "interaction",
             "evidence-interaction",
@@ -366,6 +366,7 @@ fn reverse_v6_full_pipeline_auto_reconciles_fullstack_repo_protects_manual_edits
             "工单提交与看板查看",
             "在看板输入标题并提交新工单",
             "非空标题校验通过后调用后端创建工单并刷新看板；空标题提示请填写工单标题",
+            "提交工单并刷新看板", // CR-207：storyTitle 为「动作＋业务对象」，不与触发条件混用
         ),
         (
             "service",
@@ -375,6 +376,7 @@ fn reverse_v6_full_pipeline_auto_reconciles_fullstack_repo_protects_manual_edits
             "支持工单提交与看板查看", // 测试「支持...」前缀自动合并为同一 Feature！
             "校验工单标题长度并执行创建",
             "标题不超过80字时保存工单，超过80字拒绝并返回工单标题不能超过80字",
+            "校验工单标题长度并执行创建",
         ),
         (
             "integration",
@@ -384,13 +386,15 @@ fn reverse_v6_full_pipeline_auto_reconciles_fullstack_repo_protects_manual_edits
             "工单提交与看板查看",
             "持久化写入工单数据表",
             "在 support_ticket 表中按主键保存工单标题与状态记录",
+            "保存工单标题与状态记录",
         ),
     ] {
         let task = reverse_facts::prepare_v6(&snapshots_v1, &merged_inventory_v1, facet, node_id).unwrap();
         assert_eq!(task.prompts().len(), 1);
         // 从 prompt 中解析宿主分配给本槽的真实 surfaceId 与 evidenceId
-        let ctx_line = task.prompt().split("以下为本次上下文：\n").nth(1).unwrap();
-        let ctx_val: Value = serde_json::from_str(ctx_line).unwrap();
+        let ctx_text = task.prompt().split("以下为本次上下文：\n").nth(1).unwrap();
+        let mut context = serde_json::Deserializer::from_str(ctx_text);
+        let ctx_val = <Value as serde::Deserialize>::deserialize(&mut context).unwrap();
         let sid = ctx_val["surfaces"][0]["id"].as_str().unwrap().to_string();
         let eid = ctx_val["sourceExcerpts"][0]["id"].as_str().unwrap().to_string();
 
@@ -406,6 +410,17 @@ fn reverse_v6_full_pipeline_auto_reconciles_fullstack_repo_protects_manual_edits
                     "goal": goal_label,
                     "trigger": trigger_label,
                     "behavior": behavior_label,
+                    "epicTitle": "工单处理",
+                    "featureTitle": "工单提交与看板查看",
+                    "storyTitle": story_title_label,
+                    "logicalDesign": {
+                        "inputs": ["客服提交的工单标题与当前操作"],
+                        "outputs": [behavior_label],
+                        "calculations": ["不适用：无数值计算；依据：工单校验、写入与查询规则"],
+                        "steps": ["接收工单操作", "按本故事规则校验或查询", "返回工单结果"],
+                        "branches": ["标题超过80字时拒绝创建；符合条件时继续处理"],
+                        "precision": ["标题上限为80字；数据库字符长度与字数口径保持源码实现"]
+                    },
                     "acceptance": [
                         {"given": "客服在工单系统操作", "then": behavior_label}
                     ],
@@ -444,7 +459,8 @@ fn reverse_v6_full_pipeline_auto_reconciles_fullstack_repo_protects_manual_edits
     assert_eq!(
         receipt_v1["automatic"]["created"].as_u64(),
         Some(5),
-        "应自动创建 1 Epic + 1 Feature + 3 Story 共 5 篇正式需求 Markdown"
+        "应自动创建 1 Epic + 1 Feature + 3 Story 共 5 篇正式需求 Markdown；needsReview={:#?}",
+        receipt_v1["automatic"]["needsReview"]
     );
     assert_eq!(receipt_v1["automatic"]["readBack"].as_bool(), Some(true));
     assert_eq!(receipt_v1["state"].as_str(), Some("succeeded"));
@@ -577,22 +593,39 @@ fn reverse_v6_full_pipeline_auto_reconciles_fullstack_repo_protects_manual_edits
         ("integration", "evidence-integration"),
     ] {
         let task = reverse_facts::prepare_v6(&snapshots_v2, &merged_inventory_v2, facet, node_id).unwrap();
-        let ctx_line = task.prompt().split("以下为本次上下文：\n").nth(1).unwrap();
-        let ctx_val: Value = serde_json::from_str(ctx_line).unwrap();
+        let ctx_text = task.prompt().split("以下为本次上下文：\n").nth(1).unwrap();
+        let mut context = serde_json::Deserializer::from_str(ctx_text);
+        let ctx_val = <Value as serde::Deserialize>::deserialize(&mut context).unwrap();
         let mut facts = Vec::new();
         let mut dispositions = Vec::new();
         for (idx, surf) in ctx_val["surfaces"].as_array().unwrap().iter().enumerate() {
             let sid = surf["id"].as_str().unwrap().to_string();
             let eid = surf["evidenceRefs"][0].as_str().unwrap().to_string();
             let title = surf["title"].as_str().unwrap_or("");
-            let (trigger, behavior) = if title.contains("关闭已完成工单") {
-                ("点击关闭已完成工单", "校验工单编号非空后将工单归档关闭")
+            let (trigger, behavior, story_title) = if title.contains("关闭已完成工单") {
+                (
+                    "点击关闭已完成工单",
+                    "校验工单编号非空后将工单归档关闭",
+                    "关闭已完成工单",
+                )
             } else if facet == "interaction" {
-                ("在看板输入标题并提交新工单", "非空标题校验通过后调用后端创建工单并刷新看板；空标题提示请填写工单标题")
+                (
+                    "在看板输入标题并提交新工单",
+                    "非空标题校验通过后调用后端创建工单并刷新看板；空标题提示请填写工单标题",
+                    "提交工单并刷新看板",
+                )
             } else if facet == "service" {
-                ("校验工单标题长度并执行创建", "标题不超过80字时保存工单，超过80字拒绝并返回工单标题不能超过80字")
+                (
+                    "校验工单标题长度并执行创建",
+                    "标题不超过80字时保存工单，超过80字拒绝并返回工单标题不能超过80字",
+                    "校验工单标题长度并执行创建",
+                )
             } else {
-                ("持久化写入工单数据表", "在 support_ticket 表中按主键保存工单标题与状态记录")
+                (
+                    "持久化写入工单数据表",
+                    "在 support_ticket 表中按主键保存工单标题与状态记录",
+                    "保存工单标题与状态记录",
+                )
             };
             facts.push(json!({
                 "surfaceIds": [sid],
@@ -601,6 +634,17 @@ fn reverse_v6_full_pipeline_auto_reconciles_fullstack_repo_protects_manual_edits
                 "goal": "工单提交与看板查看",
                 "trigger": trigger,
                 "behavior": behavior,
+                "epicTitle": "工单处理",
+                "featureTitle": "工单提交与看板查看",
+                "storyTitle": story_title,
+                "logicalDesign": {
+                    "inputs": ["客服提交的工单标题与当前操作"],
+                    "outputs": [behavior],
+                    "calculations": ["不适用：无数值计算；依据：工单校验、写入与查询规则"],
+                    "steps": ["接收工单操作", "按本故事规则校验或查询", "返回工单结果"],
+                    "branches": ["标题超过80字时拒绝创建；符合条件时继续处理"],
+                    "precision": ["标题上限为80字；数据库字符长度与字数口径保持源码实现"]
+                },
                 "acceptance": [{"given": "客服在工单系统操作", "then": behavior}],
                 "rules": ["工单标题必填且不超过80字"],
                 "evidenceIds": [eid],

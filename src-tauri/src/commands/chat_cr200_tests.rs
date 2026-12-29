@@ -351,13 +351,49 @@ fn cr200_migration_skips_when_already_marked_done() {
     let conn = fixture();
     seed_old(&conn, "blank", Some("p1"), "新会话", "", 10);
     conn.execute(
-        "INSERT INTO setting_default(scope,key,value,updatedAt) VALUES('global','migration.cr200.v1','{\"done\":true}',1)",
+        "INSERT INTO setting_default(scope,key,value,updatedAt) VALUES('global','migration.cr200.v2','{\"done\":true}',1)",
         [],
     )
     .unwrap();
     let result = cr200::migrate_cr200(&conn, &std::env::temp_dir()).unwrap();
     assert_eq!((result.0, result.1), (0, 0));
     assert_eq!(session_count(&conn), 1);
+}
+
+#[test]
+fn cr209_v2_migration_cleans_residual_blank_sessions_after_v1_done() {
+    let conn = fixture();
+    let dir = std::env::temp_dir().join(format!("cr209-mig-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    // 旧版 CR-200 迁移已完成，但默认项目/办公项目上的旧路径后又产生空白「新会话」。
+    conn.execute(
+        "INSERT INTO setting_default(scope,key,value,updatedAt) VALUES('global','migration.cr200.v1','{\"done\":true}',1)",
+        [],
+    )
+    .unwrap();
+    seed_old(&conn, "default-blank", Some("default"), "新会话", "", 10);
+    seed_old(&conn, "work-blank", Some("proj-work"), "新会话", "", 11);
+    seed_old(&conn, "keep-msg", Some("default"), "新会话", "", 12);
+    conn.execute("INSERT INTO message(id,sessionId,role,content,createdAt) VALUES('m-keep','keep-msg','user','hi',12)", []).unwrap();
+
+    let (removed_blank, migrated_draft, skipped, backup) = cr200::migrate_cr200(&conn, &dir).unwrap();
+    assert_eq!((removed_blank, migrated_draft, skipped), (2, 0, 0));
+    let backup = backup.unwrap();
+    assert!(backup.exists());
+    assert!(cr200::migration_done(&conn).unwrap());
+    let ids: Vec<String> = conn
+        .prepare("SELECT id FROM session ORDER BY id")
+        .unwrap()
+        .query_map([], |row| row.get::<_, String>(0))
+        .unwrap()
+        .map(|item| item.unwrap())
+        .collect();
+    assert_eq!(ids, vec!["keep-msg"]);
+    // 已有 v2 标记后再次启动跳过，不重复备份/清理。
+    let again = cr200::migrate_cr200(&conn, &dir).unwrap();
+    assert_eq!((again.0, again.1, again.2), (0, 0, 0));
+    assert_eq!(session_count(&conn), 1);
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]

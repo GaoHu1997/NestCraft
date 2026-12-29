@@ -902,11 +902,12 @@
 
 
   function requestClose(key) {
+    // CR-211：顶栏数据源对象 Tab 直接关闭并释放实例，不弹确认框、不保留后台内存。
     const tab = sourceTabs.find((t) => t.key === key);
     if (!tab) return;
-    dialogKey = key;
-    closeDialog.querySelector(".cr-modal-body").dataset.closingName = tab.label;
-    closeDialog.classList.add("open");
+    sourceTabs = sourceTabs.filter((t) => t.key !== key);
+    if (state.activeTab === key) state.activeTab = "home";
+    applyState();
   }
 
   function cancelClose() {

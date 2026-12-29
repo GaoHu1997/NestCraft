@@ -1,9 +1,8 @@
-/* UI-CR146-v1.2：工作区和 Git 在卡片上方；统计在下方独立布局。 */
+/* UI-CR146-v1.2 + UI-CR210-v1.1 + UI-CR182-v1.3 (BUG-068)：工作区模式、全项目只读项目标识与 Git 在卡片上方；统计在下方独立布局；
+   宽度与左右留白统一继承 chat-reading-column.css 的 --chat-col-l / --chat-col-r，使阅读列拖宽时下方会话框 1:1 同步改变。 */
 .chat-panel .chat-composer-wrap:has(.chat-workspace) {
-  align-self:center;
   width:100%;
-  max-width:860px;
-  padding-inline:24px;
+  box-sizing:border-box;
 }
 .chat-panel .chat-composer-input .chat-composer { border-radius:16px; background:var(--surface); border-color:var(--line-strong,var(--line)); }
 .chat-panel .chat-composer-input .chat-composer:focus-within { border-color:var(--muted-2); }
@@ -13,25 +12,34 @@
 .chat-composer-wrap .chat-composer.chat-composer-workspace > .chat-tools { padding:4px 10px 10px; }
 .chat-composer-wrap .chat-composer.chat-composer-workspace .chat-controls-leading { gap:5px; }
 .chat-composer-workspace .chat-controls-divider { display:block; width:1px; height:14px; background:var(--line); margin:0 4px 0 1px; }
-.chat-composer-wrap .chat-composer-workspace .chat-tools .chat-ctl-chip.icon-only[data-chat-overlay-trigger='+'] { width:30px; height:30px; background:transparent; color:var(--muted); border-radius:7px; }
+.chat-composer-wrap .chat-composer.chat-composer-workspace .chat-tools .chat-ctl-chip.icon-only[data-chat-overlay-trigger='+'] { width:30px; height:30px; background:transparent; color:var(--muted); border-radius:7px; }
 .chat-composer-workspace .chat-ctl-chip.icon-only svg { width:15px; height:15px; }
 .chat-composer-wrap .chat-composer.chat-composer-workspace .chat-ctl-chip { height:30px; color:var(--muted); border-radius:7px; font-size:12px; }
 .chat-composer-wrap .chat-composer.chat-composer-workspace .chat-ctl-chip.stale { color:var(--warning, var(--warn)); }
 .chat-composer-workspace .chat-runtime-caption { display:inline; }
 .chat-composer-wrap .chat-composer.chat-composer-workspace .chat-ctl-chip.perm:not(.stale) { width:30px; justify-content:center; padding:0; }
 .chat-composer-workspace .perm:not(.stale) .chat-permission-caption, .chat-composer-workspace .chat-model-provider { display:none; }
-.chat-composer-wrap .chat-composer-workspace .chat-tools button:not(.chat-send):enabled:hover { color:var(--ink); background:var(--surface-2); }
+.chat-composer-wrap .chat-composer.chat-composer-workspace .chat-tools button:not(.chat-send):enabled:hover { color:var(--ink); background:var(--surface-2); }
 .chat-composer-wrap .chat-composer.chat-composer-workspace .chat-send { width:30px; height:30px; border-radius:9px; transform:none; background:var(--primary); color:white; }
 .chat-composer-wrap .chat-composer.chat-composer-workspace .chat-send:enabled:hover { background:var(--primary-strong); }
 .chat-composer-wrap .chat-composer.chat-composer-workspace .chat-send:disabled { background:var(--primary); opacity:.45; }
 .chat-composer-workspace .chat-send svg { width:17px; height:17px; }
-.chat-workspace { display:flex; align-items:center; justify-content:space-between; gap:12px; min-width:0; min-height:30px; padding:0 5px 5px; color:var(--muted); font-size:11px; }
+.chat-workspace { display:flex; align-items:center; justify-content:space-between; gap:10px; min-width:0; min-height:30px; padding:0 5px 5px; color:var(--muted); font-size:11px; }
+.chat-workspace-leading { display:flex; align-items:center; gap:6px; min-width:0; flex:1 1 auto; }
 .chat-workspace button { border:0; background:transparent; color:inherit; border-radius:5px; height:24px; padding:0 3px; display:inline-flex; align-items:center; gap:5px; min-width:0; font:inherit; cursor:pointer; }
 .chat-workspace button:hover { color:var(--ink); background:var(--surface-2); }
 .chat-workspace button:focus-visible { outline:2px solid var(--primary); outline-offset:2px; }
 .chat-workspace .chat-workspace-mode { flex:0 0 auto; white-space:nowrap; }
 .chat-workspace-mode[data-worktree=true] { color:var(--primary); }
 .chat-workspace .chat-workspace-mode:disabled { opacity:.7; cursor:default; }
+.chat-workspace-sep { width:1px; height:12px; flex:0 0 1px; background:var(--line-strong, var(--line)); }
+.chat-workspace-project { display:inline-flex; align-items:center; gap:5px; height:22px; padding:0 7px 0 5px; border-radius:6px; background:var(--surface-2); border:1px solid var(--line-soft); color:var(--ink-2, var(--ink)); font-size:11px; min-width:0; max-width:240px; cursor:default; user-select:none; }
+.chat-workspace-project-ico { width:13px; height:13px; flex:0 0 13px; display:inline-flex; align-items:center; justify-content:center; }
+.chat-workspace-project[data-kind="code"] .chat-workspace-project-ico { color:var(--fic-project-code, var(--primary)); }
+.chat-workspace-project[data-kind="work"] .chat-workspace-project-ico { color:var(--fic-project-work, var(--warning, var(--warn))); }
+.chat-workspace-project[data-kind="default"] .chat-workspace-project-ico { color:var(--primary); }
+.chat-workspace-project-name { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-weight:500; }
+.chat-workspace-project-tag { flex:0 0 auto; font-size:9.5px; line-height:14px; padding:0 4px; border-radius:4px; background:var(--primary-soft); color:var(--primary-strong); }
 .chat-workspace-detail { display:flex; align-items:center; justify-content:flex-end; flex:0 1 auto; gap:8px; min-width:0; }
 .chat-workspace-state { font-size:10px; white-space:nowrap; color:var(--muted-2,var(--muted)); }
 .chat-workspace-repository { flex:0 1 auto; }
@@ -59,13 +67,14 @@
 .chat-workspace-directory .chat-workspace-note { margin:10px 0; }
 .chat-workspace-copy { border:1px solid var(--line); border-radius:6px; padding:5px 9px; background:var(--surface); color:var(--ink); font:inherit; font-size:11px; cursor:pointer; }
 @container chat-panel (max-width:650px) {
-  .chat-panel .chat-composer-wrap:has(.chat-workspace) { padding-inline:12px; }
   .chat-composer-wrap .chat-composer.chat-composer-workspace > .chat-tools { padding-inline:7px; gap:3px; }
   .chat-composer-wrap .chat-composer.chat-composer-workspace .chat-controls-leading { gap:1px; }
   .chat-composer-workspace .chat-runtime-caption { display:none; }
+  .chat-workspace-project { max-width:150px; }
 }
 @container chat-panel (max-width:480px) {
-  .chat-workspace { gap:8px; }
+  .chat-workspace { gap:6px; }
   .chat-workspace-detail { flex:0 1 auto; }
-  .chat-workspace-branch-label { max-width:130px; }
+  .chat-workspace-project { max-width:120px; }
+  .chat-workspace-branch-label { max-width:110px; }
 }

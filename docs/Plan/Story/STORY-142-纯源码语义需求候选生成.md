@@ -29,6 +29,7 @@ status: 开发中
 - AC-STORY-142-38：新生成E/F/S业务正文不含源码证据章节、内部证据路径/编号/哈希列表；内部候选/证据校验/对账与运行绑定保留；测试必须读取真正落盘文件，不只测registration_batch。现有产物不重写或删除，旧模板合同保持。
 - AC-STORY-142-39：生成DB资料有稳定模型编号与明确实际Feature关联，文件回读成功后显式链接写入Feature相关文档，既有导图识别为Feature悬挂模型；共享模型同源、重复运行不重复关联，缺失/歧义/人工修改/哈希漂移保留并报失败，不猜测或覆盖。
 - AC-STORY-142-40：同条件设计与实际生成正文检查三级/四级结构、长正文和模型表/窄屏/浅深主题；UI-SCROLL-001初始隐藏、实际滚动显示、700ms停止隐藏且宽度不变。未执行真实Tauri或真实模型时如实标未验证，不以DOM或编译代替视觉验收。
+- BUG-070（2026-12-28 用户「授权修改代码」，已获正式编码授权）：[BUG-070](../../PRD/BUG-070-逆向取证logicalDesign校验与长JSON组失败.md)／[工作包](../../LLD/WP-BUG070-FEAT005-逆向取证logicalDesign稳定性修复工作包.md)。修复逆向标准取证 `logicalDesign` 与单行长 JSON 高频校验失败：v6/v7 提示词补齐 `logicalDesign` 六数组 JSON 骨架并收敛每组上限为 8 surface／56 KiB（v5 保持 16／88 KiB）；标准信封层对具体标量 `logicalDesign` 字符串→单元素数组、`logicalDesign.unknowns`→`fact.unknowns`、非标准 null 键清理及两字段 `condition+result/then` 错误对象带标签转文本，不自动补造缺失 `dispositions`／`covered`；`logical_item_valid` 放行 2～3 字合法业务词并拦截数字序号与空泛占位词；JSON/字段错误带行列、片段与 `facts[i]` 定位；v6/v7 单组输出修复耗尽后显式转 `unresolved`，不连坐其他成功组。验证：`cargo check --lib --tests --offline` exit 0；隔离原生 Rust 单测 68/68 通过（含真实 `flow-6728a23e8dbf44a485b7836657352458` 失败产物离线回放并端到端合成 34 Epic／38 Feature／39 Story／259 AC 的合法 v6 候选）；整 crate `cargo test --lib` 因本机巨型调试二进制链接超过 540s 未完成，真实模型端到端复跑、便携版替换与用户验收未执行。详见 [REPORT-BUG070](../../Test/REPORT-BUG070-逆向取证logicalDesign稳定性修复验证.md)。
 
 <a id="cr192"></a>
 ## CR-192 需求文档去除源码证据展示（2026-12-24）
@@ -232,3 +233,17 @@ AC-08/09 的 C0、业务变化、等价重构和删除四路均已封存可执�
 - 责任文件：新增补合同与reverse_template/actions由FEAT-005子包负责，runtime／扫描与模板由FEAT-031子包接线；主代理统一集成。本批最大3个新run、每run120分钟／生成累计6小时／评分2小时，独立experiment origin，旧三槽不重置。状态开发中，尚无新分数，正式验收按实际结果逐项更新。
 
 2026-12-06 产物修正增量：默认流程的原生故障注入覆盖 AC-16～18。首轮报告多余引号在同节点修正，完整问题一次派发；修订 2 入库并通过第二轮，旧候选与回执可查。修正两次仍无效立即结算不完整。编排回归 123 项通过。模型应答为合成输入，全仓质量与正式界面新状态仍待验证。[原生闭环验证](../../Test/REPORT-CR136-报告修正与原生返工闭环.md)
+
+<a id="cr208"></a>
+## CR-208：逆向特性评分节点与评分台账（2026-12-28，仅需求与设计，未授权编码）
+
+- 来源：用户提出「增加一个节点，评分，不阻断。然后在需求树增加一个标记，如果是 ai 逆向出来的特性，需要标记上评分」；问答确认「DB 台账 + 树内展示」「仅 Feature」「本轮先登记需求与设计稿」。[CR-208](../../PRD/CR-208-逆向特性评分节点与需求树评分标记.md)／[方案](../../LLD/LLD-CR208-逆向特性评分节点与需求树评分标记实现方案.md)／[数据](../../DB/DB-CR208-逆向特性评分台账数据设计.md)／[UI-CR208-v1](../../UI/文档/UI-CR208-需求树逆向特性评分标记设计.md)。归属 FEAT-005；流程节点归属 FEAT-031／STORY-170 AC-60～63、需求树展示归属 FEAT-003／STORY-010 AC-51～55，均为跨域关联非第二父项。
+- 设计稿验证 `node scripts/verify-cr208-design.mjs`（[REPORT-CR208-设计验证](../../Test/REPORT-CR208-设计验证.md)）；2026-12-28 用户「授权编码」后已实现：新增 `src-tauri/src/commands/orchestration/reverse_score.rs`（两表 DDL、`compose_total`、`upsert_score`、`record_reverse_origin(s)`、`list_for_project`、Tauri 命令 `reverse_requirement_score_upsert`/`reverse_requirement_scores_list`），`db.rs` `SCHEMA_VERSION` 3→4 迁移，`lib.rs`/`orchestration/mod.rs` 注册，来源台账接入 `reverse_reconcile_store.rs::automatic_reconcile` 与 `reverse_template.rs::materialize_checked`；`cargo check --offline --lib` 与 `--lib --tests` exit 0；Rust 定向单测因本机 `0xC0000139` 未运行。详见 [REPORT-CR208-软件实现验证](../../Test/REPORT-CR208-软件实现验证.md)。
+
+| 编号 | 可观察验收标准 | 结果 |
+| --- | --- | --- |
+| AC-STORY-142-41 | 给定 reverse@7 运行完成自动对账写入，则新增评分节点为每个已登记 Feature 产出观测评分并写入评分台账；评分节点失败、超时、输出无效或预算耗尽仅登记未评分，不改变运行终态、不阻断写入、不修改任何需求内容；reverse@1～6 已保存流程行为不变。 | 实现已落盘（模板 7/7、编译通过）；真实运行未验证（真实模型/DB 未执行），单测环境阻断未运行 |
+| AC-STORY-142-42 | 给定评分输出、覆盖账本与登记回执，则总分为 0–100 整数且由宿主按 round(0.4×可证性＋0.3×覆盖＋0.3×语义) 合成；分项来源（宿主确定性／模型参考）、评分模型与提供方、提示词版本、runId、评分时间与评分时 Feature 文档哈希入台账；同一运行重试不产生重复有效记录，历史评分保留，最近一条 scored 且文档哈希与当前一致为当前版本评分。 | 实现已落盘（`compose_total` 整数权重 half-up、upsert 幂等、list 含 current 判定）；8 个单测已写但测试二进制受 `0xC0000139` 未执行；组件验证覆盖前端消费与过期判定 |
+| AC-STORY-142-43 | 给定任意评分结果或评分缺失，则评分仅作观测展示，不作为覆盖、改写、删除、状态变更或验收授权，不触发按分自动更新；逆向自动新建或最近一次自动写入的 Feature 记录来源台账（origin=ai-reverse、写入 run／时间、写入时文档哈希），人工创建不产生记录，人工编辑不删除来源。 | 实现已落盘（来源台账接入 `automatic_reconcile`／`materialize_checked`，前端无写命令、无按分操作入口，组件验证 59/59 含断言）；真实自动对账运行未验证 |
+| AC-STORY-142-44 | 给定需求 Markdown 生成与人工编辑，则正文与 front matter 不新增评分或来源机器字段，CR-207 固定正文格式不变；评分台账与来源台账为独立持久表，不随 requirement_index 重建清空，不可从需求文档重建。 | 实现已落盘（独立两表迁移，未改需求正文渲染）；未做真实迁移执行与数据回读 |
+| AC-STORY-142-45 | 给定 CR-208 之前的历史逆向产物，则不回溯补齐来源与评分（无标记）；需要回溯时另行立项确认；本轮不读取凭证或私密会话，不运行真实模型全仓评分。 | 符合（未实现回溯，未运行真实模型全仓） |

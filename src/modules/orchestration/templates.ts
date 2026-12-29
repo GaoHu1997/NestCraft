@@ -62,9 +62,9 @@ export function newNode(kind: NodeKind, count: number, models: ModelCandidate[],
   return { id: crypto.randomUUID(), type: kind, title: nodeLabels[kind], x: 150 + count % 4 * 190, y: 150 + Math.floor(count / 4) * 130, config: defaultConfig(kind, models, clis, reviewClis, exactExecutors) };
 }
 
-export const reverseTemplateDescription = "按源码逆向生成史诗、特性与用户故事并自动对账写入需求树，同时补齐 PRD、方案（LLD）、数据模型（DB）与适用的 UI 设计资料；无前端项目可省略 UI。歧义和失败范围记录在运行结果中，其余可确定内容继续完成。无需人工确认，运行结束后可直接在需求页查看。";
+export const reverseTemplateDescription = "按源码逆向生成史诗、特性与用户故事并自动对账写入需求树，同时补齐 PRD、方案（LLD）、数据模型（DB）与适用的 UI 设计资料；无前端项目可省略 UI。歧义和失败范围记录在运行结果中，其余可确定内容继续完成。无需人工确认，运行结束后可直接在需求页查看。运行末尾附带非阻断评分节点：按宿主封存的已登记材料为每个逆向 Feature 计算可证性、覆盖与语义评分并写入只读评分台账，仅作观测，不阻断流程，不写入需求文档。";
 
-function reverseTemplate(models: ModelCandidate[], clis: SdkState[], reviewClis: string[], version: 5 | 6 = 5, exactExecutors?: OrchestrationExecutor[]): FlowDefinition {
+export function reverseTemplate(models: ModelCandidate[], clis: SdkState[], reviewClis: string[], version: 5 | 6 | 7 = 7, exactExecutors?: OrchestrationExecutor[]): FlowDefinition {
   const node = (id: string, type: NodeKind, title: string, row: number, config: Record<string, unknown> = {}, column = 0): FlowNode => ({
     id, type, title, x: 220 + column * 310, y: 20 + row * 139,
     config: { ...defaultConfig(type, models, clis, reviewClis, exactExecutors), ...config },
@@ -116,6 +116,15 @@ function reverseTemplate(models: ModelCandidate[], clis: SdkState[], reviewClis:
   const evidenceIds = facets.map(([facet]) => `evidence-${facet}`);
   const requirementProducers = ["scan", ...evidenceIds, "extract"];
   const fileConfig = (reverseContract: string) => ({ reverseContract, reverseArtifactSource: "workspace_files" });
+  const scorePrompt = [
+    "⑦ 评分节点（reverse@7）：仅对本次逆向自动登记（create/update）的 Feature 做观测性评分；非阻断节点，不阻断自动对账或其他节点，不重置或扩大运行预算与截止时间。",
+    "输入仅为宿主封存的受管只读材料：已登记需求树回读回执中的 Feature 标题、能力正文、AC 清单、证据引用（含是否属于本次冻结清单）与覆盖账本（surface 状态）。不得引用未提供的材料、不得读取或猜测工作区其他文件、不得调用工具或联网。",
+    '输出仅纯 JSON，不要 Markdown 代码块、前后缀或额外说明：{"scores":[{"featureId":"FEAT-…","semantics":0-100,"summary":"≤200字"}]}。',
+    "featureId 必须逐字引用材料中给出的 Feature ID，不得编造、改写、新增或重复 Feature ID；每个 Feature 至多一条。semantics 为 0–100 的整数（宿主会 clamp 到 0–100）；summary 不超过 200 字。",
+    "语义质量按业务目标清晰度、能力完整性、边界清晰度与空泛度综合给出 0–100；可证性与覆盖由宿主确定性计算，输出中不要填写总分或分项。",
+    "评分仅作观测参考，不是覆盖授权：不得写需求、不得修改需求文档/front matter/状态，不得据分数决定覆盖、改写、删除或验收。",
+    "输出非 JSON、结构非法、featureId 不在清单或重复时整批拒绝：不入台账、不计分。",
+  ].join("\n");
   const forkId = "documents-fork", joinId = "documents-merge";
   const edge = (from: string, to: string, condition?: "true" | "false"): FlowEdge => ({
     id: `e-${from}-${to}`, from, to, ...(condition ? { condition } : {}), ...(condition === "false" ? { kind: "return" } : {}),
@@ -179,7 +188,7 @@ function reverseTemplate(models: ModelCandidate[], clis: SdkState[], reviewClis:
       `${label}资料与回读回执`, version >= 6 ? [
         `仅生成 ${label}：${details} 本资料是本次逆向运行的必需交付，不得跳过或留空。每项说明关联 Story／AC、来源版本、冲突与待补充项。`,
         id === "db"
-          ? `最终仅输出纯 JSON：{"documents":[{"name":"模型.md","content":"完整模型正文（不含YAML或一级标题）","modelKey":"稳定模型键","title":"简短模型名称","featureIds":["FEAT-实际登记编号"]}],"notApplicable":null}。modelKey 表示稳定业务模型，不含run/node/attempt；仅不超过80字符且完整匹配[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*的键直接用于DB编号；包含下划线、空段或其他字符的键由宿主基于原键哈希分配编号，不替换字符或压缩键。featureIds 必须逐字引用实际自动登记需求树及回读回执中的唯一Feature ID，不使用候选ID、不按名称猜测；同一模型可关联多个Feature，不复制实体。同一Feature可关联多个模型。宿主分配稳定DB编号与安全文件名，create-new写入或完全相同复用，真实回读后仅向对应Feature的“相关文档”补显式Markdown链接；同键异正文、缺Feature、歧义、人工修改或hash漂移保留原件并报真实失败，文件已写与关联待完成分别回执，不保证跨文件原子性。仅在确认无持久数据设计时documents可为空并填写非空依据。PRD、LLD 必须产出正文；UI 仅在项目确认没有前端时才可为空并填写非空依据，存在前端时必须生成 UI 资料。缺失必交资料视为本次运行未完成。不直接写文件，不生成测试资料。`
+          ? `最终仅输出纯 JSON：{"documents":[{"name":"模型.md","content":"完整模型正文（不含YAML或一级标题；每个实体一个Markdown表格，表格前用二级标题标注实体名，表头固定为 | 序号 | 字段名 | 中文名 | 类型 | 是否必填 | 备注 |，宿主按此表头校验，缺表格或表头不一致视为无效）","modelKey":"稳定模型键","title":"简短模型名称","featureIds":["FEAT-实际登记编号"]}],"notApplicable":null}。modelKey 表示稳定业务模型，不含run/node/attempt；仅不超过80字符且完整匹配[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*的键直接用于DB编号；包含下划线、空段或其他字符的键由宿主基于原键哈希分配编号，不替换字符或压缩键。featureIds 必须逐字引用实际自动登记需求树及回读回执中的唯一Feature ID，不使用候选ID、不按名称猜测；同一模型可关联多个Feature，不复制实体。同一Feature可关联多个模型。宿主分配稳定DB编号与安全文件名，create-new写入或完全相同复用，真实回读后仅向对应Feature的“相关文档”补显式Markdown链接；同键异正文、缺Feature、歧义、人工修改或hash漂移保留原件并报真实失败，文件已写与关联待完成分别回执，不保证跨文件原子性。仅在确认无持久数据设计时documents可为空并填写非空依据。PRD、LLD 必须产出正文；UI 仅在项目确认没有前端时才可为空并填写非空依据，存在前端时必须生成 UI 资料。缺失必交资料视为本次运行未完成。不直接写文件，不生成测试资料。`
           : `最终仅输出纯 JSON：{"documents":[{"name":"文件名.${id === "ui" ? "html" : "md"}","content":"完整正文"}],"notApplicable":null}。PRD、LLD 必须产出正文；DB 仅在确认无持久数据设计时才可 documents 为空并填写非空依据；UI 仅在项目确认没有前端时才可为空并填写非空依据，存在前端时必须生成 UI 资料。缺失必交资料视为本次运行未完成。文件由宿主限定目录写入并回读；不直接写文件，不生成测试资料。`,
       ].join("\n") : [
         `仅生成 ${label}：${details} 每项说明关联 Story／AC、来源版本、证据、冲突与待补充项。返工仅修本分类，不覆盖其它资料或改变需求确认状态。`,
@@ -230,25 +239,41 @@ function reverseTemplate(models: ModelCandidate[], clis: SdkState[], reviewClis:
     joinNode.y = 20 + 6 * 139;
   }
   const endNode = retainedNodes.find(item => item.id === "end");
-  if (endNode) endNode.y = 20 + 7 * 139;
+  const scoreNode = version >= 7
+    ? node("score", "exec", "⑦ 评分并写入台账", 7, {
+      input: "宿主封存的受管只读材料（已登记 Feature 标题、能力正文、AC 清单、证据引用与覆盖账本）",
+      reference: "本次冻结清单与自动登记回执；只读，不访问其他文件",
+      outputLabel: "Feature 评分 JSON 与台账写入回执",
+      prompt: scorePrompt,
+      required: false,
+      nonBlocking: true,
+      scoreContract: "reverse-feature-score-v1",
+      promptVersion: "reverse-score-v1",
+      retries: 0,
+    })
+    : null;
+  if (endNode) endNode.y = 20 + (scoreNode ? 8 : 7) * 139;
+  const orderedNodes = scoreNode && endNode
+    ? [...retainedNodes.slice(0, retainedNodes.indexOf(endNode)), scoreNode, endNode]
+    : retainedNodes;
   return {
     schemaVersion: 1,
     direction: "reverse",
     origin: "manual",
-    nodes: retainedNodes,
+    nodes: orderedNodes,
     edges: [
       edge("start", "scan"),
       ...evidenceIds.flatMap(id => [edge("scan", id), edge(id, "extract")]),
       edge("extract", forkId),
       ...documentIds.map(id => edge(forkId, id)),
       ...documentIds.map(id => edge(id, joinId)),
-      edge(joinId, "end"),
+      ...(scoreNode ? [edge(joinId, "score"), edge("score", "end")] : [edge(joinId, "end")]),
     ],
   };
 }
 
 export function flowTemplate(template: FlowTemplate, models: ModelCandidate[], clis: SdkState[], reviewClis: string[], exactExecutors?: OrchestrationExecutor[]): FlowDefinition {
-  if (template === "reverse") return reverseTemplate(models, clis, reviewClis, 6, exactExecutors);
+  if (template === "reverse") return reverseTemplate(models, clis, reviewClis, 7, exactExecutors);
   const prompt = (title: string) => `目标：${title}。\n\n输入：已选择的需求、设计与上游输出。\n\n执行要求：\n1. 核对本节点的输入资料和参考信息。\n2. 在当前任务范围内完成工作，说明依据与未解决项。\n3. 保留用户已有修改；缺少必要信息时明确说明。\n\n输出：完成本节点指定结果，附简要说明，供下游继续使用。`;
   const node = (id: string, type: NodeKind, title: string, index: number, extra: Record<string, unknown> = {}): FlowNode => ({ id, type, title, x: 220, y: 20 + index * 139, config: { ...defaultConfig(type, models, clis, reviewClis, exactExecutors), ...(!["start", "end", "branch"].includes(type) ? { prompt: prompt(title), input: "当前项目资料", outputLabel: `${title}.md` } : {}), ...extra } });
   const start = node("start", "start", "开始", 0, { templateRef: template, templateVersion: 1 });

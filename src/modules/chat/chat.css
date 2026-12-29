@@ -87,6 +87,91 @@
 .chat-error-strip-detail pre { max-height: 128px; margin: 0; padding: 8px 10px; overflow: auto; border: 1px solid var(--line); border-radius: 8px; background: var(--surface-2, var(--paper)); color: var(--ink-2, var(--ink)); font-family: var(--mono); font-size: 10.5px; line-height: 1.65; white-space: pre-wrap; overflow-wrap: anywhere; }
 .chat-sysline { align-self: center; max-width: 92%; background: var(--msg-bg); color: var(--muted); font-size: 12px; padding: 4px 10px; border-radius: 10px; text-align: center; white-space: pre-wrap; word-break: break-word; }
 
+/* ---------- UI-CR210-v1.1：未开始会话居中简洁欢迎态 ---------- */
+.chat-welcome-stage {
+  margin: auto;
+  width: 100%;
+  max-width: 560px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 16px;
+  padding: 12px 12px 16px;
+}
+.chat-welcome-head {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 10px;
+  width: 100%;
+}
+.chat-welcome-brand {
+  width: 44px;
+  height: 44px;
+  border-radius: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--teal-soft, var(--soft));
+  border: 1px solid var(--teal-line, var(--line));
+  box-shadow: var(--shadow-card, none);
+}
+.chat-welcome-brand img { display: block; width: 24px; height: 24px; object-fit: contain; }
+.chat-welcome-greeting {
+  margin: 0;
+  font-size: 22px;
+  line-height: 1.3;
+  font-weight: 600;
+  color: var(--ink);
+  letter-spacing: -0.01em;
+}
+.chat-welcome-ctx-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  max-width: 100%;
+}
+.chat-welcome-ctx {
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--muted);
+}
+.chat-welcome-restored {
+  display: inline-flex;
+  align-items: center;
+  font-size: 11px;
+  line-height: 18px;
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: var(--primary-soft);
+  border: 1px solid var(--primary-line);
+  color: var(--primary-strong);
+}
+.chat-welcome-tips {
+  margin: 0;
+  font-size: 11.5px;
+  color: var(--muted-2, var(--muted));
+  text-align: center;
+  line-height: 1.6;
+}
+.chat-welcome-tips kbd {
+  display: inline-block;
+  padding: 0 5px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--surface-2);
+  color: var(--ink-2, var(--ink));
+  font-family: var(--mono);
+  font-size: 10.5px;
+  line-height: 17px;
+}
+@container chat-panel (max-width:520px) {
+  .chat-welcome-greeting { font-size: 19px; }
+}
+
 /* ---------- CR-037 SR-01：上下文断点卡（对照 docs/UI/chat-resume-design） ---------- */
 .chat-breakpoint { display: flex; gap: 8px; align-items: flex-start; border: 1px dashed var(--notice-line); background: var(--notice-bg); border-radius: 8px; padding: 8px 10px; max-width: 92%; min-width: 0; }
 .chat-breakpoint-ico { flex: 0 0 auto; width: 18px; height: 18px; border-radius: 50%; display: flex; align-items: center; justify-content: center; background: var(--tag-bg); color: var(--notice-ink); font-size: 11px; font-weight: 700; }
@@ -266,6 +351,11 @@
 @keyframes chatHistSpin { to { transform: rotate(360deg); } }
 .chat-hist-main { flex: 1 1 auto; min-width: 0; }
 .chat-hist-title { font-size: 12px; line-height: 1.5; }
+.chat-hist-title-row { display: flex; align-items: center; gap: 5px; min-width: 0; }
+.chat-hist-title-row .chat-hist-title { flex: 1 1 auto; min-width: 0; }
+.chat-hist-draft.active .chat-hist-title { font-weight: 600; color: var(--primary-strong, var(--accent)); }
+.chat-hist-draft-pill { flex: 0 0 auto; font-size: 10px; line-height: 16px; padding: 0 5px; border-radius: 4px; background: var(--surface); border: 1px solid var(--primary-line, var(--node-sel-line)); color: var(--primary-strong, var(--accent)); font-weight: 500; }
+.chat-hist-draft .chat-hist-meta { color: var(--primary-strong, var(--accent)); opacity: .78; }
 .chat-hist-pin { margin-right: 4px; color: var(--accent); vertical-align: -1px; }
 .chat-hist-meta { font-size: 10.5px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 

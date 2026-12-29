@@ -53,7 +53,7 @@ const NAV_GROUPS = [
 type NavItem = typeof NAV_GROUPS[number]["items"][number];
 
 export default function App() {
-  const { route, go, openObject, windows, activateWindow, closeWindow, discardWindow, settingsOpen, setSettingsOpen, theme, toggleTheme } = useApp();
+  const { route, go, openObject, windows, activateWindow, closeWindow, settingsOpen, setSettingsOpen, theme, toggleTheme } = useApp();
   const chrome = useWindowChrome();
   const [settingsTab, setSettingsTab] = useState("general");
   const [settingsPlugin, setSettingsPlugin] = useState<import("@/modules/settings/pluginStore").PluginKind | null>(null);
@@ -92,7 +92,6 @@ export default function App() {
   const approvalInFlight = useRef<string | null>(null);
   const approvalRevision = useRef(0);
   const observedApprovals = useRef(new Set<string>());
-  const [closingTab, setClosingTab] = useState<string | null>(null);
   const bodyRef = useRef<HTMLDivElement>(null);
   const navigation = usePaneWidth("home", "navigation", { default: 224, min: 176, max: 320, side: "left", containerRef: bodyRef, minCenter: 480, disabled: routeKey(route) !== "home" });
   /* CR-196：主菜单普通（224px）/ 极窄（64px）两形态；偏好持久化在 setting_default(global)。
@@ -434,7 +433,7 @@ export default function App() {
                 {tabServerVisual(window) ?? <Icon name={window.key === "home" ? "home" : window.route.page === "project" ? "folder" : window.route.page === "knowledge-lib" ? "book" : window.route.page === "database-source" || window.route.page === "database" ? "database" : "server"} size={window.key === "home" ? 15 : 14} />}
                 <span className="nc-tab-label">{window.key === "home" ? "首页" : windowTitle(window.route)}</span>
               </button>
-              {window.key !== "home" && <button className="nc-tab-close" aria-label={`关闭 ${windowTitle(window.route)}`} title="关闭" onClick={() => setClosingTab(window.key)}><Icon name="close" size={12} /></button>}
+              {window.key !== "home" && <button className="nc-tab-close" aria-label={`关闭 ${windowTitle(window.route)}`} title="关闭" onClick={() => closeWindow(window.key)}><Icon name="close" size={12} /></button>}
             </div>
           ))}
           <button {...topTabs.moreProps}><Icon name="chevronsDown" size={14} /></button>
@@ -478,7 +477,7 @@ export default function App() {
           </div>
         </div>
       </header>
-      {topTabs.dropdownOpen && hiddenTabItems.length > 0 && <TopWindowTabsDropdown anchorRef={topTabs.moreRef} items={hiddenTabItems} onPick={key => activateWindow(key)} onCloseTab={key => setClosingTab(key)} onClose={topTabs.closeDropdown} />}
+      {topTabs.dropdownOpen && hiddenTabItems.length > 0 && <TopWindowTabsDropdown anchorRef={topTabs.moreRef} items={hiddenTabItems} onPick={key => activateWindow(key)} onCloseTab={key => closeWindow(key)} onClose={topTabs.closeDropdown} />}
 
       <div className="nc-body pane-container" ref={bodyRef}>
         <aside
@@ -572,8 +571,7 @@ export default function App() {
         }}
         onOpenActivity={() => setNotificationsOpen(true)}
       />
-      {closingTab && <Modal title="关闭对象 Tab？" width={480} onClose={() => setClosingTab(null)} footer={<><button className="btn" onClick={() => setClosingTab(null)}>取消</button><button className="btn" onClick={() => { discardWindow(closingTab); setClosingTab(null); }}>释放内存并关闭</button><button className="btn primary" onClick={() => { closeWindow(closingTab); setClosingTab(null); }}>保留状态并关闭 Tab</button></>}><p>您可以选择「保留状态并关闭 Tab」（后台最多保留最近 3 个热备窗口以便秒切恢复）或「释放内存并关闭」（立即卸载该页面的编辑器与画布实例，适合长期运行省内存；已落盘的文件与对话历史均不会丢失）。{closingTab.startsWith("server:") ? "关闭服务器工作台页签会断开该主机的连接。" : closingTab.startsWith("database:") ? "关闭数据源工作区页签会断开该数据源的连接。" : ""}</p></Modal>}
-      {chrome.closeToken && <Modal title="关闭栖造窗口？" width={460} onClose={() => void chrome.cancelClose()} footer={<><button className="btn" onClick={() => void chrome.cancelClose()}>取消，继续编辑</button><button className="btn danger" onClick={() => void chrome.confirmClose()}>确认退出</button></>}><p>退出会结束当前应用，尚未保存的编辑和内存仿真草稿可能丢失，正在运行的本机会话也会随进程结束。此操作不会删除项目目录。若需要保存，请取消并先保存。</p>{chrome.error && <p role="alert">{chrome.error}</p>}</Modal>}
+      {chrome.closeToken && <Modal title="退出栖造？" width={380} onClose={() => void chrome.cancelClose()} footer={<><button className="btn" onClick={() => void chrome.cancelClose()}>取消</button><button className="btn danger" onClick={() => void chrome.confirmClose()}>退出</button></>}><p>退出将结束所有运行中的任务。</p>{chrome.error && <p role="alert">{chrome.error}</p>}</Modal>}
       {chrome.error && !chrome.closeToken && <div className="nc-window-error" role="status">{chrome.error}<button aria-label="关闭窗口操作提示" onClick={chrome.clearError}><Icon name="close" size={14} /></button></div>}
       <ActivityCenter
         open={notificationsOpen}
@@ -732,7 +730,7 @@ function ProjectWindow({ projectId, tab, visible, initialProject }: { projectId:
         <div ref={setSidebarChatSlot} className="project-chat-slot" data-project-chat-slot="sidebar" />
       </aside>}
       {project && <ProjectChatHost layout={onWorkbench ? "workbench" : showSidebar ? "sidebar" : "parked"} workbenchSlot={workbenchChatSlot} sidebarSlot={sidebarChatSlot} visible={visible && (onWorkbench || showSidebar)}>
-        <ChatPanel projectId={project.id} rootUri={project.rootUri} office={project.kind === "work"} officeFiles={officeFiles}
+        <ChatPanel projectId={project.id} projectInfo={{ id: project.id, name: project.name, kind: project.kind, rootUri: project.rootUri, isDefault: project.id === "default" }} rootUri={project.rootUri} office={project.kind === "work"} officeFiles={officeFiles}
           visible={visible && (onWorkbench || showSidebar)} width={onWorkbench ? undefined : ai.width}
           variant={onWorkbench ? "workbench" : "sidebar"} className={onWorkbench ? "wb-chat-panel" : undefined}
           onController={setChatController} featureTarget={featureTargets[project.id] ?? null} />

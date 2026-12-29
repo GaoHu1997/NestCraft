@@ -250,3 +250,16 @@ BUG-STORY170-03（部分修复）：普通编排节点已增加平台只读工�
 ### 最后文档可访问性核查
 
 本次12份主文档共261个本地链接核查，新链接缺失0。STORY-170旧CR136／CR032章节有4个历史报告文件缺失，已与HEAD确认均为既有链接，保留原缺失事实，不伪造验证报告；本次当前结果均链接现存最后组合证据。[核查记录](../../Test/cr143-final-delivery-verification.json)。
+
+<a id="cr208"></a>
+## CR-208：逆向流程新增非阻断评分节点（2026-12-28，仅需求与设计，未授权编码）
+
+- 来源：用户提出「增加一个节点，评分，不阻断」，问答确认 DB 台账 + 需求树展示、仅 Feature、本轮只登记需求与设计稿。[CR-208](../../PRD/CR-208-逆向特性评分节点与需求树评分标记.md)／[方案](../../LLD/LLD-CR208-逆向特性评分节点与需求树评分标记实现方案.md)／[UI-CR208-v1](../../UI/文档/UI-CR208-需求树逆向特性评分标记设计.md)。归属 FEAT-031；评分语义与台账归属 FEAT-005／STORY-142 AC-41～45，需求树展示归属 FEAT-003／STORY-010 AC-51～55，均为跨域关联非第二父项。
+- 2026-12-28 用户「授权编码」后已实现：`src/modules/orchestration/templates.ts` 版本类型 `5|6|7`、默认 reverse@7（14 节点，join→score→end，`required:false`/`nonBlocking:true`/`scoreContract:reverse-feature-score-v1`/`promptVersion:reverse-score-v1`），reverse@6 及更早不变；`runtime.rs` 新增 `is_non_blocking_node`、`record_non_blocking_failure`、`execute_reverse_score_node`、`build_reverse_score_plan`、`parse_reverse_score_output`、`reverse_score_failure_category`、`reverse_score_observation`。验证：`node scripts/verify-cr208-template.mjs` 7/7、`verify-cr143-flow-edit.mjs` 38、`verify-cr155-executors.mjs` 9/9、`npm run build` exit 0、`cargo check --offline --lib` exit 0；真实运行与单测未执行。详见 [REPORT-CR208-软件实现验证](../../Test/REPORT-CR208-软件实现验证.md)。
+
+| 编号 | 可观察验收标准 | 结果 |
+| --- | --- | --- |
+| AC-STORY-170-60 | 新建默认逆向模板版本化为 reverse@7，完整继承 reverse@6 的 13 节点行为，并在设计资料汇聚后、结束前新增评分节点；已保存的 reverse@6 及更早流程按原合同运行，不自动迁移、不改变其节点契约与登记行为。 | 通过（模板脚本 7/7：默认 7 且 14 节点、score 在 join 后 end 前、reverse@6 保持 13 节点无 score、reverse@5 不变） |
+| AC-STORY-170-61 | 评分节点声明为非阻断：节点失败、超时、输出结构无效或预算耗尽只登记「未评分／评分未完成」，不使运行终态从成功／部分完成变为失败，不阻断自动对账写入与其他节点，不重置或扩大原运行预算与期限。 | 实现已落盘（`required:false`/`nonBlocking:true`，`record_non_blocking_failure` 只记观察不改终态）；`cargo check --lib` 通过；真实失败路径未运行验证 |
+| AC-STORY-170-62 | 评分节点输入仅为宿主封存的受管只读材料（需求树回读回执中的 Feature 标题／能力正文／AC／证据引用与覆盖账本），模型无正式需求写权限；输出仅 JSON 评分并经宿主 schema 校验后才入评分台账，非法输出不入台账不计分。 | 实现已落盘（`build_reverse_score_plan` 只读材料、`parse_reverse_score_output` 严格校验、模板提示词断言通过）；未做真实模型运行验证 |
+| AC-STORY-170-63 | 运行详情可查看评分节点状态（未执行／评分中／已完成／未评分及原因）与各 Feature 评分产出；评分节点结果不改变原运行终态展示口径，不占用既有两阶段评审轮次与修正额度语义。 | 实现已落盘（`reverse_score_observation` 写入节点输出）；未在真实运行/桌面验证 |

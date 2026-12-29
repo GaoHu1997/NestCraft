@@ -350,7 +350,7 @@ export const insertableKinds = ["exec", "review", "branch", "join", "system", "h
 export type InsertableKind = typeof insertableKinds[number];
 export const isParallelBranch = (node: FlowNode | undefined) => node?.type === "branch" && node.config.mode === "parallel";
 export const isSixStepReverse = (definition: FlowDefinition) => definition.direction === "reverse" && definition.nodes.some(node =>
-  node.type === "start" && node.config.templateRef === "reverse" && (node.config.templateVersion === 2 || node.config.templateVersion === 3 || node.config.templateVersion === 4 || node.config.templateVersion === 5 || node.config.templateVersion === 6));
+  node.type === "start" && node.config.templateRef === "reverse" && (node.config.templateVersion === 2 || node.config.templateVersion === 3 || node.config.templateVersion === 4 || node.config.templateVersion === 5 || node.config.templateVersion === 6 || node.config.templateVersion === 7));
 export const reworkTargetIds = (node?: FlowNode) => Array.isArray(node?.config.reworkTargets)
   ? node.config.reworkTargets.filter((id): id is string => typeof id === "string") : [];
 export const usesExecutionCli = (node: FlowNode) => node.type === "exec" || (node.type === "join" && node.config.mode === "model");

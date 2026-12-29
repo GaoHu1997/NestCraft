@@ -31,6 +31,27 @@
 - 选定实现：`WorkspaceChangesBar.tsx` 摘要呈现 `${summary.files.length}个文件已更改` 与 `+紧凑新增 -紧凑删除`，摘要和文件行删除符号改为 ASCII `-`；保留精确数字的 `aria-label`／`title`。`workspace-changes.css` 仅保留 `--diff-add-ink`／`--diff-del-ink` 文字色，移除 `--diff-add-bg`／`--diff-del-bg`、背景填充、圆角和内边距；不修改 `tokens.css`、Diff 高亮或展开面板内部其它控件。原型文件行同样拆分为独立绿／红文本段。
 - 验证：设计 23/23；正式隔离组件新增／更新浅深主题摘要与展开行文本、颜色、背景透明断言，并复跑布局与滚动回归；代表截图成对审阅。真实 Tauri／WebView2、用户验收与便携包替换不自动执行，不能以设计或隔离组件结果代替。
 
+### 1.3 BUG-068：拖动阅读列宽度时下方会话框同步改变（2026-12-28，仅需求与设计）
+
+- **关联与工作层级**：[BUG-068](../PRD/BUG-068-会话阅读列拖宽下方会话框未同步改变.md)／[STORY-124 BUG-068](../Plan/Story/STORY-124-AI会话布局与过程呈现优化.md#bug-068会话记录页面拖动宽度时下方会话框同步改变2026-12-28仅需求设计)／[UI-CR182-v1.3](../UI/文档/UI-CR182-AI会话变更入口与底部布局稳定.md#5-bug-068-增量阅读列拖动与下方会话框同步改变ui-cr182-v132026-12-28仅需求与设计)。当前处于**仅需求与设计层级**（用户未明确授权写代码），本节在 LLD 中提前固化根因、方案与工作包义务账，不修改 `src/` 正式源码。
+- **单特性边界（AGENTS §7.2.1）**：唯一特性 `FEAT-010`（`STORY-124`）。工作区 `WorkspaceHome` 与项目工作台 `Workbench` 均直接嵌入 `ChatPanel`，无需修改 `FEAT-021` 或其它 Feature 源码。DB 不适用。
+- **根因与选定技术方案（待授权编码后实施）**：
+  1. **消除 `composer-hat.css` 对阅读列留白与宽度的覆盖**：
+     - 现状：`src/modules/chat/composer-hat.css` 中 `.chat-panel .chat-composer-wrap:has(.chat-workspace)`（特异性 `(0,3,0)`）设置了 `align-self: center; width: 100%; max-width: 860px; padding-inline: 24px;`，且 `@container chat-panel (max-width: 650px)` 下设置了 `.chat-panel .chat-composer-wrap:has(.chat-workspace) { padding-inline: 12px; }`，压过了 `chat-reading-column.css` 中 `.chat-panel .chat-composer-wrap`（特异性 `(0,2,0)`）的 `padding-left: var(--chat-col-l); padding-right: calc(var(--chat-col-r) + var(--chat-scroll-gutter, 0px));` 与中／窄档容器查询留白。
+     - 方案：从 `composer-hat.css` 移除 `.chat-panel .chat-composer-wrap:has(.chat-workspace)` 的 `align-self: center; max-width: 860px; padding-inline: 24px;`（仅保留 `width: 100%; box-sizing: border-box;` 或完全交由 `chat.css` + `chat-reading-column.css` 控制），并移除 `@container chat-panel (max-width: 650px)` 内对 `.chat-composer-wrap:has(.chat-workspace)` 的 `padding-inline: 12px` 覆盖。这样无论会话是否渲染 `.chat-workspace`，`.chat-composer-wrap` 在宽档、单侧/双侧拖宽（含 `> 860px` 宽列与 `520px` 窄列）、中档（`620–899px`）和窄档（`< 620px`）下均与 `.chat-msgs.chat-zcode-messages` 严格共用同一套 `--chat-col-l`／`--chat-col-r` 与滚动条占位补偿。
+  2. **补齐空会话与新会话草稿欢迎态的阅读列把手挂载**：
+     - 现状：`ChatPanel.tsx` 的 `draftView` 分支虽有 `.chat-msgs-wrap` 但未传入 `<ReadingColumnHandles controller={readingColumn} />`；`MessageList.tsx` 的零消息空态提前返回裸 `.chat-msgs` 而未包裹 `.chat-msgs-wrap` 及 `{props.columnHandles}`。
+     - 方案：`ChatPanel.tsx` 在 `draftView` 的 `.chat-msgs-wrap` 内追加 `<ReadingColumnHandles controller={readingColumn} />`；`MessageList.tsx` 零消息空态同样包裹 `<div className="chat-msgs-wrap">…{props.columnHandles}</div>`（只读子智能体面板因宽度/无控制器传入 `columnHandles=undefined`，行为不受影响）。
+  3. **滚动槽位即时同步加固（设计验证发现的动态边界）**：`reading-column.tsx` 的分档常量（`WIDE=900`、`MID=620`、`READING_COLUMN_MAX=780`、`READING_COLUMN_MIN=520`、`SIDE_MIN=44`、`RIGHT_MIN=10`）、rAF 预览写入与焦点归还保持不变；仅在 `write()` 写入 `--chat-col-l`／`--chat-col-r` **之后**同步重测 `.chat-msgs` 的 `offsetWidth - clientWidth` 更新 `--chat-scroll-gutter`（否则外层 `.chat-panel` 宽度不变时，`ResizeObserver` 不触发，阅读列在“窄列换行出现 10px 原生滚动条 ↔ 拉宽或双击重置后滚动条消失”切换时会残留 `10px` 右边缘偏差）。
+
+| 义务编号 | 源与版本 | 待授权修改文件 | 验证方法 |
+| --- | --- | --- | --- |
+| `BUG068-AC01` | `AC-STORY-124-BUG068-01`／`UI-CR182-v1.3 SC-182-06` | `src/modules/chat/composer-hat.css` | 1440×900 初始宽档断言 `.chat-msgs` 内容列与 `.chat-composer`、`.chat-workspace`、`.chat-stats-slot` 同宽 `780px`、左右坐标差 `≤ 1px` |
+| `BUG068-AC02` | `AC-STORY-124-BUG068-02`／`UI-CR182-v1.3 SC-182-06` | `src/modules/chat/composer-hat.css` | 真实指针左拖拉宽（列宽 `> 900px`，突破原 `860px` 上限）、右拖收窄至 `520px`、单侧非对称拖动，逐态断言上方内容列与下方 `.chat-composer` 左右边缘差 `≤ 1px` 且变更浮层锚定正确 |
+| `BUG068-AC03` | `AC-STORY-124-BUG068-03`／`UI-CR182-v1.3 SC-182-03,06` | `src/modules/chat/composer-hat.css` | 方向键 `8px`、`Shift+方向键 32px`、`Home` 与双击恢复，上下同步且 `textarea` 节点引用、草稿、焦点、选区保持 |
+| `BUG068-AC04` | `AC-STORY-124-BUG068-04`／`UI-CR182-v1.3 SC-182-06` | `src/modules/chat/{ChatPanel.tsx, MessageList.tsx, composer-hat.css}` | 有消息／空会话／草稿欢迎态宽档均有 2 个把手；`1100`／`760`（中档）／`520`（AI 侧栏窄档）／`390×844` 把手显隐与上下左右留白对齐、0 横向溢出 |
+| `BUG068-AC05`（`UI-SCROLL-001`） | [UI-CR049-v1](../UI/文档/UI-CR049-滚动条按需显示.md)／[CR-049](../PRD/CR-049-滚动条仅在滚动时显示.md)，700ms | 复用 `src/components/scrollbar.ts` 与 `src/theme/base.css`（不改共享实现） | 拖宽后对消息区、输入框与变更文件列表执行静止／悬停／真实滚轮／连续滚动／停止 700ms 动态帧验证及设计／软件同条件成对截图对照 |
+
 ## 2. 选定方案
 
 1. **变更入口**：保留现有工作区与分支只读来源，将变更条收敛为工作区信息行中的紧凑触发器；无变更不挂载。触发器上方使用覆盖面板承载文件清单，沿用既有 Diff 回调与 Worktree 合并语义，不把完整清单塞入普通文档流。

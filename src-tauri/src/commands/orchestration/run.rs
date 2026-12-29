@@ -353,7 +353,7 @@ fn project_automatic_reconcile(
 
 fn reconcile_automatic_candidate(conn: &Connection, detail: &RunDetail) -> Result<bool, String> {
     let start = start_config(&detail.definition);
-    if start["templateRef"] != "reverse" || start["templateVersion"].as_u64() != Some(6) {
+    if start["templateRef"] != "reverse" || !matches!(start["templateVersion"].as_u64(), Some(6 | 7)) {
         return Ok(false);
     }
     let Some((node, candidate_hash)) = detail.nodes.iter().find_map(|node| {

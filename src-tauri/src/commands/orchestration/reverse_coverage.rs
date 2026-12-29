@@ -132,7 +132,7 @@ pub(super) fn business_title_valid(text: &str, kind: &str) -> bool {
     })
 }
 
-fn logical_item_valid(text: &str) -> bool {
+pub(super) fn logical_item_valid(text: &str) -> bool {
     let text = text.trim();
     if text.is_empty() || text.contains('\0') {
         return false;
@@ -142,7 +142,8 @@ fn logical_item_valid(text: &str) -> bool {
             return reason.trim_start_matches(['：', ':', ' ']).chars().count() >= 2;
         }
     }
-    ![
+    let lower = text.to_ascii_lowercase();
+    if [
         "输入",
         "输出",
         "计算",
@@ -150,13 +151,38 @@ fn logical_item_valid(text: &str) -> bool {
         "处理流程",
         "分支",
         "精度",
+        "字段",
+        "参数",
+        "结果",
+        "流程",
+        "步骤",
+        "条件",
+        "异常",
+        "边界",
+        "说明",
+        "备注",
         "无",
+        "暂无",
         "未知",
-        "TODO",
+        "默认",
+        "略",
+        "同上",
+        "待定",
         "待补充",
     ]
     .contains(&text)
-        && text.chars().count() >= 4
+        || [
+            "todo", "tbd", "n/a", "na", "null", "none", "nil", "no", "ok",
+        ]
+        .contains(&lower.as_str())
+    {
+        return false;
+    }
+    let lexical = text
+        .chars()
+        .filter(|ch| ch.is_alphanumeric() && !ch.is_ascii_digit())
+        .count();
+    text.chars().count() >= 2 && lexical >= 2
 }
 
 fn visit_business_texts(row: &Value, location: &str, visit: &mut impl FnMut(&str, &str)) {
@@ -322,13 +348,14 @@ pub(super) fn normalize_standard_fields(row: &mut Value) -> Result<(), String> {
         Some(value) if value.is_object() => {}
         _ => return Err("logicalDesign_object_required".into()),
     }
-    if row["logicalDesign"]
+    if let Some(unknown_key) = row["logicalDesign"]
         .as_object()
         .unwrap()
         .keys()
-        .any(|key| !LOGICAL_DESIGN_FIELDS.contains(&key.as_str()))
+        .find(|key| !LOGICAL_DESIGN_FIELDS.contains(&key.as_str()))
     {
-        return Err("logicalDesign_unknown_field".into());
+        let key_preview: String = unknown_key.chars().take(48).collect();
+        return Err(format!("logicalDesign_unknown_field:{key_preview}"));
     }
     for field in LOGICAL_DESIGN_FIELDS {
         let rows = match row["logicalDesign"].get(*field) {
@@ -339,9 +366,17 @@ pub(super) fn normalize_standard_fields(row: &mut Value) -> Result<(), String> {
                 let rows = value
                     .as_array()
                     .ok_or_else(|| format!("logicalDesign.{field}_array_required"))?;
-                for item in rows {
+                for (item_idx, item) in rows.iter().enumerate() {
                     if item.as_str().is_none_or(|text| !logical_item_valid(text)) {
-                        return Err(format!("logicalDesign.{field}_specific_text_required"));
+                        let snippet: String = item
+                            .as_str()
+                            .unwrap_or("<non-string>")
+                            .chars()
+                            .take(32)
+                            .collect();
+                        return Err(format!(
+                            "logicalDesign.{field}_specific_text_required[{item_idx}:{snippet}]"
+                        ));
                     }
                 }
                 if rows.is_empty() {
@@ -2573,6 +2608,25 @@ mod tests {
             .as_str()
             .unwrap()
             .starts_with("待核验："));
+    }
+
+    #[test]
+    fn bug070_logical_items_accept_concise_business_nouns_and_reject_placeholders() {
+        for valid in ["批次号", "发送方", "接收方", "初始化", "本金", "利率", "batchNo"] {
+            let mut row = json!({"logicalDesign":{"inputs":[valid]}});
+            assert!(normalize_standard_fields(&mut row).is_ok(), "should accept {valid}");
+            assert_eq!(row["logicalDesign"]["inputs"][0], valid);
+        }
+        for invalid in [
+            "字段", "参数", "结果", "步骤", "条件", "N/A", "null", "TODO", "1.", "12.", "--", "不适用：",
+        ] {
+            let mut row = json!({"logicalDesign":{"inputs":[invalid]}});
+            let err = normalize_standard_fields(&mut row).unwrap_err();
+            assert!(
+                err.contains("logicalDesign.inputs_specific_text_required"),
+                "should reject {invalid}, got {err}"
+            );
+        }
     }
 
     fn fixture() -> (Value, Value, Vec<Value>, Value) {

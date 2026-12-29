@@ -23,7 +23,7 @@ import * as editorPerf from "@/api/editor-performance";
 import { DirectoryTreeSession, type TreeNode } from "@/modules/editor/directory-session";
 import { virtualRange } from "@/modules/editor/performance-model";
 import { WindowPreview } from "@/modules/editor/WindowPreview";
-import { blankNodeForm, frontMatter, patchFrontMatter, stripFrontMatter, acSection, writeAcSection, NodeFields, KIND_DIR, type NodeForm } from "./requirementForm";
+import { blankNodeForm, defaultRequirementBody, frontMatter, patchFrontMatter, stripFrontMatter, acSection, writeAcSection, NodeFields, KIND_DIR, type NodeForm } from "./requirementForm";
 import { flattenRequirements, mergeRequirementSources, normalizedSource } from "./requirementSources";
 import { loadRequirementManifest, loadRequirementTree } from "./requirementLoadCache";
 import { PaneClose, PaneToggle, ResizeHandle, usePaneWidth } from "@/components/pane-resize";
@@ -552,7 +552,7 @@ function CreateNodeModal(props: { project: api.Project; parent: RequirementNode 
   const toast = useToast();
   const { parent } = props;
   const kind = parent === null ? "epic" : parent.kind === "epic" ? "feature" : "story";
-  const [form, setForm] = useState<NodeForm>(blankNodeForm);
+  const [form, setForm] = useState<NodeForm>(() => ({ ...blankNodeForm(), body: defaultRequirementBody(kind) }));
   const [busy, setBusy] = useState(false);
   const create = async () => {
     if (!form.title.trim()) return toast("标题不能为空", "warn");
@@ -598,7 +598,7 @@ function NodeEditorPanel(props: {
   const parent = props.parent ?? null;
   const kind: RequirementNode["kind"] = props.node?.kind ?? props.kind ?? (parent === null ? "epic" : parent.kind === "epic" ? "feature" : "story");
   const [text, setText] = useState<string | null>(editing ? null : "");
-  const [form, setForm] = useState<NodeForm>(blankNodeForm);
+  const [form, setForm] = useState<NodeForm>(() => ({ ...blankNodeForm(), body: props.node ? "" : defaultRequirementBody(kind) }));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 

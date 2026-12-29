@@ -8,6 +8,10 @@ export interface ChatSessionsChangedDetail {
   restored?: boolean;
   /** CR-196 v1.2：工作区原位重命名后同步当前会话标题。 */
   title?: string;
+  /** BUG-069：轻量已读同步，仅就地清除目标会话未读标记，不触发全量列表重拉。 */
+  read?: boolean;
+  /** BUG-069：轻量未读状态同步（例如后台完成新未读或已读写入失败回滚）。 */
+  unread?: string | null;
 }
 
 export const CHAT_SESSIONS_CHANGED_EVENT = "app:chat-sessions-changed";

@@ -308,6 +308,9 @@ pub fn run() {
             commands::orchestration::orchestration_reverse_reconcile_apply,
             commands::orchestration::orchestration_reverse_reconcile_reconcile,
             commands::orchestration::orchestration_reverse_acceptance,
+            // CR-208 / FEAT-005：逆向特性评分台账（宿主写入校验 + 需求树只读查询）
+            commands::orchestration::reverse_score::reverse_requirement_score_upsert,
+            commands::orchestration::reverse_score::reverse_requirement_scores_list,
             commands::orchestration::orchestration_authorize,
             commands::orchestration::orchestration_flow_list,
             commands::orchestration::orchestration_flow_get,

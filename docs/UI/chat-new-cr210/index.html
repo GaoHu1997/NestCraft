@@ -1,0 +1,212 @@
+<!-- AI生成 -->
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>栖造 · 新会话临时项、项目标识与空会话欢迎态（UI-CR210-v1.1）</title>
+  <link rel="stylesheet" href="../workbench-v4/tokens.css">
+  <link rel="stylesheet" href="cr210.css">
+</head>
+<body data-view="workspace" data-scene="workspace-code-draft" data-draft="active" data-project="p-code">
+  <div class="design-bar" role="region" aria-label="设计预览控制条">
+    <strong>UI-CR210-v1.1</strong>
+    <span class="design-tag">合成样例 · 仅需求与设计</span>
+    <div class="design-group" role="group" aria-label="视图切换">
+      <button type="button" data-view-btn="workspace" aria-pressed="true">工作区</button>
+      <button type="button" data-view-btn="project" aria-pressed="false">项目 AI 工作台</button>
+    </div>
+    <div class="design-group" role="group" aria-label="场景切换">
+      <button type="button" data-scene-btn="workspace-code-draft">编码新会话</button>
+      <button type="button" data-scene-btn="workspace-default-draft">默认项目新会话</button>
+      <button type="button" data-scene-btn="workspace-office-draft">办公项目新会话</button>
+      <button type="button" data-scene-btn="workspace-nongit-draft">非 Git 编码</button>
+      <button type="button" data-scene-btn="workspace-longname-draft">超长项目名</button>
+      <button type="button" data-scene-btn="project-draft">工作台新会话</button>
+      <button type="button" data-scene-btn="restored-draft">草稿恢复</button>
+      <button type="button" data-scene-btn="promoted-session">首发转正式</button>
+      <button type="button" data-scene-btn="long-scroll">长列表滚动</button>
+    </div>
+    <button type="button" id="themeBtn">浅色 / 深色</button>
+    <output class="review-state" id="evidence" aria-live="polite"></output>
+  </div>
+
+  <div class="app-shell">
+    <header class="winbar">
+      <div class="win-brand" aria-label="栖造 NestCraft">
+        <span class="win-sail" aria-hidden="true">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none">
+            <path d="M12.5 3.5L5.5 15.5H12.5V3.5Z" fill="#0f9f8f"/>
+            <path d="M13.7 6.5L18.8 15.5H13.7V6.5Z" fill="#20b8a6"/>
+            <path d="M4.2 17.3C6.8 19.3 17.2 19.3 19.8 17.3L18.4 19.8C15.5 20.8 8.5 20.8 5.6 19.8L4.2 17.3Z" fill="#0b7d70"/>
+          </svg>
+        </span>
+        <b>栖造</b>
+      </div>
+      <div class="win-tab active" id="tabHome">首页</div>
+      <div class="win-tab" id="tabProject" hidden>预约服务</div>
+      <span class="push"></span>
+      <span class="win-note" id="sceneNote">临时「新会话」行即时显示、切走消失；全项目顶栏只读标识；底部输入 + 居中简洁欢迎态。</span>
+    </header>
+
+    <div class="main-layout">
+      <aside class="sidebar" id="sidebar" aria-label="左侧会话导航">
+        <!-- 工作区：项目 -> 会话树 -->
+        <section class="side-section" id="workspaceSidebar">
+          <div class="side-head">
+            <span class="side-icon" aria-hidden="true">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M9 4.5a4.5 4.5 0 0 0-4.5 4.5v6A4.5 4.5 0 0 0 9 19.5h6a4.5 4.5 0 0 0 4.5-4.5V9A4.5 4.5 0 0 0 15 4.5H9Z"/>
+                <path d="M12 8.5v7M8.5 12h7"/>
+              </svg>
+            </span>
+            <b>工作区</b>
+            <span class="count-pill" id="wsProjectCount" title="包含默认项目">5 个项目</span>
+            <span class="push"></span>
+            <button type="button" class="icon-btn" title="添加项目（演示占位）" aria-label="添加项目">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M12 5v14M5 12h14"/>
+              </svg>
+            </button>
+          </div>
+          <div class="search-box">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+            <input id="wsSearchInput" type="search" placeholder="搜索项目或会话" aria-label="搜索项目或会话">
+            <button type="button" class="clear-btn" id="wsSearchClear" aria-label="清空搜索" hidden>×</button>
+          </div>
+          <div class="scroll-list ws-tree-scroll" id="wsTree" data-scrollbar role="tree" aria-label="工作区项目与会话"></div>
+          <div class="side-foot" id="wsFoot">临时新会话不计入会话总数 · 离开未发送即消失</div>
+        </section>
+
+        <!-- 项目 AI 工作台：会话历史 -->
+        <section class="side-section" id="projectSidebar" hidden>
+          <div class="side-head">
+            <span class="side-icon" aria-hidden="true">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
+            </span>
+            <b>会话历史</b>
+            <span class="count-pill" id="historyCount" title="已加载 / 全部（临时草稿不计入）">4 / 4</span>
+            <span class="push"></span>
+            <button type="button" class="icon-btn" id="projectNewBtn" title="新会话" aria-label="新会话">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+            </button>
+          </div>
+          <div class="search-box">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+            <input id="histSearchInput" type="search" placeholder="搜索本项目会话标题" aria-label="搜索本项目会话标题">
+            <button type="button" class="clear-btn" id="histSearchClear" aria-label="清空搜索" hidden>×</button>
+          </div>
+          <div class="scroll-list" id="historyList" data-scrollbar role="list" aria-label="会话历史列表"></div>
+          <div class="side-foot" id="histFoot">预约服务 · 临时新会话不落库、不计数</div>
+        </section>
+      </aside>
+
+      <main class="conv" id="conv" aria-label="AI 会话区">
+        <div class="chat-head">
+          <button type="button" class="icon-btn mobile-only" id="mobileListBtn" aria-label="打开会话列表" title="会话列表">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg>
+          </button>
+          <span class="chat-head-title ellipsis" id="convTitle">新会话</span>
+          <span class="chat-draft-badge" id="convDraftBadge" role="status">草稿</span>
+          <span class="push"></span>
+          <button type="button" class="icon-btn" id="convNewBtn" title="新建会话" aria-label="新建会话">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+          </button>
+        </div>
+
+        <div class="chat-msgs-wrap">
+          <div class="message-area" id="messageArea" data-scrollbar>
+            <!-- 未开始会话居中简洁欢迎态（无快捷提示卡片） -->
+            <section class="welcome-stage" id="welcomeStage" aria-label="开始新会话">
+              <div class="welcome-head">
+                <div class="welcome-brand" aria-hidden="true">
+                  <svg width="24" height="24" viewBox="0 0 24 24" fill="none">
+                    <path d="M12.5 3L5 15.8H12.5V3Z" fill="#0f9f8f"/>
+                    <path d="M13.8 6.4L19.2 15.8H13.8V6.4Z" fill="#24baa7"/>
+                    <path d="M3.8 17.6C6.7 19.7 17.3 19.7 20.2 17.6L18.6 20.3C15.6 21.3 8.4 21.3 5.4 20.3L3.8 17.6Z" fill="#0b7d70"/>
+                  </svg>
+                </div>
+                <h1 class="welcome-greeting" id="welcomeGreeting">下午好，想先推进哪件事？</h1>
+                <div class="welcome-ctx-row">
+                  <span class="welcome-ctx" id="welcomeContext">编码项目 · 预约服务 · 可直接读改工作区文件并运行检查</span>
+                  <span class="welcome-restored-pill" id="welcomeRestoredPill" hidden>已恢复上次未发送草稿</span>
+                </div>
+              </div>
+
+              <p class="welcome-tips" id="welcomeTips">
+                输入 <kbd>/</kbd> 调用技能与工具 · 输入 <kbd>@</kbd> 引用文件、知识库或历史会话 · 粘贴或拖入图片
+              </p>
+            </section>
+
+            <!-- 正式会话消息流 -->
+            <div class="messages" id="messages" hidden></div>
+          </div>
+        </div>
+
+        <!-- 底部固定输入区（含全项目只读项目标识 + 底部统计预留槽） -->
+        <div class="chat-composer-wrap">
+          <div class="chat-workspace" id="composerHat" role="group" aria-label="工作区与项目信息">
+            <div class="chat-workspace-leading">
+              <button type="button" class="chat-workspace-mode" id="worktreeBtn" data-worktree="false" aria-label="工作区：本地" title="选择会话工作区">
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg>
+                <span id="worktreeLabel">本地</span>
+                <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+              </button>
+              <span class="chat-workspace-sep" id="hatSep" aria-hidden="true"></span>
+              <span class="chat-workspace-project" id="hatProject" data-kind="code" title="当前项目：预约服务 · D:/workspace/booking-service" aria-label="当前项目：预约服务，目录 D:/workspace/booking-service">
+                <span class="chat-workspace-project-ico" id="hatProjectIcon" aria-hidden="true"></span>
+                <span class="chat-workspace-project-name" id="hatProjectName">预约服务</span>
+                <span class="chat-workspace-project-tag" id="hatProjectTag" hidden>默认</span>
+              </span>
+            </div>
+            <div class="chat-workspace-detail" id="hatDetail">
+              <span class="chat-changes-summary" id="hatChanges" title="工作区未提交变更">
+                <span>3个文件已更改</span>
+                <span class="chg-add">+42</span>
+                <span class="chg-del">-9</span>
+              </span>
+              <button type="button" class="chat-workspace-repository" id="hatBranch" title="当前分支：main">
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="6" cy="6" r="3"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M6 9v6M18 9a6 6 0 0 1-6 6H9"/></svg>
+                <span class="chat-workspace-branch-label" id="hatBranchLabel">main</span>
+                <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+              </button>
+            </div>
+          </div>
+
+          <div class="chat-composer" id="composerCard">
+            <div class="draft-chips" id="draftChips" aria-label="草稿引用与附件"></div>
+            <textarea class="chat-ta" id="chatInput" data-scrollbar rows="2" placeholder="描述你想构建的内容，/ 调用指令，@ 文件或对话" aria-label="消息输入框"></textarea>
+            <div class="chat-tools">
+              <div class="chat-tools-leading">
+                <button type="button" class="ctl-chip icon-only" id="addRefBtn" title="插入示例引用 @ README.md" aria-label="添加引用">+</button>
+                <span class="ctl-divider" aria-hidden="true"></span>
+                <select class="ctl-select" id="runtimeSel" aria-label="选择运行时">
+                  <option value="platform">栖造 NestCraft</option>
+                  <option value="codex">Codex</option>
+                </select>
+                <select class="ctl-select" id="modelSel" aria-label="选择模型">
+                  <option value="auto">路由组 · Auto</option>
+                  <option value="mimo-v2.5-pro">MiMo V2.5 Pro</option>
+                  <option value="claude-sonnet">Claude Sonnet</option>
+                </select>
+              </div>
+              <button type="button" class="chat-send" id="sendBtn" aria-label="发送消息" title="发送消息" disabled>
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5 12l7-7 7 7"/></svg>
+              </button>
+            </div>
+          </div>
+
+          <!-- CR-182 底部统计槽位预留（未发送为空白等高，发送后展示） -->
+          <div class="chat-stats-slot" id="statsSlot" aria-live="polite"></div>
+        </div>
+      </main>
+    </div>
+  </div>
+
+  <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+
+  <script src="../workbench-v4/scrollbar.js"></script>
+  <script src="cr210.js"></script>
+</body>
+</html>

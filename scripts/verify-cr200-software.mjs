@@ -1,4 +1,4 @@
-// CR-200 / CR-202 软件隔离验证：真实 ChatPanel / WorkspaceHome / SessionHistoryList + 真实 CSS + 合成 __ipc。
+// CR-200 / CR-202 / BUG-069 软件隔离验证：真实 ChatPanel / WorkspaceHome / SessionHistoryList + 真实 CSS + 合成 __ipc。
 // 仅验证前端组件交互，不代表真实 Tauri/WebView2、真实 SQLite 迁移或用户验收。
 import fs from "node:fs";
 import path from "node:path";
@@ -76,7 +76,8 @@ const sleep = (ms) => page.waitForTimeout(ms);
 const shot = async (name) => { await sleep(120); await page.screenshot({ path: path.join(shotDir, name) }); };
 const fresh = async (mode, extra = "") => {
   await page.goto(base + "?mode=" + mode + extra, { waitUntil: "load" });
-  await page.waitForSelector(mode === "history" ? ".wb-history" : ".ws-shell", { timeout: 20000 });
+  const ready = mode === "history" ? ".wb-history" : mode === "chat" ? '[data-chat-overlay-trigger="history"]' : ".ws-shell";
+  await page.waitForSelector(ready, { timeout: 20000 });
   await sleep(480);
 };
 const dbState = () => page.evaluate(() => ({
@@ -98,8 +99,9 @@ try {
   await sleep(500);
   const initial = await dbState();
   check('初始工作区加载 p1/p2 会话（5+2），无新会话草稿', initial.sessions.filter((s) => s.projectId === "p1").length === 5 && initial.sessions.filter((s) => s.projectId === "p2").length === 2 && Object.keys(initial.drafts).length === 0, JSON.stringify(initial.sessions));
-  const p1SessionRows = () => page.locator('.ws-proj[data-project="p1"] .ws-sess').count();
-  check('初始工作区 p1 树渲染 5 条既有会话，无选中草稿行', await p1SessionRows() === 5 && await page.locator('[data-chat-draft-badge]').count() === 0);
+  const p1PersistedRows = () => page.locator('.ws-proj[data-project="p1"] .ws-sess[data-session]').count();
+  const p1DraftRows = () => page.locator('.ws-proj[data-project="p1"] .ws-sess-draft').count();
+  check('初始工作区 p1 树渲染 5 条既有会话，无选中草稿行', await p1PersistedRows() === 5 && await p1DraftRows() === 0 && await page.locator('[data-chat-draft-badge]').count() === 0);
 
   // CR-202：已读无灰点；未读绿/红/橙点；运行中旋转标记
   const mPin = await markerInfo('.ws-sess[data-session="s-pin"]');
@@ -117,24 +119,61 @@ try {
   const allMarks = await page.evaluate(() => [...document.querySelectorAll(".ws-sess .ws-mk")].map((el) => el.className));
   check('CR-202 工作区树所有已渲染状态点均为 run/dot-good/dot-bad/dot-warn，无普通灰色 .ws-mk', allMarks.every((cls) => /(^|\s)(run|dot-good|dot-bad|dot-warn)(\s|$)/.test(cls)), JSON.stringify(allMarks));
 
-  // 点击项目 p1 的 + 进入草稿态
+  /* BUG-069：点击未读会话后小圆点立即消失，切走不反弹，且跨入口就地同步不整树重拉 */
+  const beforeMark = await markerInfo('.ws-sess[data-session="s3"]');
+  const beforeCalls = (await dbState()).calls.filter((c) => c === 'chat_sessions').length;
+  await page.locator('.ws-sess[data-session="s3"]').click();
+  await sleep(120);
+  const afterClick = await markerInfo('.ws-sess[data-session="s3"]');
+  const afterCalls = (await dbState()).calls.filter((c) => c === 'chat_sessions').length;
+  await page.locator('.ws-sess[data-session="s1"]').click();
+  await sleep(180);
+  const afterLeave = await markerInfo('.ws-sess[data-session="s3"]');
+  const s3Persisted = (await dbState()).sessions.find((s) => s.id === 's3');
+  check('BUG-069 工作区点击未读成功 s3 后小圆点立即消失，切走不反弹', beforeMark && beforeMark.marks.length === 1 && afterClick && afterClick.marks.length === 0 && afterLeave && afterLeave.marks.length === 0 && !s3Persisted.unread, JSON.stringify({ beforeMark, afterClick, afterLeave, s3Persisted }));
+  check('BUG-069 点击未读会话立即已读持久化且轻量同步不触发全项目列表重拉', (await dbState()).calls.filter((c) => c === 'chat_sessions').length === beforeCalls && s3Persisted.unread === '', JSON.stringify({ beforeCalls, afterCalls, s3Persisted }));
+
+  await page.locator('.ws-sess[data-session="s2"]').click();
+  await sleep(120);
+  check('BUG-069 工作区点击未读失败 s2 后小圆点立即消失', (await markerInfo('.ws-sess[data-session="s2"]'))?.marks.length === 0);
+  await page.locator('.ws-sess[data-session="o1"]').click();
+  await sleep(120);
+  check('BUG-069 工作区点击跨项目未读待处理 o1 后小圆点立即消失', (await markerInfo('.ws-sess[data-session="o1"]'))?.marks.length === 0);
+  await page.locator('.ws-sess[data-session="s1"]').click();
+  await sleep(160);
+  check('BUG-069 点击未读会话已读后切走至已读 s1，原未读点不再反弹', (await markerInfo('.ws-sess[data-session="s2"]'))?.marks.length === 0 && (await markerInfo('.ws-sess[data-session="o1"]'))?.marks.length === 0);
+
+  /* BUG-069：后端已读写入失败时不假装已读，原地恢复未读点 */
+  await fresh("workspace");
+  await page.waitForSelector('.ws-sess[data-session="s2"]', { timeout: 12000 });
+  await sleep(420);
+  const s2BeforeFail = await markerInfo('.ws-sess[data-session="s2"]');
+  await page.evaluate(() => { window.__db.readFailures['s2'] = true; });
+  await page.locator('.ws-sess[data-session="s2"]').click();
+  await sleep(320);
+  const failedMark = await markerInfo('.ws-sess[data-session="s2"]');
+  check('BUG-069 后端已读写入失败时工作区原地恢复未读小圆点（不假装已读）', s2BeforeFail && s2BeforeFail.marks.length === 1 && failedMark && failedMark.marks.length === 1 && /\bdot-bad\b/.test(failedMark.marks[0].cls) && (await dbState()).sessions.find((s) => s.id === 's2').unread === 'failed', JSON.stringify({ s2BeforeFail, failedMark }));
+  await page.locator('.ws-sess[data-session="s1"]').click();
+  await sleep(160);
+
+  // 点击项目 p1 的 + 进入草稿态（CR-210 修订：左侧即时显示 1 条选中临时「新会话」行，不落库不计数，切走消失）
   await page.locator('.ws-proj[data-project="p1"] [data-act="new-session"]').click();
   await page.waitForSelector('[data-chat-draft-badge]', { timeout: 8000 });
   await sleep(320);
   let st = await dbState();
-  check('CR-200 点击工作区项目 + 进入草稿态：不新增 session 行、不新增树行、不选中历史行', st.sessions.length === initial.sessions.length && await p1SessionRows() === 5 && await page.locator('.ws-sess.active').count() === 0, JSON.stringify({ sessions: st.sessions.length, rows: await p1SessionRows() }));
-  check('CR-200 草稿态显示欢迎态与空输入，不出现「新会话」历史行', await page.locator('[data-chat-draft-badge]').innerText() === '草稿' && await page.locator('[data-chat-draft-welcome]').isVisible() && await page.locator('.chat-ta').inputValue() === '' && await page.locator('.ws-sess-title', { hasText: '新会话' }).count() === 0);
+  check('CR-200/CR-210 点击工作区项目 + 进入草稿态：不新增 session 行、正式树行仍 5 条、显示 1 条选中临时新会话行', st.sessions.length === initial.sessions.length && await p1PersistedRows() === 5 && await p1DraftRows() === 1 && await page.locator('.ws-sess[data-session].active').count() === 0, JSON.stringify({ sessions: st.sessions.length, persisted: await p1PersistedRows(), draft: await p1DraftRows() }));
+  check('CR-200/CR-210 草稿态显示欢迎态与空输入，临时行标题「新会话」且无历史操作菜单', await page.locator('[data-chat-draft-badge]').innerText() === '草稿' && await page.locator('[data-chat-draft-welcome]').isVisible() && await page.locator('.chat-ta').inputValue() === '' && await page.locator('.ws-sess-draft .ws-sess-title', { hasText: '新会话' }).count() === 1 && await page.locator('.ws-sess-draft .ws-more-btn').count() === 0);
 
   // 空白草稿离开丢弃
   await page.locator('.ws-sess[data-session="s1"]').click();
   await page.waitForFunction(() => document.querySelector('.ws-shell')?.getAttribute('data-ws-selected') === 's1', undefined, { timeout: 8000 });
   await sleep(260);
   st = await dbState();
-  check('CR-200 空白草稿离开后丢弃：回到 s1、无项目草稿、session 数不变', st.drafts.p1 === undefined && st.sessions.length === initial.sessions.length && await page.locator('[data-chat-draft-badge]').count() === 0, JSON.stringify(st.drafts));
+  check('CR-200/CR-210 空白草稿离开后丢弃：临时行消失、回到 s1、无项目草稿、session 数不变', st.drafts.p1 === undefined && st.sessions.length === initial.sessions.length && await p1DraftRows() === 0 && await page.locator('[data-chat-draft-badge]').count() === 0, JSON.stringify(st.drafts));
   await page.locator('.ws-proj[data-project="p1"] [data-act="new-session"]').click();
   await page.waitForSelector('[data-chat-draft-badge]', { timeout: 8000 });
   await sleep(260);
-  check('CR-200 再次新建仍为空输入、历史行数不变', await page.locator('.chat-ta').inputValue() === '' && await p1SessionRows() === 5 && await page.locator('.ws-sess.active').count() === 0);
+  check('CR-200/CR-210 再次新建仍为空输入、正式树行数不变、临时行重现', await page.locator('.chat-ta').inputValue() === '' && await p1PersistedRows() === 5 && await p1DraftRows() === 1 && await page.locator('.ws-sess[data-session].active').count() === 0);
   await shot("01-workspace-draft-empty.png");
 
   // 有内容草稿保存 + 离开 + 恢复（正文 + 引用 + 附件）
@@ -143,12 +182,12 @@ try {
   await sleep(900);
   st = await dbState();
   const savedDraft = st.drafts.p1;
-  check('CR-200 输入草稿后按项目保存（正文+引用+附件）且不产生历史行', savedDraft && savedDraft.text.includes('校验规则') && savedDraft.refs?.length === 1 && savedDraft.atts?.length === 1 && st.sessions.length === initial.sessions.length && await p1SessionRows() === 5, JSON.stringify(savedDraft));
+  check('CR-200/CR-210 输入草稿后按项目保存（正文+引用+附件）且不产生正式历史行', savedDraft && savedDraft.text.includes('校验规则') && savedDraft.refs?.length === 1 && savedDraft.atts?.length === 1 && st.sessions.length === initial.sessions.length && await p1PersistedRows() === 5, JSON.stringify(savedDraft));
   await page.locator('.ws-sess[data-session="s1"]').click();
   await page.waitForFunction(() => document.querySelector('.ws-shell')?.getAttribute('data-ws-selected') === 's1', undefined, { timeout: 8000 });
   await sleep(280);
   st = await dbState();
-  check('CR-200 有内容草稿离开仍按项目保留、不新增历史行', st.drafts.p1 && st.drafts.p1.text.includes('校验规则') && st.sessions.length === initial.sessions.length && await p1SessionRows() === 5, JSON.stringify(st.drafts.p1));
+  check('CR-200/CR-210 有内容草稿离开：临时行消失、草稿仍按项目保留、不新增正式历史行', st.drafts.p1 && st.drafts.p1.text.includes('校验规则') && st.sessions.length === initial.sessions.length && await p1PersistedRows() === 5 && await p1DraftRows() === 0, JSON.stringify(st.drafts.p1));
   await page.locator('.ws-proj[data-project="p1"] [data-act="new-session"]').click();
   await page.waitForSelector('[data-chat-draft-badge]', { timeout: 8000 });
   await sleep(360);
@@ -169,6 +208,80 @@ try {
   check('CR-200 提升后草稿欢迎态结束、输入框清空、选中正式会话', await page.locator('[data-chat-draft-badge]').count() === 0 && await page.locator('[data-chat-draft-welcome]').count() === 0 && await page.locator('.chat-ta').inputValue() === '' && await page.locator('.ws-shell').getAttribute('data-ws-selected') === promoted.id);
   await shot("03-workspace-promoted.png");
 
+  /* ======================= 三、CR-209：默认项目与办公（work）项目草稿 ======================= */
+  await fresh("workspace");
+  await page.waitForSelector('.ws-sess[data-session="o1"]', { timeout: 12000 });
+  await sleep(400);
+  const initial209 = await dbState();
+  check('CR-209 夹具核对：默认项目与 p2 均为 work 办公类型', await page.evaluate(() => window.__db.defaultProject.kind === 'work' && window.__db.projects.find((p) => p.id === 'p2')?.kind === 'work'));
+  check('CR-209 初始默认/办公项目无新会话，session 总数 7', initial209.sessions.length === 7 && initial209.sessions.filter((s) => s.projectId === 'default').length === 0, JSON.stringify(initial209.sessions));
+  const defaultNew = '.ws-proj[data-project="default"] [data-act="new-session"]';
+  await page.locator(defaultNew).click();
+  await page.waitForSelector('[data-chat-draft-badge]', { timeout: 8000 });
+  await sleep(300);
+  let st209 = await dbState();
+  check('CR-209/CR-210 默认项目点击 + 进入草稿态：不新增 session 行、无正式树行、显示 1 条选中临时行、欢迎态与空输入可见', st209.sessions.length === 7 && await page.locator('[data-chat-draft-badge]').innerText() === '草稿' && await page.locator('[data-chat-draft-welcome]').isVisible() && await page.locator('.chat-ta').inputValue() === '' && await page.locator('.ws-proj[data-project="default"] .ws-sess[data-session]').count() === 0 && await page.locator('.ws-proj[data-project="default"] .ws-sess-draft.active').count() === 1, JSON.stringify(st209.sessions));
+  await page.locator(defaultNew).click();
+  await sleep(360);
+  st209 = await dbState();
+  check('CR-209/CR-210 默认项目重复点击 + 仍是同一草稿态：session 仍 7、promote 0、仅 1 条临时行与草稿徽标', st209.sessions.length === 7 && st209.promote === 0 && await page.locator('[data-chat-draft-badge]').count() === 1 && await page.locator('.ws-proj[data-project="default"] .ws-sess-draft').count() === 1);
+  await page.locator('.ws-sess[data-session="s1"]').click();
+  await page.waitForFunction(() => document.querySelector('.ws-shell')?.getAttribute('data-ws-selected') === 's1', undefined, { timeout: 8000 });
+  await sleep(280);
+  st209 = await dbState();
+  check('CR-209/CR-210 默认项目空白草稿离开后丢弃：临时行消失、无草稿记录、session 数不变', st209.drafts.default === undefined && st209.sessions.length === 7 && await page.locator('.ws-proj[data-project="default"] .ws-sess-draft').count() === 0);
+  await page.locator(defaultNew).click();
+  await page.waitForSelector('[data-chat-draft-badge]', { timeout: 8000 });
+  await sleep(300);
+  check('CR-209/CR-210 默认项目再次新建为空输入、无正式历史行、显示临时行', await page.locator('.chat-ta').inputValue() === '' && await page.locator('.ws-proj[data-project="default"] .ws-sess[data-session]').count() === 0 && await page.locator('.ws-proj[data-project="default"] .ws-sess-draft').count() === 1);
+  await shot("05-cr209-default-draft-empty.png");
+  await page.locator('.chat-ta').fill('默认项目的临时任务草稿');
+  await sleep(900);
+  st209 = await dbState();
+  check('CR-209 默认项目有内容草稿按项目保存且不产生 session 行', st209.drafts.default?.text.includes('临时任务草稿') && st209.sessions.length === 7, JSON.stringify(st209.drafts));
+  await page.locator('.ws-sess[data-session="s1"]').click();
+  await page.waitForFunction(() => document.querySelector('.ws-shell')?.getAttribute('data-ws-selected') === 's1', undefined, { timeout: 8000 });
+  await sleep(280);
+  await page.locator(defaultNew).click();
+  await page.waitForSelector('[data-chat-draft-badge]', { timeout: 8000 });
+  await sleep(360);
+  check('CR-209 默认项目再次新建恢复草稿正文', await page.locator('.chat-ta').inputValue() === '默认项目的临时任务草稿');
+  await shot("06-cr209-default-draft-restored.png");
+  await page.locator('.chat-send').click();
+  await page.waitForFunction(() => window.__db.sessions.some((s) => s.id.startsWith("user-promoted-")), undefined, { timeout: 10000 });
+  await sleep(650);
+  st209 = await dbState();
+  const defPromoted = st209.sessions.find((s) => s.projectId === 'default' && s.id.startsWith('user-promoted-'));
+  const defRows = await page.evaluate(() => [...document.querySelectorAll('.ws-proj[data-project="default"] .ws-sess')].map((r) => ({ id: r.dataset.session, cls: r.className })));
+  check('CR-209 默认项目首条消息提升为唯一正式会话：session +1、树行出现并选中、草稿清除、promote 1 次', Boolean(defPromoted) && st209.sessions.length === 8 && st209.drafts.default === undefined && st209.promote === 1 && defRows.length === 1 && defRows[0].id === defPromoted.id && defRows[0].cls.includes('active'), JSON.stringify({ defPromoted, defRows, drafts: st209.drafts, promote: st209.promote }));
+  await shot("07-cr209-default-promoted.png");
+
+  const p2New = '.ws-proj[data-project="p2"] [data-act="new-session"]';
+  await page.locator(p2New).click();
+  await page.waitForSelector('[data-chat-draft-badge]', { timeout: 8000 });
+  await sleep(320);
+  st209 = await dbState();
+  check('CR-209/CR-210 办公项目 p2（work）点击 + 进入草稿态：不新增正式 session/树行、显示 1 条选中临时行', st209.sessions.length === 8 && await page.locator('.ws-proj[data-project="p2"] .ws-sess[data-session]').count() === 2 && await page.locator('.ws-proj[data-project="p2"] .ws-sess-draft.active').count() === 1 && await page.locator('[data-chat-draft-badge]').isVisible());
+  await page.locator('.chat-ta').fill('办公项目的未发送草稿');
+  await sleep(900);
+  st209 = await dbState();
+  check('CR-209 办公项目有内容草稿按项目保存、不新增 session', st209.drafts.p2?.text.includes('办公项目') && st209.sessions.length === 8, JSON.stringify(st209.drafts));
+  await page.locator('.ws-sess[data-session="o1"]').click();
+  await page.waitForFunction(() => document.querySelector('.ws-shell')?.getAttribute('data-ws-selected') === 'o1', undefined, { timeout: 8000 });
+  await sleep(280);
+  await page.locator(p2New).click();
+  await page.waitForSelector('[data-chat-draft-badge]', { timeout: 8000 });
+  await sleep(360);
+  check('CR-209 办公项目再次新建恢复草稿正文', await page.locator('.chat-ta').inputValue() === '办公项目的未发送草稿');
+  await page.locator('.chat-send').click();
+  await page.waitForFunction(() => window.__db.sessions.filter((s) => s.projectId === 'p2').length === 3, undefined, { timeout: 10000 });
+  await sleep(550);
+  st209 = await dbState();
+  const p2Promoted = st209.sessions.find((s) => s.projectId === 'p2' && s.id.startsWith('user-promoted-'));
+  const p2Rows = await page.evaluate(() => [...document.querySelectorAll('.ws-proj[data-project="p2"] .ws-sess')].map((r) => r.dataset.session));
+  check('CR-209 办公项目首条消息提升为唯一正式会话并排在首位、草稿清除、promote 2 次', Boolean(p2Promoted) && st209.sessions.length === 9 && st209.drafts.p2 === undefined && st209.promote === 2 && p2Rows[0] === p2Promoted.id && await page.locator('.ws-proj[data-project="p2"] .ws-sess.active').getAttribute('data-session') === p2Promoted.id, JSON.stringify({ p2Promoted, p2Rows, drafts: st209.drafts, promote: st209.promote }));
+  await shot("08-cr209-work-project-promoted.png");
+
   /* ======================= 二、项目历史 SessionHistoryList（CR-202） ======================= */
   await fresh("history");
   await page.waitForSelector('.chat-hist-item[data-history-session="s2"]', { timeout: 12000 });
@@ -185,10 +298,66 @@ try {
   check('CR-202 项目历史运行中 s-run 显示旋转标记（.chat-hist-spin）', hist.sRun && hist.sRun.spins === 1);
   await shot("04-history-unread-dots.png");
 
+  /* ======================= 四、BUG-069 真实 ChatPanel 历史浮层（慢消息加载与失败回滚） ======================= */
+  await fresh("chat");
+  await page.waitForSelector('[data-chat-overlay-trigger="history"]', { timeout: 12000 });
+  await sleep(500);
+  await page.locator('[data-chat-overlay-trigger="history"]').click();
+  await page.waitForSelector('.chat-hist-item[data-history-session="s2"]', { timeout: 12000 });
+  await sleep(240);
+  const overlayBefore = await page.evaluate(() => {
+    const row = document.querySelector('.chat-hist-item[data-history-session="s2"]');
+    return row ? { dots: row.querySelectorAll('.chat-hist-dot').length, cls: row.querySelector('.chat-hist-dot')?.className || '' } : null;
+  });
+  await page.evaluate(() => { window.__db.messageDelayMs = 900; });
+  const pageCallsBefore = (await dbState()).calls.filter((c) => c === 'chat_sessions_page').length;
+  await page.locator('.chat-hist-item[data-history-session="s2"]').click();
+  await sleep(120);
+  const overlayImmediate = await page.evaluate(() => {
+    const row = document.querySelector('.chat-hist-item[data-history-session="s2"]');
+    return row ? { dots: row.querySelectorAll('.chat-hist-dot').length } : null;
+  });
+  await sleep(1050);
+  await page.evaluate(() => { window.__db.messageDelayMs = 0; });
+  const pageCallsAfter = (await dbState()).calls.filter((c) => c === 'chat_sessions_page').length;
+  await page.locator('[data-chat-overlay-trigger="history"]').click();
+  await page.waitForSelector('.chat-hist-item[data-history-session="s2"]', { timeout: 12000 });
+  await sleep(240);
+  const overlayAfterLoad = await page.evaluate(() => {
+    const row = document.querySelector('.chat-hist-item[data-history-session="s2"]');
+    return row ? { dots: row.querySelectorAll('.chat-hist-dot').length, active: row.classList.contains('active') } : null;
+  });
+  check('BUG-069 项目 AI 工作台历史浮层（真实 ChatPanel）点击未读 s2 后，消息未加载完成即立即清除圆点且加载后不反弹', overlayBefore && overlayBefore.dots === 1 && overlayImmediate && overlayImmediate.dots === 0 && overlayAfterLoad && overlayAfterLoad.dots === 0 && overlayAfterLoad.active, JSON.stringify({ overlayBefore, overlayImmediate, overlayAfterLoad }));
+  check('BUG-069 已读轻量事件不触发 ChatPanel 重拉会话分页列表', pageCallsAfter === pageCallsBefore, JSON.stringify({ pageCallsBefore, pageCallsAfter }));
+
+  // 失败回滚：重新加载，在点击 s2 前注入已读写入失败
+  await fresh("chat");
+  await page.waitForSelector('[data-chat-overlay-trigger="history"]', { timeout: 12000 });
+  await sleep(450);
+  await page.locator('[data-chat-overlay-trigger="history"]').click();
+  await page.waitForSelector('.chat-hist-item[data-history-session="s2"]', { timeout: 12000 });
+  await sleep(240);
+  await page.evaluate(() => { window.__db.readFailures['s2'] = true; });
+  await page.locator('.chat-hist-item[data-history-session="s2"]').click();
+  await sleep(420);
+  await page.locator('[data-chat-overlay-trigger="history"]').click();
+  await page.waitForSelector('.chat-hist-item[data-history-session="s1"]', { timeout: 12000 });
+  await sleep(200);
+  await page.locator('.chat-hist-item[data-history-session="s1"]').click();
+  await sleep(420);
+  await page.locator('[data-chat-overlay-trigger="history"]').click();
+  await page.waitForSelector('.chat-hist-item[data-history-session="s2"]', { timeout: 12000 });
+  await sleep(240);
+  const overlayFail = await page.evaluate(() => {
+    const row = document.querySelector('.chat-hist-item[data-history-session="s2"]');
+    return row ? { dots: row.querySelectorAll('.chat-hist-dot').length, cls: row.querySelector('.chat-hist-dot')?.className || '', aria: row.querySelector('.chat-hist-dot')?.getAttribute('aria-label') || '' } : null;
+  });
+  check('BUG-069 真实 ChatPanel 后端已读写入失败时恢复未读点（不假装已读）', overlayFail && overlayFail.dots === 1 && /\bdot-bad\b/.test(overlayFail.cls) && (await dbState()).sessions.find((s) => s.id === 's2').unread === 'failed', JSON.stringify(overlayFail));
+
   check('全流程 0 未捕获页面错误', errors.length === 0, errors.join(' | '));
   const report = { generatedAt: new Date().toISOString(), passed: checks.length, failed: 0, checks, pageErrors: errors, screenshots: fs.readdirSync(shotDir).filter((f) => f.endsWith(".png")).sort(), limits: ["真实 Tauri/WebView2、真实 SQLite 与旧空白会话迁移执行未验证", "ChatPanel/WorkspaceHome/SessionHistoryList 为隔离组件 + 合成 IPC；ChatPanel 真实挂载，但聊天发送为合成即时受理", "不包含真实用户数据、真实模型调用或网络"] };
   fs.writeFileSync(path.join(root, "docs/Test/cr200-software-results.json"), JSON.stringify(report, null, 2));
-  console.log(`\nCR-200/202 software verification: ${checks.length}/${checks.length} passed, 0 failed, pageErrors=${errors.length}`);
+  console.log(`\nCR-200/202/BUG-069 software verification: ${checks.length}/${checks.length} passed, 0 failed, pageErrors=${errors.length}`);
   for (const name of checks) console.log(`PASS  ${name}`);
   await browser.close();
   process.exit(0);

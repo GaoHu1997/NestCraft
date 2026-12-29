@@ -4,6 +4,7 @@ import type { Project, SessionMeta } from "@/api";
 import { Icon } from "@/components/icons";
 import { Modal, useToast } from "@/components/ui";
 import { ChatPanel, type ChatController } from "@/modules/chat/ChatPanel";
+import { draftInsertionIndex } from "@/modules/chat/HistoryBody";
 import { notifyChatSessionsChanged, onChatSessionsChanged } from "@/modules/chat/sessionEvents";
 import { copyText } from "@/modules/chat/clipboard";
 import { requestOpenSession } from "@/modules/chat/sessionOpenIntent";
@@ -107,6 +108,7 @@ export function WorkspaceHome() {
   const busyRef = useRef(false);
   const controllerProjectRef = useRef<string | null>(null);
   const intendedSessionRef = useRef<string | null>(null);
+  const pendingReadIdsRef = useRef<Set<string>>(new Set());
   const renameInputRef = useRef<HTMLInputElement | null>(null);
   workspaceIdsRef.current = workspaceIds;
   sessionsRef.current = sessionsByProject;
@@ -132,10 +134,61 @@ export function WorkspaceHome() {
     },
     [defaultProject.name, projects],
   );
+  const controllerLiveRef = useRef<{ projectId: string | null; controller: ChatController } | null>(null);
   const handleController = useCallback((next: ChatController | null) => {
-    controllerProjectRef.current = next ? chatProjectId : null;
-    setController(next);
+    if (next) {
+      controllerLiveRef.current = { projectId: chatProjectId, controller: next };
+      controllerProjectRef.current = chatProjectId;
+      setController(next);
+      return;
+    }
+    // CR-209：跨项目切换时旧 ChatPanel 的卸载通知可能晚到；只接受本项目实例的清空。
+    if (controllerProjectRef.current === chatProjectId) {
+      controllerLiveRef.current = null;
+      controllerProjectRef.current = null;
+      setController(null);
+    }
   }, [chatProjectId]);
+
+  const patchSessionUnread = useCallback((sessionId: string, unread: string | null) => {
+    setSessionsByProject((prev) => {
+      let changed = false;
+      const next: Record<string, SessionMeta[]> = {};
+      for (const [pid, list] of Object.entries(prev)) {
+        let listChanged = false;
+        const updated = list.map((s) => {
+          if (s.id !== sessionId) return s;
+          if ((s.unread ?? null) === unread) return s;
+          listChanged = true;
+          return { ...s, unread };
+        });
+        if (listChanged) {
+          changed = true;
+          next[pid] = updated;
+        } else {
+          next[pid] = list;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, []);
+
+  const markSessionReadImmediate = useCallback((session: SessionMeta) => {
+    const raw = (session.unread ?? "").trim();
+    if (!raw || raw.toLowerCase() === "none") return;
+    if (pendingReadIdsRef.current.has(session.id)) return;
+    const previousUnread = session.unread;
+    pendingReadIdsRef.current.add(session.id);
+    patchSessionUnread(session.id, null);
+    void api.chatSessionUpdate({ id: session.id, unread: "" }).then(() => {
+      pendingReadIdsRef.current.delete(session.id);
+      notifyChatSessionsChanged({ projectId: session.projectId ?? undefined, sessionId: session.id, read: true });
+    }).catch(() => {
+      pendingReadIdsRef.current.delete(session.id);
+      patchSessionUnread(session.id, previousUnread ?? null);
+      notifyChatSessionsChanged({ projectId: session.projectId ?? undefined, sessionId: session.id, unread: previousUnread ?? null });
+    });
+  }, [patchSessionUnread]);
 
   const loadSessions = useCallback(async (ids: string[]): Promise<Record<string, SessionMeta[]>> => {
     const pairs = await Promise.all(ids.map(async (pid) => {
@@ -143,7 +196,9 @@ export function WorkspaceHome() {
       catch { return [pid, [] as SessionMeta[]] as const; }
     }));
     const map: Record<string, SessionMeta[]> = {};
-    for (const [pid, list] of pairs) map[pid] = sortSessions(list);
+    for (const [pid, list] of pairs) {
+      map[pid] = sortSessions(list.map((s) => (pendingReadIdsRef.current.has(s.id) ? { ...s, unread: null } : s)));
+    }
     setSessionsByProject(map);
     const all = Object.values(map).flat();
     const statuses = await Promise.all(all.map(async (s) => [s.id, await api.chatStatus(s.id).catch(() => false)] as const));
@@ -181,21 +236,32 @@ export function WorkspaceHome() {
       setWorkspaceIds(ids);
       const map = await loadSessions([...ids, DEFAULT_PROJECT_ID]);
       if (!alive) return;
-      setSelectedSessionId((prev) => {
-        if (prev && Object.values(map).some((list) => list.some((s) => s.id === prev))) return prev;
-        for (const pid of ids) {
-          const first = map[pid]?.[0];
-          if (first) return first.id;
-        }
-        return null;
-      });
+      const current = selectedRef.current;
+      const keepCurrent = Boolean(current && Object.values(map).some((list) => list.some((s) => s.id === current)));
+      if (!keepCurrent) {
+        const first = ids.map((pid) => map[pid]?.[0]).find((s): s is SessionMeta => Boolean(s)) ?? null;
+        setSelectedSessionId(first?.id ?? null);
+        if (first) markSessionReadImmediate(first);
+      }
     })();
     return () => { alive = false; };
-  }, [loadSessions]);
+  }, [loadSessions, markSessionReadImmediate]);
 
   // 会话集合跨入口变更（工作区 / 项目窗口 / 设置归档）时刷新树与运行态。
   useEffect(() => {
     return onChatSessionsChanged((detail) => {
+      const readOnlySync = Boolean(
+        detail.sessionId
+        && (detail.read || detail.unread !== undefined)
+        && !detail.archived
+        && !detail.deleted
+        && !detail.restored
+        && typeof detail.title !== "string",
+      );
+      if (readOnlySync && detail.sessionId) {
+        patchSessionUnread(detail.sessionId, detail.read ? null : (detail.unread ?? null));
+        return;
+      }
       void refreshSessions();
       const restoredProject = detail.projectId;
       const restoredVisible = Boolean(restoredProject && (restoredProject === DEFAULT_PROJECT_ID || workspaceIdsRef.current?.includes(restoredProject)));
@@ -212,7 +278,7 @@ export function WorkspaceHome() {
         });
       }
     });
-  }, [refreshSessions]);
+  }, [patchSessionUnread, refreshSessions]);
 
   useEffect(() => {
     const onFocus = () => { void refreshSessions(); };
@@ -332,6 +398,8 @@ export function WorkspaceHome() {
     if (!chatProject || controllerProjectRef.current !== chatProject.id) return;
     // CR-200：未发送新会话草稿态不新增树行、不计数、不选中历史行。
     if (controller?.draftActive) {
+      // CR-209：新挂载 ChatPanel 首屏空态可能瞬时报告草稿态；用户已显式点击的目标会话优先。
+      if (intendedSessionRef.current) return;
       intendedSessionRef.current = null;
       setSelectedSessionId((prev) => (prev === null ? prev : null));
       return;
@@ -370,12 +438,14 @@ export function WorkspaceHome() {
     if (!pendingNewProject || !chatProject || chatProject.id !== pendingNewProject || !controller) return;
     if (controllerProjectRef.current !== chatProject.id) return;
     if (controller.loading === "first") return;
+    const live = controllerLiveRef.current;
+    if (!live || live.projectId !== pendingNewProject) return;
     const pid = pendingNewProject;
     setPendingNewProject(null);
     setForcedProjectId(pid);
     intendedSessionRef.current = null;
     setSelectedSessionId(null);
-    controller.newSession();
+    live.controller.newSession();
   }, [pendingNewProject, chatProject, controller]);
 
   const showUndoToast = useCallback((next: UndoToast) => {
@@ -411,13 +481,14 @@ export function WorkspaceHome() {
     intendedSessionRef.current = session.id;
     setSelectedSessionId(session.id);
     setForcedProjectId(session.projectId);
+    markSessionReadImmediate(session);
     setMenuProject(null);
     setAddMenu(false);
     setRowMenu(null);
     setRenameId(null);
     setRenameValue("");
     setMobileConv(true);
-  }, []);
+  }, [markSessionReadImmediate]);
 
   const toggleProject = useCallback((projectId: string) => {
     setCollapsed((prev) => {
@@ -431,6 +502,7 @@ export function WorkspaceHome() {
     setMenuProject(null);
     setCollapsed((prev) => { if (!prev.has(projectId)) return prev; const next = new Set(prev); next.delete(projectId); return next; });
     setForcedProjectId(projectId);
+    setMobileConv(true);
     if (projectId === DEFAULT_PROJECT_ID) toast("已在「默认项目」新建临时会话（草稿），文件存放在 data/default-project");
     if (chatProject?.id === projectId && controller) {
       setPendingNewProject(null);
@@ -769,9 +841,35 @@ export function WorkspaceHome() {
     );
   };
 
+  const draftProjectId = !q && chatProject && controllerProjectRef.current === chatProject.id && controller?.draftActive
+    ? chatProject.id
+    : null;
+  const draftHasContent = Boolean(draftProjectId && controller?.draftHasContent);
+
+  const renderDraftRow = (projectId: string) => (
+    <div
+      key={`__ws-draft-${projectId}`}
+      className="ws-sess ws-sess-draft active"
+      role="listitem"
+      tabIndex={0}
+      data-ws-draft="true"
+      data-project={projectId}
+      aria-current="true"
+    >
+      <div className="ws-sess-main">
+        <div className="ws-sess-title-row">
+          <span className="ws-sess-title">新会话</span>
+          <span className="ws-draft-pill">草稿</span>
+        </div>
+        <div className="ws-sess-meta">{draftHasContent ? "草稿已暂存 · 未发送" : "未发送 · 离开不保留"}</div>
+      </div>
+    </div>
+  );
+
   const renderGroup = (g: { project: Project; all: SessionMeta[]; filtered: SessionMeta[]; projectMatches: boolean }) => {
     const { project, all, filtered } = g;
     const isDefault = project.id === DEFAULT_PROJECT_ID;
+    const isDraftHere = draftProjectId === project.id;
     const expanded = q ? true : !collapsed.has(project.id);
     const base = all.filter((s, i) => i < RECENT_LIMIT || runningIds.has(s.id) || Boolean(controller?.runningIds.includes(s.id)) || s.id === selectedSessionId);
     const isMore = expandedMore.has(project.id);
@@ -780,6 +878,7 @@ export function WorkspaceHome() {
     const canCollapse = !q && isMore && all.length > base.length;
     const menuOpen = !isDefault && menuProject === project.id;
     const newSessionLabel = isDefault ? "在默认项目新建临时会话" : `在「${project.name}」新建会话`;
+    const draftIdx = isDraftHere ? draftInsertionIndex(shown) : -1;
     return (
       <div
         key={project.id}
@@ -815,11 +914,17 @@ export function WorkspaceHome() {
         <div className="ws-sessions" id={`ws-sess-${project.id}`} role="list" aria-label={`${project.name} 的会话`} hidden={!expanded}>
           {!expanded ? null : q && shown.length === 0 ? (
             <div className="ws-proj-empty">项目名称匹配，当前没有有效会话</div>
-          ) : !q && all.length === 0 ? (
+          ) : !q && all.length === 0 && !isDraftHere ? (
             <div className="ws-proj-empty">暂无会话，点击项目右侧 + 新建会话</div>
           ) : (
             <>
-              {shown.map((s) => renderSession(s))}
+              {isDraftHere ? (
+                <>
+                  {shown.slice(0, draftIdx).map((s) => renderSession(s))}
+                  {renderDraftRow(project.id)}
+                  {shown.slice(draftIdx).map((s) => renderSession(s))}
+                </>
+              ) : shown.map((s) => renderSession(s))}
               {hiddenCount > 0 && (
                 <button type="button" className="ws-more" data-act="toggle-more" aria-expanded="false" onClick={() => setExpandedMore((prev) => new Set(prev).add(project.id))}>
                   <Icon name="chevronDown" size={12} />查看更多 · 还有 {hiddenCount} 条
@@ -928,6 +1033,7 @@ export function WorkspaceHome() {
             <ChatPanel
               key={chatProject.id}
               projectId={chatProject.id}
+              projectInfo={{ id: chatProject.id, name: chatProject.name, kind: chatProject.kind, rootUri: chatProject.rootUri, isDefault: chatProject.id === DEFAULT_PROJECT_ID }}
               rootUri={chatProject.rootUri}
               office={chatProject.kind === "work"}
               officeFiles={chatProject.kind === "work" ? officeFileList(chatProject.id) : undefined}

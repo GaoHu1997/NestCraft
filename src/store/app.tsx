@@ -40,8 +40,9 @@ interface AppState {
   openObject: (route: Route) => void;
   windows: WorkspaceWindow[];
   activateWindow: (key: string) => void;
+  /** CR-211：关闭对象 Tab 直接移除并卸载实例（不保留后台 Warm 缓存）。 */
   closeWindow: (key: string) => void;
-  /** CR-171：显式关闭并卸载对象窗口重型 DOM 实例，立即释放内存。 */
+  /** 与 closeWindow 等价，保留别名兼容既有调用方。 */
   discardWindow: (key: string) => void;
   settingsOpen: boolean;
   setSettingsOpen: (value: boolean) => void;
@@ -121,29 +122,18 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     api.setThemeCmd(mode).catch(() => {});
   }, []);
 
-  /** CR-171：已关闭（open: false）的后台 Warm 窗口最多保留 3 个内存实例，超出按 LRU 自动转 Cold 卸载防长期运行内存膨胀。 */
-  const trimColdClosedWindows = useCallback((list: WorkspaceWindow[], keepKey?: string): WorkspaceWindow[] => {
-    const closed = list
-      .filter(w => w.key !== "home" && w.open === false && w.key !== keepKey)
-      .sort((a, b) => (b.lastActiveAt ?? 0) - (a.lastActiveAt ?? 0));
-    if (closed.length <= 3) return list;
-    const evict = new Set(closed.slice(3).map(w => w.key));
-    return list.filter(w => !evict.has(w.key));
-  }, []);
-
   const openSeqCounter = useRef(0);
   const go = useCallback((next: Route) => {
     const key = routeKey(next);
     const now = Date.now();
     setWindows(previous => {
       const existing = previous.find(window => window.key === key);
-      const updated = !existing
+      return !existing
         ? [...previous, { key, route: next, open: true, lastActiveAt: now }]
         : previous.map(window => window.key === key ? { ...window, route: next, open: true, lastActiveAt: now } : window);
-      return trimColdClosedWindows(updated, key);
     });
     setActiveKey(key);
-  }, [trimColdClosedWindows]);
+  }, []);
 
   const openObject = useCallback((next: Route) => {
     const key = routeKey(next);
@@ -152,13 +142,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     const openSeq = ++openSeqCounter.current;
     setWindows(previous => {
       const existing = previous.find(window => window.key === key);
-      const updated = !existing
+      return !existing
         ? [...previous, { key, route: next, open: true, openSeq, lastActiveAt: now }]
         : previous.map(window => window.key === key ? { ...window, open: true, openSeq, lastActiveAt: now } : window);
-      return trimColdClosedWindows(updated, key);
     });
     setActiveKey(key);
-  }, [trimColdClosedWindows]);
+  }, []);
   const activateWindow = useCallback((key: string) => {
     const now = Date.now();
     setWindows(previous => previous.map(w => w.key === key ? { ...w, lastActiveAt: now } : w));
@@ -166,26 +155,17 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }, []);
   const closeWindow = useCallback((key: string) => {
     if (key === "home") return;
-    /* CR-075：关闭服务器工作台页签即断开该主机；切换页签不触发，断开失败不影响界面状态。 */
+    /* CR-075 / CR-199：关闭服务器／数据源工作台页签即断开对应连接；关闭项目不中止后台 AI 会话。 */
     if (key.startsWith("server:")) {
       const hostId = key.slice("server:".length);
       if (hostId) void api.serverDisconnect(hostId).catch(() => {});
     }
     if (key.startsWith("database:")) void api.databaseSourceDisconnect(key.slice("database:".length)).catch(() => {});
-    // 关闭可见Tab，保留最近 Top 3 Warm 实例，超出自动 LRU 回收。
-    setWindows(previous => trimColdClosedWindows(previous.map(window => window.key === key ? { ...window, open: false } : window)));
-    setActiveKey(previous => previous === key ? "home" : previous);
-  }, [trimColdClosedWindows]);
-  const discardWindow = useCallback((key: string) => {
-    if (key === "home") return;
-    if (key.startsWith("server:")) {
-      const hostId = key.slice("server:".length);
-      if (hostId) void api.serverDisconnect(hostId).catch(() => {});
-    }
-    if (key.startsWith("database:")) void api.databaseSourceDisconnect(key.slice("database:".length)).catch(() => {});
+    // CR-211：直接移除并卸载该对象窗口实例，不保留后台 Warm 内存缓存。
     setWindows(previous => previous.filter(window => window.key !== key));
     setActiveKey(previous => previous === key ? "home" : previous);
   }, []);
+  const discardWindow = closeWindow;
 
   const setAiVisible = useCallback((visible: boolean) => {
     setAiPreferences(previous => ({

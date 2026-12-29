@@ -72,7 +72,12 @@ html[data-theme='dark'] .ws-proj-ico { background: rgba(242, 181, 89, .17); colo
 .ws-sess.active .ws-mk { box-shadow: 0 0 0 2px var(--primary-soft); }
 .ws-sess-main { flex: 1 1 auto; min-width: 0; }
 .ws-sess-title { font-size: 12px; line-height: 1.5; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ws-sess-title-row { display: flex; align-items: center; gap: 5px; min-width: 0; }
+.ws-sess-title-row .ws-sess-title { flex: 1 1 auto; min-width: 0; }
 .ws-sess.active .ws-sess-title { font-weight: 600; }
+.ws-sess-draft.active .ws-sess-title { color: var(--primary-strong); }
+.ws-draft-pill { flex: 0 0 auto; font-size: 10px; line-height: 16px; padding: 0 5px; border-radius: 4px; background: var(--surface); border: 1px solid var(--primary-line); color: var(--primary-strong); font-weight: 500; }
+.ws-sess-draft .ws-sess-meta { color: var(--primary-strong); opacity: .78; }
 .ws-sess-meta { margin-top: 2px; display: flex; align-items: center; gap: 4px; font-size: 10px; line-height: 1.4; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
 .ws-sess-actions { flex: none; display: flex; align-items: center; align-self: center; visibility: hidden; }
 .ws-sess:hover .ws-sess-actions, .ws-sess:focus-within .ws-sess-actions, .ws-sess.menu-open .ws-sess-actions { visibility: visible; }

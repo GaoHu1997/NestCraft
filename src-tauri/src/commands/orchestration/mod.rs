@@ -26,6 +26,8 @@ mod reverse_default;
 mod reverse_facts;
 pub(crate) mod reverse_reconcile;
 mod reverse_reconcile_store;
+// CR-208 / FEAT-005：逆向特性评分台账与来源台账（DB-CR208）；命令供宿主节点与需求树只读查询使用。
+pub mod reverse_score;
 mod reverse_scan_batches;
 mod reverse_scan_priority;
 mod reverse_synthesis;

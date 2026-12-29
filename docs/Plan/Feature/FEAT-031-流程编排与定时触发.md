@@ -6,6 +6,10 @@ status: 验证中
 ---
 # FEAT-031：流程编排与定时触发
 
+> CR-208 已授权编码并实现（2026-12-28，隔离验证通过、待验收）：[STORY-170 AC-60～63](../Story/STORY-170-统一正逆向编排与AI草稿.md#cr208) 已落盘 reverse@7（14 节点，join→score→end，`required:false`/`nonBlocking:true`）与 `runtime.rs` 非阻断评分节点执行、输入材料组装、严格 JSON 校验与观察记录；`verify-cr208-template.mjs` 7/7、`verify-cr143-flow-edit.mjs` 38、`verify-cr155-executors.mjs` 9/9、`npm run build`、`cargo check --offline --lib` 通过；真实逆向运行与单测未执行。[CR-208](../../PRD/CR-208-逆向特性评分节点与需求树评分标记.md)／[软件实现验证](../../Test/REPORT-CR208-软件实现验证.md)。
+
+> CR-208（2026-12-28，**仅需求与设计，未授权编码**）：复用子项 [STORY-170 AC-60～63](../Story/STORY-170-统一正逆向编排与AI草稿.md#cr208)。新建默认逆向模板版本化为 reverse@7（继承 reverse@6），在设计资料汇聚后新增**非阻断**评分节点：失败／超时／无效输出只登记未评分，不改变运行终态、不阻断写入、不扩大预算；已保存 reverse@6 及更早流程不迁移。[CR-208](../../PRD/CR-208-逆向特性评分节点与需求树评分标记.md)／[方案](../../LLD/LLD-CR208-逆向特性评分节点与需求树评分标记实现方案.md)。本轮不修改正式软件与模板。
+
 > **2026-12-19～20 正式版复验未放行。** [STORY-170](../Story/STORY-170-统一正逆向编排与AI草稿.md#2026-12-19～20-正式版复验与权限修复) 新增 BUG-STORY170-04～06：用户 MCP 权限旁路、Grok 名单提示和原生 MCP 来源隔离已按独立[工作包](../../LLD/WP-F031-20261219.md)作最小安全收敛；default/auto/plan/readOnly 的未知副作用 MCP 暂不挂载，不作为完整能力修复。原 BUG-STORY170-03、AC-52／56 及真实／视觉矩阵仍未关闭，整个 Feature 不标完成。最新构建与验证见[本轮报告](../../Test/REPORT-RELEASE-20261219-正式版验收与安全修复.md)，下方历史结论保持各自时点。
 
 > **CR-155 当前部分修复、开发中**：[STORY-170](../Story/STORY-170-统一正逆向编排与AI草稿.md#cr155) 已接同源候选、共享CLI驱动、真实节点文件审批与平台只读工作台工具，真实 Grok 三场景与461项编排回归通过；普通ACP仍缺已启用MCP、原生终端／构建与平台写审批（BUG-STORY170-03），AC-52／56未满足。Kimi/MiMo真实链、IPC文件提交与剩余视觉未闭环，不宣称整个Feature完成。[最新验证](../../Test/REPORT-CR155-编排复用会话执行能力验证.md#4-最新集成状态2026-12-17)。

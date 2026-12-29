@@ -9,10 +9,18 @@ import "./history-shared.css";
 export type HistoryLoading = "idle" | "first" | "more" | "search";
 export type HistoryMark = "running" | "unread-success" | "unread-failed" | "unread-pending" | "none";
 
+/** CR-210：临时未发送新会话行插入位（位于所有置顶会话之后、第一条非置顶会话之前）。 */
+export function draftInsertionIndex(items: ReadonlyArray<Pick<SessionMeta, "pinnedAt">>): number {
+  const index = items.findIndex(item => (item.pinnedAt ?? 0) <= 0);
+  return index === -1 ? items.length : index;
+}
+
 /** 原有两个组件的 props 数据/回调契约；不查询后端，不更改分页、计量或会话状态。 */
 export interface HistoryBodyProps {
   items: SessionMeta[];
   currentId: string | null;
+  /** CR-210：未发送新会话临时行（纯视图态投影，不落库、不计入总数、无行操作菜单）。 */
+  draftRow?: { active: boolean; hasContent: boolean } | null;
   runningIds: string[];
   total: number;
   hasMore: boolean;
@@ -209,6 +217,28 @@ export function HistoryBody(props: HistoryBodyProps) {
     </div>;
   };
 
+  const showDraftRow = Boolean(props.draftRow?.active && !props.keyword.trim() && props.loading !== "first");
+  const draftIdx = showDraftRow ? draftInsertionIndex(props.items) : -1;
+  const draftRowNode = showDraftRow ? (
+    <div
+      key="__cr210-draft__"
+      data-history-draft="true"
+      className="chat-hist-item chat-hist-draft active"
+      role="button"
+      tabIndex={0}
+      aria-current="true"
+    >
+      <span className="chat-hist-mark" aria-hidden="true" />
+      <div className="chat-hist-main">
+        <div className="chat-hist-title-row">
+          <span className="chat-hist-title ellipsis">新会话</span>
+          <span className="chat-hist-draft-pill">草稿</span>
+        </div>
+        <div className="chat-hist-meta">{props.draftRow?.hasContent ? "草稿已暂存 · 未发送" : "未发送 · 离开不保留"}</div>
+      </div>
+    </div>
+  ) : null;
+
   return <>
     <div className="chat-history-list history-shared-list" ref={listRef} onScroll={e => {
       if (e.target !== e.currentTarget) return;
@@ -219,12 +249,19 @@ export function HistoryBody(props: HistoryBodyProps) {
       {props.loading === "first" && <div className="chat-hist-loading" role="status" aria-live="polite">加载中…</div>}
       {props.error && props.loading !== "first" && <div className="chat-hist-error" role="alert"><span title={props.error}>加载失败，已加载内容保留</span><button className="chat-hist-link" onClick={props.onRetry}>重试</button></div>}
       {props.loading === "search" && <div className="chat-hist-loading" role="status" aria-live="polite">搜索中…</div>}
-      {pinned && row(pinned, true)}{props.items.map(s => row(s))}
+      {pinned && row(pinned, true)}
+      {showDraftRow ? (
+        <>
+          {props.items.slice(0, draftIdx).map(s => row(s))}
+          {draftRowNode}
+          {props.items.slice(draftIdx).map(s => row(s))}
+        </>
+      ) : props.items.map(s => row(s))}
       {props.items.length > 0 && props.hasMore && props.loading !== "first" && (props.loading === "more"
         ? <div className="chat-hist-more loading" role="status" aria-live="polite">加载中…</div>
         : <button className="chat-hist-more" onClick={() => { keepScroll.current = listRef.current?.scrollTop ?? 0; props.onLoadMore(); }}>继续加载 · 还剩 {Math.max(0, props.total - props.items.length)} 条</button>)}
       {props.items.length > 0 && !props.hasMore && props.loading !== "first" && <div className="chat-hist-end">已到全部</div>}
-      {props.items.length === 0 && !pinned && !props.error && props.loading !== "first" && props.loading !== "search" && <div className="chat-hist-empty">{props.keyword.trim() ? <>没有匹配的会话<button className="chat-hist-link" onClick={props.onShowAll}>清除搜索</button></> : "暂无历史会话"}</div>}
+      {props.items.length === 0 && !pinned && !showDraftRow && !props.error && props.loading !== "first" && props.loading !== "search" && <div className="chat-hist-empty">{props.keyword.trim() ? <>没有匹配的会话<button className="chat-hist-link" onClick={props.onShowAll}>清除搜索</button></> : "暂无历史会话"}</div>}
     </div>
     {confirmTarget && <Confirm title="删除会话" message={`确定删除「${confirmTarget.title || "未命名会话"}」？删除后不可恢复。`} danger
       onOk={() => { props.onDelete(confirmTarget.id); setConfirmTarget(null); }} onCancel={() => setConfirmTarget(null)} />}

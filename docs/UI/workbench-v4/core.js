@@ -686,25 +686,17 @@ window.UI = (function () {
     if (locate) { Object.entries(locate).forEach(([k, v]) => { if (viewKeys[kind].includes(k)) store[k] = structuredClone(v); }); render(); }
     return w;
   }
-  function closeWindow(id, skipOfficeGuard, confirmed) {
+  function closeWindow(id) {
     if (id === "home") return;
     const w = store.windows.find(x => x.id === id);
     if (!w) return;
-    if (store.active === id) captureView(w, true);
-    const v = w.viewStates || {};
-    const running = w.kind === "project" && (D.tasks.some(t => t.project === w.refId && ["running", "verifying", "waiting"].includes(t.status)) || (window.Office && window.Office.model.getProject(w.refId)?.run?.state === "running"));
-    const draft = v.codeEdit || v.codeDraft != null || v.designEdit || v.designDraft != null;
-    if (!confirmed && (draft || running || !w.viewStates)) {
-      openDialog(dlgShell("关闭对象 Tab？", w.title || w.refId, `<p>${draft ? "存在未保存编辑；视图草稿会留在本页对象缓存中，不写入文件。" : !w.viewStates ? "草稿状态未知，不按无草稿处理。" : "该项目仍有运行或等待状态。"}</p><p>仅关闭此 Tab，不删除文件、不停止会话或任务；重新打开恢复缓存。刷新／退出原型仍会丢失内存，请先保存需要的内容。</p>`, `<button class="btn" data-act="close-dialog">取消，保留 Tab</button><button class="btn primary" data-act="close-window-confirm" data-id="${esc(id)}">保留状态并关闭 Tab</button>`, "modal-sm"));
-      return;
-    }
-    // Do not invoke the legacy no-draft branch: it stops an Office run as a side effect.
-    if (!skipOfficeGuard && window.Office && D.projects.find(p => p.id === w.refId)?.kind === "work" && window.Office.model.dirtyFiles(w.refId).length && !window.Office.beforeClose(id)) return;
-    objectViews.set(id, w.viewStates);
+    // CR-211：顶栏对象 Tab 直接关闭并立即释放前端视图缓存，不弹确认框、不保留 Warm 内存；
+    // 关闭项目不中断后台执行中的 AI 会话或任务。
+    objectViews.delete(id);
     const idx = store.windows.findIndex(x => x.id === id);
     store.windows.splice(idx, 1);
     if (store.active === id) {
-      const next = store.windows[Math.max(0, idx - 1)] || store.windows[0];
+      const next = store.windows[0];
       store.active = next.id;
       if (window.OfficeAI) window.OfficeAI.activate(next);
       applyView(next); renderedWindowId = null; restoreView = true;
@@ -715,7 +707,18 @@ window.UI = (function () {
     if (action === "maximize") store.windowState = store.windowState === "maximized" ? "normal" : "maximized";
     else if (action === "minimize") store.windowState = "minimized";
     else if (action === "restore") store.windowState = "normal";
-    else if (action === "close") store.windowState = "closed";
+    else if (action === "close") {
+      openDialog(dlgShell(
+        "退出栖造？",
+        "",
+        "<p>退出将结束所有运行中的任务。</p>",
+        '<button class="btn" type="button" data-act="close-dialog">取消</button><button class="btn danger" type="button" data-act="window-close-confirm">退出</button>',
+        "modal-sm"
+      ));
+      return;
+    } else if (action === "close-confirm") {
+      store.windowState = "closed";
+    }
     render();
     toast("窗口" + ({ minimized: "最小化", maximized: "最大化", closed: "关闭", normal: "还原" }[store.windowState]) + "（仅原型仿真，不操作浏览器）", "info");
   }

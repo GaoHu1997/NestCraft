@@ -1,27 +1,65 @@
 <!doctype html>
 <html lang="zh-CN"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>AI 会话区 · UI-CR182-v1</title>
+<title>AI 会话区 · UI-CR182-v1.3（阅读列拖宽与下方会话框同步）</title>
 <link rel="stylesheet" href="../workbench-v4/tokens.css"><link rel="stylesheet" href="../workbench-v4/base.css"><link rel="stylesheet" href="./style.css">
 <script defer src="../workbench-v4/scrollbar.js"></script><script defer src="./app.js"></script>
 </head><body>
-<header class="review"><a href="../文档/UI-CR182-AI会话变更入口与底部布局稳定.md">UI-CR182 · 会话区布局稳定</a><div>
+<header class="review"><a href="../文档/UI-CR182-AI会话变更入口与底部布局稳定.md">UI-CR182-v1.3 · 会话阅读列与会话框同步拖宽</a><div>
+<select id="view-select" aria-label="会话页面状态"><option value="record">视图 · 会话记录</option><option value="welcome">视图 · 空会话欢迎态</option></select>
 <select id="state-select" aria-label="工作区状态"><option value="changed">有变更 · 106 文件</option><option value="clean">无变更</option><option value="loading">读取中</option><option value="error">读取失败</option></select>
 <select id="stats-select" aria-label="统计状态"><option value="empty">统计 · 初始预留</option><option value="full">统计 · 完整数据</option><option value="partial">统计 · 部分上报</option><option value="zero">统计 · 可信零值</option></select>
-<select id="handle-select" aria-label="拖动把手状态"><option value="idle">把手 · 静息</option><option value="active">把手 · 激活</option></select><button id="theme" type="button">切换深色</button>
+<select id="handle-select" aria-label="拖动把手状态"><option value="idle">把手 · 静息</option><option value="active">把手 · 常显提示线</option></select>
+<button id="reset-col" type="button" title="双击左右拖动线或点击此处恢复默认 780px 阅读列">阅读列 <span id="col-readout">780px</span> · 重置</button>
+<button id="theme" type="button">切换深色</button>
 </div></header>
 <main class="chat" id="chat">
-  <header class="chat-heading"><div class="project">预约服务<span>/</span><strong>新会话</strong></div><span class="badge">设计演示</span></header>
-  <section class="messages" aria-label="会话内容"><div class="welcome"><img src="../brand-assets-v2/logo-sail.png" alt="栖造"><h1>从一个想法开始</h1><p>此处保留消息阅读区，验证底部布局变化不推挤会话内容。</p></div></section>
-  <section class="composer-area" aria-label="会话输入区域">
+  <header class="chat-heading"><div class="project">工作区 · 预约服务<span>/</span><strong id="session-title">预订幂等与超时回滚排查</strong></div><span class="badge">设计演示 · 拖动两侧边界同步缩放会话框</span></header>
+  <div class="messages-wrap" id="messages-wrap">
+    <section class="messages" id="messages" aria-label="会话内容">
+      <div class="record-stream" id="record-stream">
+        <article class="turn">
+          <div class="msg-user"><div class="user-bubble">检查预约创建接口在高并发重试下的幂等键校验，顺便确认超时回滚后库存快照是否一致。</div></div>
+          <details class="proc-box" open>
+            <summary><span class="proc-ico" aria-hidden="true">⚙</span><span>已执行 3 项工具检查 · 读取路由与事务回滚逻辑</span></summary>
+            <div class="proc-list">
+              <div class="proc-item"><code>read</code> src/booking/idempotency.ts · 第 18–74 行</div>
+              <div class="proc-item"><code>grep</code> rollbackInventorySnapshot · 命中 4 处</div>
+            </div>
+          </details>
+          <div class="msg-assistant">
+            <p>已核对预约创建与回滚链路：幂等锁在事务提交前释放会导致并发重试穿透，建议改为与库存扣减共用同一事务边界，并在回滚分支同步清理预占槽位。</p>
+            <pre><code>await db.transaction(async (tx) =&gt; {
+  const claimed = await claimIdempotencyKey(tx, req.requestId);
+  if (!claimed) return loadExistingBooking(tx, req.requestId);
+  await reserveSlotWithRollbackGuard(tx, req.slotId, req.userId);
+});</code></pre>
+          </div>
+        </article>
+        <article class="turn">
+          <div class="msg-user"><div class="user-bubble">会话记录页面拖动左右边界改变宽度时，下面的会话输入框也要跟着一起变宽或变窄。</div></div>
+          <div class="msg-assistant">
+            <p>上方消息阅读列与下方整个会话框区域（含「本地／工作树 · 变更摘要 · Git 分支」信息行、圆角输入卡片与底部统计槽位）现共用同一对左右留白变量 <code>--chat-col-l</code> 与 <code>--chat-col-r</code>（右侧自动补偿原生滚动条占位），拖动任一侧把手或按方向键微调时上下 1:1 实时同步对齐。</p>
+          </div>
+        </article>
+      </div>
+      <div class="welcome" id="welcome-view" hidden>
+        <img src="../brand-assets-v2/logo-sail.png" alt="栖造">
+        <h1>从一个想法开始</h1>
+        <p>空会话与新会话草稿态同样保留左右拖宽把手，拖动时下方会话框同步改变宽度。</p>
+      </div>
+    </section>
+    <div class="handle handle-left" id="handle-left" role="separator" tabindex="0" aria-orientation="vertical" aria-label="调整会话左侧留白" data-chat-col-handle="left" title="拖动调整阅读宽度；方向键微调，Shift 加速；双击或 Home 恢复默认"></div>
+    <div class="handle handle-right" id="handle-right" role="separator" tabindex="0" aria-orientation="vertical" aria-label="调整会话右侧留白" data-chat-col-handle="right" title="拖动调整阅读宽度；方向键微调，Shift 加速；双击或 Home 恢复默认"></div>
+  </div>
+  <section class="composer-area" id="composer-area" aria-label="会话输入区域">
     <div class="workspace-line" id="workspace-line" aria-label="工作区信息">
       <button id="placement" type="button" aria-label="工作区：本地">▣ <span>本地</span>⌄</button>
       <div class="workspace-detail"><button id="changes" type="button" aria-haspopup="dialog" aria-expanded="false" hidden><span class="changes-dot"></span><span id="changes-label"></span>⌃</button><button id="branch" type="button">⌘ feature/booking-idempotency⌄</button></div>
     </div>
-    <div class="composer"><textarea aria-label="会话输入" placeholder="描述你想构建的内容…"></textarea><div class="toolbar"><div><button type="button" class="tool">＋</button><span class="divider"></span><button type="button" class="tool">栖造</button><button type="button" class="tool">盾 受限</button></div><div><button type="button" class="tool">GPT-6.1 · High⌄</button><button type="button" class="send">↑</button></div></div></div>
+    <div class="composer"><textarea id="composer-ta" aria-label="会话输入" placeholder="描述你想构建的内容…"></textarea><div class="toolbar"><div><button type="button" class="tool">＋</button><span class="divider"></span><button type="button" class="tool">栖造</button><button type="button" class="tool">盾 受限</button></div><div><button type="button" class="tool">GPT-6.1 · High⌄</button><button type="button" class="send">↑</button></div></div></div>
     <div class="stats-reserve" id="stats-reserve" aria-label="会话统计预留区域"><div id="stats-line" hidden></div></div>
   </section>
-  <button class="handle handle-left" type="button" aria-label="调整会话阅读列左边界"></button><button class="handle handle-right" type="button" aria-label="调整会话阅读列右边界"></button>
 </main>
 <div class="popover changes-popover" id="changes-popover" role="dialog" aria-label="工作区变更" hidden></div>
 <div class="toast" id="toast" role="status" hidden></div>

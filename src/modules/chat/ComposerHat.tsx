@@ -2,14 +2,16 @@ import { useEffect } from "react";
 import type { ReactNode } from "react";
 import type { ChatWorktreeStatus, GitStatus } from "@/api";
 import { Icon } from "@/components/icons";
+import type { ChatProjectDisplay } from "./ChatWelcome";
 import { ChatConfigPopup, useChatOverlay } from "./overlay";
 import "./composer-hat.css";
 
-/** UI-CR146-v1.2：左侧工作区与目录，右侧只读 Git 信息。 */
+/** UI-CR146-v1.2 + UI-CR210-v1.1：左侧工作区模式与全项目只读项目标识，右侧工作区变更摘要与只读 Git 信息。 */
 export function ComposerHat(props: {
   gitStatus?: Pick<GitStatus, "state" | "branch" | "headOid">;
   branches: { name: string; current: boolean }[];
   worktree: ChatWorktreeStatus | null;
+  projectTag?: ChatProjectDisplay | null;
   creating?: boolean;
   creationFailed?: boolean;
   locked?: boolean;
@@ -20,6 +22,13 @@ export function ComposerHat(props: {
   const overlay = useChatOverlay();
   const worktree = props.worktree;
   const supported = worktree != null && worktree.state !== "unsupported";
+  const projectTag = props.projectTag?.name ? props.projectTag : null;
+  const isDefaultProject = Boolean(projectTag && (projectTag.isDefault || projectTag.id === "default"));
+  const projectKind = isDefaultProject ? "default" : projectTag?.kind === "work" ? "work" : "code";
+  const projectPathHint = isDefaultProject ? "data/default-project" : projectTag?.rootUri ?? "";
+  const projectTitle = projectTag
+    ? `当前项目：${projectTag.name}${projectPathHint ? ` · ${projectPathHint}` : ""}`
+    : "";
   const selected = supported && ["planned", "ready", "missing"].includes(worktree.state);
   const path = selected ? worktree.path : null;
   const canChange = supported && worktree.canChange && !props.locked;
@@ -37,23 +46,40 @@ export function ComposerHat(props: {
     if (overlay.activeOverlay === "workspace" && (!supported || props.creating)
       || overlay.activeOverlay === "branch" && !showGit) overlay.close(false);
   }, [supported, props.creating, showGit, overlay.activeOverlay, overlay.close]);
-  if (!supported) return null;
+  if (!supported && !projectTag) return null;
 
   const choose = (next: boolean) => {
     if (!canChange) return;
     overlay.close(true);
     if (selected !== next) props.onWorktreeChange(next);
   };
-  return <div className="chat-workspace" role="group" aria-label="工作区信息">
-    <button type="button" className="chat-workspace-mode" data-worktree={selected}
-      ref={button => overlay.registerTrigger("workspace", button)} data-chat-overlay-trigger="workspace"
-      aria-label={`工作区：${selected ? "工作树" : "本地"}`} aria-haspopup="dialog" aria-expanded={overlay.activeOverlay === "workspace"}
-      disabled={props.creating} title={canChange ? "选择会话工作区" : "查看会话工作区"}
-      onClick={event => overlay.toggle("workspace", event.currentTarget)}>
-      {selected ? <WorktreeIcon /> : <Icon name="monitor" size={12} />}
-      <span>{selected ? "工作树" : "本地"}</span><Icon name="chevronDown" size={10} />
-    </button>
-    <div className="chat-workspace-detail">
+  const showDetail = supported && (worktree.state === "planned" || worktree.state === "missing" || Boolean(props.workspaceChanges) || showGit);
+  return <div className="chat-workspace" role="group" aria-label="工作区与项目信息">
+    <div className="chat-workspace-leading">
+      {supported && <button type="button" className="chat-workspace-mode" data-worktree={selected}
+        ref={button => overlay.registerTrigger("workspace", button)} data-chat-overlay-trigger="workspace"
+        aria-label={`工作区：${selected ? "工作树" : "本地"}`} aria-haspopup="dialog" aria-expanded={overlay.activeOverlay === "workspace"}
+        disabled={props.creating} title={canChange ? "选择会话工作区" : "查看会话工作区"}
+        onClick={event => overlay.toggle("workspace", event.currentTarget)}>
+        {selected ? <WorktreeIcon /> : <Icon name="monitor" size={12} />}
+        <span>{selected ? "工作树" : "本地"}</span><Icon name="chevronDown" size={10} />
+      </button>}
+      {supported && projectTag && <span className="chat-workspace-sep" aria-hidden="true" />}
+      {projectTag && <span
+        className="chat-workspace-project"
+        data-chat-project-tag={projectTag.id}
+        data-kind={projectKind}
+        title={projectTitle}
+        aria-label={projectTitle}
+      >
+        <span className="chat-workspace-project-ico" aria-hidden="true">
+          <Icon name={isDefaultProject ? "sparkles" : "folder"} size={12} />
+        </span>
+        <span className="chat-workspace-project-name">{projectTag.name}</span>
+        {isDefaultProject && <span className="chat-workspace-project-tag">默认</span>}
+      </span>}
+    </div>
+    {showDetail && <div className="chat-workspace-detail">
       {worktree.state === "planned" && <span className="chat-workspace-state" role="status" data-error={props.creationFailed}>
         {props.creating ? "正在创建…" : props.creationFailed ? "创建失败" : "首发创建"}
       </span>}
@@ -67,8 +93,8 @@ export function ComposerHat(props: {
         <Icon name="branch" size={12} />
         <span className="chat-workspace-branch-label">{gitLabel}</span><Icon name="chevronDown" size={10} />
       </button>}
-    </div>
-    {overlay.activeOverlay === "workspace" && <ChatConfigPopup name="workspace" className="chat-workspace-pop" label="会话工作区">
+    </div>}
+    {supported && overlay.activeOverlay === "workspace" && <ChatConfigPopup name="workspace" className="chat-workspace-pop" label="会话工作区">
       <h2>会话工作区</h2>
       <div role="menu">
         <button type="button" className="chat-workspace-choice" role="menuitemradio" aria-checked={!selected} disabled={!canChange} onClick={() => choose(false)}>

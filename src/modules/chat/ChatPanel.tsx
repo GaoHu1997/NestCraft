@@ -6,6 +6,7 @@ import type { AttachmentMeta, ChatEvent, ContextRef, ModelCandidate, SdkState, S
 import { Confirm, Modal, useToast } from "@/components/ui";
 import { SessionSearchGrant } from "./SessionSearchGrant";
 import { MessageList, fromChatMessage, mkMsg } from "./MessageList";
+import { ChatWelcome, type ChatProjectDisplay } from "./ChatWelcome";
 import { dropLiveStats, liveStatsFor } from "./liveStats";
 import { AgentStatsMenu } from "./AgentStatsMenu";
 import { SessionMemoryMenu } from "./SessionMemoryMenu";
@@ -65,6 +66,8 @@ import "./chat-approval.css";
 
 interface ChatPanelProps {
   projectId?: string;
+  /** CR-210：项目展示元信息（只读），用于输入框顶栏项目标识与简洁欢迎态上下文。 */
+  projectInfo?: ChatProjectDisplay | null;
   serverId?: string;
   rootUri?: string;
   office?: boolean;
@@ -86,8 +89,10 @@ interface ChatPanelProps {
 export interface ChatController {
   sessions: SessionMeta[];
   currentId: string | null;
-  /** CR-200：当前是否为普通项目未发送新会话草稿态（不写 session 行、不计入历史）。 */
+  /** CR-200/CR-209：当前是否为项目未发送新会话草稿态（含默认/办公项目；不写 session 行、不计入历史）。 */
   draftActive: boolean;
+  /** CR-210：当前草稿态是否已有正文、引用或附件，用于左侧临时行副行状态提示。 */
+  draftHasContent: boolean;
   runningIds: string[];
   total: number;
   hasMore: boolean;
@@ -292,17 +297,18 @@ function Panel(props: PanelProps) {
   const overlay = useChatOverlay();
   const scope = sessionScope(props);
   const [sessions, setSessions] = useState<SessionMeta[]>([]);
-  // CR-063：会话历史分页状态（分批、搜索、加载/失败）。
-  const [sessionsPage, setSessionsPage] = useState<SessionsPageState>(() => blankSessionsPage(`${props.projectId ?? ""}|${props.serverId ?? ""}`));
+  // CR-063：会话历史分页状态（分批、搜索、加载/失败）；挂载即开始首批加载，避免首帧误报 idle 触发假空草稿态。
+  const [sessionsPage, setSessionsPage] = useState<SessionsPageState>(() => ({ ...blankSessionsPage(`${props.projectId ?? ""}|${props.serverId ?? ""}`), loading: "first" }));
   const sessionsReq = useRef(0);
   const sessionsPageRef = useRef(sessionsPage);
   sessionsPageRef.current = sessionsPage;
   const [cur, setCur] = useState<SessionMeta | null>(null);
-  const ordinaryProjectDraft = Boolean(props.projectId && !props.featureTarget && !props.serverId && !props.office);
+  // CR-209：默认项目与 work（办公）项目同样走未发送新会话草稿态；office 仅保留作用域与办公文件能力。
+  const ordinaryProjectDraft = Boolean(props.projectId && !props.featureTarget && !props.serverId);
   const defaultRunner: "cli" | "platform" = !props.featureTarget || props.projectId ? "platform" : "cli";
   const [runtimeDraft, setRuntimeDraft] = useState<{ scope: string; runner: "platform" } | { scope: string; runner: "cli"; cliId: string } | null>(null);
   const draftRuntime = runtimeDraft?.scope === scope ? runtimeDraft : null;
-  // CR-200：普通项目新会话草稿（不落 session 表；空草稿离开丢弃，有内容按项目持久化）。
+  // CR-200：项目新会话草稿（不落 session 表；空草稿离开丢弃，有内容按项目持久化）。
   const [projectDraftState, setProjectDraftState] = useState<{ scope: string; draft: api.NewSessionDraft | null } | null>(null);
   const projectDraft = projectDraftState?.scope === scope ? projectDraftState.draft : null;
   const projectDraftRef = useRef<{ scope: string; draft: api.NewSessionDraft | null } | null>(null);
@@ -313,6 +319,8 @@ function Panel(props: PanelProps) {
   const projectDraftSuppressed = useRef(false);
   const projectDraftErrorShown = useRef(false);
   const projectDraftLoaded = useRef(false);
+  /** CR-210：本次进入项目草稿态是否恢复了此前持久化保存的未发送草稿。 */
+  const [draftRestored, setDraftRestored] = useState(false);
   const sessionsLoadedRef = useRef(false);
   const projectIdRef = useRef(props.projectId);
   projectIdRef.current = props.projectId;
@@ -666,9 +674,10 @@ function Panel(props: PanelProps) {
     projectDraftTouched.current = true;
     scheduleProjectDraftSave();
   };
-  const applyDraftView = (draft: api.NewSessionDraft | null, targetScope = scope) => {
+  const applyDraftView = (draft: api.NewSessionDraft | null, targetScope = scope, restored = false) => {
     const filled = fillProjectDraft(draft);
     setProjectDraftValue(filled, targetScope);
+    setDraftRestored(restored && hasDraftContent(filled));
     setComposerDraft(`${targetScope}:new`, { refs: filled.refs.map(item => ({ ...item })), atts: filled.atts.map(item => ({ ...item })) });
     setCurrent(null, filled.text);
   };
@@ -784,14 +793,20 @@ function Panel(props: PanelProps) {
     bumpRt();
     return ms;
   };
+  const hasUnread = (value: string | null | undefined) => {
+    const text = (value ?? "").trim().toLowerCase();
+    return Boolean(text && text !== "none");
+  };
   const markRead = async (meta: SessionMeta, targetScope = scope) => {
-    if (!meta.unread || !visibleRef.current || !viewing(meta.id, targetScope)) return;
+    if (!hasUnread(meta.unread) || !visibleRef.current || !viewing(meta.id, targetScope)) return;
     try {
       await api.chatSessionUpdate({ id: meta.id, unread: "" });
-      if (!viewing(meta.id, targetScope)) return;
-      setSessions(prev => prev.map(s => s.id === meta.id ? { ...s, unread: null } : s));
-      setCur(prev => prev?.id === meta.id ? { ...prev, unread: null } : prev);
+      if (mounted.current && scopeRef.current === targetScope) {
+        setSessions(prev => prev.map(s => s.id === meta.id ? { ...s, unread: null } : s));
+        setCur(prev => prev?.id === meta.id ? { ...prev, unread: null } : prev);
+      }
       setStatus(meta.id, "read");
+      notifyChatSessionsChanged({ projectId: meta.projectId ?? props.projectId, sessionId: meta.id, read: true });
     } catch { /* 后端仍保留未读，不假装已读 */ }
   };
   const openSession = async (meta: SessionMeta, automaticIntent?: number, titleReadRevision?: number) => {
@@ -803,6 +818,25 @@ function Panel(props: PanelProps) {
     const accepts = () => mounted.current && scopeRef.current === targetScope && token === loadSerial.current && fence.accepts(intent)
       && (automaticIntent === undefined || fence.autoSelects(intent, currentIdRef.current, !!createPromise.current));
     const gen = getRuntime(meta.id).generation;
+    const immediateRead = automaticIntent === undefined && visibleRef.current && hasUnread(meta.unread);
+    const previousUnread = meta.unread ?? null;
+    const readState = { cleared: false, failed: false };
+    if (immediateRead) {
+      readState.cleared = true;
+      setSessions(prev => prev.map(s => s.id === meta.id ? { ...s, unread: null } : s));
+      setCur(prev => prev?.id === meta.id ? { ...prev, unread: null } : prev);
+      void api.chatSessionUpdate({ id: meta.id, unread: "" }).then(() => {
+        setStatus(meta.id, "read");
+        notifyChatSessionsChanged({ projectId: meta.projectId ?? props.projectId, sessionId: meta.id, read: true });
+      }).catch(() => {
+        readState.failed = true;
+        if (mounted.current && scopeRef.current === targetScope) {
+          setSessions(prev => prev.map(s => (s.id === meta.id && !hasUnread(s.unread) ? { ...s, unread: previousUnread } : s)));
+          setCur(prev => (prev?.id === meta.id && !hasUnread(prev.unread) ? { ...prev, unread: previousUnread } : prev));
+        }
+        notifyChatSessionsChanged({ projectId: meta.projectId ?? props.projectId, sessionId: meta.id, unread: previousUnread });
+      });
+    }
     try {
       if (ordinaryProjectDraft && projectDraftActive.current) {
         cancelProjectDraftSave();
@@ -822,9 +856,11 @@ function Panel(props: PanelProps) {
       void saveDraftNow(targetScope);
       if (ordinaryProjectDraft && projectDraftActive.current) {
         projectDraftActive.current = false;
+        setDraftRestored(false);
         cancelProjectDraftSave();
       }
-      const selectedMeta = fence.fromTitleRead(meta, readRevision);
+      const baseMeta = fence.fromTitleRead(meta, readRevision);
+      const selectedMeta = readState.cleared && !readState.failed ? { ...baseMeta, unread: null } : baseMeta;
       setCurrent(selectedMeta, drafts.get(`${targetScope}:${meta.id}`) ?? meta.draft ?? "");
       const local = turns.current.get(meta.id);
       if (local && (!local.finished || local.unsaved)) setMsgs(local.msgs);
@@ -840,7 +876,8 @@ function Panel(props: PanelProps) {
       if (!viewing(meta.id, targetScope) || token !== loadSerial.current) return;
       if (active) setRunningIds(prev => prev.includes(meta.id) ? prev : [...prev, meta.id]);
       else setRunningIds(prev => prev.filter(id => id !== meta.id));
-      await markRead(meta, targetScope); bumpRt();
+      if (!readState.cleared) await markRead(meta, targetScope);
+      bumpRt();
     } catch (e) { if (accepts() || viewing(meta.id, targetScope) && token === loadSerial.current) toast(String(e), "err"); }
   };
   const createSession = (preserveNewDraft = false, featureId?: string | null, movingDraft?: SendDraftAttempt): Promise<SessionMeta> => {
@@ -919,7 +956,7 @@ function Panel(props: PanelProps) {
     const filled = fillProjectDraft(getProjectDraft(targetScope));
     projectDraftActive.current = true;
     projectDraftTouched.current = false;
-    applyDraftView(filled, targetScope);
+    applyDraftView(filled, targetScope, hasDraftContent(filled));
   };
 
   interface DraftSendConfig {
@@ -998,6 +1035,7 @@ function Panel(props: PanelProps) {
     notifyChatSessionsChanged({ projectId: targetProject, sessionId: meta.id });
     if (mounted.current && scopeRef.current === targetScope) {
       setProjectDraftValue(null, targetScope);
+      setDraftRestored(false);
       const keyword = sessionsPageRef.current.keyword.trim().toLowerCase();
       if (!keyword || meta.title.toLowerCase().includes(keyword)) {
         setSessions(prev => {
@@ -1053,6 +1091,51 @@ function Panel(props: PanelProps) {
       if (rest[0]) void openSession(rest[0]);
     }
   };
+  /** CR-211：同步已加载会话列表的后端运行态；关闭项目 Tab 卸载后重开可即时接回所有仍在后台执行的会话。 */
+  const runningIdsRef = useRef<string[]>([]);
+  runningIdsRef.current = runningIds;
+  const syncRunningStatuses = (items: SessionMeta[], targetScope: string, requestEpoch?: number) => {
+    const ids = [...new Set(items.map(s => s.id))];
+    if (!ids.length) return;
+    void Promise.all(ids.map(async sid => [sid, await api.chatStatus(sid).catch(() => false)] as const)).then(entries => {
+      if (!mounted.current || scopeRef.current !== targetScope) return;
+      if (requestEpoch !== undefined && epoch.current !== requestEpoch) return;
+      const checked = new Map(entries);
+      const prevSet = new Set(runningIdsRef.current);
+      const justFinished: string[] = [];
+      for (const [sid, active] of checked) {
+        const local = turns.current.get(sid);
+        if (local && !local.finished) continue;
+        if (!active && prevSet.has(sid)) justFinished.push(sid);
+      }
+      setRunningIds(prev => {
+        const next = new Set(prev);
+        for (const [sid, active] of checked) {
+          const local = turns.current.get(sid);
+          if (local && !local.finished) { next.add(sid); continue; }
+          if (active) next.add(sid);
+          else next.delete(sid);
+        }
+        const result = [...next];
+        return result.length === prev.length && result.every((id, i) => prev[i] === id) ? prev : result;
+      });
+      // 若本次同步发现了原本运行中、现已结束的当前查看会话，补拉一次终态消息与统计，避免与轮询错开而漏掉最后回复。
+      for (const sid of justFinished) {
+        if (!viewing(sid, targetScope)) continue;
+        void api.chatMessages(sid).then(finalSnapshot => {
+          if (!mounted.current || scopeRef.current !== targetScope || !viewing(sid, targetScope)) return;
+          rawMessageCache.current.set(sid, finalSnapshot);
+          let finalRows = syncMessages(sid, finalSnapshot);
+          if (finalRows.some(row => row.approvalStatus === "pending")) {
+            finalRows = finalRows.map(row => row.approvalStatus === "pending" ? { ...row, approvalStatus: "ended" as const } : row);
+            messageCache.current.set(sid, finalRows);
+          }
+          setMsgs(finalRows);
+          void refreshSessionStats(sid, targetScope);
+        }).catch(() => {});
+      }
+    });
+  };
   /** CR-063：应用一页结果，替换已加载主体。 */
   const applySessionPage = (page: api.SessionPage, keyword: string, targetScope: string, readRevision: number) => {
     if (!mounted.current || scopeRef.current !== targetScope) return;
@@ -1065,6 +1148,8 @@ function Panel(props: PanelProps) {
     setCur(prev => (prev ? items.find(s => s.id === prev.id) ?? prev : prev));
     const current = items.find(s => s.id === currentIdRef.current);
     if (current) void markRead(current, targetScope);
+    // 列表同步后端运行态；仅新增或更新非当前正被轮询中的项，避免重置刚完成会话的终态刷新。
+    syncRunningStatuses(items, targetScope);
   };
 
   /** CR-063：取值一页（首批或搜索首查）；keyword 为空即全部分批浏览。 */
@@ -1111,6 +1196,7 @@ function Panel(props: PanelProps) {
         return [...prev, ...next.items.filter(s => !seen.has(s.id)).map(meta => selectionFence.current.fromRead(meta, readRevision))];
       });
       setSessionsPage(prev => ({ ...prev, total: next.total, hasMore: next.hasMore, cursor: next.nextCursor, loading: "idle" }));
+      syncRunningStatuses(next.items, scope);
     } catch (e) {
       if (req !== sessionsReq.current) return;
       setSessionsPage(prev => ({ ...prev, loading: "idle", error: String(e) }));
@@ -1161,6 +1247,21 @@ function Panel(props: PanelProps) {
   useEffect(() => {
     return onChatSessionsChanged((detail) => {
       if (detail.projectId && detail.projectId !== props.projectId) return;
+      const readOnlySync = Boolean(
+        detail.sessionId
+        && (detail.read || detail.unread !== undefined)
+        && !detail.archived
+        && !detail.deleted
+        && !detail.restored
+        && typeof detail.title !== "string",
+      );
+      if (readOnlySync && detail.sessionId) {
+        const sid = detail.sessionId;
+        const nextUnread = detail.read ? null : (detail.unread ?? null);
+        setSessions(prev => prev.map(s => (s.id === sid ? { ...s, unread: nextUnread } : s)));
+        setCur(prev => (prev?.id === sid ? { ...prev, unread: nextUnread } : prev));
+        return;
+      }
       if (detail.sessionId && typeof detail.title === "string") {
         const sid = detail.sessionId, title = detail.title;
         setSessions(prev => prev.map(s => (s.id === sid ? { ...s, title } : s)));
@@ -1330,15 +1431,20 @@ function Panel(props: PanelProps) {
     pin: meta => controllerActionsRef.current.pin(meta),
     rename: (meta, title) => controllerActionsRef.current.rename(meta, title),
   }), []);
+  const [draftExtrasTick, setDraftExtrasTick] = useState(0);
+  const draftHasContent = useMemo(() => {
+    if (!ordinaryProjectDraft || cur) return false;
+    return Boolean(draft.trim() || hasComposerDraftExtras(`${scope}:new`));
+  }, [ordinaryProjectDraft, cur, draft, scope, draftExtrasTick]);
   const controller = useMemo<ChatController>(() => {
     const emptyProjectDraftView = ordinaryProjectDraft && !cur && sessionsPage.loading !== "first" && sessions.length === 0;
     return {
-      sessions, currentId: cur?.id ?? null, draftActive: Boolean(ordinaryProjectDraft && !cur && (projectDraft !== null || emptyProjectDraftView)), runningIds,
+      sessions, currentId: cur?.id ?? null, draftActive: Boolean(ordinaryProjectDraft && !cur && (projectDraft !== null || emptyProjectDraftView)), draftHasContent, runningIds,
       total: sessionsPage.total, hasMore: sessionsPage.hasMore,
       loading: sessionsPage.loading, error: sessionsPage.error, keyword: sessionsPage.keyword,
       ...stableActions,
     };
-  }, [sessions, cur?.id, ordinaryProjectDraft, projectDraft, runningIds, sessionsPage, stableActions]);
+  }, [sessions, cur?.id, ordinaryProjectDraft, projectDraft, draftHasContent, runningIds, sessionsPage, stableActions]);
   sessionsListRef.current = sessions;
   useEffect(() => { onControllerRef.current?.(controller); }, [controller, props.onController]);
   useEffect(() => () => onControllerRef.current?.(null), []);
@@ -1359,6 +1465,7 @@ function Panel(props: PanelProps) {
     projectDraftActive.current = false;
     projectDraftTouched.current = false;
     projectDraftLoaded.current = false;
+    setDraftRestored(false);
     cancelProjectDraftSave();
     if (!ordinaryProjectDraft || !props.projectId) return;
     let alive = true;
@@ -1371,15 +1478,18 @@ function Panel(props: PanelProps) {
       setProjectDraftValue(filled, targetScope);
       if (!curRef.current && sessionsLoadedRef.current && sessionsListRef.current.length === 0 && filled && hasDraftContent(filled)) {
         projectDraftActive.current = true;
-        applyDraftView(filled, targetScope);
+        applyDraftView(filled, targetScope, true);
       }
     }).catch(() => { if (alive) projectDraftLoaded.current = true; });
     return () => { alive = false; };
   }, [scope, props.projectId, ordinaryProjectDraft]);
   // CR-200：Composer 引用/附件（sendDraftState）变化也同步到项目草稿（不含空白草稿）。
   useEffect(() => subscribeComposerDraft(() => {
-    if (ordinaryProjectDraft && !curRef.current && projectDraftActive.current && !projectDraftSuppressed.current) {
-      scheduleProjectDraftSave();
+    if (ordinaryProjectDraft && !curRef.current) {
+      setDraftExtrasTick(v => v + 1);
+      if (projectDraftActive.current && !projectDraftSuppressed.current) {
+        scheduleProjectDraftSave();
+      }
     }
   }), [scope, ordinaryProjectDraft]);
   useEffect(() => {
@@ -1408,7 +1518,8 @@ function Panel(props: PanelProps) {
         setSessions(items);
         setSessionsPage({ scopeKey, total: page.total, hasMore: page.hasMore, cursor: page.nextCursor, keyword: "", loading: "idle", error: null });
         sessionsLoadedRef.current = true;
-        if (items[0] && selectionFence.current.autoSelects(initialIntent, currentIdRef.current, !!createPromise.current)) {
+        syncRunningStatuses(items, scope, requestEpoch);
+        if (items[0] && !projectDraftActive.current && selectionFence.current.autoSelects(initialIntent, currentIdRef.current, !!createPromise.current)) {
           await openSession(items[0], initialIntent, readRevision);
         } else if (!items[0] && ordinaryProjectDraft && !curRef.current && !projectDraftTouched.current && !projectDraftActive.current) {
           const saved = getProjectDraft(scope);
@@ -1735,8 +1846,11 @@ function Panel(props: PanelProps) {
         try {
           await api.chatSessionUpdate({ id: turn.sid, unread: "" });
           updateSessionRow({ id: turn.sid, unread: null }, turn.request.scope);
+          notifyChatSessionsChanged({ projectId: props.projectId, sessionId: turn.sid, read: true });
         }
         catch { /* 清空失败：保留后端未读，不假装已读 */ }
+      } else if (hasUnread(snapshot.unread)) {
+        notifyChatSessionsChanged({ projectId: props.projectId, sessionId: turn.sid, unread: snapshot.unread });
       }
       const meta = selectionFence.current.fromTitleRead(snapshot, readRevision);
       if (turn.accepted && !turn.titleChecked && (meta.sessionRole ?? "ordinary") === "ordinary" && !meta.featureId
@@ -2444,6 +2558,7 @@ function Panel(props: PanelProps) {
   };
 
   // 恢复的运行没有本地 Channel 时，从宿主读取审批与终态。
+  const runningIdsKey = runningIds.join(",");
   useEffect(() => {
     if (!runningIds.length) return;
     let alive = true;
@@ -2462,6 +2577,7 @@ function Panel(props: PanelProps) {
           if (selected()) {
             const snapshot = await api.chatMessages(sid);
             if (!selected()) return;
+            rawMessageCache.current.set(sid, snapshot);
             const previous = messageCache.current.get(sid) ?? [];
             let rows = syncMessages(sid, snapshot);
             if (!busy && rows.some(row => row.approvalStatus === "pending")) {
@@ -2476,17 +2592,42 @@ function Panel(props: PanelProps) {
               if (row.approvalRequest && row.approvalStatus !== "pending") clearApprovalDecision(approvalKey(row.approvalRequest));
             }
             setMsgs(rows);
-            if (!busy) {
-              const { meta, readRevision } = await readSessionSnapshot(sid);
-              if (selected()) updateSessionRow(selectionFence.current.fromTitleRead(meta, readRevision));
-            }
           }
-          if (!busy && current()) setRunningIds(prev => prev.filter(x => x !== sid));
+          if (!busy && current()) {
+            setRunningIds(prev => prev.filter(x => x !== sid));
+            // CR-211：若刚结束的会话正是当前查看会话，再拉一次终态消息，防止与 busy 轮询或旧列表回执交错时漏掉最后回复。
+            if (viewing(sid, scope)) {
+              try {
+                const finalSnapshot = await api.chatMessages(sid);
+                if (mounted.current && scopeRef.current === scope && viewing(sid, scope)) {
+                  rawMessageCache.current.set(sid, finalSnapshot);
+                  let finalRows = syncMessages(sid, finalSnapshot);
+                  if (finalRows.some(row => row.approvalStatus === "pending")) {
+                    finalRows = finalRows.map(row => row.approvalStatus === "pending" ? { ...row, approvalStatus: "ended" as const } : row);
+                    messageCache.current.set(sid, finalRows);
+                  }
+                  setMsgs(finalRows);
+                }
+              } catch { /* 读取终态消息失败时保留当前显示 */ }
+            }
+            try {
+              const { meta, readRevision } = await readSessionSnapshot(sid);
+              if (mounted.current && scopeRef.current === scope) {
+                const fresh = selectionFence.current.fromTitleRead(meta, readRevision);
+                updateSessionRow(fresh, scope);
+                if (viewing(sid, scope)) {
+                  void refreshSessionStats(sid, scope);
+                  void markRead(fresh, scope);
+                }
+              }
+            } catch { /* 读取元信息失败时保留最新列表快照 */ }
+            notifyChatSessionsChanged({ projectId: props.projectId, sessionId: sid });
+          }
         }).catch(() => {}).finally(() => inFlight.delete(sid));
       }
     }, 1000);
     return () => { alive = false; window.clearInterval(timer); };
-  }, [runningIds, scope]);
+  }, [runningIdsKey, scope]);
 
   const publishConfiguration = (snapshot: SessionMeta, readRevision: number) => {
     if (!mounted.current || scopeRef.current !== scope) return;
@@ -2830,6 +2971,7 @@ function Panel(props: PanelProps) {
       items={sessions}
       current={cur}
       currentId={cur?.id ?? null}
+      draftRow={draftView ? { active: true, hasContent: draftHasContent } : null}
       total={sessionsPage.total}
       hasMore={sessionsPage.hasMore}
       loading={sessionsPage.loading}
@@ -2849,15 +2991,11 @@ function Panel(props: PanelProps) {
       onClose={() => overlay.close(true)}
     />}
     {draftView ? <div className="chat-msgs-wrap" data-chat-draft-welcome>
-      <div className="chat-msgs chat-zcode-messages" style={{ justifyContent: "center" }}>
-        <div className="chat-empty chat-draft-empty">
-          <div className="chat-empty-icon" aria-hidden><Icon name="message" size={26} /></div>
-          <div className="chat-empty-title">开始一个新会话</div>
-          <div className="small">未发送的消息不会出现在历史中；离开后空白草稿丢弃，输入过的内容按项目保留，再次新建时回到输入框。</div>
-          <div className="chat-draft-hint">首条消息发送后才会生成正式会话，并排在非置顶会话第一位（置顶会话仍在前）。</div>
-        </div>
+      <div className="chat-msgs chat-zcode-messages">
+        <ChatWelcome projectInfo={props.projectInfo} office={props.office} restoredDraft={draftRestored} />
       </div>
-    </div> : <MessageList {...messageActions} stepsSlot={retiredSession ? <div className="chat-error-strip" role="status" aria-label="此执行器已移除">
+      <ReadingColumnHandles controller={readingColumn} />
+    </div> : <MessageList {...messageActions} projectInfo={props.projectInfo} office={props.office} stepsSlot={retiredSession ? <div className="chat-error-strip" role="status" aria-label="此执行器已移除">
       <div className="chat-error-strip-head"><span className="chat-error-strip-icon" aria-hidden>!</span>
         <div className="chat-error-strip-main"><span className="chat-error-strip-title">此执行器已移除</span><span className="chat-error-strip-desc">{retiredExecutorText}</span></div>
         <button type="button" className="chat-error-strip-toggle" aria-label="查看移除详情" aria-expanded={retiredDetails} onClick={() => setRetiredDetails(value => !value)}><span>›</span></button>
@@ -2893,7 +3031,7 @@ function Panel(props: PanelProps) {
         pendingDecision={!!approvalBusy[approvalKey(currentApproval)]} error={approvalErrors[approvalKey(currentApproval)]}
         onDecide={decision => void decideApproval(currentApproval, decision)} onStop={() => void stopSend()} />}
       <div className="chat-composer-input" hidden={!!currentApproval}>
-        <Composer visionEnabled={dynamicVisionEnabled} scopeKey={`${scope}:${cur?.id ?? "new"}`} rootUri={props.rootUri} projectId={props.projectId} office={props.office} officeFiles={props.officeFiles} sessions={sessions} serverId={props.serverId} value={draft} streaming={running} disabled={composerLocked} suspended={!!currentApproval} editingMessage={!!editingMsg} runner={currentRunner} workspaceChanges={cur && props.projectId && !props.office ? <WorkspaceChangesBar sessionId={cur.id} projectId={props.projectId} rootUri={props.rootUri} summary={wsChanges} loading={wsState.loading} error={wsState.error} onRefresh={() => refreshWorkspaceChanges(cur.id, scope)} /> : undefined} hat={{ gitStatus: visibleWorkspaceGit?.status, branches: visibleWorkspaceGit?.branches ?? [], worktree: worktreeStatus, creating: running && worktreeStatus?.state === "planned", creationFailed: worktreeCreationFailed, locked: executionLocked || cfgBusy, onWorktreeChange: changeWorktree, onCopyWorktree: copyWorktree }} cliId={currentCliId} onCreateGoal={text => { void createGoal(text); }} onOpenGoal={() => setGoalDraft("")} onOpenSearchGrant={() => setSearchGrantOpen(true)} onChange={onDraftChange} onSend={async (text, refs, atts) => { const ok = await startSend(text, refs, atts); if (ok && editingMsgRef.current) { editingMsgRef.current = null; setEditingMsg(null); } return ok; }} onStop={stopSend} renderControls={({ add, send }) => <ModelPicker addControl={add} sendControl={send} cliId={currentCliId} providerId={displayedProvider} modelId={displayedModel} effort={displayedEffort} cliCandidates={cliCands} models={models} permissionId={currentPermission} locked={executionLocked || cfgBusy || retiredSession} onChange={applyCfg} runner={currentRunner} onRuntimeChange={target => { void switchRuntime(target); }} platformPermission={platformPermission} onPlatformPermissionChange={permissionId => { void applyCfg({ permissionId }); }} />} onSessionSearch={async (q: string) => (await api.chatSessionsPage({ ...(props.projectId ? { projectId: props.projectId } : {}), ...(props.serverId ? { serverId: props.serverId } : {}), ...(q.trim() ? { keyword: q.trim() } : {}), limit: 20 })).items} />
+        <Composer visionEnabled={dynamicVisionEnabled} scopeKey={`${scope}:${cur?.id ?? "new"}`} rootUri={props.rootUri} projectId={props.projectId} office={props.office} officeFiles={props.officeFiles} sessions={sessions} serverId={props.serverId} value={draft} streaming={running} disabled={composerLocked} suspended={!!currentApproval} editingMessage={!!editingMsg} runner={currentRunner} workspaceChanges={cur && props.projectId && !props.office ? <WorkspaceChangesBar sessionId={cur.id} projectId={props.projectId} rootUri={props.rootUri} summary={wsChanges} loading={wsState.loading} error={wsState.error} onRefresh={() => refreshWorkspaceChanges(cur.id, scope)} /> : undefined} hat={{ gitStatus: visibleWorkspaceGit?.status, branches: visibleWorkspaceGit?.branches ?? [], worktree: worktreeStatus, projectTag: props.projectInfo ?? null, creating: running && worktreeStatus?.state === "planned", creationFailed: worktreeCreationFailed, locked: executionLocked || cfgBusy, onWorktreeChange: changeWorktree, onCopyWorktree: copyWorktree }} cliId={currentCliId} onCreateGoal={text => { void createGoal(text); }} onOpenGoal={() => setGoalDraft("")} onOpenSearchGrant={() => setSearchGrantOpen(true)} onChange={onDraftChange} onSend={async (text, refs, atts) => { const ok = await startSend(text, refs, atts); if (ok && editingMsgRef.current) { editingMsgRef.current = null; setEditingMsg(null); } return ok; }} onStop={stopSend} renderControls={({ add, send }) => <ModelPicker addControl={add} sendControl={send} cliId={currentCliId} providerId={displayedProvider} modelId={displayedModel} effort={displayedEffort} cliCandidates={cliCands} models={models} permissionId={currentPermission} locked={executionLocked || cfgBusy || retiredSession} onChange={applyCfg} runner={currentRunner} onRuntimeChange={target => { void switchRuntime(target); }} platformPermission={platformPermission} onPlatformPermissionChange={permissionId => { void applyCfg({ permissionId }); }} />} onSessionSearch={async (q: string) => (await api.chatSessionsPage({ ...(props.projectId ? { projectId: props.projectId } : {}), ...(props.serverId ? { serverId: props.serverId } : {}), ...(q.trim() ? { keyword: q.trim() } : {}), limit: 20 })).items} />
       </div>
 
       {goalDraft !== null && <Modal title="创建目标" onClose={() => setGoalDraft(null)} footer={<>

@@ -245,7 +245,7 @@ pub(crate) fn automatic_reconcile(
         .find(|node| node.id == "start")
         .ok_or("REVERSE_RECONCILE_TEMPLATE_MISSING")?;
     if start.config["templateRef"] != "reverse"
-        || start.config["templateVersion"].as_u64() != Some(6)
+        || !matches!(start.config["templateVersion"].as_u64(), Some(6 | 7))
     {
         return Err("REVERSE_RECONCILE_AUTOMATIC_REQUIRES_REVERSE_V6".into());
     }
@@ -325,6 +325,25 @@ pub(crate) fn automatic_reconcile(
                     Some("update") => updated += 1,
                     Some("confirm") => reused += 1,
                     _ => {}
+                }
+                // CR-208：逆向自动对账成功 create/update 的 Feature 写入来源台账（人工编辑/删除不经过此处）。
+                if target["kind"] == "feature" {
+                    if let (Some(action), Some(entity_id)) =
+                        (target["action"].as_str(), target["entityId"].as_str())
+                    {
+                        if matches!(action, "create" | "update") {
+                            let hash = target["actualHash"]
+                                .as_str()
+                                .filter(|value| !value.is_empty())
+                                .or_else(|| target["newHash"].as_str())
+                                .unwrap_or("");
+                            if let Err(error) = super::reverse_score::record_reverse_origin(
+                                conn, project_id, entity_id, run_id, action, hash,
+                            ) {
+                                eprintln!("CR-208 来源台账写入失败（不影响对账回执）：{error}");
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -1132,7 +1151,7 @@ fn verify_reverse_v5(detail: &RunDetail) -> Result<(), String> {
         .find(|node| node.id == "start")
         .ok_or("REVERSE_RECONCILE_TEMPLATE_MISSING")?;
     if start.config["templateRef"] != "reverse"
-        || !matches!(start.config["templateVersion"].as_u64(), Some(5 | 6))
+        || !matches!(start.config["templateVersion"].as_u64(), Some(5 | 6 | 7))
         || !supports_reverse_mode(&start.config["reverseMode"])
     {
         return Err("REVERSE_RECONCILE_REQUIRES_REVERSE_V5_OR_V6".into());
@@ -2059,7 +2078,7 @@ fn create_document(
         } else {
             content.push_str("## 子项\n\n待核验：尚无本轮已登记子项。\n\n");
         }
-        content.push_str("## 相关文档\n\n待核验：适用的 PRD／LLD／UI／DB 资料及不适用依据尚未登记。\n\n## 验证结果\n\n未执行；生成和登记不代表技术验证通过或用户验收。\n");
+        content.push_str("## 相关文档\n\n待核验：适用的 PRD／LLD／UI／DB 资料及不适用依据尚未登记。\n");
         return Ok(content);
     }
     let mut content = format!("---\nid: {entity_id}\ntype: {kind}\n");

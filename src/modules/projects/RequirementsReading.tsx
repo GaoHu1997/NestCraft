@@ -8,6 +8,8 @@ import { useApp } from "@/store/app";
 import { closeReadingTab, orderReadingSources, splitReadingFrontMatter, type ReadingSource } from "./requirementSources";
 import { RequirementMindmapPane } from "./RequirementMindmapPane";
 import { declaredModelIds, readDesignModels, type DesignModel } from "./requirementModels";
+import { deriveFeatureScoreView, indexReverseScores } from "./reverseScore";
+import { ReverseScoreDetail, ReverseScoreMark } from "./ReverseScoreView";
 
 interface ReadState {
   state: "loading" | "ready" | "error";
@@ -59,7 +61,23 @@ export function RequirementsReading({ project, sources, loading, errors: sourceE
   const [models, setModels] = useState<DesignModel[]>([]);
   const [modelError, setModelError] = useState<string | null>(null);
   const [featureModelIds, setFeatureModelIds] = useState<Record<string, string[]> | null>(null);
+  /* CR-208：逆向评分台账只读投影。查询失败/为空时静默降级（不显示标记），不阻塞需求树与正文。 */
+  const [reverseScores, setReverseScores] = useState<Record<string, api.ReverseRequirementScoreItem>>({});
+  const [reverseScoreState, setReverseScoreState] = useState<"loading" | "ready" | "error">("loading");
   const errors = modelError ? [...sourceErrors, modelError] : sourceErrors;
+  useEffect(() => {
+    let alive = true;
+    setReverseScoreState("loading");
+    void api.reverseRequirementScoresList(project.id)
+      .then(result => {
+        if (!alive) return;
+        if (!result || !Array.isArray(result.items)) { setReverseScores({}); setReverseScoreState("error"); return; }
+        setReverseScores(indexReverseScores(result));
+        setReverseScoreState("ready");
+      })
+      .catch(() => { if (alive) { setReverseScores({}); setReverseScoreState("error"); } });
+    return () => { alive = false; };
+  }, [project.id, revision]);
   useEffect(() => {
     let alive = true;
     if (loading) return;
@@ -252,6 +270,10 @@ export function RequirementsReading({ project, sources, loading, errors: sourceE
     const bodyOnly = mode === "document" && ["epic", "feature", "story"].includes(source.kind);
     const displayRootOnly = Boolean(source.displayRoot);
     return <section key={source.key} className="req-entity" data-source-uri={displayRootOnly ? undefined : source.sourceUri} data-entity-id={source.entityId ?? undefined}>
+      {mode === "document" && source.kind === "feature" && source.entityId && (() => {
+        const item = reverseScores[source.entityId];
+        return item ? <ReverseScoreDetail item={item} /> : null;
+      })()}
       {!bodyOnly && !displayRootOnly && <><div className="req-entity-meta"><span>{kindNames[source.kind]}</span>{source.entityId && <span>{source.entityId}</span>}<span>{node?.status ?? "未登记状态"}</span></div>
       {mode === "document" && node && node.kind !== "vision" ? <div className="requirement-flow-title">
         <Heading id={`${idFor(source)}-title`}>{source.title}</Heading>
@@ -362,6 +384,10 @@ export function RequirementsReading({ project, sources, loading, errors: sourceE
         {children.has(source.key) ? <button className="req-tree-caret" aria-label={`${collapsed.has(source.key) ? "展开" : "折叠"}${source.title}`} onClick={() => toggle(source.key, setCollapsed)}><Icon name={collapsed.has(source.key) ? "chevronRight" : "chevronDown"} size={14} /></button> : <span className="req-tree-caret" />}
         <button className="req-tree-open" onClick={() => open(source)} title={`${source.displayRoot ? "项目" : source.entityId ?? "文件"} ${source.title}`}><span className={`req-kind ${source.kind}`}>{kindNames[source.kind]}</span><span className="ellipsis">{source.title}</span>{!source.displayRoot && <small>{source.entityId ?? source.sourceUri}</small>}</button>
         {source.node && <button className="req-row-more" aria-label={`更多操作 ${source.entityId}`} aria-haspopup="menu" aria-expanded={menu?.source.key === source.key} onClick={event => { const r = event.currentTarget.getBoundingClientRect(); menuTrigger.current = event.currentTarget; setMenu(menu?.source.key === source.key ? null : { source, left: Math.max(8, Math.min(r.right - 184, window.innerWidth - 192)), top: Math.max(8, Math.min(r.bottom + 4, window.innerHeight - 196)) }); }}><Icon name="more" size={14} /></button>}
+        {source.kind === "feature" && source.entityId && (() => {
+          const view = deriveFeatureScoreView(reverseScores[source.entityId]);
+          return view ? <ReverseScoreMark mark={view.mark} onActivate={() => open(source)} /> : null;
+        })()}
       </div>)}{loading ? (showTreeLoading ? <ReqTreeSkeleton /> : null) : !visibleRows.length && <Empty title={matching ? "没有匹配的需求" : "暂无需求文档"} desc="搜索与折叠不会限制全文预览。" />}</div>
       <ResizeHandle pane={treePane} label="需求树" controls={`${scope}-tree`} />
     </aside>}
@@ -406,6 +432,8 @@ export function RequirementsReading({ project, sources, loading, errors: sourceE
       <div className="req-body">
         {isMap
           ? <RequirementMindmapPane sources={sources} models={models} featureModelIds={featureModelIds ?? undefined} vision={root} zoom={zoom} collapsed={mapCollapsed} selectedId={mapSelected}
+              reverseScores={reverseScores}
+              reverseScoreState={reverseScoreState}
               selectedRead={mapSelectedSource ? reads[mapSelectedSource.key] ?? null : null}
               onRetryRead={mapSelectedSource ? () => void load(mapSelectedSource, true) : undefined}
               onZoom={setZoom}

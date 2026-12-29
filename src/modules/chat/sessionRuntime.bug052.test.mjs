@@ -157,6 +157,31 @@ test("BUG052-02：父messageSequence决定父位置，子sequence只作代内顺
   assert.deepEqual(ids(retainSubagentMessages(snapshot, [child({ messageSequence: 3, sequence: 999 })])), ["user", "before", "child", "final"]);
 });
 
+test("BUG052-02：平台快照缺逐行turnId时，缓存子代理卡按其轮用户消息归位，不尾插到后续轮次级结论之后", () => {
+  const snapshot = [
+    { id: "u1", role: "user", turnId: "u1", createdAt: 100 },
+    { id: "call", role: "tool_use", toolId: "call-sub", toolName: "subagent", createdAt: 100 },
+    { id: "result", role: "tool_result", toolId: "call-sub", createdAt: 100 },
+    { id: "answer1", role: "assistant", createdAt: 100 },
+    { id: "u2", role: "user", turnId: "u2", createdAt: 200 },
+    { id: "answer2", role: "assistant", createdAt: 200 },
+  ];
+  const cached = [...snapshot, child({ id: "live-subagent", turnId: "u1", producerId: "agent-1", parentToolCallId: "call-sub", createdAt: 150 })];
+  assert.deepEqual(ids(retainSubagentMessages(snapshot, cached)), ["u1", "call", "live-subagent", "result", "answer1", "u2", "answer2"]);
+});
+
+test("BUG052-02：平台快照缺逐行turnId且无父调用锚点时，缓存子代理卡仍留在所属轮次内而非列表末尾", () => {
+  const snapshot = [
+    { id: "u1", role: "user", turnId: "u1", createdAt: 100 },
+    { id: "tool", role: "tool_use", toolId: "call-other", toolName: "fs_read", createdAt: 100 },
+    { id: "answer1", role: "assistant", createdAt: 100 },
+    { id: "u2", role: "user", turnId: "u2", createdAt: 200 },
+    { id: "answer2", role: "assistant", createdAt: 200 },
+  ];
+  const cached = [...snapshot, child({ id: "live-subagent", turnId: "u1", producerId: "agent-1", parentToolCallId: "missing-call", createdAt: 150 })];
+  assert.deepEqual(ids(retainSubagentMessages(snapshot, cached)), ["u1", "tool", "answer1", "live-subagent", "u2", "answer2"]);
+});
+
 test("BUG052-02：旧缓存缺新字段时使用相邻稳定消息身份保序", () => {
   const snapshot = [
     { id: "user", role: "user", createdAt: 100 },

@@ -6,8 +6,11 @@ import {
   mindmapFoldableIds, mindmapKindLabel, mindmapSource,
   type MindmapNode, type MindmapSourceNode,
 } from "./requirementMindmap";
+import type { ReverseRequirementScoreItem } from "@/api";
 import type { ReadingSource } from "./requirementSources";
 import { resolveDeclaredModels, type DesignModel } from "./requirementModels";
+import { deriveFeatureScoreView } from "./reverseScore";
+import { ReverseScoreDetail, ReverseScoreLocalNote, ReverseScoreMark } from "./ReverseScoreView";
 
 /** UI-CR073：拖拽判定位移阈值（像素）。 */
 const PAN_THRESHOLD = 4;
@@ -30,6 +33,10 @@ interface MindmapPaneProps {
   models: DesignModel[];
   /** CR-187：Feature 实体编号 → Feature 源文档显式列出的 DB 模型编号。未加载完成时为 undefined。 */
   featureModelIds?: Record<string, string[]>;
+  /** CR-208：逆向评分台账只读索引（entityId → 台账条目）；缺省/失败时按原结构展示，不阻塞导图。 */
+  reverseScores?: Record<string, ReverseRequirementScoreItem>;
+  /** CR-208：台账查询状态；仅 ready 且无台账条目时才在详情说明本地人工创建。 */
+  reverseScoreState?: "loading" | "ready" | "error";
   vision: ReadingSource | null;
   zoom: number;
   collapsed: Set<string>;
@@ -333,6 +340,8 @@ export function RequirementMindmapPane(props: MindmapPaneProps) {
       const node = source.node;
       const read = selectedRead;
       const stateError = source.error ?? null;
+      const scoreItem = source.kind === "feature" && source.entityId ? props.reverseScores?.[source.entityId] : undefined;
+      const scoreView = deriveFeatureScoreView(scoreItem);
       return <aside className="req-map-detail" role="dialog" aria-label={`${source.title}详情`}>
         <header className="req-map-detail-head">
           <span className={`req-kind ${source.kind}`}>{mindmapKindLabel(source.kind)}</span>
@@ -342,6 +351,11 @@ export function RequirementMindmapPane(props: MindmapPaneProps) {
         </header>
         <div className="req-map-detail-scroll">
           <h3>{source.title}</h3>
+          {scoreView && scoreItem
+            ? <ReverseScoreDetail item={scoreItem} />
+            : source.kind === "feature" && props.reverseScoreState === "ready"
+              ? <ReverseScoreLocalNote />
+              : null}
           {source.warning && <p className="req-source-warning">{source.warning}</p>}
           {stateError && <div className="req-source-error" role="alert">{stateError}</div>}
           {read?.state === "error"
@@ -474,6 +488,8 @@ export function RequirementMindmapPane(props: MindmapPaneProps) {
                 const on = selectedId === node.id;
                 const labelKind = relation ? "模型关联" : mindmapKindLabel(node.kind);
                 const displayId = relation ? node.modelId ?? "" : node.kind !== "project" && node.id ? node.id : "";
+                /* CR-208：仅 AI 逆向来源的 Feature 显示评分标记；Epic／Story／模型不显示。 */
+                const scoreView = node.kind === "feature" ? deriveFeatureScoreView(props.reverseScores?.[node.id]) : null;
                 return <div key={node.id} className={`req-map-node ${node.kind}${relation ? " relation" : ""}${node.lantern ? " lantern" : ""}${node.missingModel ? " missing" : ""}${on ? " on" : ""}${node.broken ? " broken" : ""}`}
                   data-node-id={node.id}
                   style={{ left: node.x, top: node.y, width: node.width, height: node.height }}
@@ -483,6 +499,7 @@ export function RequirementMindmapPane(props: MindmapPaneProps) {
                     <small>{labelKind}{displayId ? ` · ${displayId}` : ""}</small>
                     <b>{node.title}</b>
                   </button>
+                  {scoreView && <ReverseScoreMark mark={scoreView.mark} className="req-map-score" onActivate={() => props.onSelect(node.id)} />}
                   <span className="req-map-node-tools">
                     {childKind && source && <button aria-label={`在${node.title}下新增${mindmapKindLabel(childKind)}`} title={`新增${mindmapKindLabel(childKind)}`} onClick={() => props.onAddChild(source)}><Icon name="plus" size={14} /></button>}
                     {source && <button aria-label={`在文档中打开${node.title}`} title="在文档中打开" onClick={() => props.onOpenDoc(source)}><Icon name="fileText" size={14} /></button>}

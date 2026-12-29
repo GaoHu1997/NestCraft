@@ -333,9 +333,9 @@
     const active = state.selected === s.id;
     const draft = s.status === "draft";
     const meta = draft ? "刚刚 · 草稿" : esc(s.updated + " · " + s.tokens + " · " + s.dur);
-    // CR-202：已读会话不显示灰点；仅未读会话（unread 非空且非 none）显示状态点，运行中优先显示旋转标记。
+    // CR-202 / BUG-069：已读或当前选中会话不显示状态点；仅非运行且非选中的未读会话显示状态点，运行中优先显示旋转标记。
     const unread = String(s.unread || "").toLowerCase();
-    const unreadCls = running || !unread || unread === "none" ? ""
+    const unreadCls = running || active || !unread || unread === "none" ? ""
       : ["success", "green", "done"].includes(unread) ? "ok"
       : ["failed", "failure", "error", "red"].includes(unread) ? "fail"
       : "warn";
@@ -596,9 +596,9 @@
       const active = state.selected === s.id;
       const draft = s.status === "draft";
       const meta = running ? '<span class="run-tag">正在执行 · ' + esc(s.dur) + '</span>' : draft ? "草稿 · 刚刚" : esc(s.updated + " · " + s.tokens + " · " + s.dur);
-      // CR-202：项目历史同样只在未读时显示状态点（运行中优先旋转标记），已读不留灰点。
+      // CR-202 / BUG-069：项目历史同样只在未读且非当前选中时显示状态点（运行中优先旋转标记），已读不留灰点。
       const unread = String(s.unread || "").toLowerCase();
-      const unreadCls = running || !unread || unread === "none" ? ""
+      const unreadCls = running || active || !unread || unread === "none" ? ""
         : ["success", "green", "done"].includes(unread) ? "ok"
         : ["failed", "failure", "error", "red"].includes(unread) ? "fail"
         : "warn";
@@ -881,7 +881,9 @@
     state._resetConvScroll = true;
   }
   function selectSession(id) {
-    if (!sessionById(id)) return;
+    const s = sessionById(id);
+    if (!s) return;
+    if (s.unread) s.unread = "";
     state.selected = id;
     state.menuProject = null;
     state.rowMenu = null;

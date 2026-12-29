@@ -351,9 +351,30 @@ pub fn ui_failure_skips(def: &FlowDefinition, nodes: &[NodeRun]) -> Vec<Move> {
 /// 仅返回节点 id，由调用方创建新的待执行尝试。
 pub fn blocked_without_blocking_upstream(def: &FlowDefinition, nodes: &[NodeRun]) -> Vec<String> {
     let edges = edge_states(def, nodes);
+    let mut reachable: std::collections::BTreeSet<String> = nodes
+        .iter()
+        .filter(|node| node.status == "skipped")
+        .filter(|node| {
+            def.nodes.iter().any(|spec| {
+                spec.id == node.node_id && cfg_str(&spec.config, "documentKind", "") == "ui"
+            })
+        })
+        .map(|node| node.node_id.clone())
+        .collect();
+    loop {
+        let before = reachable.len();
+        for edge in def.edges.iter().filter(|edge| !edge.is_return()) {
+            if reachable.contains(&edge.from) {
+                reachable.insert(edge.to.clone());
+            }
+        }
+        if reachable.len() == before {
+            break;
+        }
+    }
     nodes
         .iter()
-        .filter(|node| node.status == "blocked")
+        .filter(|node| node.status == "blocked" && reachable.contains(&node.node_id))
         .filter(|node| {
             let incoming: Vec<_> = def
                 .edges

@@ -70,3 +70,45 @@ parent: FEAT-021
 - 软件实现：`WorkspaceHome.tsx`（仅 running/unread 条件渲染 `.ws-mk`，已读行不渲染点元素；未读带 role/aria/title）、`workspace.css`（`.ws-mk.dot-good/.dot-bad/.dot-warn` 语义色，保留运行中环与选中外圈）；`HistoryBody.tsx` 未改（已符合）。
 - 验证结果：隔离软件 `node scripts/verify-cr200-software.mjs` **22/22、0 页面错误**（`2026-12-25T10:46:54.035Z`，CR-202 相关 10 项通过；[REPORT-CR202-软件验证](../../Test/REPORT-CR202-软件验证.md)／[cr200-software-results.json](../../Test/cr200-software-results.json)／截图 `docs/Test/screenshots/cr200-software/`）。
 - 状态：**已授权编码并实现 · 隔离验证通过 · 待验收**；真实 Tauri/WebView2、真实未读后端写入/清除与用户验收未执行；未打包/未发布/未提交。
+
+<a id="cr-209默认项目与办公项目纳入未发送新会话草稿2026-12-28确认修复"></a>
+
+## CR-209：默认项目与办公项目纳入未发送新会话草稿（2026-12-28，确认修复）
+
+- 类型：需求变更（工作区默认项目与 `work` 办公项目的新会话草稿联动）；所属 [FEAT-021 会话中心工作台](../Feature/FEAT-021-会话中心工作台.md) / [STORY-251](STORY-251-工作区多项目会话树.md)，验收标准单源引用 [STORY-021 AC-STORY-021-CR209-01～06](STORY-021-多会话历史与后台任务.md#cr-209默认项目与办公项目纳入未发送新会话草稿2026-12-28确认修复)，需求见 [CR-209](../../PRD/CR-209-默认项目与办公项目纳入新会话草稿.md)。
+- 来源与确认依据：2026-12-28 用户在工作区多次点击创建仍出现多个新会话并追问原因；只读核查确认默认项目（`default`，`type=work`，见 CR-201）与办公项目在 `ChatPanel` 被 `!props.office` 排除出 `ordinaryProjectDraft`，点击项目 `+` 走旧 `createSession` 立即写入空会话，且 CR-201 默认项目提示语「新建临时会话（草稿）」与实际不一致。用户回复「确认修复」授权修订并修复。
+- 目标：工作区默认项目与 `work` 办公项目的项目 `+` 与普通编码项目一致，进入该项目唯一草稿态、不新增树行/不计数；空白离开丢弃、有内容按项目保留恢复；发送首条消息后才在置顶之后非置顶第一生成唯一正式会话行并同步选中/计数/折叠；残余空白「新会话」行由 v2 启动迁移备份后清理。
+- 本次包含：工作区默认项目/办公项目行 `+` 复用 `ChatPanel` 草稿态（去掉 `office` 对草稿生命周期的排除）；默认项目 toast 与真实草稿行为一致；工作区树选中/计数/折叠/排序既有规则沿用；`verify-cr200-software.mjs` 增加默认/办公项目夹具与断言；`migration.cr200.v2` 残余空白清理（含默认/办公项目）先备份校验、失败中止、幂等、可恢复。
+- 本次不包含：CR-201 默认项目置顶/徽标/12px 间距/无项目菜单/项目管理排除等改动；CR-196 归档/删除/行菜单/搜索/折叠规则改动；办公项目文档编辑/审阅/成果能力改动；真实 Tauri/WebView2 与用户验收；打包/发布/替换便携版。
+- 实现位置：`src/modules/chat/ChatPanel.tsx`（`ordinaryProjectDraft` 移除 `!props.office`，工作区 `ChatPanel office={chatProject.kind === "work"}` 传参保持，仅草稿资格不再排除办公项目）；`src/modules/workspace/WorkspaceHome.tsx`（跨项目切换/新建修复：显式目标会话不被首屏瞬时空草稿态清空；`handleController` 增加项目身份守卫与 `controllerLiveRef`，旧 ChatPanel 卸载通知不清新项目控制器，pending 新建只调用目标项目控制器）；`src-tauri/src/commands/chat_cr200.rs`（迁移标记 `migration.cr200.v2`，候选查询本身不按项目类型过滤，含 `default`/`work` 项目残余空行）；`scripts/cr200-harness/mock-ipc.js`（默认项目 `kind=work`、`p2` 办公项目夹具）；`scripts/verify-cr200-software.mjs`（默认/办公项目草稿、重复点击、恢复、提升断言与截图）。其他工作区 UI 规则未改。
+- 验证结果：见 [REPORT-CR209-默认项目办公项目草稿修复验证](../../Test/REPORT-CR209-默认项目办公项目草稿修复验证.md)（含隔离软件验证结果与截图、构建/测试结果及未验证项）；设计沿用 [UI-CR200-v1](../../UI/文档/UI-CR200-新会话草稿与列表排序设计.md)（未改视觉资源）与 [UI-CR196-v1.5 §16](../../UI/文档/UI-CR196-主菜单折叠与工作区会话管理设计.md)。
+- 状态：**已实现 · 隔离验证通过 · 待验收**；真实桌面/WebView2、真实 SQLite 迁移/备份执行与用户验收未执行；未打包/未发布、未替换便携版（需另行授权）。
+
+<a id="cr-210工作区临时新会话行联动2026-12-28仅需求设计"></a>
+
+## CR-210：工作区临时新会话行联动（2026-12-28，仅需求与设计）
+
+- 类型：需求变更（工作区树对 CR-210 临时「新会话」行的联动展示）；所属 [FEAT-021 会话中心工作台](../Feature/FEAT-021-会话中心工作台.md) / [STORY-251](STORY-251-工作区多项目会话树.md)，验收标准单源引用 [STORY-021 AC-STORY-021-CR210-01～05](STORY-021-多会话历史与后台任务.md#cr-210新会话临时列表项2026-12-28仅需求设计)，需求见 [CR-210](../../PRD/CR-210-新会话临时项项目标识与空会话欢迎态.md)。
+- 范围：工作区左侧「默认项目」与普通项目点击 `+` 进入草稿态时，自动展开所属项目并在该项目置顶会话之后、非置顶会话之前即时渲染一条选中的临时「新会话」行（带「草稿」轻标签、无灰点、无「…」操作菜单、不计入计数、不受 5 条折叠隐藏）；切走其他会话或切到其他项目新建时原临时行立即消失；发送首条消息后原地转为正式会话并保持非置顶第一。其余工作区树缩进（v1.1）、行操作菜单（v1.2）、默认项目间距（CR-201）与未读点（CR-202）保持不变。
+- 设计与方案：[UI-CR210-v1](../../UI/文档/UI-CR210-新会话临时项项目标识与空会话欢迎态设计.md)（唯一原型 [仿真原型UI.html?design=chat-new-cr210](../../UI/仿真原型UI.html?design=chat-new-cr210)）、[LLD-CR210](../../LLD/LLD-CR210-新会话临时项项目标识与空会话欢迎态实现方案.md)。
+- 状态：**已实现 · 隔离验证通过 · 待验收**；2026-12-28 获用户「授权编码」后已在 `WorkspaceHome.tsx`、`workspace.css` 与 `ChatPanel.tsx` 实现并通过 `verify-cr210-software.mjs` 25/25 与 `verify-cr200-software.mjs` 35/35（见 [REPORT-CR210-软件实现验证](../../Test/REPORT-CR210-软件实现验证.md)）；真实桌面与用户验收未执行，未打包/发布。
+
+<a id="bug-069点击打开未读会话后小圆点立即消失2026-12-28授权编码"></a>
+
+## BUG-069：点击打开未读会话后小圆点立即消失（2026-12-28，已授权编码）
+
+- 类型：缺陷修复（复用 FEAT-021／STORY-251，联动 FEAT-011／STORY-021）；需求与精简方案见 [BUG-069](../../PRD/BUG-069-工作台已读会话未读点延迟消失.md)；设计见 [UI-CR202-v1.1](../../UI/文档/UI-CR202-未读状态点设计.md)；滚动条义务 `UI-SCROLL-001`（[UI-CR049-v1](../../UI/文档/UI-CR049-滚动条按需显示.md)，本次不改动滚动容器，回归核对无溢出与按需显隐不回归）；DB 不适用。
+- 来源与授权：2026-12-28 用户反馈「工作台，已读的会话前面的小圆点提示，很久才会消失，需要在点击打开该会话后，立即消失」，只读定位根因并确认方案后用户回复「授权编码」。
+- 验收标准（单源）：
+
+| 编号 | 验收标准 |
+| --- | --- |
+| AC-BUG069-01 | 工作区树中点击任一未读会话（成功绿/失败红/待处理橙）后，该会话前小圆点立即消失（不等待消息加载或窗口 `focus`），并持久化 `chat_session_update({ id, unread: "" })`。 |
+| AC-BUG069-02 | 点击打开并已读后切走至其他会话，原会话不再反弹未读点；运行中旋转标记优先显示且不受影响。 |
+| AC-BUG069-03 | 项目 AI 工作台历史列表与工作区树跨入口轻量同步已读（`read: true`），已读清除不触发整树重拉闪烁。 |
+| AC-BUG069-04 | 后端 `chat_session_update({ unread: "" })` 失败时不假装已读，回滚恢复原未读状态点。 |
+| AC-BUG069-05 | 先更新并验证可操作设计原型（`UI-CR202-v1.1`），再修改正式前端；`tsc`、`npm run build`、隔离软件回归（含慢消息加载与失败回滚用例）通过，0 页面错误；CR-200/202/209 与 `UI-SCROLL-001` 不回归。 |
+
+- 实现位置：`src/modules/chat/sessionEvents.ts`（`read?: boolean` / `unread?: string | null`）；`src/modules/workspace/WorkspaceHome.tsx`（`patchSessionUnread`、`markSessionReadImmediate`、`pendingReadIdsRef`、`selectSession` 点击同步清未读并持久化、`onChatSessionsChanged` 轻量已读就地同步、`loadSessions` 在途已读保护）；`src/modules/chat/ChatPanel.tsx`（`openSession` 点击未读会话立即乐观清除并并发持久化、`markRead`/轮次清未读广播 `read: true`、失败回滚广播、`onChatSessionsChanged` 轻量已读不重拉分页）；`docs/UI/workspace-cr196/cr196.js`（`selectSession` 清未读、当前选中非运行不渲染点）；`scripts/cr200-harness/harness.tsx`、`scripts/cr200-harness/mock-ipc.js`、`scripts/verify-cr200-software.mjs`。
+- 验证结果：设计 `node scripts/verify-cr202-design.mjs` **23/23、0 页面错误、5 图**（`UI-CR202-v1.1`，`2026-12-28T11:45:39.566Z`）；软件 `npm run build`（`tsc --noEmit && vite build`）通过（24.26s）；`node scripts/verify-cr200-software.mjs` **44/44 通过、0 页面错误**（`2026-12-28T13:32:32.552Z`，含 BUG-069 8 项：工作区 s3/s2/o1 点击立即消失、不重拉、切走不反弹、后端失败原地恢复、真实 ChatPanel 历史浮层慢消息加载 900ms 下立即消失且加载后不反弹、失败回滚）；详见 [REPORT-BUG069](../../Test/REPORT-BUG069-工作台已读会话未读点即时消失验证.md)。未验证：真实 Tauri/WebView2、真实 SQLite 与后端写入、用户验收；未打包/未发布/未替换便携版。
+- 状态：**已授权编码并实现 · 设计/隔离验证通过 · 待验收**。

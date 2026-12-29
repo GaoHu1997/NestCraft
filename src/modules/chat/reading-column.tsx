@@ -124,6 +124,11 @@ export function useReadingColumn(panelRef: React.RefObject<HTMLElement | null>):
     const el = panelRef.current;
     if (!el) return;
     el.style.setProperty(side === "left" ? "--chat-col-l" : "--chat-col-r", `${value}px`);
+    // BUG-068：列宽缩放导致消息区文字换行触发或消除原生纵向滚动条时，外层面板尺寸不变（ResizeObserver 不触发），
+    // 须在写入新留白后即时重测槽位，避免下方会话框与上方消息列产生 10px 右边缘偏差。
+    const scroller = el.querySelector<HTMLElement>(".chat-msgs");
+    const gutter = scroller ? Math.max(0, Math.round(scroller.offsetWidth - scroller.clientWidth)) : 0;
+    el.style.setProperty("--chat-scroll-gutter", `${gutter}px`);
   }, [panelRef]);
 
   const preview = useCallback((side: "left" | "right", value: number) => write(side, value), [write]);

@@ -7,6 +7,12 @@ parent: EPIC-002
 
 # FEAT-005：项目接管与逆向草稿
 
+> BUG-070 已授权修改代码并实现（2026-12-28，`cargo check --lib --tests --offline` exit 0、隔离原生 Rust 68/68、真实便携版运行离线回放通过 · 待真实模型复跑与用户验收；未替换便携版）：修复逆向取证 `logicalDesign` 与超长单行 JSON 组失败，复用 [STORY-142](Plan/Story/STORY-142-纯源码语义需求候选生成.md#cr207)；v6/v7 提示词补齐逻辑设计骨架并收敛分组上限 8 surface／56 KiB（v5 16／88 KiB 保持），标准信封无损归一化标量 `logicalDesign`／`unknowns` 错位／两字段错误对象且不伪造 `dispositions`，放行 2～3 字业务词并拦截空泛词与序号，错误诊断附加行列/片段/`facts[i]`，单组耗尽显式 `unresolved` 不连坐成功组。[BUG-070](../../PRD/BUG-070-逆向取证logicalDesign校验与长JSON组失败.md)／[工作包](../../LLD/WP-BUG070-FEAT005-逆向取证logicalDesign稳定性修复工作包.md)／[验证报告](../../Test/REPORT-BUG070-逆向取证logicalDesign稳定性修复验证.md)。
+
+> CR-208 已授权编码并实现（2026-12-28，隔离验证通过、待验收）：[STORY-142 AC-41～45](../Story/STORY-142-纯源码语义需求候选生成.md#cr208) 已落盘 `reverse_score.rs`（两表、`compose_total`、`upsert_score`、`reverse_requirement_score_upsert`/`reverse_requirement_scores_list`）、`db.rs` SCHEMA_VERSION 4 迁移、来源台账接入自动对账与登记回执；`cargo check --offline --lib`/`--lib --tests` exit 0，Rust 定向单测因本机 `0xC0000139` 未运行。真实 Tauri/DB/模型未验证。[CR-208](../../PRD/CR-208-逆向特性评分节点与需求树评分标记.md)／[软件实现验证](../../Test/REPORT-CR208-软件实现验证.md)。
+
+> CR-208（2026-12-28，**仅需求与设计，未授权编码**）：复用子项 [STORY-142 AC-41～45](../Story/STORY-142-纯源码语义需求候选生成.md#cr208)。逆向流程新增非阻断评分节点（流程归属 FEAT-031／STORY-170 AC-60～63），为逆向 Feature 产出观测评分并入评分台账，来源台账记录 `origin=ai-reverse`；评分不作覆盖授权、不写入需求 Markdown。数据存 DB 台账、需求树只读展示（展示归属 FEAT-003／STORY-010 AC-51～55）。[CR-208](../../PRD/CR-208-逆向特性评分节点与需求树评分标记.md)／[方案](../../LLD/LLD-CR208-逆向特性评分节点与需求树评分标记实现方案.md)／[DB-CR208](../../DB/DB-CR208-逆向特性评分台账数据设计.md)／[UI-CR208-v1](../../UI/文档/UI-CR208-需求树逆向特性评分标记设计.md)。本轮不修改正式软件。
+
 > CR-207（本轮已授权编码，验证阻塞）：复用 [STORY-142 AC-36～40](../Story/STORY-142-纯源码语义需求候选生成.md#cr207)，统一逆向E/F/S名称与正文，Story具体逻辑设计六项贯通，内部证据保留而新正文去证据，DB稳定模型编号与Feature显式挂接。现有产物保留、不替换便携版。实际代码已修改；类型/模板回归已执行，Rust测试程序编译故障导致单测未启动，真实模型与完整视觉未验证。[CR-207](../../PRD/CR-207-逆向需求统一格式与逻辑设计.md)／[方案](../../LLD/LLD-CR192-逆向模板补全设计资料实现方案.md#cr207)／[UI基线](../../UI/文档/UI-CR207-逆向需求标准正文.md)。不升级整个Feature完成状态。
 
 > 2026-12-13 · CR-151 设计中 · [STORY-142 AC-30～32](../Story/STORY-142-纯源码语义需求候选生成.md#cr151) 按业务场景取证和查漏，[STORY-143 AC-09～11](../Story/STORY-143-逆向候选逐项审核与安全接纳.md#cr151) 跨轮去重并逐项接纳。

@@ -4,6 +4,7 @@ import { AppProvider } from "@/store/app";
 import { ToastProvider } from "@/components/ui";
 import { installScrollbarReveal } from "@/components/scrollbar";
 import { WorkspaceHome } from "@/modules/workspace/WorkspaceHome";
+import { ChatPanel } from "@/modules/chat/ChatPanel";
 import { SessionHistoryList } from "@/modules/chat/SessionList";
 import type { ChatController } from "@/modules/chat/ChatPanel";
 import { restoreComposerDraft } from "@/modules/chat/Composer";
@@ -43,8 +44,12 @@ function WorkspaceFixture() {
   return <div style={{ height: "100vh", width: "100vw", display: "flex", flexDirection: "column" }}><WorkspaceHome /></div>;
 }
 
+function ChatFixture() {
+  return <div style={{ height: "100vh", width: "420px", marginLeft: "340px", display: "flex", flexDirection: "column", position: "relative" }}><ChatPanel projectId="p1" rootUri="/demo/booking" visible /></div>;
+}
+
 createRoot(document.getElementById("root")!).render(
   <AppProvider>
-    <ToastProvider>{mode === "history" ? <HistoryFixture /> : <WorkspaceFixture />}</ToastProvider>
+    <ToastProvider>{mode === "history" ? <HistoryFixture /> : mode === "chat" ? <ChatFixture /> : <WorkspaceFixture />}</ToastProvider>
   </AppProvider>,
 );

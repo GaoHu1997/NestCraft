@@ -49,3 +49,24 @@ v4 起检测不写任何历史表：已移除 `store_report` 入库、`model_det
   - 前端：`api/index.ts` 新增 `modelDetectRetry`；`SettingsModelProbe.tsx`/`cr193-probe.css` 移除 `metaText`/`metaLine`/`.cr193-cfg-meta` 常规输出，`providerNotice` 改 toast，仅错误态保留 `.cr193-cfg-alert[role=alert]`+重试（文案对齐设计「读取供应商配置失败」）；几何 100/122 与页面 522/544；`retrySingleChallenge(index, override?)`、`rerollSingleAndRetry(index)`、结果等待态「正在重试第 N 题…/说明」；≤720 高度 auto（含 `has-alert`）。
   - 新增 Rust 单测：`fingerprint::tests` 下 `detect_capture_matches_full_detect_report_and_exposes_outputs`、`retry_only_requests_target_challenge_and_preserves_other_samples`、`retry_keeps_partial_ranking_when_other_samples_still_fail`、`retry_rejects_missing_or_mismatched_session`、`detect_carry_keeps_at_most_eight_latest_runs`；`detect::tests` 下 `retry_index_and_single_challenge_validation_rejects_out_of_range`。`cargo test --lib --no-run` 编译通过，**未实际运行**（收口指示/历史 0xC0000139）。
   - 验证：`npx tsc --noEmit` exit 0；`cargo check --lib --offline` exit 0；`node scripts/verify-cr201-model-software.mjs` **86/86、0 页面异常、41 截图**；`npm run build` 未执行；真实 Tauri/供应商/逐像素对照/用户验收未执行。详见 [REPORT-CR201-模型软件实现验证](../Test/REPORT-CR201-模型软件实现验证.md)。
+
+## 稳定性与取样失败修复（2026-12-28，用户明确「授权针对模型检测的正式代码修复」）
+
+- 关联：[FEAT-014](../Plan/Feature/FEAT-014-供应商模型与能力适配.md) · [STORY-247](../Plan/Story/STORY-247-模型检测三题整数指纹重设计.md)；本轮仅修复后端取样与解析链路，不改 UI 布局/视觉/文案、不改数据库表结构、不打包或替换便携版。
+- 根因（依据便携版 `workbench.db` 历史采样证据与代码审计）：
+  1. 输出预算过小（`(count * 3 + 32) * (1 | 2)` 仅约 908–2056 tokens），且 `is_reasoning_model` / `normalize_model_name` 仅 `split_once('/')` 并漏掉 `kimi-k3`、`deepseek-v4*`、`claude-*-5*` 等思考模型；切到 `Responses` 时 `sampling_condition` 仅严格按 `format` 查找导致不发低思考档位，思考 token 耗尽输出额度造成 `TRUNCATED_OUTPUT` / `EMPTY_VISIBLE_OUTPUT`。
+  2. `request_sample` 硬超时 45s 过短，且 `read_stream` 把流式读超时吞成 `"流读取失败"` 并被映射成 `INVALID_RESPONSE`。
+  3. `redact(text, key)` 对极短/纯数字占位密钥无条件替换，且在 `parse_numbers` 之前调用，破坏本地代理（短占位 key）的整数序列特征。
+  4. `invalid_numeric_text` 扫描整段原始回复，模型开头复述范围如 `"1-355"` 时会误判为负数并清空有效样本。
+- 选定修复方案（允许修改文件：`src-tauri/src/commands/model_probe.rs`、`src-tauri/src/commands/model_probe/fingerprint/mod.rs`、`src-tauri/src/commands/model_probe/fingerprint/features.rs`）：
+  1. **预算与模型识别**：`normalize_model_name` / `is_reasoning_model` 改为 `rsplit_once('/')` 剥离多级前缀，补充默认思考模型匹配；`sample_body` 保底输出预算提升为普通 `4096`、推理 `6144`（兼顾 `reference_max` 与既有 `< 8192` 边界，仍由 `target.limits.apply` 按模型自身 `max_output` / `context_window` 裁剪）。
+  2. **采样条件与参数降级**：`sampling_condition` 在目标 `format` 无精确行时，允许回退参考同模型其他 `format` 的 `reasoning_effort`（不伪造 `compatible`）；`sample_challenge`（CR-193 路径）若携带 `reasoning_effort`/`reasoning` 收到 `HTTP 400 UNSUPPORTED_PARAMETER`，自动去除该字段原地重试一次。
+  3. **超时与流式超时准确分类**：`request_sample` 总超时从 `45s` 提升至 `120s`；`read_stream` 区分 `io::ErrorKind::TimedOut`，让 Responses 读流超时明确返回 `TIMEOUT`；429 明确速率限制等待上限放宽至 `<= 10s`（可随时取消）。
+  4. **脱敏保护与范围误杀修复**：`redact` 仅对 `trimmed.len() >= 8` 脱敏，数字正文脱敏额外跳过纯数字短占位 key；`features::primary_number_span` 提取主数字段，对含有效数字主段的回复仅检查主数字段（含前导独立负号与尾部科学记数法），避免复述 `"1-355"` 误杀。
+  5. **可诊断错误文案**：`TRUNCATED_OUTPUT` / `EMPTY_VISIBLE_OUTPUT` 当 `usage.reasoning_tokens > 0` 时在单题 `error` 中附带思考消耗与输出上限，便于定位。
+- 兼容与回退：保持旧 20 针 `fingerprint::probe`、所有既定 IPC 命令签名、报告 JSON 结构与前端契约不变；若需回退直接还原上述 3 个 Rust 文件即可。
+- 验证记录（2026-12-28）：
+  - `cargo check --lib --offline`（`src-tauri`）：**通过**（exit 0，修改文件 0 新增告警）。
+  - `cargo check --lib --tests --offline`（`src-tauri`，含新增 4 组定向单测）：**通过**（exit 0）。
+  - `cargo test --lib model_probe --offline`：**未执行完成**（本机测试二进制编译/链接在 300s 超时终止，未跑出运行时断言，待 CI 或可链接环境复跑）。
+  - 真实 Tauri/WebView2 桌面与真实供应商在线三题取样、便携版重建替换与用户验收均**未执行**。

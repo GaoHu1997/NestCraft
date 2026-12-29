@@ -1,0 +1,280 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>UI-CR208-v1 需求树逆向特性评分标记（设计稿）</title>
+<style>
+/* UI-SCROLL-001（UI-CR049-v1，700ms）：滚动条默认透明，仅实际滚动时显示，停止后隐藏。 */
+*{scrollbar-width:thin;scrollbar-color:transparent transparent}
+.scrollbar-active{scrollbar-color:#a4abb5 transparent}
+::-webkit-scrollbar{width:10px;height:10px}
+::-webkit-scrollbar-thumb{background:transparent;border:3px solid transparent;background-clip:content-box;border-radius:8px}
+.scrollbar-active::-webkit-scrollbar-thumb{background:#a4abb5;background-clip:content-box}
+::-webkit-scrollbar-track,::-webkit-scrollbar-corner{background:transparent}
+
+:root{
+  --bg:#f6f7f9;--paper:#ffffff;--ink:#262c35;--muted:#697384;--line:#dfe3e8;
+  --accent:#36658c;--chip-bg:#eef2f6;--ok:#2e8a4f;--ok-bg:#e7f3ec;--warn:#9a6a12;--warn-bg:#fbf3df;
+  --bad:#b3403a;--bad-bg:#fbeae9;--grey-bg:#eef0f3;--focus:#36658c;
+}
+body.dark{
+  --bg:#15191f;--paper:#20252e;--ink:#d9e0e8;--muted:#98a3b3;--line:#333b47;
+  --accent:#7fb2d8;--chip-bg:#2a3140;--ok:#6cc08a;--ok-bg:#213227;--warn:#d8a94e;--warn-bg:#332a18;
+  --bad:#e08a84;--bad-bg:#372120;--grey-bg:#2a3140;--focus:#7fb2d8;
+}
+*{box-sizing:border-box}
+body{margin:0;font:14px/1.7 system-ui;color:var(--ink);background:var(--bg)}
+header{padding:16px 28px;background:var(--paper);border-bottom:1px solid var(--line);position:sticky;top:0;z-index:5}
+header h1{font-size:19px;margin:0 0 4px}
+header .notice{margin:0;color:var(--muted);font-size:13px}
+nav{margin-top:10px;display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+nav button{padding:6px 12px;border-radius:8px;border:1px solid var(--line);background:var(--paper);color:var(--ink);cursor:pointer;font:inherit}
+nav button:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
+nav button.active{background:var(--accent);border-color:var(--accent);color:var(--paper)}
+
+.shell{max-width:1180px;margin:20px auto;padding:0 20px 40px;display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,1fr);gap:18px;align-items:start}
+@media(max-width:960px){.shell{grid-template-columns:1fr}}
+.card{background:var(--paper);border:1px solid var(--line);border-radius:12px;overflow:hidden}
+.card > h2{font-size:15px;margin:0;padding:12px 16px;border-bottom:1px solid var(--line)}
+
+/* —— 需求树（合成夹具） —— */
+.tree{max-height:380px;overflow:auto}
+.epic{display:flex;align-items:center;gap:8px;padding:10px 16px;background:var(--chip-bg);font-weight:650;border-bottom:1px solid var(--line)}
+.epic .caret{width:14px;height:14px;border-right:2px solid var(--muted);border-bottom:2px solid var(--muted);transform:rotate(-45deg);flex:none}
+.feat{display:flex;align-items:center;gap:8px;padding:9px 16px 9px 36px;border-bottom:1px solid var(--line);cursor:pointer}
+.feat:hover{background:var(--chip-bg)}
+.feat.selected{background:var(--chip-bg);box-shadow:inset 3px 0 0 var(--accent)}
+.feat .indent{width:14px;border-top:1px solid var(--muted);flex:none}
+.feat .fid{font-size:12px;color:var(--muted);flex:none;font-variant-numeric:tabular-nums}
+.feat .title{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.feat .mark{flex:none;display:inline-flex;align-items:center;gap:5px;height:22px;padding:0 8px;border-radius:999px;font-size:12px;border:1px solid var(--line);background:var(--grey-bg);color:var(--ink)}
+.feat .mark:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
+.feat .mark .dot{width:7px;height:7px;border-radius:50%;flex:none}
+.mark.score-high{background:var(--ok-bg);border-color:transparent;color:var(--ok)}
+.mark.score-mid{background:var(--warn-bg);border-color:transparent;color:var(--warn)}
+.mark.score-low{background:var(--bad-bg);border-color:transparent;color:var(--bad)}
+.mark.score-none{color:var(--muted)}
+.mark .src{font-weight:600}
+.feat .confirmed{flex:none;font-size:11px;padding:1px 7px;border-radius:999px;border:1px solid var(--line);color:var(--muted)}
+.feat .legend-empty{flex:none;font-size:12px;color:var(--muted)}
+
+/* —— 详情面板 —— */
+.detail{max-height:560px;overflow:auto;padding:16px}
+.detail h3{margin:0 0 2px;font-size:16px}
+.detail .sub{color:var(--muted);font-size:12px;margin:0 0 12px}
+.total{display:flex;align-items:baseline;gap:10px;margin:10px 0 4px}
+.total .num{font-size:34px;font-weight:700;font-variant-numeric:tabular-nums}
+.total .band{font-size:12px;padding:2px 9px;border-radius:999px}
+.band.high{background:var(--ok-bg);color:var(--ok)}
+.band.mid{background:var(--warn-bg);color:var(--warn)}
+.band.low{background:var(--bad-bg);color:var(--bad)}
+.band.none{background:var(--grey-bg);color:var(--muted)}
+.dims{margin:12px 0;border:1px solid var(--line);border-radius:10px;overflow:hidden}
+.dim{display:grid;grid-template-columns:112px 1fr 56px;gap:10px;align-items:center;padding:9px 12px;border-bottom:1px solid var(--line)}
+.dim:last-child{border-bottom:none}
+.dim .name{font-size:13px}
+.dim .bar{height:7px;border-radius:4px;background:var(--grey-bg);overflow:hidden}
+.dim .bar i{display:block;height:100%;border-radius:4px;background:var(--accent)}
+.dim .val{text-align:right;font-variant-numeric:tabular-nums;font-weight:600}
+.dim .src{grid-column:1 / -1;font-size:11px;color:var(--muted);margin-top:-4px}
+.meta{margin:12px 0;font-size:12.5px;color:var(--muted)}
+.meta table{border-collapse:collapse;width:100%}
+.meta td{padding:4px 8px 4px 0;vertical-align:top;overflow-wrap:anywhere}
+.meta td:first-child{color:var(--ink);white-space:nowrap;padding-right:14px}
+.hist{margin:10px 0 0;padding:0;list-style:none;font-size:12.5px}
+.hist li{display:flex;gap:10px;justify-content:space-between;padding:7px 12px;border:1px solid var(--line);border-radius:9px;margin-bottom:6px}
+.hist .t{color:var(--muted)}
+.expired-note{margin:8px 0 0;font-size:12.5px;color:var(--warn)}
+.policy{margin-top:14px;padding:10px 12px;border:1px dashed var(--line);border-radius:10px;font-size:12.5px;color:var(--muted)}
+.empty-detail{padding:28px 16px;color:var(--muted);text-align:center}
+
+.coverage{max-width:1180px;margin:0 auto 48px;padding:0 20px}
+.coverage .card{padding:6px 16px 16px}
+.coverage table{border-collapse:collapse;width:100%;font-size:13px}
+.coverage td,.coverage th{border:1px solid var(--line);padding:7px 10px;text-align:left;overflow-wrap:anywhere}
+@media(max-width:600px){header{padding:14px 16px}.shell{padding:0 12px 32px}.coverage{padding:0 12px 32px}.feat{padding-left:26px}}
+</style>
+</head>
+<body>
+<header>
+  <h1>需求树 · AI 逆向特性评分标记 <span style="font-size:12px;color:var(--muted)">UI-CR208-v1 设计稿</span></h1>
+  <p class="notice">合成业务情景夹具（资金收益核算），不代表真实项目需求或评分结果；本轮仅需求与设计，未授权编码。评分仅为观测参考，不提供按分覆盖／采纳／删除／验收操作。</p>
+  <nav>
+    <button type="button" data-scene="all" class="active">全部状态总览</button>
+    <button type="button" data-scene="none">未评分与过期</button>
+    <button type="button" data-scene="detail-low">评分详情 · 低分示例</button>
+    <button type="button" id="theme">浅／深色</button>
+  </nav>
+</header>
+
+<div class="shell">
+  <section class="card" aria-label="需求树（合成夹具）">
+    <h2>需求 · EPIC-001 资金收益核算</h2>
+    <div class="tree" id="tree"></div>
+  </section>
+  <section class="card" aria-label="评分详情">
+    <h2>评分详情</h2>
+    <div class="detail" id="detail"></div>
+  </section>
+</div>
+
+<section class="coverage" aria-label="状态覆盖说明">
+  <div class="card">
+    <h2 style="margin:0 -16px 12px;padding:12px 16px;border-bottom:1px solid var(--line)">状态覆盖（SC-208-01～07）</h2>
+    <table>
+      <tr><th>场景</th><th>标记形态</th><th>对应夹具</th></tr>
+      <tr><td>SC-01 当前版本评分 · 高（80–100）</td><td>绿色「AI逆向 · 分值」，详情显示三项分项与来源</td><td>FEAT-101 利息计算（86）</td></tr>
+      <tr><td>SC-02 当前版本评分 · 中（60–79）／低（0–59）</td><td>琥珀／红色分值，附可读文本，不单靠颜色</td><td>FEAT-102（72）／FEAT-103（47）</td></tr>
+      <tr><td>SC-03 未评分（评分节点失败／超时／无效输出）</td><td>中性灰「AI逆向 · 未评分」，不当作低分，不影响需求本身</td><td>FEAT-104 对账导出</td></tr>
+      <tr><td>SC-04 人工已确认</td><td>评分标记保留 + 附加「已确认」小标</td><td>FEAT-105 收益日报（64 · 已确认）</td></tr>
+      <tr><td>SC-05 评分已过期（评分后文档被人工修改）</td><td>「AI逆向 · 评分已过期」，详情保留旧分与时间，不当作当前分</td><td>FEAT-106 报表导出（旧分 73）</td></tr>
+      <tr><td>SC-06 本地人工创建（无来源台账）</td><td>不显示任何评分标记</td><td>FEAT-010 手工台账导入</td></tr>
+      <tr><td>SC-07 台账读取失败／为空</td><td>树按原结构加载，标记降级为未评分或不显示，不阻塞</td><td>负例（实现阶段验证）</td></tr>
+    </table>
+    <p style="color:var(--muted);font-size:12.5px;margin:10px 0 0">滚动行为：树与详情为独立滚动容器，遵循 UI-SCROLL-001（700ms）——滚动条仅在实际滚动时显示，停止后隐藏；浅／深主题、1440／1100／390 宽度均无横向溢出。</p>
+  </div>
+</section>
+
+<script>
+const FEATURES = [
+  { id:'FEAT-101', title:'利息计算', origin:'ai-reverse', score:86, evidence:90, coverage:86, semantics:80,
+    model:'mimo-v2.5-pro', provider:'MiMo', prompt:'reverse-score-v1', scoredAt:'2026-12-28 09:31', run:'flowrun-a41c…',
+    docHash:'5c1d…9f3a', current:true,
+    history:[{score:86,at:'2026-12-28 09:31'},{score:74,at:'2026-12-21 15:02'}] },
+  { id:'FEAT-102', title:'利息结算', origin:'ai-reverse', score:72, evidence:80, coverage:70, semantics:62,
+    model:'mimo-v2.5-pro', provider:'MiMo', prompt:'reverse-score-v1', scoredAt:'2026-12-28 09:31', run:'flowrun-a41c…',
+    docHash:'2b8e…04d1', current:true, history:[{score:72,at:'2026-12-28 09:31'}] },
+  { id:'FEAT-103', title:'利率分段', origin:'ai-reverse', score:47, evidence:38, coverage:48, semantics:58,
+    model:'mimo-v2.5-pro', provider:'MiMo', prompt:'reverse-score-v1', scoredAt:'2026-12-28 09:31', run:'flowrun-a41c…',
+    docHash:'77aa…b2c0', current:true, history:[{score:47,at:'2026-12-28 09:31'}] },
+  { id:'FEAT-104', title:'对账导出', origin:'ai-reverse', score:null, failedReason:'评分节点超时（预算耗尽），本次未评分',
+    docHash:'9e3f…7712', current:false, history:[] },
+  { id:'FEAT-105', title:'收益日报', origin:'ai-reverse', score:64, evidence:62, coverage:62, semantics:70,
+    confirmed:true, model:'mimo-v2.5-pro', provider:'MiMo', prompt:'reverse-score-v1', scoredAt:'2026-12-27 18:44', run:'flowrun-9d0e…',
+    docHash:'31bb…8a54', current:true, history:[{score:64,at:'2026-12-27 18:44'}] },
+  { id:'FEAT-106', title:'报表导出', origin:'ai-reverse', score:73, evidence:78, coverage:70, semantics:70,
+    stale:true, model:'mimo-v2.5-pro', provider:'MiMo', prompt:'reverse-score-v1', scoredAt:'2026-12-22 11:09', run:'flowrun-5f77…',
+    docHash:'0cc4…5e19（旧版）', current:false,
+    history:[{score:73,at:'2026-12-22 11:09',staleNote:'评分后文档被人工修改'}] },
+  { id:'FEAT-010', title:'手工台账导入', origin:'local' },
+  { id:'FEAT-107', title:'额度调整', origin:'ai-reverse', score:79, evidence:86, coverage:74, semantics:73,
+    model:'mimo-v2.5-pro', provider:'MiMo', prompt:'reverse-score-v1', scoredAt:'2026-12-28 09:31', run:'flowrun-a41c…',
+    docHash:'8d41…c7e5', current:true, history:[{score:79,at:'2026-12-28 09:31'}] },
+  { id:'FEAT-108', title:'通知提醒', origin:'ai-reverse', score:55, evidence:46, coverage:52, semantics:64,
+    model:'mimo-v2.5-pro', provider:'MiMo', prompt:'reverse-score-v1', scoredAt:'2026-12-28 09:31', run:'flowrun-a41c…',
+    docHash:'1f9c…6a2d', current:true, history:[{score:55,at:'2026-12-28 09:31'}] },
+  { id:'FEAT-109', title:'渠道对账', origin:'ai-reverse', score:91, evidence:95, coverage:90, semantics:88,
+    model:'mimo-v2.5-pro', provider:'MiMo', prompt:'reverse-score-v1', scoredAt:'2026-12-28 09:31', run:'flowrun-a41c…',
+    docHash:'4a2e…0b8f', current:true, history:[{score:91,at:'2026-12-28 09:31'},{score:84,at:'2026-12-21 15:02'}] },
+];
+const band = s => s>=80?'high':s>=60?'mid':'low';
+const bandText = { high:'高', mid:'中', low:'低' };
+
+function markHTML(f){
+  if(f.origin!=='ai-reverse') return '<span class="legend-empty">本地人工创建</span>';
+  let inner;
+  if(f.score==null) inner = '<span class="src">AI逆向</span> · 未评分';
+  else if(f.stale) inner = '<span class="src">AI逆向</span> · 评分已过期';
+  else inner = `<span class="dot"></span><span class="src">AI逆向</span> · ${f.score}`;
+  const cls = f.score==null||f.stale ? 'score-none' : `score-${band(f.score)}`;
+  const label = f.score==null ? 'AI逆向来源 · 未评分' : f.stale ? 'AI逆向来源 · 评分已过期（文档已修改）' : `AI逆向来源 · 评分 ${f.score}（${bandText[band(f.score)]}）`;
+  const confirmed = f.confirmed ? '<span class="confirmed">已确认</span>' : '';
+  return `<button type="button" class="mark ${cls}" aria-label="${label}" data-id="${f.id}">${inner}</button>${confirmed}`;
+}
+function rowHTML(f){
+  return `<div class="feat" data-id="${f.id}" role="button" tabindex="0" aria-label="${f.id} ${f.title}">
+    <span class="indent" aria-hidden="true"></span>
+    <span class="fid">${f.id}</span>
+    <span class="title">${f.title}</span>
+    ${markHTML(f)}
+  </div>`;
+}
+document.getElementById('tree').innerHTML =
+  `<div class="epic"><span class="caret" aria-hidden="true"></span>EPIC-001 资金收益核算</div>` +
+  FEATURES.map(rowHTML).join('');
+
+function dimRow(name,val,src){
+  const v = val==null?'—':val;
+  return `<div class="dim"><span class="name">${name}</span><span class="bar"><i style="width:${val==null?0:val}%"></i></span><span class="val">${v}</span><span class="src">${src}</span></div>`;
+}
+function detailHTML(f){
+  if(!f) return '<div class="empty-detail">在左侧选择一个特性查看评分详情</div>';
+  if(f.origin!=='ai-reverse') return `<h3>${f.id} ${f.title}</h3><p class="sub">本地人工创建 · 无来源台账记录</p>
+    <p style="color:var(--muted);font-size:13px">该特性不是由逆向自动创建或写入，需求树不显示评分标记，也没有评分历史。</p>
+    <div class="policy">评分与来源数据存平台台账，需求文档正文与 front matter 不含机器字段；评分仅为观测参考。</div>`;
+  const head = f.score==null
+    ? `<div class="total"><span class="num" style="color:var(--muted)">—</span><span class="band none">未评分</span></div><p class="sub">${f.failedReason||'本次运行未产出评分'}</p>`
+    : f.stale
+      ? `<div class="total"><span class="num" style="color:var(--muted)">${f.score}</span><span class="band none">评分已过期</span></div><p class="sub">评分后该特性文档被人工修改；以下为旧版本评分，不代表当前文档。</p>`
+      : `<div class="total"><span class="num">${f.score}</span><span class="band ${band(f.score)}">${bandText[band(f.score)]} · 0–100</span></div><p class="sub">观测参考，不作为覆盖／采纳／验收依据</p>`;
+  const dims = f.score==null ? '' : `
+    <div class="dims">
+      ${dimRow('可证性',f.evidence,'确定性 · 宿主：证据引用可解析且指向本次冻结快照的比例')}
+      ${dimRow('覆盖',f.coverage,'确定性 · 宿主：关联 surface 在覆盖账本中 covered 的比例')}
+      ${dimRow('语义质量',f.semantics,'模型评估 · 参考：业务目标、能力完整性、边界清晰度')}
+      ${dimRow('总分（合成）',f.score,'宿主计算：round(0.4×可证性 + 0.3×覆盖 + 0.3×语义)')}
+    </div>`;
+  const meta = f.score==null ? '' : `
+    <div class="meta"><table>
+      <tr><td>评分模型</td><td>${f.model}（${f.provider}）</td></tr>
+      <tr><td>提示词版本</td><td>${f.prompt}</td></tr>
+      <tr><td>评分时间</td><td>${f.scoredAt}</td></tr>
+      <tr><td>运行</td><td>${f.run}</td></tr>
+      <tr><td>对应文档版本</td><td><code>${f.docHash}</code></td></tr>
+    </table></div>`;
+  const hist = f.history.length ? `<p class="sub" style="margin:14px 0 6px">历史评分</p><ul class="hist">${
+    f.history.map(h=>`<li><span>总分 ${h.score}${h.staleNote?` · ${h.staleNote}`:''}</span><span class="t">${h.at}</span></li>`).join('')
+  }</ul>` : '';
+  const confirmed = f.confirmed ? `<p class="sub">人工已确认：确认不影响来源与评分历史，仅附加标识。</p>` : '';
+  return `<h3>${f.id} ${f.title}</h3><p class="sub">来源：AI 逆向（${f.run} 自动写入）</p>${head}${dims}${meta}${hist}${confirmed}
+    <div class="policy">评分仅为观测参考：不提供按分覆盖／采纳／删除／验收操作；来源与评分存平台台账，需求文档不含机器字段。</div>`;
+}
+const treeEl = document.getElementById('tree');
+const detailEl = document.getElementById('detail');
+let selected = null;
+function select(id){
+  selected = id;
+  document.querySelectorAll('.feat').forEach(el=>el.classList.toggle('selected', el.dataset.id===id));
+  detailEl.innerHTML = detailHTML(FEATURES.find(f=>f.id===id));
+}
+treeEl.addEventListener('click',e=>{
+  const row = e.target.closest('.feat');
+  if(row) select(row.dataset.id);
+});
+treeEl.addEventListener('keydown',e=>{
+  const row = e.target.closest('.feat');
+  if(row && (e.key==='Enter'||e.key===' ')){ e.preventDefault(); select(row.dataset.id); }
+});
+detailEl.innerHTML = '<div class="empty-detail">在左侧选择一个特性查看评分详情</div>';
+
+/* 场景 */
+function applyScene(s){
+  document.querySelectorAll('nav button[data-scene]').forEach(b=>b.classList.toggle('active', b.dataset.scene===s));
+  document.querySelectorAll('.feat').forEach(el=>{
+    const f = FEATURES.find(x=>x.id===el.dataset.id);
+    if(s==='none') el.style.display = (f.origin==='ai-reverse' && (f.score==null||f.stale)) ? '' : 'none';
+    else el.style.display = '';
+  });
+  if(s==='detail-low'){ select('FEAT-103'); treeEl.scrollIntoView({block:'nearest'}); }
+  else if(s==='none' && selected===null){ select('FEAT-104'); }
+}
+document.querySelectorAll('nav button[data-scene]').forEach(b=>{
+  b.addEventListener('click',()=>applyScene(b.dataset.scene));
+});
+document.getElementById('theme').addEventListener('click',()=>document.body.classList.toggle('dark'));
+const params = new URLSearchParams(location.search);
+if(params.get('theme')==='dark') document.body.classList.add('dark');
+if(params.get('scene')) applyScene(params.get('scene'));
+
+/* UI-SCROLL-001：滚动时显示滚动条，停止 700ms 后隐藏 */
+const timers = new WeakMap();
+document.addEventListener('scroll',e=>{
+  const el = e.target===document ? document.documentElement : e.target;
+  el.classList.add('scrollbar-active');
+  clearTimeout(timers.get(el));
+  timers.set(el,setTimeout(()=>el.classList.remove('scrollbar-active'),700));
+},true);
+</script>
+</body>
+</html>

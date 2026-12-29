@@ -67,6 +67,42 @@ pub(crate) fn parse_numbers(text: &str) -> Vec<u32> {
     }
 }
 
+/// Returns the byte range `(start, end)` and valid number count of the longest
+/// numeric run selected by `parse_numbers`, so format checks do not misclassify
+/// leading prose such as `"1-355"`.
+pub(crate) fn primary_number_span(text: &str) -> Option<(usize, usize, usize)> {
+    let mut best: Option<(usize, usize, usize)> = None;
+    let mut cur_count = 0usize;
+    let mut cur_start = 0usize;
+    let mut cur_end = 0usize;
+    let mut previous_end = 0usize;
+    let commit = |best: &mut Option<(usize, usize, usize)>, count: usize, start: usize, end: usize| {
+        if count > best.map_or(0, |b| b.2) {
+            *best = Some((start, end, count));
+        }
+    };
+    for (start, end) in digit_runs(text) {
+        let separated_by_letters = cur_count > 0
+            && text
+                .get(previous_end..start)
+                .is_some_and(|gap| gap.chars().any(char::is_alphabetic));
+        if separated_by_letters {
+            commit(&mut best, cur_count, cur_start, cur_end);
+            cur_count = 0;
+        }
+        if value(&text[start..end]).is_some() {
+            if cur_count == 0 {
+                cur_start = start;
+            }
+            cur_end = end;
+            cur_count += 1;
+        }
+        previous_end = end;
+    }
+    commit(&mut best, cur_count, cur_start, cur_end);
+    best
+}
+
 pub(crate) fn raw_out_of_range_count(text: &str) -> usize {
     let bytes = text.as_bytes();
     digit_runs(text)

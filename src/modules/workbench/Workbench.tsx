@@ -188,6 +188,7 @@ export function Workbench({ project, active, aux, onAuxChange, onOpenInTab, cont
           ? <SessionHistoryList
             items={controller.sessions}
             currentId={controller.currentId}
+            draftRow={controller.draftActive ? { active: true, hasContent: controller.draftHasContent } : null}
             runningIds={controller.runningIds}
             total={controller.total}
             hasMore={controller.hasMore}

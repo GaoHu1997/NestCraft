@@ -273,6 +273,90 @@ export interface RequirementSources {
 }
 export const readRequirementSources = (projectId: string) => invoke<RequirementSources>("read_requirement_sources", { projectId });
 
+/* ===== CR-208：逆向特性评分台账只读查询（FEAT-003 需求树标记消费；无任何写入口） ===== */
+export type ReverseScoreBand = "high" | "mid" | "low";
+export interface ReverseScoreOrigin {
+  origin: string;
+  firstRunId: string;
+  firstWrittenAt: string;
+  lastRunId: string;
+  lastWrittenAt: string;
+  lastWriteAction: "create" | "update" | string;
+  docHashAtWrite: string;
+  createdAt: string;
+}
+export interface ReverseScoreLatest {
+  id: number;
+  status: "scored";
+  score: number;
+  band: ReverseScoreBand;
+  evidenceScore: number | null;
+  coverageScore: number | null;
+  semanticsScore: number | null;
+  current: boolean;
+  /** matched | hash_mismatch | source_missing | project_unavailable | scan_failed */
+  currentReason: string;
+  documentHash: string;
+  runId: string;
+  nodeRunId: string;
+  scorerProvider: string | null;
+  scorerModel: string | null;
+  promptVersion: string | null;
+  failureCategory: null;
+  createdAt: string;
+  scoredAt: string;
+}
+export interface ReverseScoreFailed {
+  id: number;
+  status: "failed";
+  score: null;
+  band: null;
+  evidenceScore: null;
+  coverageScore: null;
+  semanticsScore: null;
+  current?: boolean;
+  documentHash: string;
+  runId: string;
+  nodeRunId: string;
+  scorerProvider: string | null;
+  scorerModel: string | null;
+  promptVersion: string | null;
+  failureCategory: string | null;
+  createdAt: string;
+}
+export interface ReverseScoreHistoryRow {
+  id: number;
+  status: "scored" | "failed";
+  score: number | null;
+  band: ReverseScoreBand | null;
+  evidenceScore: number | null;
+  coverageScore: number | null;
+  semanticsScore: number | null;
+  current: boolean;
+  documentHash: string;
+  runId: string;
+  nodeRunId: string;
+  scorerProvider: string | null;
+  scorerModel: string | null;
+  promptVersion: string | null;
+  failureCategory: string | null;
+  createdAt: string;
+}
+export interface ReverseRequirementScoreItem {
+  entityId: string;
+  origin: ReverseScoreOrigin | null;
+  latest: ReverseScoreLatest | null;
+  latestFailed: ReverseScoreFailed | null;
+  history: ReverseScoreHistoryRow[];
+}
+export interface ReverseRequirementScoresList {
+  projectId: string;
+  hashScanState: "ok" | "project_unavailable" | "scan_failed";
+  items: ReverseRequirementScoreItem[];
+}
+export const reverseRequirementScoresList = (projectId: string) =>
+  invoke<ReverseRequirementScoresList>("reverse_requirement_scores_list", { projectId });
+
 /** Authoritative requirements compiled by the host for one Feature dispatch preflight. */
 export interface DispatchSourceNode extends RequirementNode { summary?: string | null; estimate?: string | null; }
 export interface DispatchRequirementScenario {

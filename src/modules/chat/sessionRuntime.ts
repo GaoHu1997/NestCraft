@@ -262,7 +262,17 @@ export function retainSubagentMessages<T extends {
       merged.splice(original, 0, message);
       continue;
     }
-    const inScope = (row: T, index: number) => message.turnId ? row.turnId === message.turnId : index > lastUser;
+    // 平台/旧历史的快照行可能缺逐条 turnId：用 turnId 对应的用户消息圈定该轮范围，避免卡片被追加到末尾。
+    const turnStart = message.turnId
+      ? merged.findIndex(row => row.role === "user" && (row.id === message.turnId || row.turnId === message.turnId))
+      : -1;
+    const turnEnd = turnStart >= 0
+      ? merged.findIndex((row, index) => index > turnStart && row.role === "user")
+      : -1;
+    const inScope = (row: T, index: number) => message.turnId
+      ? row.turnId === message.turnId
+        || (turnStart >= 0 && row.turnId == null && index >= turnStart && (turnEnd < 0 || index < turnEnd))
+      : index > lastUser;
     let at = -1;
     if (message.parentToolCallId) {
       const calls = merged.map((row, index) => ({ row, index })).filter(({ row, index }) =>
@@ -298,8 +308,9 @@ export function retainSubagentMessages<T extends {
         }
       }
     }
-    // 无可信锚点的记录保留原有位置，不猜测业务顺序或最终正文。
-    merged.splice(at >= 0 ? at : original >= 0 ? original : merged.length, 0, message);
+    // 无可信锚点的记录保留原有位置；仍无法定位时不得越过该轮之后的其他轮次正文。
+    const fallback = at >= 0 ? at : original >= 0 ? original : turnStart >= 0 ? (turnEnd < 0 ? merged.length : turnEnd) : merged.length;
+    merged.splice(fallback, 0, message);
   }
   return merged;
 }

@@ -87,6 +87,15 @@ try {
   check('预约服务默认 5 条中仅未读 b2/b3 有点，b1/b4/b5 无点', bookingVisible.filter((r) => r.id === 'b2' || r.id === 'b3').every((r) => r.marks.length === 1) && bookingVisible.filter((r) => !['b2', 'b3'].includes(r.id)).every((r) => r.marks.length === 0), JSON.stringify(bookingVisible));
   await shot('01-workspace-light.png');
 
+  /* 一·补、BUG-069：点击未读会话后小圆点立即消失且切走不反弹 */
+  await page.locator('.ws-proj[data-project="booking"] .ws-sess[data-session="b2"]').click();
+  await wait(80);
+  const b2AfterClick = await rowInfo('booking', 'b2');
+  await page.locator('.ws-proj[data-project="booking"] .ws-sess[data-session="b1"]').click();
+  await wait(80);
+  const b2AfterLeave = await rowInfo('booking', 'b2');
+  check('BUG-069 工作区点击未读会话 b2 后小圆点立即消失，切回 b1 后不再反弹', b2AfterClick && b2AfterClick.marks.length === 0 && b2AfterLeave && b2AfterLeave.marks.length === 0, JSON.stringify({ b2AfterClick, b2AfterLeave }));
+
   /* 二、项目 AI 工作台历史 */
   await go('?scene=project');
   await wait(240);
@@ -99,6 +108,13 @@ try {
   check('项目历史未读 b3 显示 fail 状态点（aria-label=未读 · 失败）', hb3 && hb3.dots.length === 1 && /\bfail\b/.test(hb3.dots[0].cls) && hb3.dots[0].aria === '未读 · 失败', JSON.stringify(hb3));
   check('项目历史已读 b4 无 .hist-dot', hb4 && hb4.dots.length === 0, JSON.stringify(hb4));
   await shot('02-project-light.png');
+  await page.locator('.wb-hist .hist-item[data-session="b2"]').click();
+  await wait(80);
+  const hb2AfterClick = await histInfo('b2');
+  await page.locator('.wb-hist .hist-item[data-session="b1"]').click();
+  await wait(80);
+  const hb2AfterLeave = await histInfo('b2');
+  check('BUG-069 项目历史点击未读 b2 后圆点立即消失，切走不反弹', hb2AfterClick && hb2AfterClick.dots.length === 0 && hb2AfterLeave && hb2AfterLeave.dots.length === 0, JSON.stringify({ hb2AfterClick, hb2AfterLeave }));
 
   /* 三、深色主题 */
   await go('?scene=workspace&theme=dark');
@@ -126,7 +142,7 @@ try {
   check('全流程 0 未捕获页面错误', pageErrors.length === 0, pageErrors.join(' | '));
 
   const failed = results.filter((r) => !r.ok);
-  const report = { generatedAt: new Date().toISOString(), version: 'UI-CR202-v1', hashes, passed: results.length - failed.length, failed: failed.length, checks: results, pageErrors, screenshots: fs.readdirSync(shotDir).filter((f) => f.endsWith('.png')).sort() };
+  const report = { generatedAt: new Date().toISOString(), version: 'UI-CR202-v1.1', hashes, passed: results.length - failed.length, failed: failed.length, checks: results, pageErrors, screenshots: fs.readdirSync(shotDir).filter((f) => f.endsWith('.png')).sort() };
   fs.writeFileSync(path.join(root, 'docs/Test/cr202-design-results.json'), JSON.stringify(report, null, 2));
   console.log(`\nCR-202 design verification: ${report.passed}/${results.length} passed, ${report.failed} failed, pageErrors=${pageErrors.length}`);
   for (const r of results) console.log(`${r.ok ? 'PASS' : 'FAIL'}  ${r.name}${r.ok ? '' : ` | ${r.detail}`}`);

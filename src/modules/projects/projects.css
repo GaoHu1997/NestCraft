@@ -806,6 +806,52 @@ button.project-name-tile:focus-visible { outline: none; box-shadow: var(--ring);
 .requirement-note { padding: 10px 12px; margin: 12px 0; border: 1px solid var(--warn-line); border-radius: 6px; background: var(--warn-bg); color: var(--warn-deep); font-size: 12px; line-height: 1.6; }
 .dispatch-item { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border: 1px solid var(--line-soft); border-radius: 6px; margin-top: 8px; }
 
+/* ===== CR-208 / UI-CR208-v1：逆向特性评分标记与详情（只读展示，无按分写操作） =====
+   标记胶囊：高 22px、圆角 999、12px 字号；高/中/低用主题语义色 + 文本，未评分/已过期中性灰。 */
+.req-score-mark { flex: 0 0 auto; display: inline-flex; align-items: center; gap: 5px; height: 22px; padding: 0 8px; border-radius: 999px; border: 1px solid var(--line); background: var(--panel-2); color: var(--muted); font-size: 12px; line-height: 1; white-space: nowrap; cursor: pointer; }
+.req-score-mark:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.req-score-mark .req-score-dot { width: 7px; height: 7px; border-radius: 50%; flex: 0 0 auto; background: currentColor; }
+.req-score-mark .req-score-src { font-weight: 600; }
+.req-score-mark.score-high { background: var(--success-soft); border-color: transparent; color: var(--success); }
+.req-score-mark.score-mid { background: var(--warning-soft); border-color: transparent; color: var(--warning); }
+.req-score-mark.score-low { background: var(--danger-soft); border-color: transparent; color: var(--danger); }
+.req-score-mark.score-none { background: var(--panel-2); border-color: var(--line); color: var(--muted); }
+/* 导图节点内部空间紧凑：沿用同一胶囊形态，按节点字号等比缩小。 */
+.req-map-node > .req-score-mark { height: 18px; padding: 0 6px; gap: 3px; font-size: 9.5px; margin-right: 2px; }
+.req-map-node > .req-score-mark .req-score-dot { width: 5px; height: 5px; }
+
+.req-score-detail { margin: 0 0 12px; padding: 0 0 10px; border-bottom: 1px solid var(--line-soft); }
+.req-score-detail-title { margin: 0 0 2px; font-size: 12px; color: var(--ink); }
+.req-score-sub { color: var(--muted); font-size: 11px; line-height: 1.6; margin: 0 0 8px; overflow-wrap: anywhere; }
+.req-score-total { display: flex; align-items: baseline; gap: 10px; margin: 8px 0 4px; }
+.req-score-total .num { font-size: 32px; font-weight: 700; line-height: 1.1; font-variant-numeric: tabular-nums; color: var(--ink); }
+.req-score-total .num.is-muted { color: var(--muted); }
+.req-score-band { font-size: 11px; padding: 2px 9px; border-radius: 999px; background: var(--panel-2); color: var(--muted); white-space: nowrap; }
+.req-score-band.high { background: var(--success-soft); color: var(--success); }
+.req-score-band.mid { background: var(--warning-soft); color: var(--warning); }
+.req-score-band.low { background: var(--danger-soft); color: var(--danger); }
+.req-score-band.none { background: var(--panel-2); color: var(--muted); }
+.req-score-dims { margin: 10px 0; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+.req-score-dim { display: grid; grid-template-columns: 84px minmax(0, 1fr) 36px; gap: 8px; align-items: center; padding: 7px 10px; border-bottom: 1px solid var(--line-soft); }
+.req-score-dim:last-child { border-bottom: 0; }
+.req-score-dim .name { font-size: 11px; }
+.req-score-dim .bar { height: 6px; border-radius: 4px; background: var(--panel-2); overflow: hidden; }
+.req-score-dim .bar i { display: block; height: 100%; border-radius: 4px; background: var(--accent); }
+.req-score-dim .val { text-align: right; font-variant-numeric: tabular-nums; font-weight: 600; font-size: 11px; }
+.req-score-dim .src { grid-column: 1 / -1; font-size: 10px; line-height: 1.5; color: var(--muted); margin-top: -2px; }
+.req-score-meta { margin: 10px 0; font-size: 11px; color: var(--muted); }
+.req-score-meta table { border-collapse: collapse; width: 100%; }
+.req-score-meta td { padding: 3px 8px 3px 0; vertical-align: top; overflow-wrap: anywhere; }
+.req-score-meta td:first-child { color: var(--ink); white-space: nowrap; padding-right: 12px; }
+.req-score-meta code { font-size: 10px; overflow-wrap: anywhere; }
+.req-score-hist-title { font-size: 11px; color: var(--muted); margin: 12px 0 6px; }
+.req-score-hist { margin: 0; padding: 0; list-style: none; font-size: 11px; }
+.req-score-hist li { display: flex; gap: 8px; justify-content: space-between; padding: 6px 10px; border: 1px solid var(--line-soft); border-radius: 8px; margin-bottom: 5px; }
+.req-score-hist .t { color: var(--muted); white-space: nowrap; }
+.req-score-empty-note { color: var(--muted); font-size: 11px; line-height: 1.6; margin: 4px 0 8px; overflow-wrap: anywhere; }
+.req-score-policy { margin-top: 10px; padding: 8px 10px; border: 1px dashed var(--line); border-radius: 10px; font-size: 10.5px; line-height: 1.6; color: var(--muted); overflow-wrap: anywhere; }
+.req-score-local { border-bottom: 1px solid var(--line-soft); }
+
 .design-shell { display: flex; position: relative; height: 100%; min-height: 0; min-width: 0; background: var(--paper); overflow: hidden; }
 .design-shell > .design-rail { width: 56px; flex: 0 0 56px; }
 .design-shell > .design-main { flex: 1; }

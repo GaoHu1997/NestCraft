@@ -1,4 +1,4 @@
-//! CR-200：项目新会话草稿（未发送不落 session 表）与旧空白会话迁移清理。
+//! CR-200：项目新会话草稿（未发送不落 session 表）与旧空白会话迁移清理（CR-209：覆盖默认/办公项目残余空白）。
 //!
 //! 草稿复用 setting_default(scope='project-draft:<projectId>', key='chat.newSession.v1')，
 //! 不新增表、不改 session 结构；首条消息发送时由 promote_project_draft 在一个 IMMEDIATE
@@ -13,7 +13,8 @@ use std::path::{Path, PathBuf};
 
 pub(crate) const DRAFT_SCOPE_PREFIX: &str = "project-draft:";
 pub(crate) const DRAFT_KEY: &str = "chat.newSession.v1";
-pub(crate) const MIGRATION_KEY: &str = "migration.cr200.v1";
+/// CR-209：v1 标记（首轮 CR-200 清理）不阻断 v2；v2 再清理默认/办公项目旧路径遗留的空白新会话。
+pub(crate) const MIGRATION_KEY: &str = "migration.cr200.v2";
 const MAX_DRAFT_BYTES: usize = 32 * 1024 * 1024;
 const BACKUP_PREFIX: &str = "cr200-blank-sessions-";
 const BLANK_TITLES: [&str; 2] = ["新会话", "待生成任务标题"];

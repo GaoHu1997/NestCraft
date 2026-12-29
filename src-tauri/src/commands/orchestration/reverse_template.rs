@@ -20,7 +20,7 @@ const MARKER: &str = "<!-- nestcraft-reverse:";
 const LIMIT: usize = 8 * 1024 * 1024;
 type Tool<'a> = dyn FnMut(&str, &Value) -> Result<Value, String> + 'a;
 
-const MODEL_DOCUMENT_INSTRUCTION: &str = r#"宿主 reverse@6 DB 权威输出合同：本说明取代已保存节点提示词中的旧 DB JSON 示例，不修改已保存流程定义。最终仅输出纯 JSON：{"documents":[{"name":"模型.md","content":"完整模型正文","modelKey":"稳定模型键","title":"简短模型名称","featureIds":["FEAT-实际登记编号"]}],"notApplicable":null}。每项仅允许 name/content/modelKey/title/featureIds，均必填；content 不含 YAML front matter 或任何一级标题（#），宿主添加真实 DB 编号与标题。modelKey 是稳定业务模型身份，不使用 run/node/attempt；不超过80字符且完整匹配 [A-Za-z0-9]+(?:-[A-Za-z0-9]+)* 的键直接用于 DB 编号，其余键由宿主基于原键计算 SHA-256，不替换字符或压缩键。title 为简短单行名称；name 不作为身份，宿主固定安全文件名。featureIds 必须非空、不重复，逐字引用实际自动登记需求树及回读回执中已存在且唯一的真实 Feature ID，不能使用候选 key/ID、不按名称猜测映射。一个模型可关联多个 Feature，一个 Feature 可关联多个模型，不复制模型实体。无法映射须明确报告阻断，不伪造 Feature、不用不适用掩盖缺映射；仅确认无持久数据设计时允许 documents=[] 且 notApplicable 为非空具体依据。宿主 create-new 或完全相同复用 DB，回读后通过 CAS 向 Feature 的“相关文档”补 ../../DB/<实际文件名.md> 显式 Markdown 链接；同键异内容、人工修改、歧义、哈希漂移、停止与失败保留原件，区分文件已写和关联待完成，不保证跨文件原子性。不直接写需求/DB 文件，不生成测试资料。"#;
+const MODEL_DOCUMENT_INSTRUCTION: &str = r#"宿主 reverse@6 DB 权威输出合同：本说明取代已保存节点提示词中的旧 DB JSON 示例，不修改已保存流程定义。最终仅输出纯 JSON：{"documents":[{"name":"模型.md","content":"完整模型正文","modelKey":"稳定模型键","title":"简短模型名称","featureIds":["FEAT-实际登记编号"]}],"notApplicable":null}。每项仅允许 name/content/modelKey/title/featureIds，均必填；content 不含 YAML front matter 或任何一级标题（#），宿主添加真实 DB 编号与标题。content 必须用 Markdown 表格描述持久化字段：每个实体一个表格，表格前可用二级标题（##）标注实体名，表头固定为 | 序号 | 字段名 | 中文名 | 类型 | 是否必填 | 备注 |（六列，顺序不变）；宿主按此表头校验，缺表格或表头不一致视为无效。modelKey 是稳定业务模型身份，不使用 run/node/attempt；不超过80字符且完整匹配 [A-Za-z0-9]+(?:-[A-Za-z0-9]+)* 的键直接用于 DB 编号，其余键由宿主基于原键计算 SHA-256，不替换字符或压缩键。title 为简短单行名称；name 不作为身份，宿主固定安全文件名。featureIds 必须非空、不重复，逐字引用实际自动登记需求树及回读回执中已存在且唯一的真实 Feature ID，不能使用候选 key/ID、不按名称猜测映射。一个模型可关联多个 Feature，一个 Feature 可关联多个模型，不复制模型实体。无法映射须明确报告阻断，不伪造 Feature、不用不适用掩盖缺映射；仅确认无持久数据设计时允许 documents=[] 且 notApplicable 为非空具体依据。宿主 create-new 或完全相同复用 DB，回读后通过 CAS 向 Feature 的“相关文档”补 ../../DB/<实际文件名.md> 显式 Markdown 链接；同键异内容、人工修改、歧义、哈希漂移、停止与失败保留原件，区分文件已写和关联待完成，不保证跨文件原子性。不直接写需求/DB 文件，不生成测试资料。"#;
 
 pub(super) fn model_document_instruction(node: &NodeRun) -> Option<&'static str> {
     (node.config["resultAction"] == "write-design-documents" && node.config["documentKind"] == "db")
@@ -228,12 +228,15 @@ pub(super) fn materialize_checked(
                     )?;
                 }
             }
-            register(
+            let registered = register(
                 run_id,
                 &batch,
                 &mut |name, args| ai_tools::run_tool(&context, name, args),
                 before_write,
-            )
+            )?;
+            // CR-208：登记回执落盘后按回执写入 Feature 来源台账（台账失败不影响登记回执）。
+            super::reverse_score::record_reverse_origins_from_receipts(pid, run_id, &registered);
+            Ok(registered)
         }
         Some("write-design-documents") => {
             write_documents(run_id, node, root, output, before_write, v6_frontend)
@@ -1044,6 +1047,14 @@ fn read_document(pinned: &guard::RootedPath) -> Result<String, String> {
     pinned.verify()?;
     Ok(text)
 }
+fn model_field_table(content: &str) -> bool {
+    const HEADER: [&str; 6] = ["序号", "字段名", "中文名", "类型", "是否必填", "备注"];
+    content.lines().any(|line| {
+        let cells: Vec<&str> = line.split('|').map(str::trim).collect();
+        cells.len() == 8 && cells[1..7] == HEADER
+    })
+}
+
 fn model_id(key: &str) -> Result<String, String> {
     if key.trim() != key || key.is_empty() || key.len() > 512 || key.chars().any(char::is_control) {
         return Err("reverse_model_invalid：稳定模型键无效".into());
@@ -1327,6 +1338,7 @@ fn write_model_documents(
             || doc.content.trim().is_empty()
             || doc.content.trim_start().starts_with("---")
             || doc.content.trim_start().starts_with("# ")
+            || !model_field_table(&doc.content)
             || doc.title.trim() != doc.title
             || doc.title.is_empty()
             || doc.title.chars().count() > 80
@@ -1336,7 +1348,7 @@ fn write_model_documents(
             || ids.iter().any(|id| !feature_id(id))
         {
             return Err(
-                "reverse_model_invalid：模型文件名、正文、标题、重复模型键或Feature ID清单无效"
+                "reverse_model_invalid：模型文件名、正文、字段表格、标题、重复模型键或Feature ID清单无效"
                     .into(),
             );
         }
@@ -1568,7 +1580,7 @@ mod cr207_model_tests {
         serde_json::from_value(json!({"id":"nr","nodeId":kind,"title":"资料","type":"execute","status":"running","attempt":attempt,"reason":null,"failureClass":null,"startedAt":null,"endedAt":null,"executionTaskId":null,"executionAttemptId":null,"output":null,"input":null,"consumed":{},"usage":{},"config":{"documentKind":kind},"artifact":null,"review":null})).unwrap()
     }
     fn model(key: &str, ids: &[&str]) -> Value {
-        json!({"name":"模型.md","content":"## 实体\n\n账户本金与收益明细。\n","modelKey":key,"title":"账户模型","featureIds":ids})
+        json!({"name":"模型.md","content":"## 账户\n\n| 序号 | 字段名 | 中文名 | 类型 | 是否必填 | 备注 |\n| --- | --- | --- | --- | --- | --- |\n| 1 | principal | 本金 | DECIMAL | 是 | 开户金额 |\n","modelKey":key,"title":"账户模型","featureIds":ids})
     }
     #[test]
     fn cr207_model_metadata_is_v6_db_only() {
@@ -1604,6 +1616,38 @@ mod cr207_model_tests {
         let mut unknown = model("account", &["FEAT-001"]);
         unknown["guessedFeature"] = json!("利息计算");
         assert!(serde_json::from_value::<ModelDocuments>(json!({"documents":[unknown]})).is_err());
+    }
+    #[test]
+    fn cr207_model_content_requires_fixed_field_table() {
+        let table = "| 序号 | 字段名 | 中文名 | 类型 | 是否必填 | 备注 |\n| --- | --- | --- | --- | --- | --- |\n| 1 | principal | 本金 | DECIMAL | 是 | 开户金额 |\n";
+        for valid in [
+            table,
+            &format!("## 账户\n\n{table}"),
+            &format!("|序号|字段名|中文名|类型|是否必填|备注|\n{table}"),
+        ] {
+            assert!(model_field_table(valid), "{valid}");
+        }
+        for invalid in [
+            "",
+            "## 账户\n\n本金与收益明细。\n",
+            "| 序号 | 字段名 | 名称 | 类型 | 是否必填 | 备注 |\n",
+            "| 序号 | 字段名 | 中文名 | 类型 | 是否必填 |  |\n",
+            "| 序号 | 字段名 | 中文名 | 类型 | 是否必填 | 备注 | 额外 |\n",
+        ] {
+            assert!(!model_field_table(invalid), "{invalid}");
+        }
+        let mut missing = model("account", &["FEAT-001"]);
+        missing["content"] = json!("## 账户\n\n本金与收益明细。\n");
+        let error = write_documents(
+            "run",
+            &node("db", 1),
+            Path::new("."),
+            &json!({"documents":[missing]}).to_string(),
+            &mut || panic!("missing table must not write"),
+            Some(false),
+        )
+        .unwrap_err();
+        assert!(error.contains("字段表格"), "{error}");
     }
     #[test]
     fn cr207_model_keys_are_stable_safe_and_not_run_scoped() {
@@ -1665,6 +1709,8 @@ mod cr207_model_tests {
             "唯一",
             "不按名称猜测",
             "content 不含 YAML front matter 或任何一级标题",
+            "| 序号 | 字段名 | 中文名 | 类型 | 是否必填 | 备注 |",
+            "缺表格或表头不一致视为无效",
             "[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*",
             "不替换字符",
             "旧 DB JSON 示例",
@@ -1907,7 +1953,7 @@ mod cr207_model_tests {
         let original = std::fs::read_to_string(fixture.root.join("docs/DB/DB-account.md")).unwrap();
         let feature_original = std::fs::read_to_string(&feature).unwrap();
         let mut changed = model("account", &["FEAT-001"]);
-        changed["content"] = json!("另一份模型正文");
+        changed["content"] = json!("## 账户\n\n| 序号 | 字段名 | 中文名 | 类型 | 是否必填 | 备注 |\n| --- | --- | --- | --- | --- | --- |\n| 1 | balance | 余额 | DECIMAL | 是 | 当前余额 |\n");
         let error = fixture
             .execute("retry", 2, vec![changed], &mut || {
                 panic!("existing conflict must not write")

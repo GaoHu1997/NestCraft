@@ -230,6 +230,16 @@ pub fn launch(app: &tauri::AppHandle, detail: &RunDetail, node: &NodeRun) {
                 let state = run::get(conn, &detail.summary.project_id, &detail.summary.id)?;
                 let cancelled =
                     state.summary.status == "stopping" || error.starts_with("cancelled");
+                if non_blocking_node(&node) && !cancelled {
+                    // 非阻断节点在任何早退失败路径都只降级记录，不把运行终态改为 failed。
+                    return record_non_blocking_failure(
+                        conn,
+                        &detail,
+                        &node,
+                        &error,
+                        &Usage::default(),
+                    );
+                }
                 if node.kind == "review" {
                     let _ = run::interrupt_review_partitions(
                         conn,
@@ -1303,23 +1313,28 @@ async fn call_frozen_fact_groups(
                             return Err(error);
                         }
                         responses[index] = task.unresolved_response(index, &safe_error(&error))?;
+                    } else if let Err(error) = task.validate_response(index, &call.text) {
+                        scan_authorize(detail, node, *abort.borrow())?;
+                        if !continue_after_group_failure {
+                            return Err(error);
+                        }
+                        let reason = format!("model_output_invalid：{error}");
+                        responses[index] = task.unresolved_response(index, &safe_error(&reason))?;
                     } else {
                         if let Some(context) = checkpoint_context.as_ref() {
                             scan_authorize(detail, node, *abort.borrow())?;
-                            if task.validate_response(index, &call.text).is_ok() {
-                                with_conn(|conn| {
-                                    persist_fact_group_checkpoint(
-                                        conn,
-                                        detail,
-                                        node,
-                                        task,
-                                        context,
-                                        index,
-                                        &call.text,
-                                        &call.usage,
-                                    )
-                                })?;
-                            }
+                            with_conn(|conn| {
+                                persist_fact_group_checkpoint(
+                                    conn,
+                                    detail,
+                                    node,
+                                    task,
+                                    context,
+                                    index,
+                                    &call.text,
+                                    &call.usage,
+                                )
+                            })?;
                         }
                         responses[index] = call.text;
                     }
@@ -2140,7 +2155,7 @@ fn uses_scan_batches(definition: &FlowDefinition, node: &NodeRun) -> bool {
     let start = start_config(definition);
     node.node_id == "scan"
         && start["templateRef"] == "reverse"
-        && matches!(start["templateVersion"].as_u64(), Some(4 | 5 | 6))
+        && matches!(start["templateVersion"].as_u64(), Some(4 | 5 | 6 | 7))
         && start["scanBatchVersion"].as_u64() == Some(1)
 }
 
@@ -2183,9 +2198,11 @@ fn is_reverse_v5(definition: &FlowDefinition) -> bool {
 
 fn is_reverse_v6(definition: &FlowDefinition) -> bool {
     let start = start_config(definition);
+    // reverse@7 完整继承 reverse@6 的执行语义（扫描批次、冻结取证、自动登记、模型重试与预算），
+    // 仅额外附带末尾非阻断评分节点。
     definition.is_reverse()
         && start["templateRef"] == "reverse"
-        && start["templateVersion"].as_u64() == Some(6)
+        && matches!(start["templateVersion"].as_u64(), Some(6 | 7))
 }
 
 pub(super) fn uses_frozen_facts(definition: &FlowDefinition) -> bool {
@@ -2224,7 +2241,7 @@ fn uses_json_read_view(definition: &FlowDefinition, kind: &str, has_execution_ro
     has_execution_root
         && kind != "review"
         && start["templateRef"] == "reverse"
-        && matches!(start["templateVersion"].as_u64(), Some(3 | 4 | 5 | 6))
+        && matches!(start["templateVersion"].as_u64(), Some(3 | 4 | 5 | 6 | 7))
 }
 
 fn execution_input_in(
@@ -3556,6 +3573,1076 @@ fn seal_reverse_no_facts(
     })
 }
 
+const REVERSE_SCORE_PROMPT_VERSION: &str = "reverse-score-v1";
+const REVERSE_SCORE_CONTRACT: &str = "reverse-feature-score-v1";
+
+/// 非阻断节点：`required:false` 或 `nonBlocking:true`。失败只降级为「未评分/未完成」，
+/// 不改变运行终态，不重试，不重置预算与 deadline。
+fn non_blocking_node(node: &NodeRun) -> bool {
+    node.config.get("required").and_then(Value::as_bool) == Some(false)
+        || node.config.get("nonBlocking").and_then(Value::as_bool) == Some(true)
+}
+
+fn is_reverse_score_node(definition: &FlowDefinition, node: &NodeRun) -> bool {
+    let start = start_config(definition);
+    definition.is_reverse()
+        && node.kind == "exec"
+        && start["templateRef"] == "reverse"
+        && start["templateVersion"]
+            .as_u64()
+            .is_some_and(|version| version >= 7)
+        && (node.node_id == "score"
+            || cfg_str(&node.config, "scoreContract", "") == REVERSE_SCORE_CONTRACT)
+}
+
+#[derive(Debug, Clone)]
+struct ReverseScoreBrief {
+    entity_id: String,
+    document_hash: String,
+    path: Option<String>,
+    title: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+struct ReverseScoreTreeNode {
+    title: String,
+    parent_id: Option<String>,
+    document_hash: Option<String>,
+    source_uri: String,
+}
+
+#[derive(Debug, Clone)]
+struct ReverseScoreTarget {
+    feature_id: String,
+    document_hash: String,
+    evidence_score: i64,
+    coverage_score: i64,
+}
+
+#[derive(Debug, Clone)]
+struct ReverseScorePlan {
+    targets: Vec<ReverseScoreTarget>,
+    material: Value,
+}
+
+#[derive(Debug, Clone)]
+struct ReverseScoreCandidate {
+    feature_id: String,
+    semantics: i64,
+    summary: String,
+}
+
+fn reverse_score_provider_model(node: &NodeRun) -> (Option<String>, Option<String>) {
+    let provider = {
+        let configured = cfg_str(&node.config, "providerId", "").trim();
+        if configured.is_empty() {
+            cfg_str(&node.config, "cli", "").trim()
+        } else {
+            configured
+        }
+    };
+    let model = cfg_str(&node.config, "model", "").trim();
+    (
+        (!provider.is_empty()).then(|| provider.to_owned()),
+        (!model.is_empty()).then(|| model.to_owned()),
+    )
+}
+
+fn reverse_score_norm(text: &str) -> String {
+    text.chars()
+        .filter(|character| character.is_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+fn reverse_extract_node(detail: &RunDetail) -> Option<&NodeRun> {
+    detail.nodes.iter().find(|node| node.node_id == "extract")
+}
+
+fn reverse_extract_candidate(detail: &RunDetail) -> Option<Value> {
+    let node = reverse_extract_node(detail)?;
+    if let Some(candidate) = node
+        .artifact
+        .as_ref()
+        .and_then(|artifact| artifact.get("candidate"))
+        .filter(|value| value.is_object())
+    {
+        return Some(candidate.clone());
+    }
+    let output = node.output.as_deref()?;
+    let value: Value = serde_json::from_str(output).ok()?;
+    if value["kind"] == "requirements_candidate" {
+        return Some(value);
+    }
+    value
+        .get("candidate")
+        .filter(|candidate| candidate.is_object())
+        .cloned()
+}
+
+fn push_reverse_score_brief(
+    out: &mut Vec<ReverseScoreBrief>,
+    seen: &mut BTreeSet<String>,
+    entity_id: &str,
+    document_hash: &str,
+    path: Option<&str>,
+    title: Option<&str>,
+) {
+    let entity_id = entity_id.trim();
+    if entity_id.is_empty() || !entity_id.starts_with("FEAT-") || !seen.insert(entity_id.to_owned())
+    {
+        return;
+    }
+    out.push(ReverseScoreBrief {
+        entity_id: entity_id.to_owned(),
+        document_hash: document_hash.trim().to_owned(),
+        path: path
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned),
+        title: title
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned),
+    });
+}
+
+/// 本次运行自动登记回执中的 Feature 目标（仅 create/update/reconciled，复用/确认不评分）。
+fn reverse_score_target_briefs(detail: &RunDetail) -> Vec<ReverseScoreBrief> {
+    let Some(node) = reverse_extract_node(detail) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    let mut seen = BTreeSet::new();
+    if let Some(targets) = node
+        .artifact
+        .as_ref()
+        .and_then(|artifact| artifact.get("automaticReconcile"))
+        .and_then(|receipt| receipt.get("targets"))
+        .and_then(Value::as_array)
+    {
+        for target in targets {
+            if target["kind"] != "feature" || target["state"] != "applied" {
+                continue;
+            }
+            if !matches!(
+                target["action"].as_str(),
+                Some("create" | "update" | "reconciled")
+            ) {
+                continue;
+            }
+            let Some(entity_id) = target["entityId"].as_str() else {
+                continue;
+            };
+            let hash = target["actualHash"]
+                .as_str()
+                .filter(|value| !value.is_empty())
+                .or_else(|| target["newHash"].as_str())
+                .unwrap_or("");
+            push_reverse_score_brief(
+                &mut out,
+                &mut seen,
+                entity_id,
+                hash,
+                target["path"].as_str(),
+                None,
+            );
+        }
+    }
+    if out.is_empty() {
+        if let Some(output) = node.output.as_deref() {
+            if let Ok(value) = serde_json::from_str::<Value>(output) {
+                if let Some(rows) = value["requirements"].as_array() {
+                    for row in rows {
+                        if row["kind"] != "feature" {
+                            continue;
+                        }
+                        if !matches!(
+                            row["mode"].as_str(),
+                            Some("created" | "reconciled" | "updated")
+                        ) {
+                            continue;
+                        }
+                        push_reverse_score_brief(
+                            &mut out,
+                            &mut seen,
+                            row["entityId"].as_str().unwrap_or(""),
+                            row["documentHash"].as_str().unwrap_or(""),
+                            row["sourceUri"].as_str(),
+                            row["title"].as_str(),
+                        );
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+/// 需求树回读：使用与 reverse_requirement_scores_list 相同的需求源扫描与 sha256 文档哈希。
+fn reverse_score_tree(
+    project_root: &std::path::Path,
+) -> BTreeMap<String, ReverseScoreTreeNode> {
+    let mut nodes = BTreeMap::new();
+    if let Ok(sources) = crate::commands::projects::collect_requirement_sources(project_root) {
+        for source in sources.sources {
+            if let Some(node) = &source.node {
+                nodes.insert(
+                    node.entity_id.clone(),
+                    ReverseScoreTreeNode {
+                        title: node.title.clone(),
+                        parent_id: node.parent_id.clone(),
+                        document_hash: source.document_hash.clone(),
+                        source_uri: node.source_uri.clone(),
+                    },
+                );
+            }
+        }
+    }
+    nodes
+}
+
+fn reverse_frozen_paths(snapshots: &Value) -> BTreeSet<String> {
+    let mut paths = BTreeSet::new();
+    for key in ["__reverseSources"] {
+        if let Some(map) = snapshots[key].as_object() {
+            paths.extend(map.keys().cloned());
+        }
+    }
+    for key in ["paths", "evidenceFiles"] {
+        let value = &snapshots["__sourceScope"][key];
+        if let Some(list) = value.as_array() {
+            for item in list {
+                if let Some(path) = item.as_str() {
+                    paths.insert(path.to_owned());
+                }
+            }
+        } else if let Some(map) = value.as_object() {
+            paths.extend(map.keys().cloned());
+        }
+    }
+    paths
+}
+
+fn reverse_score_read_requirement_doc(
+    project_root: &std::path::Path,
+    local: Option<&ReverseScoreTreeNode>,
+    brief: &ReverseScoreBrief,
+) -> String {
+    let mut candidates = Vec::new();
+    if let Some(node) = local {
+        candidates.push(node.source_uri.clone());
+    }
+    if let Some(path) = &brief.path {
+        candidates.push(path.clone());
+    }
+    for path in candidates {
+        if path.trim().is_empty() {
+            continue;
+        }
+        let candidate = std::path::Path::new(&path);
+        let resolved = if candidate.is_absolute() {
+            candidate.to_path_buf()
+        } else {
+            project_root.join(candidate)
+        };
+        if let Ok(text) = std::fs::read_to_string(&resolved) {
+            return text;
+        }
+    }
+    String::new()
+}
+
+fn reverse_score_ratio(matched: usize, total: usize) -> i64 {
+    if total == 0 {
+        return 0;
+    }
+    let matched = matched as i64;
+    let total = total as i64;
+    ((matched * 100 + total / 2) / total).clamp(0, 100)
+}
+
+fn build_reverse_score_plan(
+    project_root: &std::path::Path,
+    detail: &RunDetail,
+    snapshots: &Value,
+    run_id: &str,
+) -> ReverseScorePlan {
+    let briefs = reverse_score_target_briefs(detail);
+    let tree = reverse_score_tree(project_root);
+    let frozen = reverse_frozen_paths(snapshots);
+    let candidate = reverse_extract_candidate(detail);
+    let features: Vec<Value> = candidate
+        .as_ref()
+        .and_then(|value| value["features"].as_array())
+        .cloned()
+        .unwrap_or_default();
+    let stories: Vec<Value> = candidate
+        .as_ref()
+        .and_then(|value| value["stories"].as_array())
+        .cloned()
+        .unwrap_or_default();
+    let epics: BTreeMap<String, String> = candidate
+        .as_ref()
+        .and_then(|value| value["epics"].as_array())
+        .map(|rows| {
+            rows.iter()
+                .filter_map(|row| {
+                    Some((
+                        row["id"].as_str()?.to_owned(),
+                        row["title"].as_str().unwrap_or("").to_owned(),
+                    ))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let acceptance: BTreeMap<String, Value> = candidate
+        .as_ref()
+        .and_then(|value| value["acceptanceCriteria"].as_array())
+        .map(|rows| {
+            rows.iter()
+                .filter_map(|row| Some((row["id"].as_str()?.to_owned(), row.clone())))
+                .collect()
+        })
+        .unwrap_or_default();
+    let coverage_ledger: BTreeMap<String, Value> = candidate
+        .as_ref()
+        .and_then(|value| value["coverage"].as_array())
+        .map(|rows| {
+            rows.iter()
+                .filter_map(|row| {
+                    Some((row["surfaceId"].as_str()?.to_owned(), row.clone()))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let evidence_table: BTreeMap<String, Value> = candidate
+        .as_ref()
+        .and_then(|value| value["evidenceRefs"].as_array())
+        .map(|rows| {
+            rows.iter()
+                .filter_map(|row| Some((row["id"].as_str()?.to_owned(), row.clone())))
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let mut targets = Vec::new();
+    let mut material_features = Vec::new();
+    for brief in &briefs {
+        let local = tree.get(&brief.entity_id);
+        let document_hash = local
+            .and_then(|node| node.document_hash.clone())
+            .filter(|hash| !hash.is_empty())
+            .or_else(|| (!brief.document_hash.is_empty()).then(|| brief.document_hash.clone()));
+        let Some(document_hash) = document_hash else {
+            eprintln!(
+                "CR-208 评分目标缺少需求源文档哈希，跳过 {}（不伪造评分）",
+                brief.entity_id
+            );
+            continue;
+        };
+        let title = local
+            .map(|node| node.title.clone())
+            .or_else(|| brief.title.clone())
+            .unwrap_or_else(|| brief.entity_id.clone());
+        let parent_title = local
+            .and_then(|node| node.parent_id.as_deref())
+            .and_then(|parent| tree.get(parent))
+            .map(|node| node.title.clone())
+            .unwrap_or_default();
+        let norm_title = reverse_score_norm(&title);
+        let mut matched: Option<&Value> = None;
+        let mut same_title: Vec<&Value> = features
+            .iter()
+            .filter(|feature| {
+                reverse_score_norm(feature["title"].as_str().unwrap_or("")) == norm_title
+            })
+            .collect();
+        if same_title.len() == 1 {
+            matched = same_title.pop();
+        } else if same_title.len() > 1 {
+            let norm_parent = reverse_score_norm(&parent_title);
+            if !norm_parent.is_empty() {
+                let mut with_parent: Vec<&Value> = same_title
+                    .into_iter()
+                    .filter(|feature| {
+                        let epic = feature["parentId"]
+                            .as_str()
+                            .and_then(|id| epics.get(id))
+                            .map(String::as_str)
+                            .unwrap_or("");
+                        reverse_score_norm(epic) == norm_parent
+                    })
+                    .collect();
+                if with_parent.len() == 1 {
+                    matched = with_parent.pop();
+                }
+            }
+        }
+
+        let mut evidence_ids: BTreeSet<String> = BTreeSet::new();
+        let mut surfaces: BTreeSet<String> = BTreeSet::new();
+        let mut ac_lines: Vec<String> = Vec::new();
+        let mut story_rows: Vec<Value> = Vec::new();
+        let mut capability = String::new();
+        if let Some(feature) = matched {
+            capability = feature["value"].as_str().unwrap_or("").trim().to_owned();
+            if let Some(rules) = feature["rules"].as_array() {
+                let rule_text: Vec<&str> = rules.iter().filter_map(Value::as_str).collect();
+                if !rule_text.is_empty() {
+                    if !capability.is_empty() {
+                        capability.push('\n');
+                    }
+                    capability.push_str(&format!("规则：{}", rule_text.join("；")));
+                }
+            }
+            for id in feature["evidenceRefs"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+            {
+                evidence_ids.insert(id.to_owned());
+            }
+            let feature_key = feature["id"].as_str().unwrap_or("");
+            for story in stories
+                .iter()
+                .filter(|story| story["parentId"].as_str() == Some(feature_key))
+            {
+                story_rows.push(json!({
+                    "title": story["title"].as_str().unwrap_or(""),
+                    "behavior": story["behavior"].as_str().unwrap_or(""),
+                }));
+                for id in story["evidenceRefs"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                {
+                    evidence_ids.insert(id.to_owned());
+                }
+                for id in story["surfaceIds"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                {
+                    surfaces.insert(id.to_owned());
+                }
+                for ac_id in story["acceptanceCriteriaIds"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                {
+                    if let Some(ac) = acceptance.get(ac_id) {
+                        for id in ac["evidenceRefs"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter_map(Value::as_str)
+                        {
+                            evidence_ids.insert(id.to_owned());
+                        }
+                        ac_lines.push(format!(
+                            "{ac_id}：Given {}；When {}；Then {}",
+                            ac["given"].as_str().unwrap_or(""),
+                            ac["when"].as_str().unwrap_or(""),
+                            ac["then"].as_str().unwrap_or("")
+                        ));
+                    }
+                }
+            }
+        }
+        if capability.is_empty() {
+            capability = reverse_score_read_requirement_doc(project_root, local, brief);
+        }
+        let mut evidence_rows = Vec::new();
+        let mut resolved = 0usize;
+        for id in &evidence_ids {
+            match evidence_table.get(id) {
+                Some(row) => {
+                    let path = row["path"].as_str().unwrap_or("");
+                    let in_frozen = !path.is_empty() && frozen.contains(path);
+                    if in_frozen {
+                        resolved += 1;
+                    }
+                    evidence_rows.push(json!({
+                        "id": id,
+                        "path": path,
+                        "startLine": row["startLine"],
+                        "endLine": row["endLine"],
+                        "inFrozenSnapshot": in_frozen,
+                    }));
+                }
+                None => evidence_rows.push(json!({
+                    "id": id,
+                    "path": Value::Null,
+                    "startLine": Value::Null,
+                    "endLine": Value::Null,
+                    "inFrozenSnapshot": false,
+                })),
+            }
+        }
+        let evidence_score = reverse_score_ratio(resolved, evidence_ids.len());
+        let mut coverage_rows = Vec::new();
+        let mut covered = 0usize;
+        for surface in &surfaces {
+            let status = coverage_ledger
+                .get(surface)
+                .and_then(|row| row["status"].as_str())
+                .unwrap_or("unrecorded");
+            if status == "covered" {
+                covered += 1;
+            }
+            coverage_rows.push(json!({"surfaceId": surface, "status": status}));
+        }
+        let coverage_score = reverse_score_ratio(covered, surfaces.len());
+        material_features.push(json!({
+            "featureId": brief.entity_id,
+            "title": title,
+            "capability": capability,
+            "stories": story_rows,
+            "acceptanceCriteria": ac_lines,
+            "evidenceRefs": evidence_rows,
+            "coverage": coverage_rows,
+        }));
+        targets.push(ReverseScoreTarget {
+            feature_id: brief.entity_id.clone(),
+            document_hash,
+            evidence_score,
+            coverage_score,
+        });
+    }
+    let material = json!({
+        "kind": "reverse_score_material",
+        "schemaVersion": 1,
+        "runId": run_id,
+        "promptVersion": REVERSE_SCORE_PROMPT_VERSION,
+        "features": material_features,
+    });
+    ReverseScorePlan { targets, material }
+}
+
+fn parse_reverse_score_output(
+    text: &str,
+    targets: &[ReverseScoreTarget],
+) -> Result<Vec<ReverseScoreCandidate>, String> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return Err("reverse_score_invalid_output：模型未返回评分 JSON".into());
+    }
+    let value: Value = serde_json::from_str(trimmed)
+        .map_err(|error| format!("reverse_score_invalid_output：输出不是纯 JSON（{error}）"))?;
+    let object = value
+        .as_object()
+        .ok_or("reverse_score_invalid_output：顶层必须是 JSON 对象")?;
+    if object.keys().any(|key| key.as_str() != "scores") {
+        return Err("reverse_score_invalid_output：顶层仅允许 scores 字段".into());
+    }
+    let scores = object
+        .get("scores")
+        .and_then(Value::as_array)
+        .ok_or("reverse_score_invalid_output：缺少 scores 数组")?;
+    let valid: BTreeSet<&str> = targets
+        .iter()
+        .map(|target| target.feature_id.as_str())
+        .collect();
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::new();
+    for (index, item) in scores.iter().enumerate() {
+        let row = item
+            .as_object()
+            .ok_or_else(|| format!("reverse_score_invalid_output：scores[{index}] 不是对象"))?;
+        if row
+            .keys()
+            .any(|key| !matches!(key.as_str(), "featureId" | "semantics" | "summary"))
+        {
+            return Err(format!(
+                "reverse_score_invalid_output：scores[{index}] 含未知字段"
+            ));
+        }
+        let feature_id = row
+            .get("featureId")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or("");
+        if !valid.contains(feature_id) {
+            return Err(format!(
+                "reverse_score_invalid_output：scores[{index}] featureId 不在宿主提供的 Feature 清单中"
+            ));
+        }
+        if !seen.insert(feature_id.to_owned()) {
+            return Err(format!(
+                "reverse_score_invalid_output：featureId {feature_id} 重复"
+            ));
+        }
+        let semantics = row
+            .get("semantics")
+            .and_then(Value::as_f64)
+            .filter(|value| value.is_finite())
+            .ok_or_else(|| {
+                format!("reverse_score_invalid_output：scores[{index}] semantics 必须为数值")
+            })?
+            .round()
+            .clamp(0.0, 100.0) as i64;
+        let summary = row
+            .get("summary")
+            .and_then(Value::as_str)
+            .ok_or_else(|| {
+                format!("reverse_score_invalid_output：scores[{index}] summary 必须为文本")
+            })?
+            .trim()
+            .to_owned();
+        if summary.chars().count() > 200 {
+            return Err(format!(
+                "reverse_score_invalid_output：scores[{index}] summary 超过200字"
+            ));
+        }
+        out.push(ReverseScoreCandidate {
+            feature_id: feature_id.to_owned(),
+            semantics,
+            summary,
+        });
+    }
+    Ok(out)
+}
+
+fn reverse_score_failure_category(error: &str) -> &'static str {
+    let lower = error.to_lowercase();
+    if error.starts_with("reverse_score_invalid_output") {
+        "invalid_output"
+    } else if lower.contains("budget") || lower.contains("预算") {
+        "budget"
+    } else if lower.starts_with("timeout")
+        || lower.contains("timeout")
+        || lower.contains("超时")
+        || lower.contains("deadline")
+    {
+        "timeout"
+    } else {
+        "model_error"
+    }
+}
+
+fn reverse_score_observation(
+    run_id: &str,
+    status: &str,
+    reason: Option<&str>,
+    message: Option<&str>,
+    target_count: usize,
+    features: Vec<Value>,
+    scored: usize,
+) -> Value {
+    json!({
+        "kind": "reverse_score_observation",
+        "schemaVersion": 1,
+        "runId": run_id,
+        "promptVersion": REVERSE_SCORE_PROMPT_VERSION,
+        "status": status,
+        "reason": reason,
+        "message": message,
+        "targetCount": target_count,
+        "scoredCount": scored,
+        "unscoredCount": target_count.saturating_sub(scored),
+        "features": features,
+    })
+}
+
+fn record_reverse_score_failure(
+    conn: &Connection,
+    detail: &RunDetail,
+    node: &NodeRun,
+    category: &str,
+    message: &str,
+    usage: &Usage,
+) -> Result<(), String> {
+    let pid = &detail.summary.project_id;
+    let rid = &detail.summary.id;
+    let (provider, model) = reverse_score_provider_model(node);
+    let briefs = reverse_score_target_briefs(detail);
+    if briefs.is_empty() {
+        eprintln!(
+            "CR-208 评分节点失败但无法确定目标 Feature，仅记录运行日志、不伪造台账行：{category}：{}",
+            safe_error(message)
+        );
+    }
+    let mut feature_rows = Vec::new();
+    let mut failed_rows = 0usize;
+    for brief in &briefs {
+        if brief.document_hash.trim().is_empty() {
+            eprintln!(
+                "CR-208 评分失败行缺少 Feature 文档哈希，跳过 {}：{category}",
+                brief.entity_id
+            );
+        } else {
+            let input = super::reverse_score::ScoreInput {
+                project_id: pid.clone(),
+                entity_id: brief.entity_id.clone(),
+                run_id: rid.clone(),
+                node_run_id: node.id.clone(),
+                document_hash: brief.document_hash.clone(),
+                status: "failed".into(),
+                score: None,
+                evidence_score: None,
+                coverage_score: None,
+                semantics_score: None,
+                scorer_provider: provider.clone(),
+                scorer_model: model.clone(),
+                prompt_version: Some(REVERSE_SCORE_PROMPT_VERSION.to_owned()),
+                failure_category: Some(category.to_owned()),
+            };
+            match super::reverse_score::upsert_score(conn, &input) {
+                Ok(_) => failed_rows += 1,
+                Err(error) => eprintln!(
+                    "CR-208 评分 failed 行写入失败（不影响运行终态）{}：{error}",
+                    brief.entity_id
+                ),
+            }
+        }
+        feature_rows.push(json!({
+            "featureId": brief.entity_id,
+            "status": "failed",
+            "failureCategory": category,
+        }));
+    }
+    let safe_message = safe_error(message);
+    let observation = reverse_score_observation(
+        rid,
+        "not_scored",
+        Some(category),
+        Some(safe_message.as_str()),
+        briefs.len(),
+        feature_rows,
+        0,
+    );
+    let output = observation.to_string();
+    let artifact = json!({
+        "kind": "reverse_score_observation",
+        "scoreObservation": observation.clone(),
+        "failedRows": failed_rows,
+    });
+    let updated = run::update_node(
+        conn,
+        pid,
+        rid,
+        &node.id,
+        "succeeded",
+        Some(&format!("评分未完成：{category}（未评分）")),
+        None,
+        Some(&output),
+    )?;
+    if updated {
+        conn.execute(
+            "UPDATE orchestration_node_run SET usageJson=?1, artifactJson=?2 WHERE id=?3 AND projectId=?4 AND status='succeeded'",
+            params![
+                serde_json::to_string(usage).map_err(|error| error.to_string())?,
+                artifact.to_string(),
+                node.id,
+                pid
+            ],
+        )
+        .map_err(|error| error.to_string())?;
+        store::event(
+            conn,
+            pid,
+            Some(&detail.summary.flow_id),
+            Some(rid),
+            Some(&node.id),
+            "reverse_score_observation",
+            observation,
+        )?;
+    }
+    Ok(())
+}
+
+fn record_reverse_score_success(
+    conn: &Connection,
+    detail: &RunDetail,
+    node: &NodeRun,
+    plan: &ReverseScorePlan,
+    scores: &[ReverseScoreCandidate],
+    usage: &Usage,
+) -> Result<(), String> {
+    let pid = &detail.summary.project_id;
+    let rid = &detail.summary.id;
+    let (provider, model) = reverse_score_provider_model(node);
+    let by_feature: BTreeMap<&str, &ReverseScoreCandidate> = scores
+        .iter()
+        .map(|score| (score.feature_id.as_str(), score))
+        .collect();
+    let mut feature_rows = Vec::new();
+    let mut scored = 0usize;
+    let mut ledger_failures = 0usize;
+    for target in &plan.targets {
+        let Some(score) = by_feature.get(target.feature_id.as_str()) else {
+            feature_rows.push(json!({
+                "featureId": target.feature_id,
+                "status": "unscored",
+                "reason": "model_omitted",
+            }));
+            continue;
+        };
+        let input = super::reverse_score::ScoreInput {
+            project_id: pid.clone(),
+            entity_id: target.feature_id.clone(),
+            run_id: rid.clone(),
+            node_run_id: node.id.clone(),
+            document_hash: target.document_hash.clone(),
+            status: "scored".into(),
+            score: None,
+            evidence_score: Some(target.evidence_score),
+            coverage_score: Some(target.coverage_score),
+            semantics_score: Some(score.semantics),
+            scorer_provider: provider.clone(),
+            scorer_model: model.clone(),
+            prompt_version: Some(REVERSE_SCORE_PROMPT_VERSION.to_owned()),
+            failure_category: None,
+        };
+        match super::reverse_score::upsert_score(conn, &input) {
+            Ok(row) => {
+                scored += 1;
+                feature_rows.push(json!({
+                    "featureId": target.feature_id,
+                    "status": "scored",
+                    "score": row["score"],
+                    "band": row["band"],
+                    "evidenceScore": target.evidence_score,
+                    "coverageScore": target.coverage_score,
+                    "semanticsScore": score.semantics,
+                    "summary": score.summary,
+                }));
+            }
+            Err(error) => {
+                ledger_failures += 1;
+                eprintln!(
+                    "CR-208 评分台账写入失败（不影响运行终态）{}：{error}",
+                    target.feature_id
+                );
+                feature_rows.push(json!({
+                    "featureId": target.feature_id,
+                    "status": "failed",
+                    "reason": "ledger_write_failed",
+                    "error": safe_error(&error),
+                }));
+            }
+        }
+    }
+    let target_count = plan.targets.len();
+    let (status, reason) = if scored == target_count && scored > 0 {
+        ("completed", None)
+    } else if scored > 0 {
+        ("partial", Some("partial_scores"))
+    } else if scores.is_empty() {
+        ("not_scored", Some("empty_scores"))
+    } else {
+        ("not_scored", Some("ledger_write_failed"))
+    };
+    let observation = reverse_score_observation(
+        rid,
+        status,
+        reason,
+        None,
+        target_count,
+        feature_rows,
+        scored,
+    );
+    let output = observation.to_string();
+    let node_reason = match status {
+        "completed" => format!("评分已完成：{scored}/{target_count} 个 Feature 已写入评分台账"),
+        "partial" => format!("评分部分完成：{scored}/{target_count} 个 Feature 已写入评分台账"),
+        _ => format!("评分未完成：{}（未评分）", reason.unwrap_or("unknown")),
+    };
+    let artifact = json!({
+        "kind": "reverse_score_observation",
+        "scoreObservation": observation.clone(),
+        "ledgerWriteFailures": ledger_failures,
+    });
+    let updated = run::update_node(
+        conn,
+        pid,
+        rid,
+        &node.id,
+        "succeeded",
+        Some(&node_reason),
+        None,
+        Some(&output),
+    )?;
+    if updated {
+        conn.execute(
+            "UPDATE orchestration_node_run SET usageJson=?1, artifactJson=?2 WHERE id=?3 AND projectId=?4 AND status='succeeded'",
+            params![
+                serde_json::to_string(usage).map_err(|error| error.to_string())?,
+                artifact.to_string(),
+                node.id,
+                pid
+            ],
+        )
+        .map_err(|error| error.to_string())?;
+        store::event(
+            conn,
+            pid,
+            Some(&detail.summary.flow_id),
+            Some(rid),
+            Some(&node.id),
+            "reverse_score_observation",
+            observation,
+        )?;
+    }
+    Ok(())
+}
+
+fn record_non_blocking_failure(
+    conn: &Connection,
+    detail: &RunDetail,
+    node: &NodeRun,
+    error: &str,
+    usage: &Usage,
+) -> Result<(), String> {
+    let category = reverse_score_failure_category(error);
+    if is_reverse_score_node(&detail.definition, node) {
+        return record_reverse_score_failure(conn, detail, node, category, error, usage);
+    }
+    let pid = &detail.summary.project_id;
+    let rid = &detail.summary.id;
+    let observation = json!({
+        "kind": "non_blocking_observation",
+        "schemaVersion": 1,
+        "runId": rid,
+        "status": "not_scored",
+        "reason": category,
+        "message": safe_error(error),
+    });
+    run::update_node(
+        conn,
+        pid,
+        rid,
+        &node.id,
+        "succeeded",
+        Some(&format!("非阻断节点未完成：{category}")),
+        None,
+        Some(&observation.to_string()),
+    )?;
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn execute_reverse_score_node(
+    app: &tauri::AppHandle,
+    detail: &RunDetail,
+    node: &NodeRun,
+    project_root: &std::path::Path,
+    snapshots: &Value,
+    deadline: tokio::time::Instant,
+    abort: watch::Receiver<bool>,
+) -> Result<(), String> {
+    let pid = &detail.summary.project_id;
+    let rid = &detail.summary.id;
+    let plan = build_reverse_score_plan(project_root, detail, snapshots, rid);
+    if plan.targets.is_empty() {
+        let observation = reverse_score_observation(
+            rid,
+            "not_scored",
+            Some("no_target_features"),
+            Some("本次运行没有可评分的自动登记 Feature"),
+            0,
+            Vec::new(),
+            0,
+        );
+        let output = observation.to_string();
+        let artifact = json!({
+            "kind": "reverse_score_observation",
+            "scoreObservation": observation.clone(),
+        });
+        with_conn(|conn| {
+            if run::update_node(
+                conn,
+                pid,
+                rid,
+                &node.id,
+                "succeeded",
+                Some("评分未完成：无可评分 Feature（未评分）"),
+                None,
+                Some(&output),
+            )? {
+                conn.execute(
+                    "UPDATE orchestration_node_run SET artifactJson=?1 WHERE id=?2 AND projectId=?3 AND status='succeeded'",
+                    params![artifact.to_string(), node.id, pid],
+                )
+                .map_err(|error| error.to_string())?;
+                store::event(
+                    conn,
+                    pid,
+                    Some(&detail.summary.flow_id),
+                    Some(rid),
+                    Some(&node.id),
+                    "reverse_score_observation",
+                    observation,
+                )?;
+            }
+            Ok(())
+        })?;
+        return Ok(());
+    }
+    let base = cfg_str(&node.config, "prompt", "").to_owned();
+    let material = serde_json::to_string(&plan.material).map_err(|error| error.to_string())?;
+    let prompt = format!(
+        "{base}\n\n宿主封存的受管只读材料（JSON；只可据此评分，不得引用未提供的材料）：\n{material}"
+    );
+    let parallelism = cfg_u64(&start_config(&detail.definition), "parallelism", 2) as usize;
+    let launch_root = project_root.to_string_lossy().into_owned();
+    let result = call_cli_once(
+        app,
+        pid,
+        rid,
+        node,
+        "execute",
+        &node.config,
+        &prompt,
+        &launch_root,
+        false,
+        None,
+        parallelism,
+        Some(deadline),
+        abort.clone(),
+    )
+    .await;
+    let mut usage = Usage::default();
+    let outcome: Result<Vec<ReverseScoreCandidate>, (String, String)> = match result {
+        Err(error) => {
+            let stopping =
+                with_conn(|conn| Ok(run::get(conn, pid, rid)?.summary.status == "stopping"))?;
+            if stopping || error.starts_with("cancelled") {
+                return Err(error);
+            }
+            Err((reverse_score_failure_category(&error).to_owned(), error))
+        }
+        Ok(call) => {
+            usage = call.usage.clone();
+            if *abort.borrow() {
+                return Err("cancelled：评分节点停止后返回的结果未放行".into());
+            }
+            if let Some(failure) = call.failure.clone() {
+                if failure.starts_with("cancelled") {
+                    return Err(failure);
+                }
+                Err((reverse_score_failure_category(&failure).to_owned(), failure))
+            } else {
+                parse_reverse_score_output(&call.text, &plan.targets)
+                    .map_err(|error| ("invalid_output".to_owned(), error))
+            }
+        }
+    };
+    match outcome {
+        Ok(scores) => with_conn(|conn| {
+            record_reverse_score_success(conn, detail, node, &plan, &scores, &usage)
+        }),
+        Err((category, message)) => with_conn(|conn| {
+            record_reverse_score_failure(conn, detail, node, &category, &message, &usage)
+        }),
+    }
+}
+
 async fn execute_node(
     app: &tauri::AppHandle,
     detail: &RunDetail,
@@ -3579,6 +4666,8 @@ async fn execute_node(
     let mut deadline = tokio::time::Instant::now()
         + Duration::from_millis(deadline_at.saturating_sub(now_ms()).max(0) as u64);
     let official_reverse = reverse_default::is_default(&detail.definition);
+    let score_node = is_reverse_score_node(&detail.definition, node);
+    let non_blocking = non_blocking_node(node);
     let acceptance_node = official_reverse
         && node.node_id == "r11_accept"
         && cfg_str(&node.config, "reverseOutput", "") == run::ACCEPTANCE_PORT;
@@ -3617,7 +4706,10 @@ async fn execute_node(
         && (uses_entry_map_delta(&detail.definition, node)
             || reverse_v5_fact_facet(node).is_some()
             || generates_requirements_candidate(&detail.definition, node));
-    let execution_root = if frozen_stage {
+    let execution_root = if score_node {
+        // 评分节点只消费宿主封存的已登记材料，不投影源码工作区、不写文件。
+        None
+    } else if frozen_stage {
         let scratch = Scratch::new("reverse-frozen")?;
         files::ensure_directory(
             &scratch.0,
@@ -3633,6 +4725,9 @@ async fn execute_node(
         .map(|scratch| files::write_source_index(&scratch.0, &snapshots))
         .transpose()?;
     let project_root = files::root(&root)?;
+    if score_node {
+        return execute_reverse_score_node(app, detail, node, &project_root, &snapshots, deadline, abort).await;
+    }
     if node.node_id == "extract"
         && super::reverse_augmentation::mode(&detail.definition)? == "augment-existing"
     {
@@ -4767,6 +5862,11 @@ async fn execute_node(
                 with_conn(|conn| {
                     let stopping = run::get(conn, pid, rid)?.summary.status == "stopping"
                         || error.starts_with("cancelled");
+                    if non_blocking && !stopping {
+                        // required=false 节点失败只记录「未评分/未完成」，不改变运行终态、
+                        // 不调度重试、不占用评审轮次或修正额度。
+                        return record_non_blocking_failure(conn, detail, node, &error, &node.usage);
+                    }
                     if acceptance_node {
                         let _ = run::settle_acceptance_failure(
                             conn, pid, rid, &node.id, &error, false, stopping,

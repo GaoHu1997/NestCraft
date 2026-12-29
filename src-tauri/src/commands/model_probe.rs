@@ -223,8 +223,10 @@ impl SseCapture {
 
 fn redact(text: &str, key: &str) -> String {
     let mut out = text.to_string();
-    if !key.trim().is_empty() {
-        out = out.replace(key.trim(), "***");
+    let trimmed = key.trim();
+    // 跳过本地代理常用的极短占位密钥（如 "1"），避免误伤数字序列与普通文本。
+    if trimmed.len() >= 8 {
+        out = out.replace(trimmed, "***");
     }
     out
 }
@@ -391,9 +393,15 @@ fn read_stream(
     let mut bytes = 0;
     loop {
         line.clear();
-        let n = reader
-            .read_line(&mut line)
-            .map_err(|_| "流读取失败".to_string())?;
+        let n = reader.read_line(&mut line).map_err(|e| {
+            let timed = e.kind() == std::io::ErrorKind::TimedOut
+                || e.to_string().to_ascii_lowercase().contains("timed out");
+            if timed {
+                "流读取超时".to_string()
+            } else {
+                "流读取失败".to_string()
+            }
+        })?;
         if n == 0 {
             break;
         }
@@ -615,7 +623,7 @@ fn build_body(
 /// 推理模型判定（LLD-CR058 §3）。
 pub fn is_reasoning_model(name: &str) -> bool {
     let m = name.trim().to_lowercase();
-    let m = match m.split_once('/') {
+    let m = match m.rsplit_once('/') {
         Some((_, rest)) => rest.to_string(),
         None => m,
     };
@@ -625,9 +633,18 @@ pub fn is_reasoning_model(name: &str) -> bool {
         || ["gpt-5", "gpt-6", "gpt-7", "gpt-8", "gpt-9"]
             .iter()
             .any(|p| m.starts_with(p))
+        || m.starts_with("kimi-k2")
+        || m.starts_with("kimi-k3")
+        || m.starts_with("deepseek-v4")
+        || m.starts_with("deepseek-r")
+        || m.starts_with("claude-haiku-5")
+        || m.starts_with("claude-haiku5")
+        || m.starts_with("claude-sonnet-5")
+        || m.starts_with("claude-opus-5")
         || m.contains("codex")
         || m.ends_with("-pro")
         || m.contains("-pro-")
+        || m.ends_with("_pro")
         || m.contains("reasoner")
         || m.contains("thinking")
         || m.starts_with("qwq")
@@ -648,7 +665,7 @@ pub enum EchoVerdict {
 /// 注意不剥 -chat：deepseek-chat 与 deepseek-reasoner 的档位差依赖该后缀。
 pub fn normalize_model_name(name: &str) -> String {
     let mut s = name.trim().to_lowercase();
-    if let Some((_, rest)) = s.split_once('/') {
+    if let Some((_, rest)) = s.rsplit_once('/') {
         s = rest.to_string();
     }
     if let Some(rest) = s.strip_prefix("chatgpt-") {
@@ -3511,12 +3528,42 @@ mod tests {
             "qwen3-thinking",
             "qwq-32b",
             "glm-4-pro",
+            "kimi-k3",
+            "tierflow_pro",
+            "group/claude-haiku5.5",
+            "magpie-2/group/deepseek-v4.1-flash",
         ] {
             assert!(is_reasoning_model(name), "{} 应判为推理模型", name);
         }
         for name in ["deepseek-chat", "qwen-max", "gpt-4o", "local-qwen-72b"] {
             assert!(!is_reasoning_model(name), "{} 不应判为推理模型", name);
         }
+        assert_eq!(
+            normalize_model_name("magpie-2/group/deepseek-v4.1-flash"),
+            "deepseek-v4.1-flash"
+        );
+    }
+
+    #[test]
+    fn redact_skips_short_placeholder_keys_and_read_stream_flags_timeout() {
+        assert_eq!(redact("217, 129, 351", "1"), "217, 129, 351");
+        assert_eq!(
+            redact("err sk-real-secret-key-999", "sk-real-secret-key-999"),
+            "err ***"
+        );
+        struct TimeoutReader;
+        impl Read for TimeoutReader {
+            fn read(&mut self, _buf: &mut [u8]) -> std::io::Result<usize> {
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    "timed out",
+                ))
+            }
+        }
+        let err = read_stream(ProbeApi::Responses, TimeoutReader, Instant::now(), 1024)
+            .err()
+            .unwrap();
+        assert!(err.contains("超时"), "got {err}");
     }
 
     #[test]

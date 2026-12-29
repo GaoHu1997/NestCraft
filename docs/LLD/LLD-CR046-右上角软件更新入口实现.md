@@ -1,5 +1,15 @@
 # LLD-CR046：右上角软件更新入口实现方案
 
+## v0.0.19 发布集成（2026-12-29）
+
+- 授权：用户原话「版本号+1，推送到gjthub，需要通过ci检测，触发构建」。本轮为既有正式成果的发布集成：同步五处版本、提交并推送当前工作区正式改动、通过 CI、推送新标签触发既有 Windows x64 免安装构建；不新增业务功能、不替换本机便携版或用户数据。
+- 起点：本地 `main` 与远端 `origin/main` 均为 `336b822ca89d569bb10380f0396f36c7d605b929`（`release: v0.0.18`），版本 0.0.18；package.json、package-lock.json、src-tauri/Cargo.toml、Cargo.lock、tauri.conf.json 统一升为 0.0.19。依赖、CI 与 Release 工作流不改，不推送旧标签。
+- 收录范围：v0.0.18 提交后工作区新增的正式成果，包括 CR-208 逆向特性评分节点与需求树评分标记、CR-209 默认项目与办公项目新会话草稿、CR-210 新会话临时列表项与空会话欢迎态、CR-211 顶栏对象 Tab 直关释放与软件退出精简弹窗及项目关闭 AI 续跑、BUG-067/068/069/070 修复，及相应需求／设计／方案文档与验证脚本；根目录临时文件、`.local`、参考资料、忽略的验证证据和构建产物不纳入。各成果的验收结论沿用源文档，不因发布自动转为已验收。
+- v0.0.18 CI 失败修复：上一版提交 `336b822` 的 GitHub CI（run `52189356001`）Rust 单测 4227 passed／3 failed（`cr207_multiline_logic_isolated_from_document_sections_including_crlf`、`reverse_v6_full_pipeline_auto_reconciles_fullstack_repo_protects_manual_edits_and_augments_v2`、`fail_cancel_retry_history_and_late_result`）。工作区已有源码／断言更新修复前两项与第三项中的失败语义；本轮补齐 `reverse_v6_e2e_tests.rs` 夹具：按 CR-207 新合同为三个分片事实提供合格且互不相同的 `storyTitle`（动作＋业务对象）、`epicTitle`／`featureTitle`／`logicalDesign`，并改为只解析 prompt 中第一个 JSON 对象的上下文，避免被宿主追加的合同说明打断；第 2 轮同样补齐并按新合同重读。属测试夹具对齐，不改变产品逻辑与断言标准。
+- 本地检查：`npm run build`（tsc + Vite）通过；`cargo check --manifest-path src-tauri/Cargo.toml --offline --locked --all-targets` exit 0（4 分 13 秒）；上述三项原失败用例定向运行全部通过（1 passed、1+1 passed、1 passed）；`git diff --check` 通过（已移除 STORY-061 文件末尾多余空行）。
+- 发布顺序：暂存并审查正式改动 → 普通提交和推送 main → 等待同一提交 CI 成功 → 推送新 `v0.0.19` 标签 → 核对 Release Windows Portable 构建与资产。失败则修复后重新 CI；不强推、不移动旧标签。
+- 当前状态：版本同步、夹具修复与本地检查已通过；远端提交、CI、标签与 Release 结果待执行后回填。
+
 ## v0.0.18 发布集成（2026-12-26）
 
 - 授权：用户原话「版本号+1，推送到gjthub，需要通过ci检测，触发构建」。同步五处版本并发布当前正式工作区成果；排除本地临时文件、应用数据及忽略的验证证据，不替换本机便携版。

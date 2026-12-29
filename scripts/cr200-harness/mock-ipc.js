@@ -5,9 +5,10 @@
   const now = Date.now();
   const hour = 3600 * 1000;
   let seq = 0;
-  const mkProject = (id, name, rootUri) => ({ id, name, kind: "code", rootUri, icon: null, iconColor: null, createdAt: now - 10 * hour, updatedAt: now - hour, owner: "", description: "", tags: [], storyTotal: 0, storyDone: 0, runningCount: 0 });
-  const projects = [mkProject("p1", "预约服务", "/demo/booking"), mkProject("p2", "运维控制台", "/demo/ops")];
-  const defaultProject = mkProject("default", "默认项目", "data/default-project");
+  const mkProject = (id, name, rootUri, kind = "code") => ({ id, name, kind, rootUri, icon: null, iconColor: null, createdAt: now - 10 * hour, updatedAt: now - hour, owner: "", description: "", tags: [], storyTotal: 0, storyDone: 0, runningCount: 0 });
+  // CR-209：p2 为 work（办公）项目，默认项目与真实 CR-201 一致为 work；p1 为 code。
+  const projects = [mkProject("p1", "预约服务", "/demo/booking"), mkProject("p2", "运维控制台", "/demo/ops", "work")];
+  const defaultProject = mkProject("default", "默认项目", "data/default-project", "work");
   const mkSession = (id, projectId, title, order, extra = {}) => ({
     id, projectId, serverId: null, title, cliId: null, providerId: "p", modelId: "fixture-model", effort: "low",
     draft: "", unread: null, createdAt: now - order * hour, updatedAt: now - order * hour, messageCount: 2,
@@ -29,7 +30,7 @@
     { id: "m-" + s.id + "-2", sessionId: s.id, role: "assistant", content: "合成回复：当前进度正常。", metaJson: null, refsJson: null, gitContextJson: null, createdAt: s.createdAt + 1000 },
   ]);
   const settings = { "workspace.projects.v1": JSON.stringify(["p1", "p2"]), "chat.defaultPlatformPermission": "limited", "chat.sendMode": "queue", "chat.lastModel": JSON.stringify({ providerId: "p", modelId: "fixture-model", effort: "low" }) };
-  const db = { projects, defaultProject, sessions, messages, settings, projectDrafts: {}, calls: [], promoteCalls: [] };
+  const db = { projects, defaultProject, sessions, messages, settings, projectDrafts: {}, calls: [], promoteCalls: [], readFailures: {}, readCalls: {}, messageDelayMs: 0 };
   window.__db = db;
   window.__TAURI_INTERNALS__ = {};
   const copy = (value) => JSON.parse(JSON.stringify(value));
@@ -80,10 +81,17 @@
       }
       case "chat_status": { const s = findSession(args.id); return Boolean(s && s.running); }
       case "chat_session_get": { const s = findSession(args.id); if (!s) throw new Error("会话不存在"); return meta(s); }
-      case "chat_messages": return copy(db.messages.get(args.sessionId) || []);
+      case "chat_messages": if (db.messageDelayMs > 0) await sleep(db.messageDelayMs); return copy(db.messages.get(args.sessionId) || []);
       case "chat_session_update": {
         const s = findSession(args.id); if (!s) throw new Error("会话不存在");
-        for (const key of ["title", "draft", "unread", "runner", "cliId", "providerId", "modelId", "effort"]) if (args[key] !== undefined) s[key] = args[key];
+        for (const key of ["title", "draft", "runner", "cliId", "providerId", "modelId", "effort"]) if (args[key] !== undefined) s[key] = args[key];
+        if (args.unread !== undefined) {
+          if (db.readFailures[s.id] && args.unread === "") {
+            throw new Error("unread_update_failed: 后端模拟已读写入失败");
+          }
+          db.readCalls[s.id] = (db.readCalls[s.id] || 0) + 1;
+          s.unread = args.unread;
+        }
         return null;
       }
       case "chat_session_stats": return null;

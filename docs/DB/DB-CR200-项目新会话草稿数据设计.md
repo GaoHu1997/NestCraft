@@ -1,6 +1,6 @@
 # DB-CR200：项目新会话草稿数据设计
 
-- 状态：**已授权编码并实现（2026-12-25）· 待验收**；关联 [CR-200](../PRD/CR-200-未发送新会话草稿生命周期与列表排序.md)、[LLD-CR200](../LLD/LLD-CR200-新会话草稿与列表排序实现方案.md)、[STORY-021 CR-200](../Plan/Story/STORY-021-多会话历史与后台任务.md#cr-200未发送新会话草稿与列表置顶2026-12-25仅需求设计)。本次实现未新增表或改 `session` 表结构：草稿仍存 `setting_default`（scope `project-draft:<projectId>`，key `chat.newSession.v1`）；实际迁移逻辑在 `src-tauri/src/commands/chat_cr200.rs::migrate_cr200`（桌面初始化 `db.rs` recover 路径调用，备份文件 `<数据目录>/backups/cr200-blank-sessions-<ts>.json`，先写临时文件并回读校验再事务清理/迁移；备份失败保留原数据不写标记）；恢复函数 `restore_cr200_backup` 保留迁移标记避免再次清理。真实数据库迁移/备份尚未执行。
+- 状态：**已授权编码并实现（2026-12-25）· 待验收**；2026-12-28 CR-209 增量见 §6（适用范围扩展至默认/办公项目，迁移标记升级 `migration.cr200.v2`）。关联 [CR-200](../PRD/CR-200-未发送新会话草稿生命周期与列表排序.md)、[LLD-CR200](../LLD/LLD-CR200-新会话草稿与列表排序实现方案.md)、[STORY-021 CR-200](../Plan/Story/STORY-021-多会话历史与后台任务.md#cr-200未发送新会话草稿与列表置顶2026-12-25仅需求设计)。本次实现未新增表或改 `session` 表结构：草稿仍存 `setting_default`（scope `project-draft:<projectId>`，key `chat.newSession.v1`）；实际迁移逻辑在 `src-tauri/src/commands/chat_cr200.rs::migrate_cr200`（桌面初始化 `db.rs` recover 路径调用，备份文件 `<数据目录>/backups/cr200-blank-sessions-<ts>.json`，先写临时文件并回读校验再事务清理/迁移；备份失败保留原数据不写标记）；恢复函数 `restore_cr200_backup` 保留迁移标记避免再次清理。真实数据库迁移/备份尚未执行。
 
 ## 1. 数据设计结论
 
@@ -105,3 +105,11 @@ JSON 结构（版本 1）：
 
 - 设计阶段：不涉及真实数据库；验证见 [REPORT-CR200-设计验证](../Test/REPORT-CR200-设计验证.md)（仅设计原型）。
 - 实现阶段须补：`chat_new_draft_*` 读写/空白删除/非法 JSON 不覆盖、并发保存串行、提升事务 CAS 与单会话、置顶/排序 SQL、迁移分类计数/空白删除/带草稿迁移/备份失败中止/幂等/恢复一致性、以及真实项目隔离与不含 Feature/主机/服务器作用域。未执行前不得记为通过。
+
+## 6. CR-209 增量：适用范围与残余空白清理（2026-12-28）
+
+- 关联 [CR-209](../PRD/CR-209-默认项目与办公项目纳入新会话草稿.md)、[LLD-CR200 §7](../LLD/LLD-CR200-新会话草稿与列表排序实现方案.md#7-cr-209-增量默认项目与办公项目纳入草稿生命周期2026-12-28)；用户 2026-12-28「确认修复」授权。
+- **数据模型不变**：仍复用 `setting_default`（`scope='project-draft:<projectId>'`、`key='chat.newSession.v1'`）保存默认项目与 `work` 办公项目的未发送新会话草稿；不新增表/字段/索引，不改 `session` 表结构，不改 JSON 字段或边界值。默认项目 `projectId='default'`、办公项目 `projectId` 均按原键存储，工作区与项目 AI 工作台共享同一行草稿。
+- **迁移版本衔接**：迁移完成标记由 `migration.cr200.v1` 升级为 `migration.cr200.v2`（`setting_default` `scope='global'`、`key='migration.cr200.v2'`，value JSON 结构沿用 `{done,version,finishedAt,backupPath,removedBlank,migratedDraft,skipped}`）。`migrate_cr200` 只检查 v2 标记：已有 v1 标记（CR-200 首轮清理）不阻止本次执行；v1 标记与历史备份保留不改写。未写入 v2 的数据根在下次启动时按既有 `collect_migration_candidates` 规则执行一次清理；候选条件不按 `project.type` 过滤，因此会覆盖旧路径在 `default` / `work` 项目产生的空白「新会话」行。
+- **清理范围与安全**：候选条件沿用 §4.2（普通项目会话、`serverId`/`featureId` 为空、`sessionRole='ordinary'`、无 `message`/`execution_session_turn`、无原生线程/确认轮、非运行中、无 worktree/归档/置顶、标题为「新会话」/「待生成任务标题」）；空白行备份后删除，带草稿行按项目迁移为项目草稿（已有较新项目草稿不覆盖）后删除旧行。备份文件沿用 `<数据目录>/backups/cr200-blank-sessions-<timestamp>.json` 前缀，先写临时文件/回读校验，备份失败中止不删数据不写标记，成功清理/迁移在 `IMMEDIATE` 事务中完成并写 v2 标记，重复启动幂等；`chat_restore_cr200_backup` 恢复后保持 v2 标记避免再次清理。
+- 验证记录：Rust 单测更新迁移标记断言并新增「v1 已完成仍执行 v2 清理残余空白」用例（编译检查通过，本机定向运行时链接超时未执行）；真实用户数据库迁移/备份执行未自动进行；`node scripts/verify-cr200-software.mjs` 35/35 通过（默认/办公项目草稿与提升，不涉及真实 SQLite 迁移）。结果见 [REPORT-CR209-默认项目办公项目草稿修复验证](../Test/REPORT-CR209-默认项目办公项目草稿修复验证.md)。

@@ -580,7 +580,8 @@ fn cr207_multiline_logic_isolated_from_document_sections_including_crlf() {
     ]);
     let run = fixture.automatic_candidate(&candidate);
     let result = automatic_reconcile(&fixture.conn, PID, &run).unwrap();
-    assert_eq!(result["state"], "succeeded", "{result:#}");
+    assert_eq!(result["state"], "partial", "{result:#}");
+    assert!(result.to_string().contains("field_change_not_safely_attributable"));
     let story = engine::local_requirements(&fixture.root)
         .unwrap()
         .into_iter()

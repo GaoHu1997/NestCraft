@@ -182,10 +182,56 @@ fn unavailable(model: &str, state: &str, reason: &str, note: &str, samples: Vec<
 }
 
 /// 自研评分额外拒绝负数、小数和科学记数法，避免它们被宽松解析成正整数。
+/// 当回复包含完整数字主段（>= 10 个有效整数）时，仅检查主数字段（含紧邻独立前导负号与尾随科学记数法），
+/// 避免模型开头复述题干中的范围表达（如 `"1-355"`）被误判为负数。
 fn invalid_numeric_text(text: &str) -> bool {
     static RE: LazyLock<regex::Regex> =
         LazyLock::new(|| regex::Regex::new(r"(?:[-−]\s*\d|\d\s*\.\s*\d|\d[eE][+-]?\d)").unwrap());
-    RE.is_match(text)
+    let target = match features::primary_number_span(text) {
+        Some((mut start, mut end, count)) if count >= 10 => {
+            let prefix = text[..start].trim_end();
+            if let Some(rest) = prefix.strip_suffix('-').or_else(|| prefix.strip_suffix('−')) {
+                let preceded_by_digit = rest
+                    .trim_end()
+                    .chars()
+                    .next_back()
+                    .is_some_and(|c| c.is_ascii_digit());
+                if !preceded_by_digit {
+                    start = rest.len();
+                }
+            }
+            let suffix = &text[end..];
+            let mut extra = 0usize;
+            let bytes = suffix.as_bytes();
+            if matches!(bytes.first(), Some(b'e' | b'E')) {
+                let mut i = 1;
+                if matches!(bytes.get(i), Some(b'+' | b'-')) {
+                    i += 1;
+                }
+                let d_start = i;
+                while bytes.get(i).is_some_and(u8::is_ascii_digit) {
+                    i += 1;
+                }
+                if i > d_start {
+                    extra = i;
+                }
+            }
+            end += extra;
+            &text[start..end]
+        }
+        _ => text,
+    };
+    RE.is_match(target)
+}
+
+/// 采样数字正文脱敏：跳过极短或纯数字占位密钥，避免本地代理占位 key 破坏模型输出数字序列。
+fn redact_sample_text(text: &str, key: &str) -> String {
+    let trimmed = key.trim();
+    if trimmed.len() >= 8 && !trimmed.bytes().all(|b| b.is_ascii_digit()) {
+        text.replace(trimmed, "***")
+    } else {
+        text.to_string()
+    }
 }
 
 pub(super) fn analyze(
@@ -345,25 +391,34 @@ pub(super) fn analyze(
 }
 
 /// 与公开参考记录匹配协议／推理档位；只作采样配置，不用于操控候选排名。
+/// 当目标格式（如 Responses）在参考库中无精确行时，回退参考同模型其他格式的推理档位以避免默认高思考耗尽额度，
+/// 但 `compatible` 仍严格按精确格式判定。
 fn sampling_condition(model: &str, api: ProbeApi) -> (Option<String>, Option<u64>, bool) {
     let bank: Value = serde_json::from_slice(BANK).expect("checked built-in metadata");
     let id = normalize_model_name(model);
     let format = api.format();
     let rows = bank["samplingConditions"][&id].as_array();
-    let row = rows.and_then(|rows| rows.iter().find(|r| r["format"] == format));
-    let effort = row
-        .and_then(|r| r["reasoning_effort"].as_str())
-        .filter(|e| !["default", "none", ""].contains(e))
-        .map(str::to_string);
+    let exact_row = rows.and_then(|rows| rows.iter().find(|r| r["format"] == format));
+    let extract_effort = |row: &Value| {
+        row["reasoning_effort"]
+            .as_str()
+            .filter(|e| !["default", "none", ""].contains(e))
+            .map(str::to_string)
+    };
+    let exact_effort = exact_row.and_then(extract_effort);
+    let fallback_effort = exact_effort
+        .clone()
+        .or_else(|| rows.and_then(|rows| rows.iter().find_map(extract_effort)));
     // Anthropic档位可能需要额外thinking契约；本轮不猜测转换。
-    let supported = row.is_some() && (api != ProbeApi::Messages || effort.is_none());
+    let supported = exact_row.is_some() && (api != ProbeApi::Messages || exact_effort.is_none());
     (
         if api == ProbeApi::Messages {
             None
         } else {
-            effort
+            fallback_effort
         },
-        row.and_then(|r| r["max_tokens"].as_u64())
+        exact_row
+            .and_then(|r| r["max_tokens"].as_u64())
             .filter(|limit| *limit > 0),
         supported,
     )
@@ -383,9 +438,11 @@ fn sample_body(
         (ProbeApi::Responses, Some(e)) => json!({"reasoning":{"effort":e}}),
         _ => Value::Null,
     };
-    // 每个整数及分隔符可占约三个输出 token，另留少量正文和推理空间。
-    let estimated = (count * 3 + 32) * if reasoning { 2 } else { 1 };
-    let requested = estimated.min(reference_max.unwrap_or(u64::MAX));
+    // 300+ 整数输出叠加默认思考模型推理过程时，900–2000 token 极易被思考耗尽而截断/空输出；
+    // 给足安全保底上限（正常结束不会多消耗 token），实际仍由 target.limits.apply 按模型配置裁剪。
+    let floor = if reasoning { 6144 } else { 4096 };
+    let estimated = ((count * 3 + 32) * if reasoning { 2 } else { 1 }).max(floor);
+    let requested = reference_max.map_or(estimated, |limit| estimated.min(limit.max(floor)));
     build_body(
         target,
         model,
@@ -439,7 +496,7 @@ fn request_sample(target: &Target, body: &Value) -> Result<SampleReply, (&'stati
         serde_json::to_vec(body).map_err(|_| ("REQUEST_FAILED", "采样请求构造失败".into()))?;
     let agent = ureq::AgentBuilder::new()
         .redirects(0)
-        .timeout(Duration::from_secs(45))
+        .timeout(Duration::from_secs(120))
         .build();
     let start = Instant::now();
     let request = super::apply_auth(
@@ -494,7 +551,13 @@ fn request_sample(target: &Target, body: &Value) -> Result<SampleReply, (&'stati
             super::MAX_STREAM_BYTES,
         )
         .and_then(|capture| capture.into_responses_body())
-        .map_err(|note| ("INVALID_RESPONSE", note))?;
+        .map_err(|note| {
+            if note.contains("超时") {
+                ("TIMEOUT", "指纹采样超时，本条未生成数字。".into())
+            } else {
+                ("INVALID_RESPONSE", note)
+            }
+        })?;
         return Ok(SampleReply::Response(super::JsonResponse {
             status,
             body,
@@ -744,7 +807,7 @@ pub(super) fn probe(
             code = "INVALID_SEQUENCE".into();
             error = "数字回复超过采样大小限制。".into();
         }
-        let safe = redact(&text, &target.key);
+        let safe = redact_sample_text(&text, &target.key);
         outputs.push(Output {
             text: safe.clone(),
             expected_count: count,
@@ -829,8 +892,39 @@ struct SampledChallenge {
     interrupted: bool,
 }
 
-/// 单道挑战取样：沿用既有非流式请求、429 等待重试（一轮只重试一次）、超时、
-/// 截断、空输出、负数/小数/科学记数法拒绝与 64KB 上限；不修改其他题目状态。
+fn is_unsupported_reasoning_param(status: u16, body: &Value) -> bool {
+    if status != 400 {
+        return false;
+    }
+    let message = body
+        .pointer("/error/message")
+        .or_else(|| body.get("message"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    (message.contains("unsupported")
+        || message.contains("unknown")
+        || message.contains("invalid")
+        || message.contains("not supported"))
+        && ["reasoning_effort", "reasoning"]
+            .iter()
+            .any(|p| message.contains(p))
+}
+
+fn strip_reasoning_param(body: &Value) -> Option<Value> {
+    let obj = body.as_object()?;
+    if !obj.contains_key("reasoning_effort") && !obj.contains_key("reasoning") {
+        return None;
+    }
+    let mut cloned = obj.clone();
+    cloned.remove("reasoning_effort");
+    cloned.remove("reasoning");
+    Some(Value::Object(cloned))
+}
+
+/// 单道挑战取样：沿用既有非流式请求、429 等待重试（一轮只重试一次，上限 10s）、
+/// 400 不支持推理参数自动去参降级重试、超时、截断、空输出、负数/小数/科学记数法拒绝与 64KB 上限；
+/// 不修改其他题目状态。
 #[allow(clippy::too_many_arguments)]
 fn sample_challenge(
     target: &Target,
@@ -874,10 +968,11 @@ fn sample_challenge(
         Some(body) => {
             attempts = 1;
             let initial = request_sample(target, body);
-            if let Ok(SampleReply::Restricted(reason)) = &initial {
-                if reason.kind == RestrictionKind::Rate
-                    && !*retry_used
-                    && reason.retry_after.is_some_and(|n| n <= 3)
+            match &initial {
+                Ok(SampleReply::Restricted(reason))
+                    if reason.kind == RestrictionKind::Rate
+                        && !*retry_used
+                        && reason.retry_after.is_some_and(|n| n <= 10) =>
                 {
                     let until =
                         Instant::now() + Duration::from_secs(reason.retry_after.unwrap_or(0));
@@ -895,11 +990,19 @@ fn sample_challenge(
                     } else {
                         initial
                     }
-                } else {
-                    initial
                 }
-            } else {
-                initial
+                Ok(SampleReply::Response(r))
+                    if !cancelled.load(Ordering::SeqCst)
+                        && is_unsupported_reasoning_param(r.status, &r.body) =>
+                {
+                    if let Some(fallback_body) = strip_reasoning_param(body) {
+                        attempts += 1;
+                        request_sample(target, &fallback_body)
+                    } else {
+                        initial
+                    }
+                }
+                _ => initial,
             }
         }
     };
@@ -967,6 +1070,7 @@ fn sample_challenge(
                     .map(|r| json!(r))
                     .unwrap_or(Value::Null);
                 usage = numeric_usage(&r.body["usage"]);
+                let reasoning_tokens = usage["reasoning_tokens"].as_u64().filter(|&n| n > 0);
                 if matches!(
                     finish.as_str(),
                     Some(
@@ -978,11 +1082,23 @@ fn sample_challenge(
                     )
                 ) {
                     code = "TRUNCATED_OUTPUT".into();
-                    error = "数字输出未完整结束，本条不参与排名。".into();
+                    error = match (reasoning_tokens, effective_max) {
+                        (Some(rt), Some(limit)) => format!(
+                            "数字输出未完整结束（思考消耗 {} / 输出上限 {}），本条不参与排名。",
+                            rt, limit
+                        ),
+                        _ => "数字输出未完整结束，本条不参与排名。".into(),
+                    };
                     text.clear();
                 } else if text.is_empty() {
                     code = "EMPTY_VISIBLE_OUTPUT".into();
-                    error = "接口没有返回可见数字。".into();
+                    error = match (reasoning_tokens, effective_max) {
+                        (Some(rt), Some(limit)) => format!(
+                            "接口没有返回可见数字（思考消耗 {} / 输出上限 {}）。",
+                            rt, limit
+                        ),
+                        _ => "接口没有返回可见数字。".into(),
+                    };
                 } else if invalid_numeric_text(&text) {
                     code = "INVALID_SEQUENCE".into();
                     error = "回复含负数、小数或科学记数法，本条不参与排名。".into();
@@ -1001,7 +1117,7 @@ fn sample_challenge(
         code = "INVALID_SEQUENCE".into();
         error = "数字回复超过采样大小限制。".into();
     }
-    let safe = redact(&text, &target.key);
+    let safe = redact_sample_text(&text, &target.key);
     let duration_ms = began.elapsed().as_millis() as u64;
     let nums = features::parse_numbers(&safe);
     let minimum = features::minimum_numbers(count);
@@ -2206,5 +2322,122 @@ mod tests {
         assert!(detect_carry_contains("cr201-carry-bound-8"));
         clear_detect_carry();
         assert_eq!(detect_carry_len(), 0);
+    }
+
+    #[test]
+    fn sample_budget_and_responses_effort_fallback_protect_reasoning_models() {
+        let t = Target::new(
+            "http://127.0.0.1/v1/responses".into(),
+            ProbeApi::Responses,
+            "1".into(),
+            vec![],
+            Default::default(),
+        );
+        let body_std = sample_body(&t, "custom-model", "prompt", 300, false, None, None);
+        assert!(body_std["max_output_tokens"].as_u64().unwrap() >= 4096);
+        let body_reason = sample_body(&t, "kimi-k3", "prompt", 300, true, Some("low"), None);
+        assert!(body_reason["max_output_tokens"].as_u64().unwrap() >= 6144);
+        assert_eq!(body_reason["reasoning"]["effort"], "low");
+
+        // deepseek-v4.1-flash-1017 在参考库仅登记 chat_completions(low)，Responses 模式下可回退取 low 档位，compatible 保持 false。
+        let (effort, _ref_max, compatible) =
+            sampling_condition("magpie-2/group/deepseek-v4.1-flash-1017", ProbeApi::Responses);
+        assert_eq!(effort.as_deref(), Some("low"));
+        assert!(!compatible);
+    }
+
+    #[test]
+    fn invalid_numeric_text_ignores_leading_range_prose_but_rejects_bad_payload() {
+        let nums: Vec<String> = (1..=30).map(|i| ((i * 11) % 350 + 1).to_string()).collect();
+        let with_range_intro = format!("以下是 30 个 1-355 的整数：\n{}", nums.join(", "));
+        assert!(!invalid_numeric_text(&with_range_intro));
+
+        let with_negative = format!("以下是 1-355 的整数：\n{}, -12, 45", nums.join(", "));
+        assert!(invalid_numeric_text(&with_negative));
+
+        let with_decimal = format!("结果：\n{}, 3.14, 45", nums.join(", "));
+        assert!(invalid_numeric_text(&with_decimal));
+    }
+
+    #[test]
+    fn short_placeholder_key_does_not_corrupt_numbers_and_400_reasoning_param_retries() {
+        let (model, outputs) = fixture_model_and_outputs();
+        let challenges = fixture_challenges(&outputs);
+        let replies = vec![
+            (
+                400,
+                json!({"error":{"message":"Unsupported parameter: reasoning_effort"}}),
+            ),
+            (
+                200,
+                json!({"choices":[{"message":{"content":outputs[0].text},"finish_reason":"stop"}]}),
+            ),
+            (
+                200,
+                json!({"choices":[{"message":{"content":outputs[1].text},"finish_reason":"stop"}]}),
+            ),
+            (
+                200,
+                json!({
+                    "choices":[{"message":{"content":""},"finish_reason":"length"}],
+                    "usage":{"completion_tokens":6144,"completion_tokens_details":{"reasoning_tokens":6144}}
+                }),
+            ),
+        ];
+        let (mut target, server) = loopback_server(replies);
+        target.key = "1".into();
+        let cancelled = AtomicBool::new(false);
+        let mut retry_used = false;
+        // 第 1 题携带 reasoning_effort=low 遭遇 400 后应自动去参重试并成功，且短密钥 "1" 不破坏数字。
+        let s0 = sample_challenge(
+            &target,
+            &model,
+            true,
+            &cancelled,
+            &mut retry_used,
+            0,
+            &challenges[0].0,
+            challenges[0].1,
+            Some("low"),
+            None,
+        );
+        assert_eq!(s0.detail["status"], "ok");
+        assert!(!s0.output.text.contains("***"));
+        assert_eq!(s0.meta["attempts"], 2);
+
+        let s1 = sample_challenge(
+            &target,
+            &model,
+            false,
+            &cancelled,
+            &mut retry_used,
+            1,
+            &challenges[1].0,
+            challenges[1].1,
+            None,
+            None,
+        );
+        assert_eq!(s1.detail["status"], "ok");
+
+        // 第 3 题因思考耗尽被截断时应清晰提示思考消耗与输出上限。
+        let s2 = sample_challenge(
+            &target,
+            &model,
+            true,
+            &cancelled,
+            &mut retry_used,
+            2,
+            &challenges[2].0,
+            challenges[2].1,
+            None,
+            None,
+        );
+        assert_eq!(s2.detail["reasonCode"], "TRUNCATED_OUTPUT");
+        assert!(s2.detail["error"].as_str().unwrap().contains("思考消耗 6144"));
+
+        let requests = server.join().unwrap();
+        assert_eq!(requests.len(), 4);
+        assert_eq!(requests[0]["reasoning_effort"], "low");
+        assert!(requests[1].get("reasoning_effort").is_none());
     }
 }

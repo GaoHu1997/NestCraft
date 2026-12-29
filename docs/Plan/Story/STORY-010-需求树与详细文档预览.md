@@ -219,3 +219,17 @@ parent: FEAT-003
 | AC-STORY-010-49 | 给定含 300+ 篇 `docs/Plan` 文档的项目，当首次及再次进入「需求」页，则完整源清单在磁盘未变化时复用指纹缓存，不重读全文、不重解析 AC/场景；单篇文件读取使用目录级句柄钉扎（保留链接/重解析点拒绝、根一致性、响应预算与文件数上限），单趟清单扫描从秒级降到百毫秒级；任一篇文件内容/大小/修改时间或路径集合变化、或写操作后刷新时，清单与索引重新计算且与磁盘一致，不返回旧内容。 | 本机实测对比 + Rust 定向单测（缓存命中/失效/变更后一致/安全回归） |
 | AC-STORY-010-50 | 给定进入「需求」页且源清单或当前文档仍在读取，则需求树显示骨架行、阅读区显示文档骨架与可读状态文本（`role="status"`），读取在约 150 ms 内完成时不闪现骨架；加载结束后骨架立即替换为真实内容；`prefers-reduced-motion: reduce` 时骨架与旋转动画停止动效；窄屏与浅/深色下不溢出、不遮挡工具栏。 | 原型检查 + 软件隔离截图对照（浅/深、1440×900 与窄屏）+ 动效降级检查 |
 - 实现范围：原型 `requirements-mindmap.js`、`requirements-workspace.css`、`data.js`；正式软件 `requirementMindmap.ts`（灯笼布局与空间预留）、`RequirementMindmapPane.tsx`（顶部按钮、展开态、网格面板、收起清理、灯笼节点类）、`projects.css`、`src/smoke/design-preview.ts` 夹具；测试脚本与报告见验证记录。
+
+<a id="cr208"></a>
+## CR-208：需求树逆向特性评分标记（2026-12-28，仅需求与设计，未授权编码）
+
+- 来源：用户提出「在需求树增加一个标记，如果是 ai 逆向出来的特性，需要标记上评分」；问答确认标记数据存 DB 台账、树内只读展示、仅 Feature。归属 FEAT-003；评分语义与台账归属 FEAT-005／STORY-142 AC-41～45、流程节点归属 FEAT-031／STORY-170 AC-60～63，均为跨域关联非第二父项。[CR-208](../../PRD/CR-208-逆向特性评分节点与需求树评分标记.md)／[UI-CR208-v1](../../UI/文档/UI-CR208-需求树逆向特性评分标记设计.md)／[唯一入口](../../UI/仿真原型UI.html?design=requirement-score-cr208)。
+- 设计稿验证 `node scripts/verify-cr208-design.mjs`（[REPORT-CR208-设计验证](../../Test/REPORT-CR208-设计验证.md)）；2026-12-28 用户「授权编码」后已实现：`src/api/index.ts` 新增只读封装 `reverseRequirementScoresList`；新增 `src/modules/projects/reverseScore.ts`（`deriveFeatureScoreView`）与 `ReverseScoreView.tsx`（`ReverseScoreMark`/`ReverseScoreDetail`）；`RequirementsReading.tsx` 需求树 Feature 行尾标记与详情评分块、`RequirementMindmapPane.tsx` 导图节点紧凑标记与右侧详情评分块、`projects.css` 主题令牌样式；未改 `requirementMindmap.ts` 几何。软件隔离验证 `node scripts/verify-cr208-software.mjs` **59/59、0 页面错误、20 图**（[REPORT-CR208-软件实现验证](../../Test/REPORT-CR208-软件实现验证.md)）；`tsc --noEmit`、`npm run build` exit 0；`verify-cr189-software.mjs` 36/36 回归通过。真实 Tauri/WebView2 与真实台账数据未验证。
+
+| 编号 | 给定／当／则 | 验证方式 |
+| --- | --- | --- |
+| AC-STORY-010-51 | 给定需求树渲染 Feature 节点，则仅当来源台账存在 `origin=ai-reverse` 记录时显示评分标记；本地人工创建、无来源记录的 Feature 不显示标记；Epic／Story 不新增评分标记。 | 通过（隔离组件验证：FEAT-010 本地人工与无来源 FEAT-200 无标记，Epic／Story／Vision 无标记，FEAT-101 等 6 个 AI 逆向特性有标记） |
+| AC-STORY-010-52 | 给定 Feature 有评分记录，则文档哈希与当前一致的最近有效评分按档位显示分值（高 80–100 绿／中 60–79 琥珀／低 0–59 红，附可读文本，不单靠颜色）；无评分显示「未评分」；评分后文档被人工修改显示「评分已过期」并保留历史查看，不把旧分当作当前版本分数。 | 通过（隔离组件验证：高 86／中 72／低 47 档位与 aria、未评分、过期不露旧分 73、历史保留；`hashScanState=scan_failed` 降级为未评分） |
+| AC-STORY-010-53 | 给定用户点击或键盘聚焦评分标记，则详情面板显示总分、三项分项及来源（宿主确定性／模型参考）、评分模型与提供方、提示词版本、评分时间、运行、对应文档版本与历史评分；面板不提供按分覆盖／采纳／删除／验收操作。 | 通过（隔离组件验证：键盘 Enter 激活、详情全字段、固定声明原文、无任何写操作入口、源码无写命令调用）；真实桌面未验证 |
+| AC-STORY-010-54 | 给定评分台账读取失败或为空，则需求树按原结构正常加载展示，标记降级为「未评分」或不显示，不阻塞树加载；人工已确认的条目可附加「已确认」标识，不移除来源与评分历史。 | 部分通过：空台账/查询失败/scan_failed 降级与不阻塞通过（28 行正常、无未捕获错误）；**「已确认」附加标未实现**（现有数据结构无人工确认字段，D-208-02 遗留） |
+| AC-STORY-010-55 | 给定浅/深主题、1440×900／1100×700／390×844 视口，则标记不改变既有层级、编号、模型灯笼、折叠、详情与滚动交互；无横向溢出；滚动区域按 `UI-SCROLL-001`（700ms）只在实际滚动时显示滚动条。 | 通过（隔离组件验证：浅深主题、三视口无溢出、折叠/导图几何/CR-189 36/36 回归、树与详情/导图面板 UI-SCROLL-001 700ms 动态）；导图紧凑标记设计稿未定义（D-208-04）待补设计后复核 |

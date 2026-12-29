@@ -1,4 +1,5 @@
 import { CliLogo, Icon } from "@/components/icons";
+import { ChatWelcome, type ChatProjectDisplay } from "./ChatWelcome";
 import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { renderMarkdown } from "@/components/ui";
 import { useToast } from "@/components/ui";
@@ -941,6 +942,9 @@ export function MessageList(props: {
   onRestoreTurn?: (userMsg: UiMessage, checkpoint: ChatTurnCheckpoint | null) => void;
   /** CR-116：阅读列左右把手，由 ChatPanel 注入；渲染在消息滚动区外层的定位容器内。 */
   columnHandles?: React.ReactNode;
+  /** CR-210：空会话简洁欢迎态所需的项目展示信息。 */
+  projectInfo?: ChatProjectDisplay | null;
+  office?: boolean;
 }) {
   const boxRef = useRef<HTMLDivElement | null>(null);
   const stickRef = useRef(true);
@@ -1089,15 +1093,25 @@ export function MessageList(props: {
   }, []);
 
   if (props.msgs.length === 0 && !props.stepsSlot && !props.working) {
-    return (
-      <div className="chat-msgs chat-zcode-messages" style={{ justifyContent: "center" }}>
-        <div className="chat-empty">
-          <div className="chat-empty-icon" aria-hidden>
-            <Icon name="message" size={26} />
+    if (props.readOnly) {
+      return (
+        <div className="chat-msgs chat-zcode-messages" style={{ justifyContent: "center" }}>
+          <div className="chat-empty">
+            <div className="chat-empty-icon" aria-hidden>
+              <Icon name="message" size={26} />
+            </div>
+            <div className="chat-empty-title">暂无过程记录</div>
+            <div className="small">该子智能体尚未上报正文或工具调用。</div>
           </div>
-          <div className="chat-empty-title">{props.readOnly ? "暂无过程记录" : "开始新的对话"}</div>
-          <div className="small">{props.readOnly ? "该子智能体尚未上报正文或工具调用。" : "在下方输入消息；@ 可引用项目文件与知识库，/ 选择能力"}</div>
         </div>
+      );
+    }
+    return (
+      <div className="chat-msgs-wrap">
+        <div className="chat-msgs chat-zcode-messages">
+          <ChatWelcome projectInfo={props.projectInfo} office={props.office} />
+        </div>
+        {props.columnHandles}
       </div>
     );
   }

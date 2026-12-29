@@ -145,7 +145,8 @@ check("更改定时草稿暂停未来执行且保存输入保留revision", () =>
   assert.equal(payload.dirty, undefined); assert.equal(payload.status, undefined);
 });
 
-const reverse = methods.flowTemplate("reverse", [], [], [], exact);
+// 默认模板已升级为 reverse@7；此段保留 reverse@6 显式版本的原契约回归。
+const reverse = methods.reverseTemplate([], [], [], 6, exact);
 const reverseNode = id => reverse.nodes.find(node => node.id === id);
 const evidenceIds = ["evidence-interaction", "evidence-service", "evidence-integration"];
 const producers = ["scan", ...evidenceIds, "extract"];
@@ -302,7 +303,7 @@ check("定向回补控件保留通用目标文案", () => {
 
 console.log(JSON.stringify({ passed: checks.length, checks, historyFixture: historyRef,
   coverageChanges: [
-    "旧默认reverse@5的18节点/四资料/两阶段回补改为已保存历史夹具兼容测试；当前默认reverse@6的13节点自动登记并补齐四类设计资料另行实测，不倒退模板。",
+    "旧默认reverse@5的18节点/四资料/两阶段回补改为已保存历史夹具兼容测试；reverse@6显式版本保留13节点自动登记并补齐四类设计资料，默认reverse@7新增非阻断评分节点（见 verify-cr208-template.mjs），不倒退模板。",
     "旧Claude-only受限评审默认断言由当前exact执行器同源及重复席位测试替代，不恢复已废弃的品牌门禁。",
     "旧1800秒producer默认与原生reverse-default@4源文本解析不作为当前默认要求；当前3600秒/重试预算/自动登记及历史v2-v5无迁移测试取代。",
   ], unverified: ["后端图校验/执行", "完整桌面视觉", "UI-SCROLL-001动态与设计/软件成对证据"] }, null, 2));
