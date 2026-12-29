@@ -7,7 +7,11 @@
 - 收录范围：v0.0.19 发布之后工作区新增的正式成果——CR-212 AI 会话框四项体验调整、CR-213 任务编排模板管理与任务行操作（设计中）、CR-214 重构前重大问题分析编排模板（合成设计）、CR-215 AI 会话引用空态递归与 `!` 指定任务 CLI、CR-216 数据库设计模型迁入应用数据库（一表一模型）、BUG-071 首发即时回显与连续计时、BUG-072 Java 注解与依赖类跳转修复、BUG-073 逆向自动对账映射重复导致评分无目标修复，以及相应需求／设计／方案／原型／验证脚本与文档同步。根目录临时文件、`.local`、参考资料、忽略的验证证据和构建产物不纳入；各成果验收状态沿用源文档（CR-213／CR-214 为设计或合成阶段），不因发布自动转为已验收。
 - 本地检查：`npm run build`（tsc + Vite）通过（23.89s）；`cargo check --manifest-path src-tauri/Cargo.toml --offline --locked --all-targets` exit 0（3 分 23 秒）；改动相关模块定向单测 110 passed／0 failed（design_model、lsp、reverse_score、reverse_reconcile_store lifecycle、reverse_template、runtime，52.77s）；`git diff --check` 通过。
 - 发布顺序：暂存并审查正式改动 → 普通提交和推送 main → 等待同一提交 CI 成功 → 推送新 `v0.0.20` 标签 → 核对 Release Windows Portable 构建与资产。失败则修复后重新 CI；不强推、不移动旧标签。
-- 当前状态：版本同步与本地检查已通过；远端提交、CI、标签与 Release 结果待执行后回填。
+- 首次提交：`df522b5d53b3e64c35dad5efe445502e1ca1feff`（`release: v0.0.20（CR-212~216 与 BUG-071~073 成果发布）`）已普通推送 main，140 个文件，未纳入根目录临时文件、`.local`、`docs/Test` 等忽略内容。推送时本机配置的 GitHub 代理（`127.0.0.1:10808`）未运行，改用无代理直连并重试成功；未修改仓库或全局代理配置。
+- CI：run `52509504562`（同一提交 `df522b5`）**success**，耗时 1 小时 6 分 49 秒。`npm ci`、前端类型检查与 Vite 构建、`cargo check --all-targets` 均通过；完整 Rust 单测 **4246 passed／0 failed／102 ignored／33 filtered out**（2995.98s）。
+- 标签与构建：`v0.0.20` 已普通推送（带注释标签，指向 `df522b5`，`v0.0.19` 及更早标签未移动），触发 Release Windows Portable `52520690001`，**success**（约 37 分钟：版本校验、前端构建、Tauri release 编译、资产打包上传与 GitHub Release 发布全部通过）。
+- Release 核验（2026-12-29）：`releases/latest` 指向 `v0.0.20`，非草稿、非预发布，四项资产齐全。exe `NestCraft_0.0.20_x64_portable.exe` 167,411,200 字节，asset digest `sha256:991c43be99ab13cb8e3cd632a6f19a1347197158a9471a52a6b921a34c16657d`；zip 61,747,339 字节，digest `sha256:81bde5565dc0273de461be9d62ad820ecdaee4ae30fc3a3e6afcdb95189e1064`；`.sha256` 与 `nestcraft-win64.json` 已下载核对：清单 `version=0.0.20`、exe 下载地址、大小与 sha256 与 asset digest 一致，`.sha256` 文件哈希值一致。未下载完整 exe 复算二进制哈希或读取 VersionInfo，GUI 启动与真实桌面验收未执行。
+- 当前状态：v0.0.20 版本同步、CI 与 Windows x64 免安装构建均成功，Release 已发布。仅回填发布文档；软件快照固定于 `df522b5`，本机 `D:\devlop\NestCraft_portable` 未替换，既有真实桌面／模型／数据库／视觉与逐项用户验收边界保持不变。
 
 ## v0.0.19 发布集成（2026-12-29）
 
