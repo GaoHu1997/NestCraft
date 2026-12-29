@@ -8,7 +8,11 @@
 - v0.0.18 CI 失败修复：上一版提交 `336b822` 的 GitHub CI（run `52189356001`）Rust 单测 4227 passed／3 failed（`cr207_multiline_logic_isolated_from_document_sections_including_crlf`、`reverse_v6_full_pipeline_auto_reconciles_fullstack_repo_protects_manual_edits_and_augments_v2`、`fail_cancel_retry_history_and_late_result`）。工作区已有源码／断言更新修复前两项与第三项中的失败语义；本轮补齐 `reverse_v6_e2e_tests.rs` 夹具：按 CR-207 新合同为三个分片事实提供合格且互不相同的 `storyTitle`（动作＋业务对象）、`epicTitle`／`featureTitle`／`logicalDesign`，并改为只解析 prompt 中第一个 JSON 对象的上下文，避免被宿主追加的合同说明打断；第 2 轮同样补齐并按新合同重读。属测试夹具对齐，不改变产品逻辑与断言标准。
 - 本地检查：`npm run build`（tsc + Vite）通过；`cargo check --manifest-path src-tauri/Cargo.toml --offline --locked --all-targets` exit 0（4 分 13 秒）；上述三项原失败用例定向运行全部通过（1 passed、1+1 passed、1 passed）；`git diff --check` 通过（已移除 STORY-061 文件末尾多余空行）。
 - 发布顺序：暂存并审查正式改动 → 普通提交和推送 main → 等待同一提交 CI 成功 → 推送新 `v0.0.19` 标签 → 核对 Release Windows Portable 构建与资产。失败则修复后重新 CI；不强推、不移动旧标签。
-- 当前状态：版本同步、夹具修复与本地检查已通过；远端提交、CI、标签与 Release 结果待执行后回填。
+- 首次提交：`ebce7d855f552f5e309476742c1b9d0e91d2ff63`（`release: v0.0.19（CR-208~211 与 BUG-067~070 成果发布）`）已普通推送 main，120 个文件（含 35 个新增正式文件），未纳入根目录临时文件、`.local`、`docs/Test` 等忽略内容。推送时本机配置的 GitHub 代理（`127.0.0.1:10808`）未运行，改用无代理直连并重试成功；未修改仓库或全局代理配置。
+- CI：run `52417639696`（同一提交 `ebce7d8`）**success**，耗时 55 分 24 秒。`npm ci`、前端类型检查与 Vite 构建、`cargo check --all-targets` 均通过；完整 Rust 单测 **4246 passed／0 failed／102 ignored／33 filtered out**（2337.21s），v0.0.18 的三项失败已全部通过。慢的原因为 `cargo test --lib` 在 CI 上单线程串行（`--test-threads=1`）运行 4200+ 项含进程、文件系统与 loopback HTTP 的集成用例，属流水线既有设计，非卡住。
+- 标签与构建：`v0.0.19` 已普通推送（带注释标签，指向 `ebce7d8`，旧标签未移动），触发 Release Windows Portable `52426122857`，**success**（约 31 分钟：版本校验、前端构建、Tauri release 编译、资产打包上传与 GitHub Release 发布全部通过）。
+- Release 核验（2026-12-29）：`releases/latest` 指向 `v0.0.19`，非草稿、非预发布，四项资产齐全。exe `NestCraft_0.0.19_x64_portable.exe` 166,419,456 字节，asset digest `sha256:d4995b18728e55ca9f3fdf4f60f2d4edb20aeaea61fe1c901d86e000255b3a0c`；zip 61,413,513 字节，digest `sha256:667898f9b15bd27e58c9f8a84e197c12539eae20470d73ca5b784c1492b2ceba`；`.sha256` 与 `nestcraft-win64.json` 已下载核对：清单 `version=0.0.19`、exe 下载地址、大小与 sha256 与 asset digest 一致，`.sha256` 文件哈希值一致。未下载完整 exe 复算二进制哈希或读取 VersionInfo，GUI 启动与真实桌面验收未执行。
+- 当前状态：v0.0.19 版本同步、CI 与 Windows x64 免安装构建均成功，Release 已发布。仅回填发布文档；软件快照固定于 `ebce7d8`，本机 `D:\devlop\NestCraft_portable` 未替换，既有真实桌面／模型／数据库／视觉与逐项用户验收边界保持不变。
 
 ## v0.0.18 发布集成（2026-12-26）
 
