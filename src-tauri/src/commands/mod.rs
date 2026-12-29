@@ -3,6 +3,8 @@
 pub mod ai_tools;
 pub mod capabilities;
 pub mod database;
+// CR-216：数据库设计模型（一表一模型）持久化与只读查询，不写项目 docs/DB 文件。
+pub mod design_model;
 pub mod chat;
 pub mod chat_binding;
 pub mod chat_checkpoints;

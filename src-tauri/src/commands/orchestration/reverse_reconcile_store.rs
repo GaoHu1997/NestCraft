@@ -266,8 +266,21 @@ pub(crate) fn automatic_reconcile(
     let mut parent_ids = BTreeSet::new();
 
     for _ in 0..MAX_AUTO_BATCHES {
-        let mut review =
-            load_review_with_source_cache(conn, project_id, run_id, &mut verified_source_hash)?;
+        let mut review = match load_review_with_source_cache(
+            conn,
+            project_id,
+            run_id,
+            &mut verified_source_hash,
+        ) {
+            Ok(review) => review,
+            Err(error) => {
+                // 已应用批次的结果已落盘，必须保留在 partial 回执中；否则后续批次读取失败
+                // 会把此前 create/update 计数与 targets 全部抹成 0，评分节点也随之失去目标。
+                first_error = Some(error);
+                finished = true;
+                break;
+            }
+        };
         resolve_claimed_sibling_false_renames(&mut review);
         for item in &review.items {
             if item.comparison.kind != "story" {
@@ -1810,6 +1823,13 @@ fn upsert_mapping(
     }
     all_confirmed_paths.extend(confirmed_paths.iter().cloned());
     let now = crate::models::now_ms();
+    // 编号被新一轮逆向重新创建后，旧运行指向同一实体编号的映射已失效；实体与已确认映射
+    // 必须保持一对一，否则下一轮比较会因重复 entityId 报 reverse_reconcile_mapping_duplicate。
+    conn.execute(
+        "DELETE FROM reverse_reconcile_mapping WHERE projectId=?1 AND entityId=?2 AND mappingId<>?3",
+        params![project_id, entity_id, comparison.identity_id],
+    )
+    .map_err(|error| error.to_string())?;
     conn.execute("INSERT INTO reverse_reconcile_mapping(projectId,mappingId,candidateAnchor,kind,entityId,parentEntityId,codeFieldsJson,localFieldsJson,confirmedPathsJson,criterionMappingsJson,updatedAt) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11) ON CONFLICT(projectId,mappingId) DO UPDATE SET candidateAnchor=excluded.candidateAnchor,kind=excluded.kind,entityId=excluded.entityId,parentEntityId=excluded.parentEntityId,codeFieldsJson=excluded.codeFieldsJson,localFieldsJson=excluded.localFieldsJson,confirmedPathsJson=excluded.confirmedPathsJson,criterionMappingsJson=excluded.criterionMappingsJson,updatedAt=excluded.updatedAt",
         params![project_id,comparison.identity_id,comparison.candidate_anchor,comparison.kind,entity_id,comparison.parent_entity_id,serde_json::to_string(&next_code).map_err(|error|error.to_string())?,serde_json::to_string(&next_local).map_err(|error|error.to_string())?,serde_json::to_string(&all_confirmed_paths).map_err(|error|error.to_string())?,serde_json::to_string(&criterion_mappings).map_err(|error|error.to_string())?,now]).map_err(|error|error.to_string())?;
     Ok(())

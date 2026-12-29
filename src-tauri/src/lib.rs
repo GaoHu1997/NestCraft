@@ -311,6 +311,8 @@ pub fn run() {
             // CR-208 / FEAT-005：逆向特性评分台账（宿主写入校验 + 需求树只读查询）
             commands::orchestration::reverse_score::reverse_requirement_score_upsert,
             commands::orchestration::reverse_score::reverse_requirement_scores_list,
+            // CR-216：数据库设计模型只读查询（一表一模型；模型存应用 SQLite）
+            commands::design_model::design_model_list,
             commands::orchestration::orchestration_authorize,
             commands::orchestration::orchestration_flow_list,
             commands::orchestration::orchestration_flow_get,
@@ -927,6 +929,7 @@ pub fn run() {
             commands::lsp::lsp_plugin_config_detect,
             commands::lsp::lsp_plugin_config_save,
             commands::lsp::lsp_status,
+            commands::lsp::lsp_prewarm,
             commands::lsp::lsp_sync_document,
             commands::lsp::lsp_navigate,
             commands::lsp::lsp_hover,

@@ -1,4 +1,4 @@
-// CR-210 / UI-CR210-v1.1 设计稿验证：仅验证可操作设计稿，不代表正式软件实现或用户验收。
+// CR-210 / UI-CR210-v1.2 设计稿验证：仅验证可操作设计稿，不代表正式软件实现或用户验收。
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
@@ -9,7 +9,7 @@ const root = process.cwd();
 const dir = path.join(root, 'docs/UI/chat-new-cr210');
 const entry = path.join(dir, 'index.html');
 const wrapper = path.join(root, 'docs/UI/仿真原型UI.html');
-const shotDir = path.join(root, 'docs/Test/screenshots/cr210-design');
+const shotDir = path.join(root, 'docs/Test/screenshots/bug071-design');
 fs.mkdirSync(shotDir, { recursive: true });
 
 const hashes = {};
@@ -230,8 +230,33 @@ try {
 
   /* ========== 6. 首条消息发送原地转正式会话 ========== */
   await page.locator('#chatInput').fill('帮我排查登录刷新令牌的时钟偏差问题。');
-  await page.locator('#sendBtn').click();
-  await page.waitForTimeout(100);
+  await page.locator('#addRefBtn').click();
+  const firstFrame = await page.evaluate(() => {
+    document.getElementById('sendBtn').click();
+    return new Promise((resolve) => requestAnimationFrame(() => resolve({
+      visible: !document.getElementById('messages').hidden && document.getElementById('welcomeStage').hidden,
+      text: document.querySelector('#messages .user')?.textContent,
+      assistant: document.querySelectorAll('#messages .assistant').length,
+      clock: document.getElementById('firstClock')?.textContent,
+      count: document.getElementById('historyCount').textContent,
+      input: document.getElementById('chatInput').value,
+    })));
+  });
+  check('首帧已展示用户原文与引用、清输入、启动唯一计时，不提前计数或展示答复', firstFrame.visible && firstFrame.text?.includes('时钟偏差问题。') && firstFrame.text?.includes('@ README.md') && firstFrame.assistant === 0 && firstFrame.clock === '0 秒' && firstFrame.count === '4 / 4' && firstFrame.input === '', JSON.stringify(firstFrame));
+  await shot('11-first-frame-light.png');
+  await page.waitForFunction(() => document.querySelector('#messages .first-status [role=status]')?.textContent === '等待模型响应');
+  const waiting = await page.evaluate(() => ({ clock: document.querySelector('#firstClock')?.textContent, count: document.querySelector('#historyCount').textContent, rows: document.querySelectorAll('#messages .user').length, replies: document.querySelectorAll('#messages .assistant').length }));
+  check('写入后原位转正式；等待连接时秒数继续、用户气泡只有一个、无提前回复', Number.parseInt(waiting.clock) >= 2 && waiting.count === '5 / 5' && waiting.rows === 1 && waiting.replies === 0, JSON.stringify(waiting));
+  await shot('12-model-wait-light.png');
+  const firstId = await page.locator('body').getAttribute('data-selected');
+  await page.locator('.hist-row[data-session="c-1"]').click();
+  check('切至旧会话不显示首发临时气泡或计时', await page.locator('#firstClock').count() === 0 && !(await page.locator('#messages').textContent()).includes('时钟偏差问题。'));
+  await page.locator(`.hist-row[data-session="${firstId}"]`).click();
+  check('返回同会话接回同一计时', Number.parseInt(await page.locator('#firstClock').textContent()) >= Number.parseInt(waiting.clock));
+  await page.waitForSelector('#messages .assistant');
+  check('约第 6 秒收到第一段，计时仍连续', Number.parseInt(await page.locator('#firstClock').textContent()) >= 6);
+  await page.waitForSelector('#firstClock', { state: 'detached' });
+  check('自然结束固定耗时，不残留运行状态', /^已工作 [89] 秒/.test(await page.locator('#messages .first-status').textContent()));
   const promoted = await page.evaluate(() => {
     const rows = [...document.querySelectorAll('#historyList .hist-row')].map((el, i) => ({
       i,
@@ -252,6 +277,41 @@ try {
   });
   check('发送首条消息：临时行原地转为正式会话（置顶后非置顶第一）、计数 5 / 5、开放更多菜单、欢迎区切消息流、项目标识保留', promoted.rows.length === 5 && !promoted.rows[1].draft && promoted.rows[1].active && promoted.rows[1].hasMore && promoted.count === '5 / 5' && promoted.draft === 'idle' && promoted.welcomeHidden && promoted.msgCount === 2 && promoted.hatName === '预约服务', JSON.stringify(promoted));
   await shot('06-promoted-session-light.png');
+
+  await go('?scene=workspace-default-draft&theme=dark', 390, 844);
+  await page.locator('#firstScenario').selectOption('rejected');
+  await page.locator('#chatInput').fill('保存这段原文');
+  await page.locator('#chatInput').press('Enter');
+  await page.locator('#chatInput').press('Enter');
+  check('窄屏深色连续 Enter 不提交第二轮', await page.locator('#messages .user').count() === 1 && await page.locator('#firstClock').isVisible());
+  await shot('13-first-frame-dark-390.png');
+  await page.locator('#chatInput').fill('继续编辑另一段文字');
+  await page.waitForSelector('#firstDraftFeedback');
+  check('确认未写入：回到草稿、保留新输入与首发原稿、正式计数不变', (await page.locator('#firstDraftStatus').textContent()).includes('消息未写入') && await page.locator('#chatInput').inputValue() === '继续编辑另一段文字' && await page.locator('#restoreFirst').isDisabled() && await page.locator('body').getAttribute('data-project-persisted') === '1');
+  await shot('14-rejected-dark-390.png');
+  await page.locator('#chatInput').fill('');
+  await page.locator('#restoreFirst').click();
+  check('用户可取回首发原稿', await page.locator('#chatInput').inputValue() === '保存这段原文');
+
+  await go('?scene=workspace-office-draft');
+  await page.locator('#chatInput').fill('还没写入时停止');
+  await page.locator('#sendBtn').click();
+  await page.locator('#sendBtn[aria-label="停止本轮"]').click();
+  check('写入前确认停止，撤回临时消息并复原文', await page.locator('#chatInput').inputValue() === '还没写入时停止' && (await page.locator('#firstDraftStatus').textContent()).includes('消息未发送'));
+  await page.locator('#sendBtn').click();
+  await page.waitForFunction(() => document.querySelector('#messages .first-status [role=status]')?.textContent === '等待模型响应');
+  await page.locator('#sendBtn[aria-label="停止本轮"]').click();
+  await shot('15-stopped-light.png');
+  await page.waitForTimeout(4200);
+  check('已写入后停止，保留用户记录；超过模拟首段时间也不再回复或恢复计时', await page.locator('#messages .user').count() === 1 && await page.locator('#messages .assistant,#firstClock').count() === 0 && (await page.locator('#messages .first-status').textContent()).includes('已停止，消息已保留'));
+
+  await go('?scene=project-draft&theme=dark', 1100, 700);
+  await page.locator('#firstScenario').selectOption('failed');
+  await page.locator('#chatInput').fill('验证已写入后连接失败');
+  await page.locator('#sendBtn').click();
+  await page.waitForSelector('#firstClock', { state: 'detached' });
+  check('模型连接失败保留正式记录和消息，停止工作计时，不显示合成回复', await page.locator('#messages .user').count() === 1 && await page.locator('#messages .assistant').count() === 0 && (await page.locator('#messages .first-status').textContent()).includes('连接模型失败，消息已保留'));
+  await shot('16-model-error-dark.png');
 
   /* ========== 7. 草稿恢复 + 深色主题 + 1100×700 + 390×844 ========== */
   await go('?scene=restored-draft&theme=dark');
@@ -355,7 +415,7 @@ try {
 const passed = results.filter((r) => r.ok).length;
 const failed = results.length - passed;
 const out = {
-  designVersion: 'UI-CR210-v1.1',
+  designVersion: 'UI-CR210-v1.2',
   executedAt: new Date().toISOString(),
   total: results.length,
   passed,
@@ -364,7 +424,7 @@ const out = {
   hashes,
   results,
 };
-fs.writeFileSync(path.join(root, 'docs/Test/cr210-design-results.json'), JSON.stringify(out, null, 2));
+fs.writeFileSync(path.join(root, 'docs/Test/bug071-design-results.json'), JSON.stringify(out, null, 2));
 console.log(`CR-210 design checks: ${passed}/${results.length} passed, ${failed} failed, ${pageErrors.length} pageErrors`);
 for (const r of results.filter((x) => !x.ok)) console.log('FAIL:', r.name, r.detail);
 if (failed > 0) process.exit(1);

@@ -82,9 +82,9 @@ export function adjustNavOffsetForAnnotation(text: string, offset: number): numb
   return pos;
 }
 
-/** 0-based UTF-16 行列（LSP 标准坐标）。 */
+/** 0-based UTF-16 行列（LSP 标准坐标）。按传入位置原样换算，不预先偏移注解点击。 */
 export function lspPositionOfOffset(text: string, offset: number): { line: number; character: number } {
-  const limit = adjustNavOffsetForAnnotation(text, offset);
+  const limit = Math.max(0, Math.min(offset, text.length));
   let line = 0;
   let lineStart = 0;
   for (let i = 0; i < limit; i++) {
@@ -146,7 +146,7 @@ export async function lspHover(
   offset: number,
 ): Promise<LspHoverResult | null> {
   if (!rootUri || !docPath) return null;
-  const pos = lspPositionOfOffset(text, offset);
+  const pos = lspPositionOfOffset(text, adjustNavOffsetForAnnotation(text, offset));
   try {
     return await invoke<LspHoverResult | null>("lsp_hover", {
       rootUri,
@@ -156,6 +156,16 @@ export async function lspHover(
     });
   } catch {
     return null;
+  }
+}
+
+/** 打开含 Java 构建标记的项目时后台预热 jdtls，避免首次点击正好撞上项目导入。 */
+export async function lspPrewarm(rootUri: string): Promise<boolean> {
+  if (!rootUri || !hasLspBackend()) return false;
+  try {
+    return Boolean(await invoke<boolean>("lsp_prewarm", { rootUri }));
+  } catch {
+    return false;
   }
 }
 

@@ -67,7 +67,7 @@ async function detailState() {
       acs: [...detail.querySelectorAll('.req-map-detail-acs .req-ac')].map(item => item.innerText.replace(/\s+/g, ' ').trim()),
       tables: detail.querySelectorAll('.req-model-table-scroll table').length,
       tableRows: detail.querySelectorAll('.req-model-table-scroll tbody tr').length,
-      fieldNames: [...detail.querySelectorAll('.req-model-table-scroll tbody tr td:first-child')].map(item => item.textContent?.trim() || ''),
+      fieldNames: [...detail.querySelectorAll('.req-model-table-scroll tbody tr')].map(row => row.querySelectorAll('td')[1]?.textContent?.trim() || ''),
       editButton: [...detail.querySelectorAll('footer button')].some(button => /编辑/.test(button.textContent || '')),
       editing: Boolean(detail.querySelector('.req-map-editor, .project-form-grid')),
       scrollable: Boolean(scroll && (scroll.scrollHeight > scroll.clientHeight || scroll.scrollWidth > scroll.clientWidth)),
@@ -153,7 +153,7 @@ try {
   check('SC-189-01 灯笼节点紧凑样式且不覆盖任何其它节点', modelMap.lanternClassCount === 3 && modelMap.overlaps.length === 0 && modelMap.link11.height === 34, { classCount: modelMap.lanternClassCount, overlaps: modelMap.overlaps, height: modelMap.link11.height });
   check('SC-189-01 三条模型关联为竖向虚线（Feature 底边中心到灯笼顶边中心）', modelMap.lanternEdges === 3 && modelMap.dashedEdges === 3 && modelMap.pathData.every(d => { const m = verticalLine.exec(d.trim()); return Boolean(m && m[1] === m[3]); }), { lanternEdges: modelMap.lanternEdges, dashedEdges: modelMap.dashedEdges, pathData: modelMap.pathData });
   check('SC-189-01 共享 DB-001 被两个 Feature 各挂一条灯笼，模型不成为项目级树节点', modelMap.relationNodeIds.length === 3 && modelMap.relationNodeIds.includes('MODEL-LINK:FEAT-011:DB-001') && modelMap.relationNodeIds.includes('MODEL-LINK:FEAT-012:DB-001') && modelMap.relationNodeIds.includes('MODEL-LINK:FEAT-012:DB-002') && modelMap.topLevelModelNodes.length === 0, modelMap.relationNodeIds);
-  check('SC-189-02 未关联模型默认不直接显示，顶部「未关联模型」按钮带数量', modelMap.unlinkedPanel === false && modelMap.unlinkedGridItems.length === 0 && /未关联模型\s*4/.test(modelMap.unlinkedToggleText) && modelMap.unlinkedToggleExpanded === 'false', { panel: modelMap.unlinkedPanel, toggle: modelMap.unlinkedToggleText, expanded: modelMap.unlinkedToggleExpanded, items: modelMap.unlinkedGridItems });
+  check('SC-189-02 未关联模型默认不直接显示，顶部「未关联模型」按钮带数量', modelMap.unlinkedPanel === false && modelMap.unlinkedGridItems.length === 0 && /未关联模型\s*3/.test(modelMap.unlinkedToggleText) && modelMap.unlinkedToggleExpanded === 'false', { panel: modelMap.unlinkedPanel, toggle: modelMap.unlinkedToggleText, expanded: modelMap.unlinkedToggleExpanded, items: modelMap.unlinkedGridItems });
 
   /* SC-187-01 需求节点详情：同源正文 / AC / 编辑切换 */
   await clickNode('FEAT-011');
@@ -190,25 +190,25 @@ try {
 
   /* SC-187-02 模型详情：源正文、表结构、共享模型源、未关联模型 */
   await clickNode('MODEL-LINK:FEAT-011:DB-001');
-  await waitDetailText('预约与容量模型');
+  await waitDetailText('预约主记录（booking）');
   await page.waitForSelector('.req-map-detail .req-model-table-scroll table', { timeout: 8000 });
   const model11 = await detailState();
-  check('SC-187-02 模型关联详情展示源文档表结构与字段而非仅元数据', Boolean(model11 && model11.tables >= 1 && model11.fieldNames.includes('idempotency_key') && model11.fieldNames.includes('reserved_count') && model11.text.includes('docs/DB/DB-001-预约与容量模型.md') && model11.text.includes('FEAT-011') && !model11.editButton), model11 && { title: model11.title, tables: model11.tables, rows: model11.tableRows, fields: model11.fieldNames.slice(0, 12) });
+  check('CR-216 模型关联详情展示数据库一表一模型的字段结构（不再读源文档）', Boolean(model11 && model11.tables === 1 && model11.fieldNames.includes('idempotency_key') && model11.fieldNames.length === 6 && model11.text.includes('设计模型库') && model11.text.includes('预约主记录（booking）') && model11.text.includes('FEAT-011') && !model11.text.includes('docs/DB') && !model11.editButton), model11 && { title: model11.title, tables: model11.tables, rows: model11.tableRows, fields: model11.fieldNames.slice(0, 12) });
   await shot('cr189-04-model-detail');
 
   await clickNode('MODEL-LINK:FEAT-012:DB-001');
-  await waitDetailText('预约与容量模型');
+  await waitDetailText('预约主记录（booking）');
   await page.waitForFunction(() => (document.querySelector('.req-map-detail')?.innerText || '').includes('FEAT-012'), { timeout: 5000 });
   await wait(250);
   const model12 = await detailState();
   check('SC-187-03 同一 DB-001 被 FEAT-012 引用时打开同一模型源与内容', Boolean(model12 && model12.title === model11.title && model12.tables === model11.tables && model12.fieldNames.join(',') === model11.fieldNames.join(',') && model12.text.includes('FEAT-012')), model12 && { title: model12.title, tables: model12.tables, fields: model12.fieldNames.slice(0, 6) });
 
   await clickNode('MODEL-LINK:FEAT-012:DB-002');
-  await waitDetailText('用户与角色权限模型');
+  await waitDetailText('活动时段（slot）');
   await page.waitForFunction(() => document.querySelectorAll('.req-map-detail .req-model-table-scroll tbody tr').length > 0, { timeout: 8000 });
   await wait(200);
   const model02 = await detailState();
-  check('SC-187-02 DB-002 详情展示 user_role 表字段', Boolean(model02 && model02.fieldNames.join(',') === 'user_id,role_id,granted_at' && model02.tables === 1), model02 && { fields: model02.fieldNames, tables: model02.tables });
+  check('CR-216 DB-002 详情展示 slot 表字段（一表一模型，各自独立节点）', Boolean(model02 && model02.fieldNames.join(',') === 'id,activity_id,capacity,reserved_count,starts_at' && model02.tables === 1 && model02.text.includes('活动时段（slot）')), model02 && { fields: model02.fieldNames, tables: model02.tables });
 
   await page.evaluate(() => document.querySelector('.req-map-detail .icon-btn')?.click());
   await wait(180);
@@ -232,16 +232,16 @@ try {
       items,
     };
   });
-  const firstRow = unlinkedGrid.items.slice(0, 4);
-  check('SC-189-02 点击顶部按钮展开底部未关联模型面板，按钮状态更新', unlinkedGrid.panel && unlinkedGrid.expanded === 'true' && unlinkedGrid.display === 'grid' && unlinkedGrid.items.length >= 4 && unlinkedGrid.overflowY === 'auto', { panel: unlinkedGrid.panel, expanded: unlinkedGrid.expanded, display: unlinkedGrid.display, count: unlinkedGrid.items.length, overflowY: unlinkedGrid.overflowY });
-  check('SC-189-02 底部未关联模型等宽等高网格卡片整齐排列', firstRow.length === 4 && firstRow.every(item => item.width === firstRow[0].width && item.height === firstRow[0].height && item.top === firstRow[0].top && item.height === 38) && firstRow[0].left < firstRow[1].left && firstRow[1].left < firstRow[2].left && firstRow[2].left < firstRow[3].left && firstRow.some(item => item.id === 'DB-003') && firstRow.some(item => item.id === 'DB-004') && firstRow.some(item => item.id === 'DB-005'), firstRow);
+  const firstRow = unlinkedGrid.items.slice(0, 3);
+  check('SC-189-02 点击顶部按钮展开底部未关联模型面板，按钮状态更新', unlinkedGrid.panel && unlinkedGrid.expanded === 'true' && unlinkedGrid.display === 'grid' && unlinkedGrid.items.length === 3 && unlinkedGrid.overflowY === 'auto', { panel: unlinkedGrid.panel, expanded: unlinkedGrid.expanded, display: unlinkedGrid.display, count: unlinkedGrid.items.length, overflowY: unlinkedGrid.overflowY });
+  check('SC-189-02 底部未关联模型等宽等高网格卡片整齐排列', firstRow.length === 3 && firstRow.every(item => item.width === firstRow[0].width && item.height === firstRow[0].height && item.top === firstRow[0].top && item.height === 38) && firstRow[0].left < firstRow[1].left && firstRow[1].left < firstRow[2].left && firstRow.every(item => ['DB-003','DB-004','DB-005'].includes(item.id)), firstRow);
   await shot('cr189-05-unlinked-grid');
 
-  await page.evaluate(() => document.querySelector('.req-map-unlinked-item[data-model-id="DB-003"]')?.click());
-  await waitDetailText('通知与消息模型');
+  await page.evaluate(() => document.querySelector('.req-map-unlinked-item[data-model-id="DB-004"]')?.click());
+  await waitDetailText('通知消息（notify_message）');
   const unlinkedDetail = await detailState();
-  check('SC-187-04 未关联模型 DB-003 明确无表结构、只读且不推测归属', Boolean(unlinkedDetail && unlinkedDetail.text.includes('模型源文档未提供表格形式的表／实体结构') && unlinkedDetail.text.includes('项目级未关联模型') && unlinkedDetail.tables === 0 && !unlinkedDetail.editButton), unlinkedDetail && { title: unlinkedDetail.title, text: unlinkedDetail.text.slice(0, 180) });
-  check('SC-189-02 网格卡片点击后选中态与只读详情正常', await page.evaluate(() => document.querySelectorAll('.req-map-unlinked-item.on').length === 1 && document.querySelector('.req-map-unlinked-item.on')?.dataset.modelId === 'DB-003'), null);
+  check('CR-216 未关联模型 DB-004 明确未登记字段结构、只读且不推测归属', Boolean(unlinkedDetail && unlinkedDetail.text.includes('设计模型库未登记该表的字段结构') && unlinkedDetail.text.includes('项目级未关联模型') && unlinkedDetail.tables === 0 && !unlinkedDetail.editButton), unlinkedDetail && { title: unlinkedDetail.title, text: unlinkedDetail.text.slice(0, 180) });
+  check('SC-189-02 网格卡片点击后选中态与只读详情正常', await page.evaluate(() => document.querySelectorAll('.req-map-unlinked-item.on').length === 1 && document.querySelector('.req-map-unlinked-item.on')?.dataset.modelId === 'DB-004'), null);
   await shot('cr189-06-unlinked-detail');
 
   await page.evaluate(() => document.querySelector('.req-map-unlinked-toggle')?.click());
@@ -367,7 +367,7 @@ try {
   check('AC-44/UI-SCROLL-001 导图画布：静止隐藏、实际滚动显示、停止 700ms 后隐藏', canvasIdle === false && canvasActive === true && canvasStopped === false, { canvasIdle, canvasActive, canvasStopped });
 
   await clickNode('MODEL-LINK:FEAT-011:DB-001');
-  await waitDetailText('预约与容量模型');
+  await waitDetailText('预约主记录（booking）');
   await page.waitForSelector('.req-map-detail .req-model-table-scroll table', { timeout: 8000 });
   await wait(800);
   const detailScroll = await page.evaluate(async () => {
@@ -436,13 +436,13 @@ try {
   }));
   check('SC-188-02 文档模式需求树与预览模式全文目录保持原样', documentMode.treePane && documentMode.treeTitle === '需求文档' && documentMode.tocPane && !previewMode.treePane && previewMode.tocPane && previewMode.tocTitle === '全文目录', { documentMode, previewMode });
 
-  /* AC-41 模型详情可打开原模型文档并定位到设计 → 数据库 */
+  /* CR-216 模型详情可在设计页查看数据库中的该条模型 */
   await page.evaluate(() => { [...document.querySelectorAll('.req-rail button')].find(button => (button.getAttribute('aria-label') || '') === '思维导图')?.click(); });
   await wait(900);
   await page.waitForFunction(() => Boolean(document.querySelector('.req-map-node[data-node-id="MODEL-LINK:FEAT-011:DB-001"]')), { timeout: 8000 });
   await clickNode('MODEL-LINK:FEAT-011:DB-001');
-  await waitDetailText('预约与容量模型');
-  await page.evaluate(() => { [...document.querySelectorAll('.req-map-detail footer button')].find(button => /打开模型文档/.test(button.textContent || ''))?.click(); });
+  await waitDetailText('预约主记录（booking）');
+  await page.evaluate(() => { [...document.querySelectorAll('.req-map-detail footer button')].find(button => /在设计页查看模型/.test(button.textContent || ''))?.click(); });
   await wait(1100);
   const modelOpen = await page.evaluate(() => {
     const design = document.querySelector('.design-main');
@@ -451,10 +451,10 @@ try {
       designVisible: Boolean(design && design.offsetParent !== null),
       currentText: path?.textContent?.trim() || '',
       currentTitle: path?.getAttribute('title') || '',
-      bodyMentionsModel: /预约与容量模型|DB-001/.test(design?.textContent || ''),
+      bodyMentionsModel: /预约主记录（booking）|DB-001/.test(design?.textContent || ''),
     };
   });
-  check('AC-41 模型详情可打开原模型文档并定位到设计 → 数据库', modelOpen.designVisible && /DB-001|预约与容量模型/.test(`${modelOpen.currentText} ${modelOpen.currentTitle}`) && modelOpen.bodyMentionsModel, modelOpen);
+  check('AC-41 模型详情可打开原模型文档并定位到设计 → 数据库', modelOpen.designVisible && /DB-001|预约主记录（booking）/.test(`${modelOpen.currentText} ${modelOpen.currentTitle}`) && modelOpen.bodyMentionsModel, modelOpen);
   await shot('cr189-09-open-model-doc');
 
   check('正式软件隔离预览运行无 pageerror / console.error', failures.length === 0, failures);

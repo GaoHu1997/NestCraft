@@ -276,8 +276,8 @@ export function mindmapLanternEdgePath(from: MindmapNode, to: MindmapNode): stri
 }
 
 /** 把需求源摊平为导图可用的集合（Vision 在前，其余按已解析的父子关系）；
- *  CR-187／CR-189：模型按 Feature 源文档显式列出的 DB 编号生成附属投影，竖向悬挂在 Feature 下方，
- *  关系 id 与模型源身份分开，不是需求实体的父子项。 */
+ *  CR-187／CR-189：模型在 Feature 下方生成附属投影（灯笼），关系 id 与模型源身份分开，不是需求实体的父子项。
+ *  CR-216：模型与关联改由应用数据库（一表一模型、design_model_feature）提供；入参 featureModelIds 即由数据库关联构造。 */
 export function mindmapSource(
   sources: ReadingSource[],
   models: DesignModel[] = [],
@@ -292,13 +292,13 @@ export function mindmapSource(
   for (const feature of nodes) {
     if (feature.kind !== "feature" || !feature.id) continue;
     for (const modelId of featureModelIds[feature.id] ?? []) {
-      /* CR-187 修订：与 requirementModels.resolveDeclaredModels 同一口径（编号精确匹配或文件名别名匹配），
+      /* CR-216：与 requirementModels.resolveDeclaredModels 同一口径（模型 id 或模型键匹配）；
        * 本模块保持无运行时依赖的纯投影，供只读布局验证脚本直接加载。
-       * 同一编号命中多篇模型文档时逐篇生成独立灯笼；没有匹配到任何模型文档时保留一个待核对占位。 */
-      const matched = models.filter(model => model.id === modelId || (model.aliasIds?.includes(modelId) ?? false));
+       * 数据库记录是唯一的模型事实，缺记录时保留一个待核对占位，不按名称猜测。 */
+      const matched = models.filter(model => model.id === modelId || model.modelKey === modelId);
       const targets = matched.length
         ? matched.map(model => ({ id: model.id, title: model.title, missingModel: false }))
-        : [{ id: modelId, title: "未找到模型文档（待核对）", missingModel: true }];
+        : [{ id: modelId, title: "未找到设计模型（待核对）", missingModel: true }];
       for (const target of targets) {
         const relationId = `MODEL-LINK:${feature.id}:${target.id}`;
         if (nodes.some(node => node.id === relationId)) continue;

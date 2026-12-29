@@ -43,6 +43,24 @@
       return `<div class="card"><div class="empty" style="padding:64px 24px"><span class="e-icon">${icon("layers", "ico-20")}</span><b>该项目还没有设计资料</b><p>预约服务（PRJ-1042）已有完整样例。</p><button class="btn primary" data-act="open-project" data-id="PRJ-1042">查看预约服务设计</button></div></div>`;
     }
     const section = DESIGN_TABS.some(([k]) => k === store.designTab) ? store.designTab : "prd";
+    /* CR-216：设计「模型」分区读取应用数据库的设计模型库（一表一模型，名称「中文名（表名）」）；不再读取 docs/DB 文件。 */
+    if (section === "db") {
+      const models = (D.designModels || []).filter(model => model.project === p.id);
+      const selected = models.find(model => model.id === store.designModelId) || models[0] || null;
+      const fields = selected ? [...(selected.fields || [])].sort((a, b) => a.ordinal - b.ordinal) : [];
+      const rail = `<nav class="design-rail" aria-label="设计资料">${DESIGN_TABS.map(([k, label, ic, tip]) => `<button class="rail-btn ${section === k ? "on" : ""}" data-act="design-tab" data-tab="${k}" aria-label="${esc(tip)}" data-tip="${esc(tip)}">${icon(ic)}<span>${label}</span></button>`).join("")}</nav>`;
+      const main = selected
+        ? `<article class="design-doc kb-content req-model-library" aria-label="${esc(selected.title)} 模型详情">
+            <h2>${esc(selected.title)}</h2>
+            <p class="req-source">设计模型库 · 表 ${esc(selected.tableName)} · 一个模型对应一张数据表</p>
+            ${selected.description ? `<p>${esc(selected.description)}</p>` : ""}
+            <h3>字段结构（${fields.length} 个字段）</h3>
+            ${fields.length ? `<div class="req-model-table-scroll"><table><thead><tr><th>序号</th><th>字段名</th><th>中文名</th><th>类型</th><th>是否必填</th><th>备注</th></tr></thead><tbody>${fields.map(field => `<tr><td>${field.ordinal}</td><td><code>${esc(field.name)}</code></td><td>${esc(field.chineseName)}</td><td><code>${esc(field.type)}</code></td><td>${field.required ? "是" : "否"}</td><td>${esc(field.note || "—")}</td></tr>`).join("")}</tbody></table></div>` : `<p class="caption">设计模型库未登记该表的字段结构。</p>`}
+            <dl class="req-map-detail-meta"><dt>模型编号</dt><dd>${esc(selected.id)}</dd><dt>数据表</dt><dd>${esc(selected.tableName)}</dd><dt>中文名</dt><dd>${esc(selected.chineseName)}</dd><dt>关联特性</dt><dd>${(selected.featureIds || []).length ? esc(selected.featureIds.join("、")) : "未关联特性"}</dd></dl>
+          </article>`
+        : `<div class="empty" style="padding:64px 24px"><span class="e-icon">${icon("database", "ico-20")}</span><b>暂无设计模型</b><p>设计模型存于应用数据库（一个模型对应一张数据表）；逆向流程写入模型后在此显示，不再读取项目 docs/DB 文件。</p></div>`;
+      return `<div class="design-shell">${rail}<section class="design-main"><div class="design-topbar"><span class="path">${icon("database", "ico-14")}<span class="ellipsis">${selected ? esc(selected.title) : "设计模型库"}</span></span><span class="spacer"></span><span class="caption">设计模型库 · 应用数据库 · 只读</span><button class="btn sm" data-act="design-toc" aria-pressed="${store.designToc}" title="${store.designToc ? "收起模型列表" : "展开模型列表"}">${icon(store.designToc ? "panelRight" : "panelLeft", "ico-14")}模型列表</button></div>${main}</section>${store.designToc ? `<aside class="design-toc"><div class="design-file-browser"><div class="design-file-head"><b>设计模型</b><span class="spacer"></span></div><div class="design-browse-path mono">设计模型库 · ${models.length} 张表</div><div class="design-file-list" role="tree" aria-label="设计模型列表">${models.map(model => `<button role="treeitem" class="design-browser-row ${selected && model.id === selected.id ? "selected" : ""}" aria-selected="${selected && model.id === selected.id}" data-act="design-model-pick" data-model-id="${esc(model.id)}" title="${esc(model.title)} · ${esc(model.id)}">${icon("database", "ico-14")}<span class="ellipsis">${esc(model.title)}</span></button>`).join("")}${models.length ? "" : '<span class="caption">当前项目暂无设计模型</span>'}</div></div><div class="toc-info"><b>模型信息</b><div class="meta-row"><span>编号</span><b>${selected ? esc(selected.id) : "未选择"}</b></div><div class="meta-row"><span>数据表</span><b>${selected ? esc(selected.tableName) : "未登记"}</b></div><div class="meta-row"><span>字段数</span><b>${selected ? fields.length : "—"}</b></div><div class="meta-row"><span>关联特性</span><b>${(selected?.featureIds || []).length ? esc(selected.featureIds.join("、")) : "未关联"}</b></div></div></aside>` : ""}</div>`;
+    }
     /* UI 分区同时包含说明文档与可预览原型；当前文件由 store.designUiDoc 决定。 */
     const uiDocId = UI_DOCS.some(d => d.id === store.designUiDoc) ? store.designUiDoc : "ui";
     const key = section === "ui" ? uiDocId : section;

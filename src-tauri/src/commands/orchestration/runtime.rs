@@ -487,12 +487,11 @@ fn exec_prompt_with_shard_instruction(
     )
 }
 
-fn append_model_document_instruction(reverse_v6: bool, node: &NodeRun, prompt: &mut String) {
-    if reverse_v6 {
-        if let Some(instruction) = super::reverse_template::model_document_instruction(node) {
-            prompt.push_str("\n\n");
-            prompt.push_str(instruction);
-        }
+fn append_model_document_instruction(_reverse_v6: bool, node: &NodeRun, prompt: &mut String) {
+    // CR-216：数据库设计模型一律存入应用 SQLite，不再走 docs/DB 文件；已保存的旧流程也追加当前 DB 输出合同。
+    if let Some(instruction) = super::reverse_template::model_document_instruction(node) {
+        prompt.push_str("\n\n");
+        prompt.push_str(instruction);
     }
 }
 
@@ -3707,8 +3706,12 @@ fn push_reverse_score_brief(
     });
 }
 
-/// 本次运行自动登记回执中的 Feature 目标（仅 create/update/reconciled，复用/确认不评分）。
-fn reverse_score_target_briefs(detail: &RunDetail) -> Vec<ReverseScoreBrief> {
+/// 本次运行自动登记回执中的 Feature 目标（仅 create/update/reconciled，复用/确认不评分），
+/// 并合并宿主来源台账中本次 run 自动 create/update 的 Feature，避免回执异常时漏掉已登记目标。
+fn reverse_score_target_briefs(
+    conn: &Connection,
+    detail: &RunDetail,
+) -> Vec<ReverseScoreBrief> {
     let Some(node) = reverse_extract_node(detail) else {
         return Vec::new();
     };
@@ -3775,6 +3778,25 @@ fn reverse_score_target_briefs(detail: &RunDetail) -> Vec<ReverseScoreBrief> {
                 }
             }
         }
+    }
+    match super::reverse_score::list_origins_for_run(
+        conn,
+        &detail.summary.project_id,
+        &detail.summary.id,
+    ) {
+        Ok(origins) => {
+            for (entity_id, document_hash) in origins {
+                push_reverse_score_brief(
+                    &mut out,
+                    &mut seen,
+                    &entity_id,
+                    &document_hash,
+                    None,
+                    None,
+                );
+            }
+        }
+        Err(error) => eprintln!("CR-208 读取来源台账失败，仅使用登记回执目标：{error}"),
     }
     out
 }
@@ -3863,12 +3885,13 @@ fn reverse_score_ratio(matched: usize, total: usize) -> i64 {
 }
 
 fn build_reverse_score_plan(
+    conn: &Connection,
     project_root: &std::path::Path,
     detail: &RunDetail,
     snapshots: &Value,
     run_id: &str,
 ) -> ReverseScorePlan {
-    let briefs = reverse_score_target_briefs(detail);
+    let briefs = reverse_score_target_briefs(conn, detail);
     let tree = reverse_score_tree(project_root);
     let frozen = reverse_frozen_paths(snapshots);
     let candidate = reverse_extract_candidate(detail);
@@ -4260,7 +4283,7 @@ fn record_reverse_score_failure(
     let pid = &detail.summary.project_id;
     let rid = &detail.summary.id;
     let (provider, model) = reverse_score_provider_model(node);
-    let briefs = reverse_score_target_briefs(detail);
+    let briefs = reverse_score_target_briefs(conn, detail);
     if briefs.is_empty() {
         eprintln!(
             "CR-208 评分节点失败但无法确定目标 Feature，仅记录运行日志、不伪造台账行：{category}：{}",
@@ -4538,7 +4561,15 @@ async fn execute_reverse_score_node(
 ) -> Result<(), String> {
     let pid = &detail.summary.project_id;
     let rid = &detail.summary.id;
-    let plan = build_reverse_score_plan(project_root, detail, snapshots, rid);
+    let plan = with_conn(|conn| {
+        Ok(build_reverse_score_plan(
+            conn,
+            project_root,
+            detail,
+            snapshots,
+            rid,
+        ))
+    })?;
     if plan.targets.is_empty() {
         let observation = reverse_score_observation(
             rid,
@@ -7931,7 +7962,8 @@ mod tests {
         assert_eq!(node.config, original);
         let mut legacy = "旧合同".to_owned();
         append_model_document_instruction(false, &node, &mut legacy);
-        assert_eq!(legacy, "旧合同");
+        assert!(legacy.contains("tableName"), "旧流程 DB 节点同样追加数据库存储合同");
+        assert!(legacy.contains("design_model_feature"));
     }
 
     #[test]

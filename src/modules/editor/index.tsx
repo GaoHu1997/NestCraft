@@ -33,6 +33,7 @@ import { navigationExtension, onGotoPicker, onLspHover, closeLspHover, pickGotoT
 import type { GotoPickerState, LspHoverTooltipState, GotoDeps } from "./navigation/goto";
 import {
   isVirtualOrExternalUri,
+  lspPrewarm,
   lspReadReadonlyDoc,
   lspShutdownRoot,
   lspStatus,
@@ -854,6 +855,8 @@ export function CodeArea({ rootUri, projectId, className, hideTree = false, visi
     invalidateNavigation();
     clearHistory();
     const timer = window.setTimeout(() => { void sharedIndex(rootUri).catch(() => {}); }, 800);
+    // 含 Java 构建标记的项目在本机后台预热语言服务，导入完成前用户点击也不会误入坏绑定。
+    void lspPrewarm(rootUri).catch(() => {});
     return () => {
       window.clearTimeout(timer);
       if (lspSyncTimerRef.current != null) window.clearTimeout(lspSyncTimerRef.current);

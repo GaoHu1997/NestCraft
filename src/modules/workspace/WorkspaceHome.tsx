@@ -503,7 +503,6 @@ export function WorkspaceHome() {
     setCollapsed((prev) => { if (!prev.has(projectId)) return prev; const next = new Set(prev); next.delete(projectId); return next; });
     setForcedProjectId(projectId);
     setMobileConv(true);
-    if (projectId === DEFAULT_PROJECT_ID) toast("已在「默认项目」新建临时会话（草稿），文件存放在 data/default-project");
     if (chatProject?.id === projectId && controller) {
       setPendingNewProject(null);
       intendedSessionRef.current = null;
@@ -514,7 +513,7 @@ export function WorkspaceHome() {
     intendedSessionRef.current = null;
     setSelectedSessionId(null);
     setPendingNewProject(projectId);
-  }, [chatProject?.id, controller, toast]);
+  }, [chatProject?.id, controller]);
 
   const openInProject = useCallback((projectId: string) => {
     setMenuProject(null);

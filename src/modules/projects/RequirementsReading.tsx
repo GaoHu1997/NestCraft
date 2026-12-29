@@ -7,7 +7,7 @@ import { TabMoreDropdown, TabMoreIcon, useTabOverflow } from "@/components/tab-o
 import { useApp } from "@/store/app";
 import { closeReadingTab, orderReadingSources, splitReadingFrontMatter, type ReadingSource } from "./requirementSources";
 import { RequirementMindmapPane } from "./RequirementMindmapPane";
-import { declaredModelIds, readDesignModels, type DesignModel } from "./requirementModels";
+import { featureModelIdsFrom, readDesignModels, type DesignModel } from "./requirementModels";
 import { deriveFeatureScoreView, indexReverseScores } from "./reverseScore";
 import { ReverseScoreDetail, ReverseScoreMark } from "./ReverseScoreView";
 
@@ -57,7 +57,7 @@ export function RequirementsReading({ project, sources, loading, errors: sourceE
   /* UI-CR066：导图选中节点、目录折叠章节各自独立保存。 */
   const [mapSelected, setMapSelected] = useState<string | null>(null);
   const [tocCollapsed, setTocCollapsed] = useState<Set<string>>(new Set());
-  /* UI-CR066 r2：模型来自项目 docs/DB 的数据库／领域设计文档；CR-187 起按 Feature 显式 DB 编号作附属关联。 */
+  /* CR-216：设计模型来自应用数据库（一表一模型）；Feature 关联由 design_model_feature 提供，不再解析 Feature 文档。 */
   const [models, setModels] = useState<DesignModel[]>([]);
   const [modelError, setModelError] = useState<string | null>(null);
   const [featureModelIds, setFeatureModelIds] = useState<Record<string, string[]> | null>(null);
@@ -81,36 +81,22 @@ export function RequirementsReading({ project, sources, loading, errors: sourceE
   useEffect(() => {
     let alive = true;
     if (loading) return;
-    /* CR-163：设计模型只出现在「全文预览」和「思维导图」。默认「文档」模式不再触发
-     * 目录树扫描 + 逐篇同步 fs_read_file（本仓 59 次串行主线程阻塞），只为拿首行标题。 */
+    /* CR-163：设计模型只出现在「全文预览」和「思维导图」；CR-216：改从应用 SQLite 读取（design_model_list），
+     * 不再扫描项目 docs/DB 目录，也不解析 Feature 文档编号。默认「文档」模式零模型 I/O。 */
     if (mode !== "preview" && mode !== "map") return;
     setModelError(null);
-    void readDesignModels(project.rootUri).then(list => { if (alive) setModels(list); })
-      .catch(error => { if (alive) { setModels([]); setModelError(`设计模型读取失败：${String(error)}`); } });
+    void readDesignModels(project.id).then(list => {
+      if (!alive) return;
+      setModels(list);
+      /* 数据库中的 design_model_feature 是 Feature—模型关联的唯一来源。 */
+      if (mode === "map") setFeatureModelIds(featureModelIdsFrom(list));
+    }).catch(error => {
+      if (!alive) return;
+      setModels([]); setFeatureModelIds(mode === "map" ? {} : null);
+      setModelError(`设计模型读取失败：${String(error)}`);
+    });
     return () => { alive = false; };
-  }, [project.rootUri, revision, loading, mode]);
-  /* CR-187：地图视图读取 Feature 源文档中显式列出的 DB 模型编号，作为 Feature—模型关联的唯一来源；
-     不按模型标题或反向关系猜测，读不到时保持空关联而不是缓存或伪关联。 */
-  useEffect(() => {
-    if (mode !== "map" || loading) { if (mode !== "map") setFeatureModelIds(null); return; }
-    let alive = true;
-    const features = sources.filter(source => source.kind === "feature" && source.node);
-    const refs: Record<string, string[]> = {};
-    let cursor = 0;
-    const worker = async () => {
-      while (cursor < features.length) {
-        const source = features[cursor++];
-        try {
-          const text = await api.fsReadFile(project.rootUri, source.sourceUri);
-          refs[source.node!.entityId] = declaredModelIds(text);
-        } catch {
-          refs[source.node!.entityId] = [];
-        }
-      }
-    };
-    void Promise.all(Array.from({ length: Math.min(8, features.length) }, worker)).then(() => { if (alive) setFeatureModelIds(refs); });
-    return () => { alive = false; };
-  }, [mode, sources, revision, project.rootUri, loading]);
+  }, [project.id, revision, loading, mode]);
 
   const scrolls = useRef(new Map<string, number>());
   const generations = useRef(new Map<string, number>()), alive = useRef(true), rootSequence = useRef(0);
@@ -455,12 +441,12 @@ export function RequirementsReading({ project, sources, loading, errors: sourceE
               <article ref={readerRef} className="req-reader kb-content" aria-label={isPreview ? "全部需求全文" : "当前需求详情"} onScroll={event => { if (canCapture()) scrolls.current.set(readerKey, event.currentTarget.scrollTop); }}>
                 {isPreview ? <><header className="req-preview-intro"><h1 id={`${scope}-preview`}>全项目需求 · 全文预览</h1><p>{displaySources.length} 个项目展示文档，包含递归清单全部正文；不按搜索、折叠或派发资格过滤。{models.length > 0 && `另有 ${models.length} 个数据库／领域设计模型。`}{!complete && "源清单读取未完成，当前不能证明全文完整。"}</p>{warnings.map(warning => <p className="req-source-warning" key={warning}>{warning}</p>)}</header>{rows.map(row => document(row.source))}{models.length > 0 && <section className="req-entity req-model-entity" id={`${scope}-models`}>
                   <h2 id={`${scope}-models-title`}>数据库／领域设计模型</h2>
-                  <p className="req-source">模型文档来自项目 docs/DB；模型不是 Story 的第二父项。导图按 Feature 文档显式列出的 DB 编号作附属关联，未关联模型保留在项目级。</p>
+                  <p className="req-source">模型存于应用数据库的设计模型库（一个模型对应一张数据表，名称为「中文名（表名）」）；模型不是 Story 的第二父项。导图按数据库中登记的 Feature 关联挂接，未关联模型保留在项目级。</p>
                   {models.map(model => <div key={model.id} className="req-model-item">
                     <div className="req-entity-meta"><span>模型</span><span>{model.id}</span></div>
                     <h3>{model.title}</h3>
-                    <p className="req-source">项目源文件：{model.relPath}</p>
-                    <button className="btn sm" onClick={() => onOpenModel?.(model)}><Icon name="database" size={14} />打开模型文档</button>
+                    <p className="req-source">设计模型库 · 表 {model.tableName} · {model.fields.length} 个字段{model.featureIds.length ? ` · 关联特性 ${model.featureIds.join("、")}` : " · 未关联特性"}</p>
+                    <button className="btn sm" onClick={() => onOpenModel?.(model)}><Icon name="database" size={14} />在设计页查看模型</button>
                   </div>)}
                 </section>}</>
                   : current ? (readerLoading ? (showReaderLoading ? <ReqReaderSkeleton /> : null) : document(current)) : loading ? (showReaderLoading ? <ReqReaderSkeleton text="正在读取需求源…" /> : null) : <h1>{project.name}</h1>}

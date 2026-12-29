@@ -357,6 +357,36 @@ export interface ReverseRequirementScoresList {
 export const reverseRequirementScoresList = (projectId: string) =>
   invoke<ReverseRequirementScoresList>("reverse_requirement_scores_list", { projectId });
 
+/* ===== CR-216：数据库设计模型（一表一模型，存应用 SQLite；需求导图/全文预览/设计页只读消费） ===== */
+export interface DesignModelField {
+  ordinal: number;
+  name: string;
+  chineseName: string;
+  type: string;
+  required: boolean;
+  note: string;
+}
+/** 一个模型即一张数据表；title 由宿主生成，格式为「中文名（表名）」。 */
+export interface DesignModelItem {
+  id: string;
+  modelKey: string;
+  tableName: string;
+  chineseName: string;
+  title: string;
+  description: string;
+  fields: DesignModelField[];
+  /** 关联的 Feature 编号（design_model_feature）；挂在特性下的每个模型节点对应一张表。 */
+  featureIds: string[];
+  createdAt: string;
+  updatedAt: string;
+}
+export interface DesignModelList {
+  projectId: string;
+  items: DesignModelItem[];
+}
+export const designModelList = (projectId: string) =>
+  invoke<DesignModelList>("design_model_list", { projectId });
+
 /** Authoritative requirements compiled by the host for one Feature dispatch preflight. */
 export interface DispatchSourceNode extends RequirementNode { summary?: string | null; estimate?: string | null; }
 export interface DispatchRequirementScenario {

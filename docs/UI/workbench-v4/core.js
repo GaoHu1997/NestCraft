@@ -608,7 +608,7 @@ window.UI = (function () {
   const objectViews = new Map();
   const viewKeys = {
     home: ["homePage", "projectFilter", "projQuery"],
-    project: ["projectId", "projectTab", "selectedReq", "collapsed", "treeQuery", "designTab", "designEdit", "designDraft", "designToc", "taskId", "taskTreeCollapsed", "codeRail", "codeFile", "codeEdit", "codeDraft", "editingFile", "gitBranch", "gitMessage", "gitSection", "gitBranchQuery", "gitHistoryAuthor", "gitHistoryBranch", "gitHistoryRange", "gitOpenGroups", "gitOpenCommit", "officeDoc", "aiOpen", "aiHistory", "aiStepsOpen", "aiSession", "aiInput", "aiStick", "aiPermission", "aiCli"],
+    project: ["projectId", "projectTab", "selectedReq", "collapsed", "treeQuery", "designTab", "designModelId", "designEdit", "designDraft", "designToc", "taskId", "taskTreeCollapsed", "codeRail", "codeFile", "codeEdit", "codeDraft", "editingFile", "gitBranch", "gitMessage", "gitSection", "gitBranchQuery", "gitHistoryAuthor", "gitHistoryBranch", "gitHistoryRange", "gitOpenGroups", "gitOpenCommit", "officeDoc", "aiOpen", "aiHistory", "aiStepsOpen", "aiSession", "aiInput", "aiStick", "aiPermission", "aiCli"],
     library: ["kbId", "kbDoc", "kbQuery"],
     server: ["serverId", "serverSelected", "termInput", "termTab"]
   };

@@ -889,10 +889,7 @@ owner: owner
         &proj.join("docs/UI/UI设计.md"),
         "# UI 设计\n\n白蓝简洁风。\n",
     )?;
-    write(
-        &proj.join("docs/DB/数据模型.md"),
-        "# 数据模型\n\nproject / session / grant。\n",
-    )?;
+    // CR-216：数据库设计模型只存应用 SQLite（design_model 系列表），不再在项目 docs/DB 生成模型文件。
     write(&proj.join("README.md"), "# proj-demo\n\n冒烟夹具项目。\n")?;
 
     // ---------- 知识库夹具：两个 md 笔记 ----------

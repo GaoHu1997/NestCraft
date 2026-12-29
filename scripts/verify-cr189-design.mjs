@@ -110,7 +110,7 @@ try {
     const detail = document.querySelector('.req-map-detail');
     return { open: Boolean(detail), title: detail?.querySelector('h3')?.textContent?.trim() || '', text: detail?.innerText || '', selectedPanel: document.querySelectorAll('.req-map-unlinked-item.on').length };
   });
-  check('SC-189-02 点击网格卡片打开只读模型详情并标记选中', unlinkedDetail.open && unlinkedDetail.title === '通知与消息模型' && unlinkedDetail.text.includes('项目级未关联模型') && unlinkedDetail.text.includes('打开模型文档') && unlinkedDetail.selectedPanel === 1, unlinkedDetail && { open: unlinkedDetail.open, title: unlinkedDetail.title, selectedPanel: unlinkedDetail.selectedPanel });
+  check('SC-189-02 点击网格卡片打开只读模型详情并标记选中', unlinkedDetail.open && unlinkedDetail.title === '用户与角色权限（user_role）' && unlinkedDetail.text.includes('项目级未关联模型') && unlinkedDetail.text.includes('在设计页查看模型') && unlinkedDetail.selectedPanel === 1, unlinkedDetail && { open: unlinkedDetail.open, title: unlinkedDetail.title, selectedPanel: unlinkedDetail.selectedPanel });
   await shot('cr189-03-unlinked-detail');
 
   await page.evaluate(() => document.querySelector('.req-map-unlinked-toggle')?.click());
@@ -159,7 +159,7 @@ try {
     const d = document.querySelector('.req-map-detail');
     return { open: Boolean(d), title: d?.querySelector('h3')?.textContent?.trim() || '', tables: d?.querySelectorAll('.req-model-table table').length || 0, text: d?.innerText || '' };
   });
-  check('SC-189-01 悬挂灯笼点击后仍打开同一模型源详情', lanternDetail.open && lanternDetail.title === '预约与容量模型' && lanternDetail.tables === 2 && lanternDetail.text.includes('FEAT-011'), lanternDetail && { open: lanternDetail.open, title: lanternDetail.title, tables: lanternDetail.tables });
+  check('SC-189-01 悬挂灯笼点击后仍打开同一模型源详情', lanternDetail.open && lanternDetail.title === '预约主记录（booking）' && lanternDetail.tables === 1 && lanternDetail.text.includes('数据表') && lanternDetail.text.includes('设计模型库') && lanternDetail.text.includes('FEAT-011'), lanternDetail && { open: lanternDetail.open, title: lanternDetail.title, tables: lanternDetail.tables });
   await page.evaluate(() => document.querySelector('.req-map-detail .icon-btn')?.click());
   await wait(180);
 

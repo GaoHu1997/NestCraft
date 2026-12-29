@@ -3,7 +3,7 @@ import { createPortal } from "react-dom";
 import type { ReactNode, RefObject } from "react";
 
 /** 一个可见聊天 scope 只有一个浮层；外点只关闭，不阻止原目标的点击。 */
-export type ChatOverlay = "history" | "agents" | "bg" | "memory" | "capabilities" | "runner" | "cli" | "perm" | "model" | "workspace" | "workspace-changes" | "branch" | "directory" | "session" | "tokens" | "context" | "@" | "/" | "+";
+export type ChatOverlay = "history" | "agents" | "bg" | "memory" | "capabilities" | "runner" | "cli" | "perm" | "model" | "workspace" | "workspace-changes" | "branch" | "directory" | "session" | "tokens" | "context" | "@" | "/" | "!" | "+";
 export type ChatConfigOverlay = "runner" | "cli" | "perm" | "model" | "workspace" | "workspace-changes" | "branch" | "directory" | "session" | "tokens" | "context" | "capabilities";
 const isConfig = (name: ChatOverlay): name is ChatConfigOverlay => ["runner", "cli", "perm", "model", "workspace", "workspace-changes", "branch", "directory", "session", "tokens", "context", "capabilities"].includes(name);
 interface OverlayController {
@@ -74,7 +74,16 @@ export function ChatOverlayProvider({ visible = true, children }: { visible?: bo
         // 真正的浮层切换按钮由自身toggle处理；普通输入区仍是模型浮层外部。
         if (trigger && trigger.dataset.chatOverlayTrigger !== "input") return;
       }
-      close(false);
+      // `!` 任务 CLI 指定浮层：外点关闭与 Escape 一样把焦点还给输入框；
+      // 指针默认动作会在 pointerdown 之后把焦点移到命中目标或 body，故延后一帧仅在焦点落空时恢复。
+      const restore = activeOverlay === "!" ? triggerRef.current : null;
+      close(activeOverlay === "!");
+      if (restore) window.setTimeout(() => {
+        if (activeRef.current) return;
+        const active = document.activeElement;
+        if (active && active !== document.body && active !== document.documentElement) return;
+        if (restore.isConnected && restore.getClientRects().length) restore.focus({ preventScroll: true });
+      }, 0);
     };
     const escape = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || event.defaultPrevented) return;

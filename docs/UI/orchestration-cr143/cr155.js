@@ -29,6 +29,7 @@
     return states.get(drawer);
   };
   const fields = drawer => drawer.querySelector('.drawer-body');
+  const readOnlyTemplate = node => node?.closest?.('.drawer')?.dataset.readonlyTemplate === 'refactor-assessment';
   const mark = (element, kind) => { element.classList.add('cr155-native-hook'); element.dataset.cr155Kind = kind; return element; };
   function message(body, kind, text) {
     let line = body.querySelector(`.cr155-inline-${kind}`);
@@ -79,7 +80,7 @@
     effort.innerHTML=selected.efforts.map(item=>option(item,item,item===effortValue)).join('');
     if(!selected.efforts.includes(effort.value))effort.value='默认';
     mark(effort,'effort');
-    patchPermission(body, body.querySelector('select[data-field="permission"]')?.value || 'default');
+    if(readOnlyTemplate(body)){body.querySelectorAll('.cr155-permission-field').forEach(field=>field.remove());}else patchPermission(body, body.querySelector('select[data-field="permission"]')?.value || 'default');
     const stale = state.state==='invalid' && selected.id==='Grok' || state.state==='model-error' && selected.id==='Codex' || state.state==='permission-error' && selected.id==='Codex';
     clearFieldErrors(body);
     if(stale) {
@@ -104,6 +105,7 @@
       const wrap=document.createElement('div');wrap.className='field cr155-review-effort';wrap.innerHTML='<label>思考等级</label><select data-review-field="effort" aria-label="评审思考等级"></select>';role?.before(wrap);effort=wrap.querySelector('select');
     }
     effort.innerHTML=selected.efforts.map(item=>option(item,item,item===effort.value || item==='默认')).join('');if(!selected.efforts.includes(effort.value))effort.value='默认';mark(effort,'review-effort');
+    if(readOnlyTemplate(member))return;
     let permission=member.querySelector('select[data-review-field="permission"]');
     if(!permission){
       const role=member.querySelector('textarea[data-review-field="prompt"]')?.closest('.field') || member.lastElementChild;

@@ -1,5 +1,14 @@
 # LLD-CR046：右上角软件更新入口实现方案
 
+## v0.0.20 发布集成（2026-12-29）
+
+- 授权：用户原话「版本号+1，推送到gjthub，需要通过ci检测，触发构建」。本轮为既有正式成果的发布集成：同步五处版本、提交并推送当前工作区正式改动、通过 CI、推送新标签触发既有 Windows x64 免安装构建；不新增业务功能、不替换本机便携版或用户数据。
+- 起点：本地 `main` 与远端 `origin/main` 均为 `55fce7dd00c93f02d3e553fd1f8dedf2b057305c`（`docs(release): 回填 v0.0.19 CI 与构建结果`），版本 0.0.19；package.json、package-lock.json、src-tauri/Cargo.toml、Cargo.lock、tauri.conf.json 统一升为 0.0.20。依赖、CI 与 Release 工作流不改，不推送旧标签，`v0.0.19` 保持不动。
+- 收录范围：v0.0.19 发布之后工作区新增的正式成果——CR-212 AI 会话框四项体验调整、CR-213 任务编排模板管理与任务行操作（设计中）、CR-214 重构前重大问题分析编排模板（合成设计）、CR-215 AI 会话引用空态递归与 `!` 指定任务 CLI、CR-216 数据库设计模型迁入应用数据库（一表一模型）、BUG-071 首发即时回显与连续计时、BUG-072 Java 注解与依赖类跳转修复、BUG-073 逆向自动对账映射重复导致评分无目标修复，以及相应需求／设计／方案／原型／验证脚本与文档同步。根目录临时文件、`.local`、参考资料、忽略的验证证据和构建产物不纳入；各成果验收状态沿用源文档（CR-213／CR-214 为设计或合成阶段），不因发布自动转为已验收。
+- 本地检查：`npm run build`（tsc + Vite）通过（23.89s）；`cargo check --manifest-path src-tauri/Cargo.toml --offline --locked --all-targets` exit 0（3 分 23 秒）；改动相关模块定向单测 110 passed／0 failed（design_model、lsp、reverse_score、reverse_reconcile_store lifecycle、reverse_template、runtime，52.77s）；`git diff --check` 通过。
+- 发布顺序：暂存并审查正式改动 → 普通提交和推送 main → 等待同一提交 CI 成功 → 推送新 `v0.0.20` 标签 → 核对 Release Windows Portable 构建与资产。失败则修复后重新 CI；不强推、不移动旧标签。
+- 当前状态：版本同步与本地检查已通过；远端提交、CI、标签与 Release 结果待执行后回填。
+
 ## v0.0.19 发布集成（2026-12-29）
 
 - 授权：用户原话「版本号+1，推送到gjthub，需要通过ci检测，触发构建」。本轮为既有正式成果的发布集成：同步五处版本、提交并推送当前工作区正式改动、通过 CI、推送新标签触发既有 Windows x64 免安装构建；不新增业务功能、不替换本机便携版或用户数据。

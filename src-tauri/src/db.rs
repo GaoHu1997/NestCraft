@@ -27,7 +27,7 @@ pub const BUSY_TIMEOUT_MS: u64 = 5000;
 /// **任何新增或修改 `migrate()`、`deployment::migrate`、`knowledge::{entities,auto,compile,
 /// compile_host}::migrate` 的 DDL 或一次性回填后，必须递增 `SCHEMA_VERSION`**，否则已升级
 /// 的库会跳过新迁移，导致运行期缺表/缺列。
-pub const SCHEMA_VERSION: i64 = 4;
+pub const SCHEMA_VERSION: i64 = 5;
 
 /// BUG-046：是否可识别的并发写冲突。SQLite 的 busy/snapshot 两类扩展码都归到这里，
 /// 供上层给出「可直接重试」的提示，而不是伪装成配置损坏。
@@ -498,6 +498,8 @@ fn migrate(conn: &Connection) -> Result<(), String> {
     migrate_cr078(conn)?;
     // CR-208 / FEAT-005：逆向特性评分台账与来源台账两表与索引（DB-CR208）。纯新增、幂等。
     crate::commands::orchestration::reverse_score::ensure_schema(conn)?;
+    // CR-216：数据库设计模型（一表一模型）与字段/Feature 关联存入应用 SQLite，不再写 docs/DB 文件。
+    crate::commands::design_model::ensure_schema(conn)?;
     // CR-047 / FEAT-019 基线：任务执行账本、工作包义务与检查点（DB-FEAT-019 / DB-CR047 的 M0 子集）。
     crate::commands::execution::ensure_schema(conn)?;
     crate::commands::orchestration::store::ensure_schema(conn)?;

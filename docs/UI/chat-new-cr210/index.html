@@ -5,13 +5,13 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta http-equiv="Content-Security-Policy" content="connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
-  <title>栖造 · 新会话临时项、项目标识与空会话欢迎态（UI-CR210-v1.1）</title>
+  <title>栖造 · 新会话临时项、项目标识与空会话欢迎态（UI-CR210-v1.2）</title>
   <link rel="stylesheet" href="../workbench-v4/tokens.css">
   <link rel="stylesheet" href="cr210.css">
 </head>
 <body data-view="workspace" data-scene="workspace-code-draft" data-draft="active" data-project="p-code">
   <div class="design-bar" role="region" aria-label="设计预览控制条">
-    <strong>UI-CR210-v1.1</strong>
+    <strong>UI-CR210-v1.2</strong>
     <span class="design-tag">合成样例 · 仅需求与设计</span>
     <div class="design-group" role="group" aria-label="视图切换">
       <button type="button" data-view-btn="workspace" aria-pressed="true">工作区</button>
@@ -28,6 +28,11 @@
       <button type="button" data-scene-btn="promoted-session">首发转正式</button>
       <button type="button" data-scene-btn="long-scroll">长列表滚动</button>
     </div>
+    <label class="design-tag">首发模拟 <select id="firstScenario" aria-label="首发模拟">
+      <option value="slow">慢响应（2 秒准备 + 4 秒等待）</option>
+      <option value="rejected">未写入 · 发送失败</option>
+      <option value="failed">已写入 · 模型连接失败</option>
+    </select></label>
     <button type="button" id="themeBtn">浅色 / 深色</button>
     <output class="review-state" id="evidence" aria-live="polite"></output>
   </div>
@@ -134,13 +139,17 @@
                 </div>
               </div>
 
+              <div class="first-draft-feedback" id="firstDraftFeedback" hidden>
+                <span id="firstDraftStatus" role="status"></span>
+                <button type="button" id="restoreFirst" title="清空输入框后可恢复首发原稿" hidden>恢复首发原稿</button>
+              </div>
               <p class="welcome-tips" id="welcomeTips">
                 输入 <kbd>/</kbd> 调用技能与工具 · 输入 <kbd>@</kbd> 引用文件、知识库或历史会话 · 粘贴或拖入图片
               </p>
             </section>
 
-            <!-- 正式会话消息流 -->
             <div class="messages" id="messages" hidden></div>
+
           </div>
         </div>
 
@@ -192,7 +201,7 @@
                 </select>
               </div>
               <button type="button" class="chat-send" id="sendBtn" aria-label="发送消息" title="发送消息" disabled>
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5 12l7-7 7 7"/></svg>
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path id="sendGlyph" d="M12 19V5M5 12l7-7 7 7"/></svg>
               </button>
             </div>
           </div>
@@ -203,8 +212,6 @@
       </main>
     </div>
   </div>
-
-  <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
 
   <script src="../workbench-v4/scrollbar.js"></script>
   <script src="cr210.js"></script>

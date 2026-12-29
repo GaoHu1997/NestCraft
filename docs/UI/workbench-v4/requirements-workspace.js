@@ -42,7 +42,7 @@
     const root = realVision || projectRoot;
     /* UI-CR187：模型保持唯一源身份；Feature 关联只构成导图附属关系投影。 */
     const models = (Array.isArray(D.designModels) ? D.designModels : []).filter(m => m.project === p.id)
-      .map(m => ({ ...m, kind: "model", project: p.id, title: m.title, summary: m.summary || "", relPath: m.relPath, status: "running" }));
+      .map(m => ({ ...m, kind: "model", project: p.id, title: m.title, summary: m.description || "", relPath: "应用数据库 · 设计模型库", status: "running" }));
     const all = [root, ...list.filter(r => r !== realVision)].filter(Boolean);
     return { vision: root, all, models };
   }
@@ -228,7 +228,7 @@
     const raw=node.body??node.content??node.markdown;
     const editableBody=!node.displayRoot&&typeof raw==='string'?LiveDoc.render(liveId,raw,{write:(text,expected)=>{const current=node.body??node.content??node.markdown;if(current!==expected)return {ok:false,conflict:true,error:'源版本已变，停止覆盖。'};if(node.body!=null)node.body=text;else if(node.content!=null)node.content=text;else node.markdown=text;node.designSynced=false;return {ok:true};},onChange:()=>{/* UI-CR066：目录随正文重算，交给统一渲染，避免绕过目录折叠逻辑直接改 innerHTML。 */ const root=document.querySelector('.req-workspace');if(root?.dataset.project!==p.id)return;}}):null;
     const previewContent = ordered(data.all).map(({ node, depth }) => documentHtml(node, depth, true)).join("")
-       + (data.models && data.models.length ? `<section class="req-entity req-model-entity"><h2>数据库／领域设计模型</h2><p class="req-source">模型通过附属关联挂接到使用它的 Feature，与 Story 并列但不是需求子项；未关联模型列在此处。</p>${data.models.map(m => `<div class="req-model-item"><div class="req-entity-meta"><span>模型</span><span>${esc(m.id)}</span></div><h3>${esc(m.title)}</h3><p class="req-source">项目源文件：${esc(m.relPath)}</p></div>`).join("")}</section>` : "");
+       + (data.models && data.models.length ? `<section class="req-entity req-model-entity"><h2>数据库设计模型</h2><p class="req-source">模型存于应用数据库的设计模型库（一个模型对应一张数据表，名称为「中文名（表名）」）；模型通过数据库中的 Feature 关联挂接，不是 Story 子项，未关联模型列在此处。</p>${data.models.map(m => `<div class="req-model-item"><div class="req-entity-meta"><span>模型</span><span>${esc(m.id)}</span></div><h3>${esc(m.title)}</h3><p class="req-source">设计模型库 · 表 ${esc(m.tableName)} · ${(m.fields || []).length} 个字段${(m.featureIds || []).length ? " · 关联特性 " + esc(m.featureIds.join("、")) : " · 未关联特性"}</p></div>`).join("")}</section>` : "");
     const content = s.mode === "preview" ? previewContent : documentHtml(node);
     const doc = headings(content, "req-" + p.id + "-" + (s.mode === "preview" ? "all" : node.id));
     const chosen = s.mode === "map" ? "map" : s.mode === "preview" ? "preview" : "document";

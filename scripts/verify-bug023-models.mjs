@@ -1,55 +1,83 @@
-// BUG-023：执行真实模型投影模块，IPC以可控夹具替代。
+// CR-216：数据库设计模型投影（design_model_list；内存 IPC 夹具，不读项目 docs/DB 文件）。
+// 运行：node scripts/verify-bug023-models.mjs
 import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync } from 'node:fs';
 import ts from 'typescript';
-const calls = [];
-let listing;
-globalThis.__bug023ModelApi = {
-  fsListTree: (...args) => { calls.push(args); return listing(...args); },
-  fsReadFile: async (_root, path) => { if (path.endsWith('unreadable.md')) throw Error('FILE_BUSY'); return '# DB-001：项目模型'; },
+
+let calls = 0;
+let fail = null;
+globalThis.__cr216ModelApi = {
+  designModelList: (projectId) => {
+    calls++;
+    if (fail) return Promise.reject(Error(fail));
+    return Promise.resolve({ projectId, items: [] });
+  },
 };
-const displayPathModule = { exports: {} };
-new Function('module', 'exports', ts.transpileModule(readFileSync('src/utils/displayPath.ts', 'utf8'), { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } }).outputText)(displayPathModule, displayPathModule.exports);
-globalThis.__bug023DisplayPath = displayPathModule.exports.displayPath;
 const source = readFileSync('src/modules/projects/requirementModels.ts', 'utf8')
-  .replace('import * as api from "@/api";', 'const api = globalThis.__bug023ModelApi;')
-  .replace('import { displayPath } from "@/utils/displayPath";', 'const displayPath = globalThis.__bug023DisplayPath;');
+  .replace('import * as api from "@/api";', 'const api = globalThis.__cr216ModelApi;');
 const code = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ES2022 } }).outputText;
-const { readDesignModels, projectRelativePath } = await import('data:text/javascript;base64,' + Buffer.from(code).toString('base64'));
+const { readDesignModels, resolveDeclaredModels, featureModelIdsFrom, modelFieldsMarkdown } = await import('data:text/javascript;base64,' + Buffer.from(code).toString('base64'));
 const results = [];
 async function test(name, run) { await run(); results.push({ name, ok: true }); }
-const file = path => ({ name: path.split('/').pop(), path, isDir: false, size: 32 });
-await test('同根在途合并且仅请求docs/DB', async () => {
-  let release; listing = () => new Promise(resolve => { release = resolve; });
-  const first = readDesignModels('D:/project'), second = readDesignModels('d:\\project\\');
-  assert.equal(first, second); assert.equal(calls.length, 1); assert.deepEqual(calls[0], ['D:/project', 20, 'docs/DB']);
-  release([file('D:/project/docs/DB/DB-001.md'), file('D:/project/artifacts/ignored.md')]);
-  assert.equal((await first).length, 1);
+
+await test('同项目在途读取合并且只请求数据库接口 design_model_list（不扫描项目文件）', async () => {
+  let release = () => {};
+  globalThis.__cr216ModelApi.designModelList = (projectId) => { calls++; return new Promise(resolve => { release = resolve; }); };
+  const first = readDesignModels('PRJ-1042'), second = readDesignModels('prj-1042');
+  assert.equal(first, second); assert.equal(calls, 1);
+  release({ projectId: 'PRJ-1042', items: [
+    { id: 'DB-001', modelKey: 'booking', tableName: 'booking', chineseName: '预约主记录', title: '预约主记录（booking）', description: '', fields: [], featureIds: ['FEAT-011'], createdAt: '', updatedAt: '' },
+  ] });
+  const list = await first;
+  assert.equal(list.length, 1); assert.equal(list[0].title, '预约主记录（booking）'); assert.equal(list[0].source, '设计模型库 · 表 booking');
 });
-await test('终态释放后显式刷新再次读取', async () => {
-  listing = async () => [];
-  const before = calls.length; assert.deepEqual(await readDesignModels('D:/project'), []); assert.equal(calls.length, before + 1);
+
+await test('终态释放后刷新重新读取数据库', async () => {
+  globalThis.__cr216ModelApi.designModelList = (projectId) => { calls++; return Promise.resolve({ projectId, items: [] }); };
+  const before = calls;
+  assert.deepEqual(await readDesignModels('PRJ-1042'), []); assert.equal(calls, before + 1);
 });
-await test('不同项目并发结果隔离', async () => {
-  const releases = new Map(); listing = root => new Promise(resolve => releases.set(root, resolve));
-  const a = readDesignModels('D:/a'), b = readDesignModels('D:/b');
-  releases.get('D:/b')([file('D:/b/docs/DB/B.md')]); releases.get('D:/a')([file('D:/a/docs/DB/A.md')]);
-  assert.equal((await a)[0].relPath, 'docs/DB/A.md'); assert.equal((await b)[0].relPath, 'docs/DB/B.md');
+
+await test('不同项目并发请求结果隔离', async () => {
+  const releases = new Map();
+  globalThis.__cr216ModelApi.designModelList = projectId => new Promise(resolve => releases.set(projectId, resolve));
+  const a = readDesignModels('A'), b = readDesignModels('B');
+  const reply = (projectId, tableName, chineseName) => ({ projectId, items: [{ id: 'DB-' + tableName, modelKey: tableName, tableName, chineseName, title: chineseName + '（' + tableName + '）', description: '', fields: [], featureIds: [], createdAt: '', updatedAt: '' }] });
+  releases.get('B')(reply('B', 'slot', '活动时段')); releases.get('A')(reply('A', 'booking', '预约主记录'));
+  assert.equal((await a)[0].tableName, 'booking'); assert.equal((await b)[0].tableName, 'slot');
 });
-await test('目录失败可见且可重试', async () => {
-  listing = async () => { throw Error('DIRECTORY_UNREADABLE'); };
-  await assert.rejects(readDesignModels('D:/failed'), /DIRECTORY_UNREADABLE/);
-  listing = async () => []; assert.deepEqual(await readDesignModels('D:/failed'), []);
+
+await test('读取失败可见且可重试，不返回伪空', async () => {
+  fail = 'DESIGN_MODEL_LIST_FAILED';
+  globalThis.__cr216ModelApi.designModelList = () => Promise.reject(Error(fail));
+  await assert.rejects(readDesignModels('FAILED'), /DESIGN_MODEL_LIST_FAILED/);
+  fail = null; globalThis.__cr216ModelApi.designModelList = (projectId) => Promise.resolve({ projectId, items: [] });
+  assert.deepEqual(await readDesignModels('FAILED'), []);
 });
-await test('文件失败不会返回伪空或虚构标题', async () => {
-  listing = async () => [file('D:/project/docs/DB/unreadable.md')];
-  await assert.rejects(readDesignModels('D:/project'), /FILE_BUSY/);
+
+await test('接口返回结构无效时显式报错，不静默当作空模型', async () => {
+  globalThis.__cr216ModelApi.designModelList = () => Promise.resolve({ projectId: 'X' });
+  await assert.rejects(readDesignModels('X'), /设计模型查询结果无效/);
 });
-await test('扩展Windows路径仍正确识别资料域', async () => {
-  assert.equal(projectRelativePath('D:/project', '\\\\?\\D:\\project\\docs\\DB\\A.md'), 'docs/DB/A.md');
-  assert.equal(projectRelativePath('\\\\server\\share', '\\\\?\\UNC\\server\\share\\docs\\DB\\A.md'), 'docs/DB/A.md');
+
+await test('展示名缺省时由中文名+表名生成；字段表格与 Feature 关联映射正确', async () => {
+  const model = { id: 'DB-001', modelKey: 'booking', tableName: 'booking', chineseName: '预约主记录', title: '', description: '预约记录', fields: [
+    { ordinal: 1, name: 'id', chineseName: '主键', type: 'UUID', required: true, note: '主键' },
+    { ordinal: 2, name: 'status', chineseName: '状态', type: 'TEXT', required: true, note: 'p|q' },
+  ], featureIds: ['FEAT-011', 'FEAT-012'], createdAt: '', updatedAt: '' };
+  globalThis.__cr216ModelApi.designModelList = () => Promise.resolve({ projectId: 'P', items: [model] });
+  const list = await readDesignModels('P');
+  assert.equal(list[0].title, '预约主记录（booking）');
+  assert.deepEqual(resolveDeclaredModels(list, 'DB-001').map(item => item.id), ['DB-001']);
+  assert.deepEqual(resolveDeclaredModels(list, 'booking').map(item => item.id), ['DB-001']);
+  assert.deepEqual(resolveDeclaredModels(list, 'DB-404'), []);
+  assert.deepEqual(featureModelIdsFrom(list), { 'FEAT-011': ['DB-001'], 'FEAT-012': ['DB-001'] });
+  const markdown = modelFieldsMarkdown(list[0]);
+  assert.ok(markdown.includes('| 1 | id | 主键 | UUID | 是 | 主键 |'));
+  assert.ok(markdown.includes('| 2 | status | 状态 | TEXT | 是 | p\\|q |'));
 });
-const report = { suite: 'BUG023-F3-models', executedAt: new Date().toISOString(), results };
-writeFileSync('docs/Test/bug023-f3-models.json', JSON.stringify(report, null, 2) + '\n');
+
+const report = { suite: 'CR216-DB-design-models', executedAt: new Date().toISOString(), results };
+writeFileSync('docs/Test/cr216-models.json', JSON.stringify(report, null, 2) + '\n');
 console.log(JSON.stringify(report, null, 2));
-delete globalThis.__bug023ModelApi;
+delete globalThis.__cr216ModelApi;

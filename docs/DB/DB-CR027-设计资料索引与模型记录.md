@@ -14,6 +14,8 @@
 
 **本次局部变更**：用户允许模型放数据库，故新模型采用DB权威。历史[DB-FEAT-001](DB-FEAT-001-知识授权与工作台数据设计.md)的`model_design`文件权威只保留历史及一次受控导入来源；导入须展示来源/差异、确认后生成新模型记录，原文只读追溯；导出Markdown只是派生，不双向并发编辑。
 
+> **CR-216（2026-12-29）实施注记**：设计模型已按 [DB-CR216](DB-CR216-数据库设计模型存储设计.md) 落库实现——一表一模型（`design_model` + `design_model_field` + `design_model_feature`，模型名「中文名（表名）」，关联显式存库，项目 `docs/DB/*.md` 不再作为模型源）；本文件下方 `design_model_revision`/`snapshot_json` 等属早期拟议方案历史，未按该稿建表，不回填历史文件模型。
+
 ## 2. 拟议逻辑表（尚无迁移脚本）
 
 ### design_asset_index（派生，不是文档正文源）

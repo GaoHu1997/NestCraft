@@ -209,6 +209,10 @@ pub fn workspace_settings(
 
             let mut config_obj = serde_json::Map::new();
             config_obj.insert("maven".into(), serde_json::Value::Object(maven_cfg));
+            config_obj.insert(
+                "updateBuildConfiguration".into(),
+                serde_json::Value::String("automatic".into()),
+            );
             if let Some(ref jh) = ctx.jdk_home {
                 let clean_jh = super::external::strip_windows_verbatim(jh)
                     .to_string_lossy()
@@ -246,10 +250,13 @@ pub fn workspace_settings(
                     "maven": {
                         "enabled": true,
                         "offline": { "enabled": true }
-                    }
+                    },
+                    "generatesMetadataFilesAtProjectRoot": false
                 },
                 "configuration": serde_json::Value::Object(config_obj),
                 "maven": { "downloadSources": false },
+                "project": { "referencedLibraries": ["lib/**/*.jar"] },
+                "references": { "includeDecompiledSources": true },
                 "contentProvider": { "preferred": "fernflower" },
                 "eclipse": { "downloadSources": false }
             });
@@ -371,6 +378,22 @@ mod tests {
         assert_eq!(
             opts["settings"]["java"]["configuration"]["runtimes"][0]["name"],
             "JavaSE-21"
+        );
+        assert_eq!(
+            opts["settings"]["java"]["configuration"]["updateBuildConfiguration"],
+            "automatic"
+        );
+        assert_eq!(
+            opts["settings"]["java"]["import"]["generatesMetadataFilesAtProjectRoot"],
+            false
+        );
+        assert_eq!(
+            opts["settings"]["java"]["project"]["referencedLibraries"][0],
+            "lib/**/*.jar"
+        );
+        assert_eq!(
+            opts["settings"]["java"]["references"]["includeDecompiledSources"],
+            true
         );
     }
 }

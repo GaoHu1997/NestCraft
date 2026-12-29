@@ -767,6 +767,30 @@ pub(crate) fn list_scores_with_hashes(
     }))
 }
 
+/// 本次运行经逆向自动登记（create/update）的 Feature 来源记录：`(entityId, docHashAtWrite)`。
+/// 评分节点以宿主来源台账为权威目标清单，不因自动对账回执后续失真而丢失已登记 Feature。
+pub(crate) fn list_origins_for_run(
+    conn: &Connection,
+    project_id: &str,
+    run_id: &str,
+) -> Result<Vec<(String, String)>, String> {
+    ensure_schema(conn)?;
+    let mut statement = conn
+        .prepare(
+            "SELECT entityId, docHashAtWrite FROM requirement_reverse_origin
+             WHERE projectId=?1 AND lastRunId=?2 AND lastWriteAction IN ('create','update')
+             ORDER BY entityId",
+        )
+        .map_err(|error| error.to_string())?;
+    let rows = statement
+        .query_map(params![project_id, run_id], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })
+        .map_err(|error| error.to_string())?;
+    rows.collect::<Result<Vec<_>, _>>()
+        .map_err(|error| error.to_string())
+}
+
 /// 命令实现：读取项目根并扫描当前 Feature 文档哈希后查询台账。
 /// 不修改任何需求文档与索引；台账查询失败时由调用方决定降级，不阻塞需求树。
 fn list_for_project(project_id: &str) -> Result<Value, String> {
@@ -1164,6 +1188,27 @@ mod tests {
                 ("FEAT-001".to_string(), "create", "sha256:f1".to_string()),
                 ("FEAT-002".to_string(), "update", "sha256:f2".to_string()),
                 ("FEAT-004".to_string(), "create", "sha256:f4".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn cr208_list_origins_for_run_returns_only_features_last_written_by_the_run() {
+        let conn = memory_conn();
+        record_reverse_origin(&conn, "p1", "FEAT-001", "r1", "create", "sha256:f1").unwrap();
+        record_reverse_origin(&conn, "p1", "FEAT-002", "r2", "create", "sha256:f2").unwrap();
+        record_reverse_origin(&conn, "p1", "FEAT-003", "r1", "create", "sha256:f3").unwrap();
+        record_reverse_origin(&conn, "p1", "FEAT-003", "r2", "update", "sha256:f3b").unwrap();
+        record_reverse_origin(&conn, "p2", "FEAT-004", "r1", "create", "sha256:f4").unwrap();
+        assert_eq!(
+            list_origins_for_run(&conn, "p1", "r1").unwrap(),
+            vec![("FEAT-001".to_string(), "sha256:f1".to_string())]
+        );
+        assert_eq!(
+            list_origins_for_run(&conn, "p1", "r2").unwrap(),
+            vec![
+                ("FEAT-002".to_string(), "sha256:f2".to_string()),
+                ("FEAT-003".to_string(), "sha256:f3b".to_string()),
             ]
         );
     }

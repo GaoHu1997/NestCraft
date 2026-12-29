@@ -109,6 +109,16 @@ parent: FEAT-021
 | AC-BUG069-04 | 后端 `chat_session_update({ unread: "" })` 失败时不假装已读，回滚恢复原未读状态点。 |
 | AC-BUG069-05 | 先更新并验证可操作设计原型（`UI-CR202-v1.1`），再修改正式前端；`tsc`、`npm run build`、隔离软件回归（含慢消息加载与失败回滚用例）通过，0 页面错误；CR-200/202/209 与 `UI-SCROLL-001` 不回归。 |
 
+<a id="cr-212工作区新建会话入口去成功提醒联动2026-12-29仅需求设计"></a>
+
+## CR-212：工作区新建会话入口去成功提醒联动（2026-12-29，已授权编码并实现 · 隔离验证 14/14 · 待验收）
+
+- 类型：界面行为调整（工作区项目树与项目 AI 工作台／AI 侧栏新建入口不再弹成功提醒）；所属 [FEAT-021 会话中心工作台](../Feature/FEAT-021-会话中心工作台.md) / [STORY-251](STORY-251-工作区多项目会话树.md)，验收标准单源引用 [STORY-021 AC-STORY-021-CR212-01～03](STORY-021-多会话历史与后台任务.md#cr-212新建-ai-会话不弹成功提醒2026-12-29仅需求设计)，需求见 [CR-212](../../PRD/CR-212-AI会话框四项体验调整.md)。
+- 来源与确认依据：2026-12-29 用户反馈「新建 AI 会话时，不要弹出提醒」，确认移除所有新建成功提醒。本段仅登记工作区侧联动，不重复维护 AC。2026-12-29 获「授权编码」后由 FEAT-011 执行上下文在 `WorkspaceHome.tsx` 删除默认项目新建成功 toast（工作区项目树与 AI 工作台／AI 侧栏新建入口核查均无成功提示），隔离验证 `node scripts/verify-cr212-software-a.mjs` **14/14、0 页面异常**（详见 [REPORT-CR212-软件实现验证](../../Test/REPORT-CR212-软件实现验证.md)）。
+- 范围与替代：工作区左侧树普通编码项目、办公项目与默认项目行点击 `+` 成功后不弹 toast（替代 [CR-201](../../PRD/CR-201-工作区默认项目与模型交互调整.md) 默认项目新建提示「已在「默认项目」新建临时会话（草稿），文件存放在 data/default-project」与 [UI-CR196](../../UI/文档/UI-CR196-主菜单折叠与工作区会话管理设计.md) 普通项目新建成功提示；旧设计原型 `workspace-cr196/cr196.js` 保留为历史，不修改旧稿）；临时「新会话」行出现并选中、草稿欢迎态、计数与折叠、新建失败错误提示、归档撤销等非新建类提示均沿用既有设计（[UI-CR210-v1](../../UI/文档/UI-CR210-新会话临时项项目标识与空会话欢迎态设计.md)、[UI-CR196](../../UI/文档/UI-CR196-主菜单折叠与工作区会话管理设计.md)）。
+- 设计与验证：可操作原型见 [UI-CR212-v1](../../UI/文档/UI-CR212-AI会话框四项体验调整设计.md)（唯一入口 [仿真原型UI.html?design=chat-composer-cr212](../../UI/仿真原型UI.html?design=chat-composer-cr212)，`view=workspace` 覆盖工作区项目树 `+`，`view=workbench` 覆盖项目 AI 工作台历史 `+`，`view=sidebar` 覆盖项目页 AI 侧栏 `+`）；场景 `SC-212-01／02` 由 `scripts/verify-cr212-design.mjs` 验证。
+- 状态：**已实现 · 隔离验证通过 · 待验收**（2026-12-29 获「授权编码」；仅改 `src/modules/workspace/WorkspaceHome.tsx`；临时行即时出现与选中保留，失败提示与非新建提示保留；`npx vite build` exit 0，`npx tsc --noEmit` 因他人未提交的 `ChatPanel.tsx:2406` 既有类型错误失败，非本次改动；真实 Tauri/WebView2 与用户验收未执行，未提交／未打包／未发布）。
+
 - 实现位置：`src/modules/chat/sessionEvents.ts`（`read?: boolean` / `unread?: string | null`）；`src/modules/workspace/WorkspaceHome.tsx`（`patchSessionUnread`、`markSessionReadImmediate`、`pendingReadIdsRef`、`selectSession` 点击同步清未读并持久化、`onChatSessionsChanged` 轻量已读就地同步、`loadSessions` 在途已读保护）；`src/modules/chat/ChatPanel.tsx`（`openSession` 点击未读会话立即乐观清除并并发持久化、`markRead`/轮次清未读广播 `read: true`、失败回滚广播、`onChatSessionsChanged` 轻量已读不重拉分页）；`docs/UI/workspace-cr196/cr196.js`（`selectSession` 清未读、当前选中非运行不渲染点）；`scripts/cr200-harness/harness.tsx`、`scripts/cr200-harness/mock-ipc.js`、`scripts/verify-cr200-software.mjs`。
 - 验证结果：设计 `node scripts/verify-cr202-design.mjs` **23/23、0 页面错误、5 图**（`UI-CR202-v1.1`，`2026-12-28T11:45:39.566Z`）；软件 `npm run build`（`tsc --noEmit && vite build`）通过（24.26s）；`node scripts/verify-cr200-software.mjs` **44/44 通过、0 页面错误**（`2026-12-28T13:32:32.552Z`，含 BUG-069 8 项：工作区 s3/s2/o1 点击立即消失、不重拉、切走不反弹、后端失败原地恢复、真实 ChatPanel 历史浮层慢消息加载 900ms 下立即消失且加载后不反弹、失败回滚）；详见 [REPORT-BUG069](../../Test/REPORT-BUG069-工作台已读会话未读点即时消失验证.md)。未验证：真实 Tauri/WebView2、真实 SQLite 与后端写入、用户验收；未打包/未发布/未替换便携版。
 - 状态：**已授权编码并实现 · 设计/隔离验证通过 · 待验收**。

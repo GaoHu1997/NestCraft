@@ -17,11 +17,6 @@
   height: 100%;
   min-height: 0;
 }
-@container chat-panel (max-width: 619px) {
-  .chat-panel .chat-stats-slot { height: 58px; flex-basis: 58px; }
-  .chat-panel .chat-stats.cr074-stats { gap: 1px 6px; padding-inline: 2px; }
-  .chat-panel .chat-stats.cr074-stats .chat-stat-btn { font-size: 10px; line-height: 14px; min-height: 24px; }
-}
 .chat-panel .chat-stats.cr074-stats .chat-stat-btn {
   display: inline-flex;
   align-items: center;
@@ -38,6 +33,13 @@
 .chat-panel .chat-stats.cr074-stats .chat-stat-wrap { flex: 0 0 auto; max-width: 100%; }
 .chat-stats.cr074-stats .chat-stat-icon { width: 13px; height: 13px; flex: 0 0 auto; }
 .chat-stats.cr074-stats .chat-context-ring { width: 13px; height: 13px; flex: 0 0 auto; }
+/* CR-212：窄档槽 44px（原 58px），统计项压缩为两行 20px；本块写在基础规则之后，
+   否则 min-height / font-size 会被同特异性的基础规则覆盖，导致 44px 槽放不下两行。 */
+@container chat-panel (max-width: 619px) {
+  .chat-panel .chat-stats-slot { height: 44px; flex-basis: 44px; }
+  .chat-panel .chat-stats.cr074-stats { gap: 1px 6px; padding-inline: 2px; }
+  .chat-panel .chat-stats.cr074-stats .chat-stat-btn { font-size: 10px; line-height: 14px; min-height: 20px; padding: 2px 4px; }
+}
 /* UI-SCROLL-001 / UI-CR049-v1：正文原生滚动沿用共享显隐机制，不设滚动宽度、不隐藏正文。
    外层保留定位箭头；仅溢出的详情正文滚动，短统计条不增加横向滚动控件。 */
 .chat-stat-pop.chat-config-pop .chat-stat-pop-body {

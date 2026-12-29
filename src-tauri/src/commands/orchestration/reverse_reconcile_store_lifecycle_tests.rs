@@ -742,6 +742,64 @@ fn automatic_reverse_creates_parent_chain_and_replays_without_duplicate_writes()
 }
 
 #[test]
+fn automatic_reverse_replaces_stale_mappings_when_entity_ids_are_reused() {
+    let mut fixture = Fixture::new_with_version(6);
+    let first_run = fixture.automatic_candidate(&candidate("支持活动预约并保存报名"));
+    let first = automatic_reconcile(&fixture.conn, PID, &first_run).unwrap();
+    assert_eq!(first["state"], "succeeded", "{first:#}");
+    assert_eq!(first["automatic"]["created"], 3);
+
+    // 需求树被清空后重新逆向：旧文档已不存在，旧运行的映射仍留在项目台账中。
+    std::fs::remove_dir_all(fixture.root.join("docs")).unwrap();
+
+    let mut second = candidate("按复利公式计算到期本息");
+    second["epics"][0]["title"] = json!("利率核算");
+    second["epics"][0]["actor"] = json!("柜员");
+    second["epics"][0]["outcome"] = json!("准确算出利息");
+    second["epics"][0]["scope"] = json!("定期存款");
+    second["features"][0]["title"] = json!("利息换算");
+    second["features"][0]["value"] = json!("按月计算复利");
+    second["features"][0]["capabilityIds"] = json!(["C2"]);
+    second["stories"][0]["title"] = json!("计算复利金额");
+    second["stories"][0]["actor"] = json!("柜员");
+    second["stories"][0]["goal"] = json!("算出到期金额");
+    second["stories"][0]["value"] = json!("核对利息");
+    second["stories"][0]["behavior"] = json!("输入本金与期限，按复利公式求值");
+    second["stories"][0]["surfaceIds"] = json!(["S2"]);
+    second["stories"][0]["acceptanceCriteriaIds"] = json!(["A2"]);
+    second["acceptanceCriteria"][0]["id"] = json!("A2");
+    second["acceptanceCriteria"][0]["given"] = json!("本金一万元");
+    second["acceptanceCriteria"][0]["when"] = json!("存期十二个月");
+    second["acceptanceCriteria"][0]["then"] = json!("显示到期本息");
+    let second_run = fixture.automatic_candidate(&second);
+    let receipt = automatic_reconcile(&fixture.conn, PID, &second_run).unwrap();
+    assert_eq!(receipt["state"], "succeeded", "{receipt:#}");
+    assert_eq!(receipt["automatic"]["created"], 3);
+    assert!(receipt["targets"].as_array().unwrap().iter().any(|target| {
+        target["kind"] == "feature"
+            && target["state"] == "applied"
+            && matches!(
+                target["action"].as_str(),
+                Some("create" | "update" | "reconciled")
+            )
+    }));
+    for entity_id in ["EPIC-001", "FEAT-001", "STORY-001"] {
+        let count: i64 = fixture
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM reverse_reconcile_mapping WHERE projectId=?1 AND entityId=?2",
+                params![PID, entity_id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(count, 1, "{entity_id} 只应保留本轮的新映射");
+    }
+    let nodes = engine::local_requirements(&fixture.root).unwrap();
+    assert_eq!(nodes.len(), 3);
+    assert!(nodes.iter().any(|node| node.fields.title == "利率核算"));
+}
+
+#[test]
 fn automatic_reverse_preserves_local_conflict_and_adds_an_independent_story() {
     let mut fixture = Fixture::new_with_version(6);
     let initial = candidate("支持活动预约并保存报名");

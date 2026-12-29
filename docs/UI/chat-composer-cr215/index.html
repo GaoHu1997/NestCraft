@@ -1,0 +1,130 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AI 输入框 · UI-CR215-v2（@// 空态与递归检索 · ! 为任务指定 CLI 由子智能体执行）</title>
+<link rel="stylesheet" href="../workbench-v4/tokens.css"><link rel="stylesheet" href="../workbench-v4/base.css"><link rel="stylesheet" href="./cr215.css">
+<script defer src="../workbench-v4/scrollbar.js"></script><script defer src="./cr215.js"></script>
+</head><body>
+<header class="review">
+  <a href="../文档/UI-CR215-AI会话引用空态递归与感叹号CLI指定设计.md">UI-CR215-v2 · 引用检索空态与递归 · ! 为任务指定 CLI 由子智能体执行（仅设计演示）</a>
+  <div class="review-ctl">
+    <select id="scene-select" aria-label="场景">
+      <option value="at-empty">@ 检索 · 无匹配（只提示，不显示标题）</option>
+      <option value="at-all">@ 检索 · 空关键词（递归列出全部文件）</option>
+      <option value="at-deep">@ 检索 · 深层文件命中（穿透子目录）</option>
+      <option value="at-some">@ 检索 · 部分分组有候选</option>
+      <option value="at-loading">@ 检索 · 加载中</option>
+      <option value="at-error">@ 检索 · 读取失败</option>
+      <option value="slash-empty">/ 检索 · 无匹配（只提示，不显示标题）</option>
+      <option value="slash-some">/ 检索 · 部分能力有候选</option>
+      <option value="slash-loading">/ 检索 · 加载中</option>
+      <option value="slash-error">/ 检索 · 加载失败</option>
+      <option value="task-excl-tasks">! 指定任务 CLI · 第一步：选择任务</option>
+      <option value="task-excl-clis">! 指定任务 CLI · 第二步：为任务1 选择 CLI</option>
+      <option value="task-excl-assigned">! 指定任务 CLI · 任务1→codex、任务2→claude（chip + 任务标记）</option>
+      <option value="task-excl-empty">! 指定任务 CLI · 会话尚无任务</option>
+      <option value="task-excl-none">! 指定任务 CLI · 未配置可用 CLI</option>
+      <option value="task-excl-cli-main">! 指定任务 CLI · CLI 主会话不可指定</option>
+      <option value="task-excl-sent">! 指定任务 CLI · 发送后：指令块 + 子智能体派发</option>
+      <option value="closed">输入框 · 浮层关闭（任务1→codex、任务2→claude）</option>
+    </select>
+    <button id="theme" type="button">切换深色</button>
+  </div>
+</header>
+
+<div class="readouts" id="readouts" aria-label="设计与行为读数">
+  <span class="rd"><b>浮层</b><i id="rd-pop">未打开</i></span>
+  <span class="rd"><b>分组标题数</b><i id="rd-titles">0</i></span>
+  <span class="rd"><b>候选行</b><i id="rd-rows">0</i></span>
+  <span class="rd"><b>空态提示</b><i id="rd-empty">—</i></span>
+  <span class="rd"><b>任务指定</b><i id="rd-cli">未指定</i></span>
+  <span class="rd"><b>toast 调用</b><i id="rd-toast">0</i></span>
+  <span class="rd rd--hint">读数来自当前浏览器实际计算，随场景／输入／主题实时更新</span>
+</div>
+
+<main class="stage">
+  <section class="chat-panel" id="chat-panel" aria-label="AI 会话">
+    <header class="chat-head">
+      <div class="chat-head-title"><span class="ws-projtag">▣ 预约服务</span><span class="chat-head-sep">/</span><strong id="chat-title">预订幂等与超时回滚排查</strong></div>
+      <div class="chat-head-actions"><span class="session-kind" id="session-kind">栖造 NestCraft 主代理会话</span></div>
+    </header>
+
+    <div class="chat-body" id="chat-body" data-scrollbar aria-label="会话内容">
+      <div class="chat-stream" id="chat-stream">
+        <article class="turn"><div class="msg-user"><div class="user-bubble">检查预约创建接口在高并发重试下的幂等键校验，顺便确认超时回滚后库存快照是否一致。</div></div>
+          <div class="msg-assistant"><p>已核对预约创建与回滚链路，并把接下来的工作拆成三项任务（见下方任务清单）。</p></div></article>
+        <article class="turn"><div class="msg-user"><div class="user-bubble">在输入框输入 @ 直接找深层目录的文件，别让我一层一层点。</div></div>
+          <div class="msg-assistant"><p>已改为递归检索项目目录树：输入关键词同时匹配文件名与相对路径；无匹配时浮层只提示「没有匹配项」，不再显示空分组标题。</p></div></article>
+        <article class="turn"><div class="msg-user"><div class="user-bubble">这三个任务分别用不同的 CLI 去处理，用 ! 给每个任务指定。</div></div>
+          <div class="msg-assistant"><p>可以在输入框输入 <code>!</code>，先选任务再选已配置的 CLI；发送消息后我会按每个任务的指定，用独立子智能体分别执行。</p></div></article>
+      </div>
+      <div class="chat-stream-extra" aria-hidden="true">
+        <article class="turn"><div class="msg-user"><div class="user-bubble">补充：检查退款回调的幂等测试是否覆盖重复通知。</div></div>
+          <div class="msg-assistant"><p>退款回调的重复通知按同一 <code>requestId</code> 幂等处理，测试覆盖重复 3 次与乱序 2 次。</p></div></article>
+        <article class="turn"><div class="msg-user"><div class="user-bubble">再看一下超时回滚后的库存快照一致性。</div></div>
+          <div class="msg-assistant"><p>回滚分支在同一事务内清理预占槽位并重建快照，补偿任务按 <code>requestId</code> 幂等重放。</p></div></article>
+      </div>
+      <div class="chat-stream-sent" id="sent-stream" hidden></div>
+    </div>
+
+    <section class="chat-dock-card chat-todo" id="todo-panel" data-testid="todo-panel" aria-label="任务">
+      <button class="chat-todo-header" id="todo-toggle" type="button" aria-expanded="true" aria-controls="todo-list">
+        <span class="chat-dock-label">任务</span>
+        <span class="chat-dock-ellipsis" id="todo-progress"></span>
+        <span class="chat-todo-chev" aria-hidden="true">⌃</span>
+      </button>
+      <ul id="todo-list" class="chat-todo-list" data-testid="todo-list"></ul>
+    </section>
+
+    <div class="chat-composer-wrap" id="composer-wrap">
+      <div class="chat-composer-input" id="composer-input">
+
+        <div class="chat-refpop" id="pop-at" role="dialog" aria-label="引用浮层" hidden>
+          <div class="chat-refpop-head"><span>@</span><input id="search-at" type="text" aria-label="筛选项目文件、对话、已授权知识" placeholder="筛选项目文件、对话、已授权知识" autocomplete="off"><button class="chat-refpop-close" type="button" data-close="at" aria-label="关闭引用浮层">×</button></div>
+          <div class="chat-refpop-scope" id="at-scope" hidden><button type="button" class="scope-back" id="at-scope-back">‹ 返回全部目录</button><span>仅显示 </span><code id="at-scope-path"></code><span> 内的文件</span></div>
+          <div class="chat-refpop-body" id="body-at" data-scrollbar></div>
+        </div>
+
+        <div class="chat-refpop" id="pop-slash" role="dialog" aria-label="能力与指令" hidden>
+          <div class="chat-refpop-head"><span>/</span><input id="search-slash" type="text" aria-label="筛选 Skill / MCP / Tool" placeholder="筛选 Skill / MCP / Tool" autocomplete="off"><button class="chat-refpop-close" type="button" data-close="slash" aria-label="关闭能力与指令浮层">×</button></div>
+          <div class="chat-refpop-body" id="body-slash" data-scrollbar></div>
+        </div>
+
+        <div class="chat-refpop chat-taskclipop" id="pop-excl" role="dialog" aria-label="为任务指定 CLI" hidden>
+          <div class="chat-refpop-head"><span>!</span><b class="excl-title" id="excl-title">为任务指定 CLI</b><span class="excl-sub" id="excl-sub"></span><button class="chat-refpop-close" type="button" data-close="excl" aria-label="关闭任务 CLI 指定">×</button></div>
+          <div class="chat-refpop-body" id="body-excl" data-scrollbar></div>
+        </div>
+
+        <div class="chat-workspace" id="workspace-line">
+          <div class="chat-ws-left"><button class="chat-ws-place" type="button">▣ <span>本地</span>⌄</button><span class="ws-projtag ws-projtag--inline">▣ 预约服务</span></div>
+          <div class="chat-ws-detail">
+            <button class="chat-ws-changes-toggle" type="button" id="changes-toggle"><span class="chat-ws-changes-summary"><span>106个文件已更改</span><span class="chat-ws-stat-add">+13.1k</span><span class="chat-ws-stat-del">-23</span></span></button>
+            <button class="chat-ws-branch" type="button">⌘ feature/booking-idempotency⌄</button>
+          </div>
+        </div>
+
+        <div class="chat-composer" id="composer-card">
+          <div class="chat-task-chips" id="task-chips" hidden></div>
+          <textarea class="chat-ta" id="chat-ta" rows="2" placeholder="输入 @ 引用文件、/ 调用指令、! 为任务指定 CLI…" aria-label="会话输入"></textarea>
+          <div class="chat-tools">
+            <div class="chat-tools-left">
+              <button class="chat-ctl-chip icon-only" id="btn-plus" type="button" title="添加" aria-label="添加">＋</button>
+              <span class="chat-tool-divider"></span>
+              <button class="chat-ctl-chip" type="button">栖造</button>
+              <button class="chat-ctl-chip" type="button">⛨ 受限</button>
+              <button class="chat-ctl-chip icon-only" id="btn-at" type="button" title="引用" aria-label="引用" aria-haspopup="dialog" aria-expanded="false">@</button>
+              <button class="chat-ctl-chip icon-only" id="btn-slash" type="button" title="能力与指令" aria-label="能力与指令" aria-haspopup="dialog" aria-expanded="false">/</button>
+              <button class="chat-ctl-chip icon-only" id="btn-excl" type="button" title="为任务指定 CLI" aria-label="为任务指定 CLI" aria-haspopup="dialog" aria-expanded="false">!</button>
+            </div>
+            <div class="chat-tools-right"><button class="chat-ctl-chip" type="button">GPT-6.1 · High⌄</button><button class="chat-send" type="button" id="btn-send" aria-label="发送">↑</button></div>
+          </div>
+        </div>
+      </div>
+      <div class="chat-stats-slot" id="stats-slot"><div class="chat-stats cr074-stats"><button class="chat-stat-btn" type="button"><span class="chat-stat-dot"></span>会话 12 轮 36 步 · 24 tok/s</button><button class="chat-stat-btn" type="button"><span class="chat-stat-dot"></span>token 22K · 缓存 60%</button><button class="chat-stat-btn" type="button"><span class="chat-stat-dot"></span>上下文 30%</button></div></div>
+    </div>
+  </section>
+</main>
+
+<div class="excl-note" id="excl-note" role="status" hidden></div>
+<div class="toast" id="toast" role="status" hidden></div>
+</body></html>

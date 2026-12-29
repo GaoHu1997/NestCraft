@@ -764,7 +764,7 @@ export async function runUiSuite(): Promise<void> {
     const itemCount = qa<HTMLElement>(".req-map-unlinked-item").length;
     click(item, "未关联模型卡片");
     const detail = await waitFor(() => q<HTMLElement>(".req-map-detail"), 4000, "模型详情");
-    await waitFor(() => qa<HTMLElement>(".req-map-detail footer button").some((b) => /打开模型文档/.test(b.textContent ?? "")), 4000, "打开模型文档按钮");
+    await waitFor(() => qa<HTMLElement>(".req-map-detail footer button").some((b) => /在设计页查看模型/.test(b.textContent ?? "")), 4000, "在设计页查看模型按钮");
     if (!(detail.textContent ?? "").includes("项目级未关联模型")) throw new Error("模型详情未标明未关联归属");
     click(q<HTMLElement>(".req-map-unlinked-toggle"), "收起未关联模型");
     await sleep(220);

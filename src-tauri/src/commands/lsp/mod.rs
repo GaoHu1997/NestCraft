@@ -4,6 +4,7 @@
 //!   以及 Java `jdt://` / .NET `csharp-meta://` / 外部依赖包只读打开与链式跳转。
 
 pub mod config;
+pub mod diag;
 pub mod external;
 pub mod installer;
 pub mod registry;
@@ -109,21 +110,94 @@ struct ServerCaps {
     hover: bool,
 }
 
+struct OpenedDoc {
+    version: i32,
+    language_id: String,
+    text: String,
+}
+
 struct ServerInstance {
     plugin_id: String,
     root_path: PathBuf,
     transport: Arc<LspTransport>,
     caps: ServerCaps,
-    opened_versions: Mutex<HashMap<String, i32>>,
+    opened_docs: Mutex<HashMap<String, OpenedDoc>>,
+    /// Set when a document is opened/changed before JDT.LS finishes importing the workspace.
+    /// Those documents bind to the standalone fallback project and must be reopened afterwards.
+    pending_rebind: AtomicBool,
     progress: Arc<std::sync::Mutex<(Option<String>, Option<u32>)>>,
     service_ready: Arc<AtomicBool>,
-    started_at: Instant,
     last_used: Mutex<Instant>,
+}
+
+impl ServerInstance {
+    fn needs_import_binding(&self) -> bool {
+        self.plugin_id == "lsp-java"
+    }
+
+    /// Reopen every open document once jdtls has imported the workspace so documents that were
+    /// opened during import rebind to the real Java project instead of the standalone fallback.
+    async fn rebind_open_documents(&self) {
+        // Hold the map lock across the notifications so a concurrent didChange cannot interleave
+        // between didClose and didOpen and leave the server with stale text.
+        let opened = self.opened_docs.lock().await;
+        if opened.is_empty() {
+            return;
+        }
+        let mut items: Vec<(String, OpenedDoc)> = opened
+            .iter()
+            .map(|(uri, doc)| {
+                (
+                    uri.clone(),
+                    OpenedDoc {
+                        version: doc.version,
+                        language_id: doc.language_id.clone(),
+                        text: doc.text.clone(),
+                    },
+                )
+            })
+            .collect();
+        items.sort_by(|a, b| a.0.cmp(&b.0));
+        for (uri, doc) in items {
+            let _ = self
+                .transport
+                .notify("textDocument/didClose", json!({ "textDocument": { "uri": uri } }))
+                .await;
+            let _ = self
+                .transport
+                .notify(
+                    "textDocument/didOpen",
+                    json!({
+                        "textDocument": {
+                            "uri": uri,
+                            "languageId": doc.language_id,
+                            "version": doc.version,
+                            "text": doc.text
+                        }
+                    }),
+                )
+                .await;
+        }
+        drop(opened);
+    }
+
+    async fn ensure_bound_after_import(&self) -> bool {
+        if !self.needs_import_binding() || !self.service_ready.load(Ordering::Acquire) {
+            return false;
+        }
+        if self.pending_rebind.swap(false, Ordering::AcqRel) {
+            self.rebind_open_documents().await;
+            true
+        } else {
+            false
+        }
+    }
 }
 
 #[derive(Default)]
 struct LspManager {
     instances: Mutex<HashMap<(String, String), Arc<ServerInstance>>>,
+    start_locks: Mutex<HashMap<(String, String), Arc<Mutex<()>>>>,
     allowlist: ReadonlyAllowlist,
 }
 
@@ -182,15 +256,23 @@ impl LspManager {
     ) -> Result<Arc<ServerInstance>, (String, String)> {
         let (root_path, root_key) = canonical_root_key(root_uri);
         let key = (root_key.clone(), plugin_id.to_string());
-        {
-            let mut map = self.instances.lock().await;
-            if let Some(inst) = map.get(&key) {
-                if inst.transport.is_alive() {
-                    *inst.last_used.lock().await = Instant::now();
-                    return Ok(Arc::clone(inst));
-                }
-                map.remove(&key);
-            }
+        if let Some(inst) = self.live_instance(&key).await {
+            return Ok(inst);
+        }
+
+        // Single-flight startup per (root, plugin): prewarm, hover and click may race while
+        // the first initialize is still running; only one language server may be spawned.
+        let start_lock = {
+            let mut locks = self.start_locks.lock().await;
+            Arc::clone(
+                locks
+                    .entry(key.clone())
+                    .or_insert_with(|| Arc::new(Mutex::new(()))),
+            )
+        };
+        let _start_guard = start_lock.lock().await;
+        if let Some(inst) = self.live_instance(&key).await {
+            return Ok(inst);
         }
 
         let cache = lsp_cache_dir(&short_hash(&root_key), plugin_id)
@@ -288,15 +370,44 @@ impl LspManager {
             root_path,
             transport,
             caps,
-            opened_versions: Mutex::new(HashMap::new()),
+            opened_docs: Mutex::new(HashMap::new()),
+            pending_rebind: AtomicBool::new(false),
             progress: progress_state,
             service_ready,
-            started_at: Instant::now(),
             last_used: Mutex::new(Instant::now()),
         });
         let mut map = self.instances.lock().await;
         map.insert(key, Arc::clone(&inst));
+        drop(map);
+        if plugin_id == "lsp-java" {
+            let weak = Arc::downgrade(&inst);
+            tokio::spawn(async move {
+                loop {
+                    tokio::time::sleep(Duration::from_millis(150)).await;
+                    let Some(inst) = weak.upgrade() else { break };
+                    if !inst.transport.is_alive() {
+                        break;
+                    }
+                    if inst.service_ready.load(Ordering::Acquire) {
+                        inst.ensure_bound_after_import().await;
+                        break;
+                    }
+                }
+            });
+        }
         Ok(inst)
+    }
+
+    async fn live_instance(&self, key: &(String, String)) -> Option<Arc<ServerInstance>> {
+        let mut map = self.instances.lock().await;
+        if let Some(inst) = map.get(key) {
+            if inst.transport.is_alive() {
+                *inst.last_used.lock().await = Instant::now();
+                return Some(Arc::clone(inst));
+            }
+            map.remove(key);
+        }
+        None
     }
 
     async fn shutdown_root(&self, root_uri: &str) {
@@ -464,29 +575,75 @@ fn parse_lsp_locations(
     out
 }
 
-/// 当用户点击 Java / Python / TS 注解 `@AnnotationName` 的 `@` 字符本身时，自动将列号推进到紧随其后的标识符首字符。
-fn adjust_position_for_annotation(text: Option<&str>, line: u32, character: u32) -> (u32, u32) {
-    let Some(src) = text else {
-        return (line, character);
-    };
-    let Some(line_str) = src.lines().nth(line as usize) else {
-        return (line, character);
-    };
+fn is_java_ident_start(c: char) -> bool {
+    c == '_' || c == '$' || c.is_alphabetic()
+}
+
+fn is_java_ident_part(c: char) -> bool {
+    c == '_' || c == '$' || c.is_alphanumeric()
+}
+
+/// Alternate anchor for an annotation click (UTF-16 column, same line):
+/// - click on `@` -> first identifier character of the annotation type
+/// - click inside an annotation name (including qualified `@pkg.Name`) -> its `@`
+///
+/// JDT.LS resolves annotations at different positions depending on whether the open document
+/// is bound to the imported Java project; trying the raw click first and this alternate anchor
+/// only when the first query is empty keeps both healthy and pre-import states working.
+fn annotation_fallback_position(text: Option<&str>, line: u32, character: u32) -> Option<(u32, u32)> {
+    let src = text?;
+    let line_str = src.lines().nth(line as usize)?;
     let utf16: Vec<u16> = line_str.encode_utf16().collect();
     let idx = character as usize;
-    if idx < utf16.len() && utf16[idx] == b'@' as u16 {
+    if idx >= utf16.len() {
+        return None;
+    }
+    let ch = |i: usize| -> Option<char> {
+        utf16
+            .get(i)
+            .and_then(|u| char::from_u32(*u as u32))
+    };
+    if utf16[idx] == b'@' as u16 {
         let mut next = idx + 1;
-        while next < utf16.len() && (utf16[next] == b' ' as u16 || utf16[next] == b'\t' as u16) {
+        while next < utf16.len() && matches!(ch(next), Some(' ' | '\t')) {
             next += 1;
         }
-        if next < utf16.len() {
-            let ch = char::from_u32(utf16[next] as u32).unwrap_or(' ');
-            if ch.is_ascii_alphabetic() || ch == '_' || ch == '$' {
-                return (line, next as u32);
+        if ch(next).is_some_and(is_java_ident_start) {
+            return Some((line, next as u32));
+        }
+        return None;
+    }
+    if !ch(idx).is_some_and(is_java_ident_part) {
+        return None;
+    }
+    let mut start = idx;
+    while start > 0 && ch(start - 1).is_some_and(is_java_ident_part) {
+        start -= 1;
+    }
+    loop {
+        let mut at = start;
+        while at > 0 && matches!(ch(at - 1), Some(' ' | '\t')) {
+            at -= 1;
+        }
+        if at > 0 && utf16[at - 1] == b'@' as u16 {
+            return Some((line, (at - 1) as u32));
+        }
+        if at > 0 && utf16[at - 1] == b'.' as u16 {
+            let mut prev = at - 1;
+            while prev > 0 && matches!(ch(prev - 1), Some(' ' | '\t')) {
+                prev -= 1;
+            }
+            if prev > 0 && ch(prev - 1).is_some_and(is_java_ident_part) {
+                let mut s = prev;
+                while s > 0 && ch(s - 1).is_some_and(is_java_ident_part) {
+                    s -= 1;
+                }
+                start = s;
+                continue;
             }
         }
+        return None;
     }
-    (line, character)
 }
 
 /* ---------------- Tauri Commands ---------------- */
@@ -599,25 +756,21 @@ pub async fn lsp_status(root_uri: String, path: String) -> Result<LspStatusInfo,
                 .ok()
                 .map(|g| g.clone())
                 .unwrap_or((None, None));
-            // JDT.LS 超过 25s 未发 ServiceReady 也避免永久卡死 indexing 状态展示
-            let timed_out_indexing = inst.started_at.elapsed() > Duration::from_secs(25);
-            if timed_out_indexing && !inst.service_ready.load(Ordering::Acquire) {
-                inst.service_ready.store(true, Ordering::Release);
-                if let Ok(mut g) = inst.progress.lock() {
-                    *g = (None, None);
-                }
-            }
-            let status = if !timed_out_indexing && (pct.is_some() || msg.is_some()) {
-                "indexing"
+            // 语言服务是否可导航以真实导入信号为准（Java 为 ServiceReady），不再按固定
+            // 25 秒强行标记 ready，避免导入尚未完成时误导用户与关闭等待逻辑。
+            let importing = !inst.service_ready.load(Ordering::Acquire) || pct.is_some() || msg.is_some();
+            let status = if importing { "indexing" } else { "ready" };
+            let progress_message = if importing {
+                msg.or_else(|| Some("正在导入项目与依赖索引…".into()))
             } else {
-                "ready"
+                None
             };
             return Ok(LspStatusInfo {
                 supported: true,
                 plugin_id: Some(spec.id.into()),
                 plugin_name: Some(spec.short_name.into()),
                 status: status.into(),
-                progress_message: if status == "indexing" { msg } else { None },
+                progress_message,
                 progress_percent: pct,
                 supports_implementation: inst.caps.implementation || spec.supports_implementation,
                 supports_decompile: spec.supports_decompile,
@@ -663,7 +816,7 @@ pub async fn lsp_sync_document(
         Ok(i) => i,
         Err(_) => return Ok(()),
     };
-    let mut opened = inst.opened_versions.lock().await;
+    let mut opened = inst.opened_docs.lock().await;
     if closed.unwrap_or(false) {
         if opened.remove(&uri).is_some() {
             let _ = inst
@@ -674,8 +827,9 @@ pub async fn lsp_sync_document(
         return Ok(());
     }
     if let Some(prev) = opened.get_mut(&uri) {
-        if version > *prev {
-            *prev = version;
+        if version > prev.version {
+            prev.version = version;
+            prev.text = text.clone();
             let _ = inst
                 .transport
                 .notify(
@@ -688,7 +842,18 @@ pub async fn lsp_sync_document(
                 .await;
         }
     } else {
-        opened.insert(uri.clone(), version);
+        let language_id = language_id_for_path(&doc_path).to_string();
+        opened.insert(
+            uri.clone(),
+            OpenedDoc {
+                version,
+                language_id: language_id.clone(),
+                text: text.clone(),
+            },
+        );
+        if inst.needs_import_binding() && !inst.service_ready.load(Ordering::Acquire) {
+            inst.pending_rebind.store(true, Ordering::Release);
+        }
         let _ = inst
             .transport
             .notify(
@@ -696,7 +861,7 @@ pub async fn lsp_sync_document(
                 json!({
                     "textDocument": {
                         "uri": uri,
-                        "languageId": language_id_for_path(&doc_path),
+                        "languageId": language_id,
                         "version": version,
                         "text": text
                     }
@@ -705,6 +870,82 @@ pub async fn lsp_sync_document(
             .await;
     }
     Ok(())
+}
+
+fn nav_params(method: &str, uri: &str, line: u32, character: u32) -> Value {
+    let mut params = json!({
+        "textDocument": { "uri": uri },
+        "position": { "line": line, "character": character }
+    });
+    if method == "textDocument/references" {
+        params["context"] = json!({ "includeDeclaration": false });
+    }
+    params
+}
+
+async fn query_nav(
+    inst: &ServerInstance,
+    root_key: &str,
+    method: &str,
+    relation: Option<&str>,
+    uri: &str,
+    line: u32,
+    character: u32,
+) -> Result<Vec<LspLocationTarget>, String> {
+    let val = inst
+        .transport
+        .request(
+            method,
+            nav_params(method, uri, line, character),
+            Duration::from_secs(10),
+        )
+        .await?;
+    Ok(parse_lsp_locations(
+        &val,
+        &inst.root_path,
+        root_key,
+        &manager().allowlist,
+        relation,
+    ))
+}
+
+fn nav_diag_file(root_path: &Path, doc_path: &str) -> String {
+    let clean = strip_windows_verbatim(Path::new(doc_path));
+    clean
+        .strip_prefix(root_path)
+        .map(|p| p.to_string_lossy().replace('\\', "/"))
+        .unwrap_or_else(|_| {
+            clean
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_else(|| "(unknown)".to_string())
+        })
+}
+
+const JAVA_IMPORT_WAIT: Duration = Duration::from_secs(10);
+
+#[tauri::command]
+pub async fn lsp_prewarm(root_uri: String) -> Result<bool, String> {
+    if root_uri.trim().is_empty() {
+        return Ok(false);
+    }
+    let (root_path, _) = canonical_root_key(&root_uri);
+    let markers = [
+        "pom.xml",
+        "build.gradle",
+        "build.gradle.kts",
+        "settings.gradle",
+        "settings.gradle.kts",
+        "build.xml",
+        ".classpath",
+    ];
+    if !markers.iter().any(|name| root_path.join(name).is_file()) {
+        return Ok(false);
+    }
+    match manager().get_or_start(&root_uri, "lsp-java").await {
+        Ok(_) => Ok(true),
+        Err(_) => Ok(false),
+    }
 }
 
 #[tauri::command]
@@ -717,6 +958,7 @@ pub async fn lsp_navigate(
     kind: NavKind,
     text: Option<String>,
 ) -> Result<LspNavResult, String> {
+    let started = Instant::now();
     let Some(spec) = spec_for_path(&doc_path) else {
         return Ok(LspNavResult {
             engine_ready: false,
@@ -726,164 +968,240 @@ pub async fn lsp_navigate(
             targets: vec![],
         });
     };
+    let (_, root_key) = canonical_root_key(&root_uri);
+    let root_hash = short_hash(&root_key);
+    let kind_label = format!("{kind:?}").to_lowercase();
 
     let inst = match manager().get_or_start(&root_uri, spec.id).await {
         Ok(i) => i,
         Err((status, msg)) => {
-            return Ok(LspNavResult {
+            let res = LspNavResult {
                 engine_ready: false,
                 plugin_id: Some(spec.id.into()),
                 status,
                 message: Some(msg),
                 targets: vec![],
+            };
+            let diag_file = nav_diag_file(Path::new(&root_uri), &doc_path);
+            diag::record_nav(&diag::NavDiag {
+                ts_ms: diag::now_ms(),
+                root_hash: &root_hash,
+                file: &diag_file,
+                plugin_id: spec.id,
+                kind: &kind_label,
+                line,
+                character,
+                alt_line: None,
+                alt_character: None,
+                used_alt_anchor: false,
+                service_ready_before: false,
+                service_ready_after: false,
+                waited_ms: 0,
+                rebound: false,
+                elapsed_ms: started.elapsed().as_millis() as u64,
+                status: res.status.as_str(),
+                result_count: 0,
+                target_schemes: vec![],
+                server_alive: false,
+                message: res.message.as_deref(),
             });
+            return Ok(res);
         }
     };
 
     let uri = to_lsp_uri(&doc_path);
-    let (adj_line, adj_char) = adjust_position_for_annotation(text.as_deref(), line, character);
-    if let Some(content) = text {
+    let service_ready_before = inst.service_ready.load(Ordering::Acquire);
+    if let Some(content) = text.clone() {
         // Reconcile the exact current editor snapshot before querying. The
         // document version is monotonic per open editor; sending a constant 1
         // is rejected once didChange has advanced the server's version.
-        let _ = lsp_sync_document(root_uri.clone(), doc_path.clone(), content, version.max(1), Some(false)).await;
+        let _ = lsp_sync_document(
+            root_uri.clone(),
+            doc_path.clone(),
+            content,
+            version.max(1),
+            Some(false),
+        )
+        .await;
     }
-
-    let (method, relation, params) = match kind {
-        NavKind::Definition => (
-            "textDocument/definition",
-            None,
-            json!({
-                "textDocument": { "uri": uri },
-                "position": { "line": adj_line, "character": adj_char }
-            }),
-        ),
-        NavKind::Implementation => (
-            "textDocument/implementation",
-            Some("direct"),
-            json!({
-                "textDocument": { "uri": uri },
-                "position": { "line": adj_line, "character": adj_char }
-            }),
-        ),
-        NavKind::TypeDefinition => (
-            "textDocument/typeDefinition",
-            Some("super"),
-            json!({
-                "textDocument": { "uri": uri },
-                "position": { "line": adj_line, "character": adj_char }
-            }),
-        ),
-        NavKind::References => (
-            "textDocument/references",
-            Some("reference"),
-            json!({
-                "textDocument": { "uri": uri },
-                "position": { "line": adj_line, "character": adj_char },
-                "context": { "includeDeclaration": false }
-            }),
-        ),
+    let anchor_text = match text.as_deref() {
+        Some(t) => Some(t.to_string()),
+        None => inst
+            .opened_docs
+            .lock()
+            .await
+            .get(&uri)
+            .map(|d| d.text.clone()),
+    };
+    let alt = if matches!(&kind, NavKind::Definition) {
+        annotation_fallback_position(anchor_text.as_deref(), line, character)
+    } else {
+        None
+    };
+    let (method, relation): (&str, Option<&str>) = match kind {
+        NavKind::Definition => ("textDocument/definition", None),
+        NavKind::Implementation => ("textDocument/implementation", Some("direct")),
+        NavKind::TypeDefinition => ("textDocument/typeDefinition", Some("super")),
+        NavKind::References => ("textDocument/references", Some("reference")),
     };
 
-    let (_, root_key) = canonical_root_key(&root_uri);
-    let first_res = inst
-        .transport
-        .request(method, params.clone(), Duration::from_secs(10))
-        .await;
+    let mut targets: Vec<LspLocationTarget> = Vec::new();
+    let mut used_alt = false;
+    let mut waited_ms = 0u64;
+    let mut rebound = false;
+    let mut first_err: Option<String> = None;
 
-    match first_res {
-        Ok(val) => {
-            let mut targets = parse_lsp_locations(
-                &val,
-                &inst.root_path,
-                &root_key,
-                &manager().allowlist,
-                relation,
-            );
-
-            // 若 JDT.LS 刚启动正在首次导入 Maven 依赖（尚未 ServiceReady）且首次查询为空，有界等待就绪后自动重试一次
-            if targets.is_empty()
-                && !inst.service_ready.load(Ordering::Acquire)
-                && inst.started_at.elapsed() < Duration::from_secs(20)
+    match query_nav(&inst, &root_key, method, relation, &uri, line, character).await {
+        Ok(list) => targets = list,
+        Err(e) => first_err = Some(e),
+    }
+    if first_err.is_none() && targets.is_empty() {
+        if let Some((alt_line, alt_char)) = alt {
+            if let Ok(list) = query_nav(&inst, &root_key, method, relation, &uri, alt_line, alt_char).await
             {
-                let wait_deadline = Instant::now() + Duration::from_secs(6);
-                while Instant::now() < wait_deadline {
-                    if inst.service_ready.load(Ordering::Acquire) || !inst.transport.is_alive() {
-                        break;
-                    }
-                    tokio::time::sleep(Duration::from_millis(350)).await;
-                }
-                if let Ok(retry_val) = inst
-                    .transport
-                    .request(method, params.clone(), Duration::from_secs(10))
-                    .await
-                {
-                    targets = parse_lsp_locations(
-                        &retry_val,
-                        &inst.root_path,
-                        &root_key,
-                        &manager().allowlist,
-                        relation,
-                    );
+                if !list.is_empty() {
+                    targets = list;
+                    used_alt = true;
                 }
             }
-
-            // Definition 未命中时（例如某些工具变量/注解属性引用），自动尝试一次 typeDefinition 兜底
-            if targets.is_empty()
-                && matches!(kind, NavKind::Definition)
-                && inst.caps.type_definition
-            {
-                if let Ok(td_val) = inst
-                    .transport
-                    .request(
-                        "textDocument/typeDefinition",
-                        json!({
-                            "textDocument": { "uri": uri },
-                            "position": { "line": adj_line, "character": adj_char }
-                        }),
-                        Duration::from_secs(5),
-                    )
-                    .await
-                {
-                    targets = parse_lsp_locations(
-                        &td_val,
-                        &inst.root_path,
-                        &root_key,
-                        &manager().allowlist,
-                        Some("super"),
-                    );
-                }
-            }
-
-            if targets.is_empty()
-                && !inst.service_ready.load(Ordering::Acquire)
-                && inst.started_at.elapsed() < Duration::from_secs(25)
-            {
-                return Ok(LspNavResult {
-                    engine_ready: false,
-                    plugin_id: Some(spec.id.into()),
-                    status: "indexing".into(),
-                    message: Some("Java 语言服务正在后台建立 Maven 依赖与源码索引，请稍候几秒再试".into()),
-                    targets: vec![],
-                });
-            }
-
-            Ok(LspNavResult {
-                engine_ready: true,
-                plugin_id: Some(spec.id.into()),
-                status: "ready".into(),
-                message: None,
-                targets,
-            })
         }
-        Err(err) => Ok(LspNavResult {
+    }
+
+    // 首次点击发生在项目导入完成前时，等待真实导入信号，再重绑已打开文档并重试。
+    if first_err.is_none()
+        && targets.is_empty()
+        && inst.needs_import_binding()
+        && !inst.service_ready.load(Ordering::Acquire)
+        && inst.transport.is_alive()
+    {
+        let wait_start = Instant::now();
+        let deadline = wait_start + JAVA_IMPORT_WAIT;
+        while Instant::now() < deadline {
+            if inst.service_ready.load(Ordering::Acquire) || !inst.transport.is_alive() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+        waited_ms = wait_start.elapsed().as_millis() as u64;
+        if inst.service_ready.load(Ordering::Acquire) {
+            rebound = inst.ensure_bound_after_import().await;
+            if let Ok(list) =
+                query_nav(&inst, &root_key, method, relation, &uri, line, character).await
+            {
+                targets = list;
+            }
+            if targets.is_empty() {
+                if let Some((alt_line, alt_char)) = alt {
+                    if let Ok(list) =
+                        query_nav(&inst, &root_key, method, relation, &uri, alt_line, alt_char).await
+                    {
+                        if !list.is_empty() {
+                            targets = list;
+                            used_alt = true;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Definition 未命中时（例如某些工具变量/注解属性引用），自动尝试 typeDefinition 兜底。
+    if first_err.is_none()
+        && targets.is_empty()
+        && matches!(&kind, NavKind::Definition)
+        && inst.caps.type_definition
+    {
+        if let Ok(list) = query_nav(
+            &inst,
+            &root_key,
+            "textDocument/typeDefinition",
+            Some("super"),
+            &uri,
+            line,
+            character,
+        )
+        .await
+        {
+            targets = list;
+        }
+        if targets.is_empty() {
+            if let Some((alt_line, alt_char)) = alt {
+                if let Ok(list) = query_nav(
+                    &inst,
+                    &root_key,
+                    "textDocument/typeDefinition",
+                    Some("super"),
+                    &uri,
+                    alt_line,
+                    alt_char,
+                )
+                .await
+                {
+                    if !list.is_empty() {
+                        targets = list;
+                        used_alt = true;
+                    }
+                }
+            }
+        }
+    }
+
+    let service_ready_after = inst.service_ready.load(Ordering::Acquire);
+    let result = if let Some(err) = first_err {
+        LspNavResult {
             engine_ready: false,
             plugin_id: Some(spec.id.into()),
             status: "degraded".into(),
             message: Some(err),
             targets: vec![],
-        }),
-    }
+        }
+    } else if targets.is_empty() && inst.needs_import_binding() && !service_ready_after {
+        LspNavResult {
+            engine_ready: false,
+            plugin_id: Some(spec.id.into()),
+            status: "indexing".into(),
+            message: Some("Java 语言服务正在后台建立 Maven 依赖与源码索引，请稍候几秒再试".into()),
+            targets: vec![],
+        }
+    } else {
+        LspNavResult {
+            engine_ready: true,
+            plugin_id: Some(spec.id.into()),
+            status: "ready".into(),
+            message: None,
+            targets,
+        }
+    };
+
+    let diag_file = nav_diag_file(&inst.root_path, &doc_path);
+    let schemes: Vec<&'static str> = result
+        .targets
+        .iter()
+        .map(|t| diag::scheme_of(&t.uri))
+        .collect();
+    diag::record_nav(&diag::NavDiag {
+        ts_ms: diag::now_ms(),
+        root_hash: &root_hash,
+        file: &diag_file,
+        plugin_id: spec.id,
+        kind: &kind_label,
+        line,
+        character,
+        alt_line: alt.map(|p| p.0),
+        alt_character: alt.map(|p| p.1),
+        used_alt_anchor: used_alt,
+        service_ready_before,
+        service_ready_after,
+        waited_ms,
+        rebound,
+        elapsed_ms: started.elapsed().as_millis() as u64,
+        status: result.status.as_str(),
+        result_count: result.targets.len(),
+        target_schemes: schemes,
+        server_alive: inst.transport.is_alive(),
+        message: result.message.as_deref(),
+    });
+    Ok(result)
 }
 
 #[tauri::command]
@@ -1063,12 +1381,45 @@ mod tests {
     use super::*;
 
     #[test]
-    fn shifts_cursor_from_at_sign_onto_annotation_identifier() {
+    fn annotation_fallback_maps_at_sign_and_name_both_ways() {
         let src = "package demo;\n  @Autowired\n  private PayService svc;\n";
-        // 第 1 行 "  @Autowired" 中 '@' 在列 2，推进后应落到 'A'（列 3）
-        assert_eq!(adjust_position_for_annotation(Some(src), 1, 2), (1, 3));
-        // 本来就在 'A' 或 'u' 上则保持不变
-        assert_eq!(adjust_position_for_annotation(Some(src), 1, 5), (1, 5));
+        // 点击 '@'（第 1 行第 2 列）→ 回退到注解名首字符 'A'（第 3 列）
+        assert_eq!(annotation_fallback_position(Some(src), 1, 2), Some((1, 3)));
+        // 点击注解名任意位置 → 回退到 '@'
+        assert_eq!(annotation_fallback_position(Some(src), 1, 3), Some((1, 2)));
+        assert_eq!(annotation_fallback_position(Some(src), 1, 10), Some((1, 2)));
+        // 普通标识符没有注解锚点
+        assert_eq!(annotation_fallback_position(Some(src), 2, 12), None);
+        // 没有文本时不猜测
+        assert_eq!(annotation_fallback_position(None, 1, 2), None);
+    }
+
+    #[test]
+    fn annotation_fallback_handles_qualified_names_and_spacing() {
+        let src = "@ org.springframework.boot.autoconfigure.SpringBootApplication\n";
+        assert_eq!(annotation_fallback_position(Some(src), 0, 0), Some((0, 2)));
+        assert_eq!(annotation_fallback_position(Some(src), 0, 12), Some((0, 0)));
+        assert_eq!(annotation_fallback_position(Some(src), 0, 50), Some((0, 0)));
+    }
+
+    #[test]
+    fn nav_params_only_adds_reference_context_for_references() {
+        let def = nav_params("textDocument/definition", "file:///a.java", 1, 2);
+        assert!(def.get("context").is_none());
+        assert_eq!(def["position"]["line"], 1);
+        assert_eq!(def["position"]["character"], 2);
+        let refs = nav_params("textDocument/references", "file:///a.java", 1, 2);
+        assert_eq!(refs["context"]["includeDeclaration"], false);
+    }
+
+    #[test]
+    fn nav_diag_file_is_relative_or_basename_only() {
+        let root = Path::new(r"D:\work\Trust.Service.Broker");
+        assert_eq!(
+            nav_diag_file(root, r"\\?\D:\work\Trust.Service.Broker\src\A.java"),
+            "src/A.java"
+        );
+        assert_eq!(nav_diag_file(root, r"D:\other\B.java"), "B.java");
     }
 
     #[test]

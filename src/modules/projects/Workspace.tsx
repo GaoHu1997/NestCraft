@@ -20,6 +20,7 @@ import { Workbench, emptyAuxState } from "@/modules/workbench/Workbench";
 import type { AuxTarget, WorkbenchAuxState } from "@/modules/workbench/Workbench";
 import { RequirementsReading } from "./RequirementsReading";
 import * as editorPerf from "@/api/editor-performance";
+import { readDesignModels, type DesignModel } from "./requirementModels";
 import { DirectoryTreeSession, type TreeNode } from "@/modules/editor/directory-session";
 import { virtualRange } from "@/modules/editor/performance-model";
 import { WindowPreview } from "@/modules/editor/WindowPreview";
@@ -68,7 +69,7 @@ export function ProjectWorkspace(props: { projectId: string; tab: Tab; visible?:
   const [tab, setTab] = useState<Tab>(props.tab);
   const [reqFocus, setReqFocus] = useState<string | null>(null);
   /* UI-CR066 r2：从需求导图打开模型文档时，定位「设计 → 数据库」的对应文件。 */
-  const [designFocus, setDesignFocus] = useState<{ section: DesignSection; path: string } | null>(null);
+  const [designFocus, setDesignFocus] = useState<{ section: DesignSection; path?: string; modelId?: string } | null>(null);
   const [dispatchTaskId, setDispatchTaskId] = useState<string | null>(null);
   const [taskEntry, setTaskEntry] = useState<{ projectId: string; direction: FlowDirection; template?: "forward" | "reverse" | "blank"; nonce: number } | null>(null);
   const [flowFocus, setFlowFocus] = useState<{ projectId: string; flowId: string; runId?: string; nonce: number } | null>(null);
@@ -207,7 +208,7 @@ export function ProjectWorkspace(props: { projectId: string; tab: Tab; visible?:
           <RequirementsPane active={active && tab === "requirements"} project={project} focusEntityId={reqFocus} onFocusDone={() => setReqFocus(null)}
             onOpenOrchestration={() => { setTaskEntry({ projectId: project.id, direction: "forward", template: "blank", nonce: Date.now() }); changeTab("tasks"); }}
             onPrepared={flowId => { setReverseDispatchFocus(null); setDispatchTaskId(null); setFlowFocus({ projectId: project.id, flowId, nonce: Date.now() }); changeTab("tasks"); }}
-            onOpenModel={model => { setDesignFocus({ section: "DB", path: model.absPath }); changeTab("design"); }} />
+            onOpenModel={model => { setDesignFocus({ section: "DB", modelId: model.id }); changeTab("design"); }} />
         </VisitedPane>
         <VisitedPane key={`${scope}:design`} selected={tab === "design"} active={active && tab === "design"}><DesignPane project={project} focus={designFocus} /></VisitedPane>
         <VisitedPane key={`${scope}:tasks`} selected={tab === "tasks"} active={active && tab === "tasks"}>
@@ -698,7 +699,7 @@ const DESIGN_DIRECTORY_CACHE_BYTES = Number.POSITIVE_INFINITY;
 type DesignSection = typeof DESIGN_SECTIONS[number]["key"];
 interface DesignDraft { saved: string; text: string; editing: boolean }
 
-export function DesignPane({ project, focus }: { project: api.Project; focus?: { section: DesignSection; path: string } | null }) {
+export function DesignPane({ project, focus }: { project: api.Project; focus?: { section: DesignSection; path?: string; modelId?: string } | null }) {
   const toast = useToast();
   const [section, setSection] = useState<DesignSection>("PRD");
   const [currentBySection, setCurrentBySection] = useState<Partial<Record<DesignSection, string>>>({});
@@ -713,6 +714,12 @@ export function DesignPane({ project, focus }: { project: api.Project; focus?: {
   const rootRef = useRef<HTMLDivElement>(null);
   const tocPane = usePaneWidth(`project:${project.id}`, "design-toc", { default: 240, min: 160, max: 360, side: "right", containerRef: rootRef, reserve: 56, minCenter: 320, overlayInset: 56 });
   const [busy, setBusy] = useState(false);
+  /* CR-216：设计「模型」分区不再读项目 docs/DB 文件，改为读取应用 SQLite 的设计模型库（一表一模型）。 */
+  const [models, setModels] = useState<DesignModel[]>([]);
+  const [modelState, setModelState] = useState<"idle" | "loading" | "ready" | "error">("idle");
+  const [modelError, setModelError] = useState<string | null>(null);
+  const [modelSelected, setModelSelected] = useState<string | null>(null);
+  const [modelReload, setModelReload] = useState(0);
   /* UI-CR073：HTML 设计文件的预览／源码切换（预览为默认）。 */
   const [sourceView, setSourceView] = useState(false);
   const docRef = useRef<HTMLDivElement>(null);
@@ -735,10 +742,12 @@ export function DesignPane({ project, focus }: { project: api.Project; focus?: {
   useEffect(() => () => { for (const session of Object.values(sessions)) session.dispose(); }, [sessions]);
   const tree = sessions[section];
   useEffect(() => {
+    /* CR-216：模型分区读取应用数据库（design_model_list），不再列出或读取项目 docs/DB 文件。 */
+    if (section === "DB") return;
     const unsubscribe = tree.subscribe(() => setDirectoryVersion(value => value + 1));
     if (!tree.root.loaded && !tree.root.loading) void tree.ensure("");
     return unsubscribe;
-  }, [tree]);
+  }, [tree, section]);
   const requestedBrowsePath = browseBySection[section] ?? "";
   const requestedNode = requestedBrowsePath ? tree.nodes.get(requestedBrowsePath) : undefined;
   const activeDirectory = requestedBrowsePath && !requestedNode?.isDir ? tree.root : requestedNode ?? tree.root;
@@ -767,11 +776,30 @@ export function DesignPane({ project, focus }: { project: api.Project; focus?: {
     setFileViewport(current => ({ ...current, height: element.clientHeight || current.height }));
     return () => observer.disconnect();
   }, []);
-  /* UI-CR066 r2：从导图打开模型文档时切到对应分区并定位文件。 */
+  useEffect(() => {
+    if (section !== "DB") return;
+    let alive = true;
+    setModelState("loading"); setModelError(null);
+    void readDesignModels(project.id).then(list => {
+      if (!alive) return;
+      setModels(list); setModelState("ready");
+      setModelSelected(previous => previous && list.some(model => model.id === previous) ? previous : list[0]?.id ?? null);
+    }).catch(error => {
+      if (!alive) return;
+      setModels([]); setModelState("error"); setModelError(String(error));
+    });
+    return () => { alive = false; };
+  }, [section, project.id, modelReload]);
+  /* CR-216：从需求导图/预览打开模型时切到「模型」分区并选数据库中的该条模型；其它分区仍定位文件。 */
   useEffect(() => {
     if (!focus) return;
     setSection(focus.section);
-    setCurrentBySection(previous => ({ ...previous, [focus.section]: focus.path }));
+    if (focus.section === "DB") {
+      if (focus.modelId) setModelSelected(focus.modelId);
+      setModelReload(value => value + 1);
+      return;
+    }
+    if (focus.path) setCurrentBySection(previous => ({ ...previous, [focus.section]: focus.path! }));
   }, [focus]);
   const current = currentBySection[section] ?? null;
   useEffect(() => {
@@ -856,6 +884,65 @@ export function DesignPane({ project, focus }: { project: api.Project; focus?: {
   const directoryError = activeDirectory?.error ?? null;
   const directoryLoading = Boolean(activeDirectory?.loading);
   const directoryLoaded = Boolean(activeDirectory?.loaded);
+  const selectedModel = models.find(model => model.id === modelSelected) ?? null;
+  if (section === "DB") {
+    /* CR-216：模型区只读展示数据库中的设计模型（一表一模型，名称为「中文名（表名）」）。 */
+    return <div ref={rootRef} className="design-shell">
+      <nav className="design-rail" aria-label="设计资料">
+        {DESIGN_SECTIONS.map(item => <button key={item.key} className={`rail-btn ${section === item.key ? "active" : ""}`} aria-label={item.title} aria-pressed={section === item.key} title={item.title} onClick={() => setSection(item.key)}><Icon name={item.icon} size={16} aria-hidden="true" /><span>{item.label}</span></button>)}
+      </nav>
+      <section className="design-main">
+        <div className="design-topbar">
+          <button className="btn sm design-current-path" title={selectedModel ? `${selectedModel.chineseName}（${selectedModel.tableName}）` : "设计模型库"} disabled={!selectedModel} onClick={() => tocPane.setVisible(true)}>
+            <Icon name="database" size={14} /><span className="ellipsis">{selectedModel ? `${selectedModel.chineseName}（${selectedModel.tableName}）` : "设计模型库"}</span>
+          </button>
+          <span className="spacer" />
+          <button className="btn sm" disabled={modelState === "loading"} onClick={() => setModelReload(value => value + 1)}><Icon name="refresh" size={14} />刷新模型</button>
+          <PaneToggle pane={tocPane} label="模型列表" className="btn sm"><Icon name="panelRight" size={14} />模型列表</PaneToggle>
+        </div>
+        {modelState === "loading" && !selectedModel ? <Empty title="读取设计模型…" /> : modelState === "error" ? <Empty title="设计模型读取失败" desc={modelError ?? "未知错误"} action={<button className="btn sm" onClick={() => setModelReload(value => value + 1)}>重试</button>} /> : !selectedModel ? <Empty title="暂无设计模型" desc="设计模型存于应用数据库（一个模型对应一张数据表）；逆向流程写入模型后在此显示，不再读取项目 docs/DB 文件。" /> : (
+          <article className="design-doc kb-content req-model-library" aria-label={`${selectedModel.title} 模型详情`}>
+            <h2>{selectedModel.title}</h2>
+            <p className="req-source">设计模型库 · 表 {selectedModel.tableName} · 一个模型对应一张数据表</p>
+            {selectedModel.description && <p>{selectedModel.description}</p>}
+            <h3>字段结构（{selectedModel.fields.length} 个字段）</h3>
+            {selectedModel.fields.length ? <div className="req-model-table-scroll"><table>
+              <thead><tr><th>序号</th><th>字段名</th><th>中文名</th><th>类型</th><th>是否必填</th><th>备注</th></tr></thead>
+              <tbody>{[...selectedModel.fields].sort((a, b) => a.ordinal - b.ordinal).map(field => <tr key={field.ordinal}>
+                <td>{field.ordinal}</td><td><code>{field.name}</code></td><td>{field.chineseName}</td><td><code>{field.type}</code></td><td>{field.required ? "是" : "否"}</td><td>{field.note || "—"}</td>
+              </tr>)}</tbody>
+            </table></div> : <p className="muted">设计模型库未登记该表的字段结构。</p>}
+            <dl className="req-map-detail-meta">
+              <dt>模型编号</dt><dd>{selectedModel.id}</dd>
+              <dt>数据表</dt><dd>{selectedModel.tableName}</dd>
+              <dt>中文名</dt><dd>{selectedModel.chineseName}</dd>
+              <dt>关联特性</dt><dd>{selectedModel.featureIds.length ? selectedModel.featureIds.join("、") : "未关联特性"}</dd>
+              <dt>更新时间</dt><dd>{selectedModel.updatedAt || "未登记"}</dd>
+            </dl>
+          </article>
+        )}
+      </section>
+      <aside {...tocPane.paneProps} className={`design-toc ${tocPane.paneProps.className}`}>
+        <ResizeHandle pane={tocPane} label="模型列表" />
+        <section className="design-file-browser">
+          <div className="design-file-head"><b>设计模型</b><span className="spacer" /><button className="icon-button" title="刷新模型列表" aria-label="刷新模型列表" disabled={modelState === "loading"} onClick={() => setModelReload(value => value + 1)}><Icon name="refresh" size={13} /></button><PaneClose pane={tocPane} label="模型列表" className="design-file-pane-close"><Icon name="x" size={14} /></PaneClose></div>
+          <div className="design-browse-path mono" title="应用数据库 · design_model">设计模型库 · {models.length} 张表</div>
+          <div className="design-file-list" role="tree" aria-label="设计模型列表">
+            {models.map(model => <button key={model.id} role="treeitem" data-model-id={model.id} aria-selected={model.id === modelSelected} className={`design-browser-row ${model.id === modelSelected ? "selected" : ""}`} title={`${model.title} · ${model.id}`} onClick={() => setModelSelected(model.id)}><Icon name="database" size={14} /><span className="ellipsis">{model.title}</span></button>)}
+            {modelState === "ready" && !models.length && <div className="design-browser-message">当前项目暂无设计模型</div>}
+            {modelState === "loading" && <div className="design-browser-message" aria-live="polite">读取中…</div>}
+          </div>
+        </section>
+        <div className="design-toc-info"><b>模型信息</b>
+          <div className="meta-row"><span>编号</span><b>{selectedModel?.id || "未选择"}</b></div>
+          <div className="meta-row"><span>数据表</span><b>{selectedModel?.tableName || "未登记"}</b></div>
+          <div className="meta-row"><span>字段数</span><b>{selectedModel ? selectedModel.fields.length : "—"}</b></div>
+          <div className="meta-row"><span>关联特性</span><b>{selectedModel?.featureIds.length ? selectedModel.featureIds.join("、") : "未关联"}</b></div>
+          <span className="small muted">设计模型只存储于应用数据库；不再从项目 docs/DB 文件读取。</span>
+        </div>
+      </aside>
+    </div>;
+  }
   return <div ref={rootRef} className="design-shell">
     {/* UI-CR073（用户第 10 项）：左轨只保留四个分区入口；「关联需求」「目录」移出。 */}
     <nav className="design-rail" aria-label="设计资料">

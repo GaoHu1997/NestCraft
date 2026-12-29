@@ -1,4 +1,4 @@
-/* UI-CR210-v1：新会话临时列表项、消息框全项目只读标识与空会话欢迎态（仅设计演示）。 */
+/* UI-CR210-v1.2：新会话临时列表项、消息框全项目只读标识与空会话欢迎态（仅设计演示）。 */
 :root {
   --hist-w: 288px;
   --reading-max: 780px;
@@ -532,6 +532,23 @@ button { cursor: pointer; }
 .msg.user .msg-body { background: var(--surface-3); border: 1px solid var(--line); }
 .msg.assistant .msg-body { background: var(--surface-2); border: 1px solid var(--line-soft); }
 
+.first-status, .first-draft-feedback {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 8px;
+  font-size: 12px; line-height: 22px; color: var(--ink-2);
+  font-variant-numeric: tabular-nums;
+}
+.first-status { min-height: 26px; }
+.first-phase { color: var(--muted); font-size: 12px; }
+.first-working { color: var(--teal); animation: first-pulse 1.4s ease-in-out infinite alternate; }
+@keyframes first-pulse { to { opacity: .5; } }
+@media (prefers-reduced-motion: reduce) { .first-working { animation: none; } }
+.first-draft-feedback { justify-content: center; }
+.first-draft-feedback button, #firstScenario {
+  border: 1px solid var(--line); border-radius: 6px; background: var(--surface);
+  color: var(--ink-2); padding: 4px 6px;
+}
+.first-draft-feedback button:disabled { opacity: .6; cursor: default; }
+
 /* 底部输入区 + 部分 B 顶栏项目标识 */
 .chat-composer-wrap {
   flex: 0 0 auto;
@@ -725,19 +742,6 @@ button { cursor: pointer; }
   font-size: 11px;
   color: var(--muted-2);
   font-variant-numeric: tabular-nums;
-}
-
-.toast {
-  position: fixed;
-  right: 18px;
-  bottom: 18px;
-  z-index: 40;
-  padding: 8px 13px;
-  border-radius: 8px;
-  background: var(--ink);
-  color: var(--surface);
-  font-size: 12px;
-  box-shadow: var(--shadow-pop);
 }
 
 /* 响应式 */

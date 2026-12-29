@@ -342,6 +342,7 @@
 
     /* ---------- 设计 ---------- */
     "design-tab": el => { store.designTab = el.dataset.tab; store.designEdit = false; render(); },
+    "design-model-pick": el => { store.designModelId = el.dataset.modelId; render(); },
     /* UI-CR073：UI 分区内切换说明文档与可预览的 HTML 原型。 */
     "design-ui-doc": el => { store.designUiDoc = el.value; render(); },
     /* UI-CR073：HTML 设计稿的「预览 / 源码」切换；预览为默认。 */

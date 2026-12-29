@@ -160,7 +160,7 @@
         </button>
         <span class="req-map-node-tools">
           ${childKind ? `<button data-act="req-map-add" data-id="${esc(node.id)}" data-kind="${childKind}" aria-label="在${esc(node.title || node.id)}下新增${esc(KIND_LABEL[childKind])}" title="新增下级${esc(KIND_LABEL[childKind])}">${icon("plus", "ico-14")}</button>` : ""}
-          ${node.kind === "model" ? `<button data-act="req-map-open-model" data-id="${esc(node.id)}" data-model-id="${esc(node.modelId || node.id)}" aria-label="打开模型文档${esc(node.title || node.id)}" title="打开模型文档">${icon("database", "ico-14")}</button>` : `<button data-act="req-map-open-doc" data-id="${esc(node.id)}" data-kind="${esc(node.kind)}" aria-label="在文档中打开${esc(node.title || node.id)}" title="在文档中打开">${icon("fileText", "ico-14")}</button>`}
+          ${node.kind === "model" ? `<button data-act="req-map-open-model" data-id="${esc(node.id)}" data-model-id="${esc(node.modelId || node.id)}" aria-label="在设计页查看模型${esc(node.title || node.id)}" title="在设计页查看模型">${icon("database", "ico-14")}</button>` : `<button data-act="req-map-open-doc" data-id="${esc(node.id)}" data-kind="${esc(node.kind)}" aria-label="在文档中打开${esc(node.title || node.id)}" title="在文档中打开">${icon("fileText", "ico-14")}</button>`}
         </span>
       </div>`;
   }
@@ -183,7 +183,6 @@
     const editing = node.kind !== "model" && st.editingId === node.id;
     const sourceText = node.body ?? node.content ?? node.markdown;
     const sourceHtml = sourceText == null ? null : window.RequirementsWorkspace.safeMarkdown(String(sourceText).replace(/^\s*#\s+[^\n]*(?:\n|$)/, ""));
-    const modelBodyHtml = node.body == null ? "" : window.RequirementsWorkspace.safeMarkdown(String(node.body));
     const statusOptions = Object.keys(D.statusMeta || {}).map(k => `<option value="${esc(k)}" ${node.status === k ? "selected" : ""}>${esc(D.statusMeta[k].label)}</option>`).join("");
     const body = editing
       ? `<div class="req-map-editor-form" data-edit-id="${esc(node.id)}">
@@ -204,10 +203,9 @@
       : node.kind === "model"
         ? `<div class="req-map-detail-content">
             <h3>${esc(node.title || node.id)}</h3>
-            <div class="req-map-detail-summary">${esc(node.summary || "模型文档未提供摘要。")}</div>
-            ${(node.tables || []).length ? `<h4>表／实体结构</h4>${node.tables.map(table => `<section class="req-model-table"><h4>${esc(table.name)} <small>${esc(table.description || "")}</small></h4><div class="req-model-table-scroll"><table><thead><tr><th>字段</th><th>类型</th><th>约束／说明</th></tr></thead><tbody>${(table.fields || []).map(field => `<tr><td><code>${esc(field.name)}</code></td><td><code>${esc(field.type)}</code></td><td>${esc(field.constraint || "—")}</td></tr>`).join("")}</tbody></table></div></section>`).join("")}` : `<p class="req-empty">模型源文档未提供可展示的表／实体结构。</p>`}
-            ${node.body ? `<h4>模型文档正文</h4><div class="req-map-doc-body doc-body">${modelBodyHtml}</div>` : ""}
-            <dl class="req-map-detail-meta"><dt>模型编号</dt><dd>${esc(node.modelId || node.id)}</dd><dt>来源</dt><dd>${esc(node.relPath || "未提供")}</dd>${node.relationFeatureId ? `<dt>关联特性</dt><dd>${esc(node.relationFeatureId)}（附属关联，非父子层级）</dd>` : `<dt>关联</dt><dd>项目级未关联模型</dd>`}</dl>
+            ${node.description ? `<div class="req-map-detail-summary">${esc(node.description)}</div>` : ""}
+            ${(node.fields || []).length ? `<h4>表结构（${node.fields.length} 个字段）</h4><section class="req-model-table req-model-table-scroll"><table><thead><tr><th>序号</th><th>字段名</th><th>中文名</th><th>类型</th><th>是否必填</th><th>备注</th></tr></thead><tbody>${[...node.fields].sort((a, b) => a.ordinal - b.ordinal).map(field => `<tr><td>${field.ordinal}</td><td><code>${esc(field.name)}</code></td><td>${esc(field.chineseName)}</td><td><code>${esc(field.type)}</code></td><td>${field.required ? "是" : "否"}</td><td>${esc(field.note || "—")}</td></tr>`).join("")}</tbody></table></section>` : `<p class="req-empty">设计模型库未登记该表的字段结构。</p>`}
+            <dl class="req-map-detail-meta"><dt>模型编号</dt><dd>${esc(node.modelId || node.id)}</dd><dt>数据表</dt><dd>${esc(node.tableName || "未登记")}</dd><dt>中文名</dt><dd>${esc(node.chineseName || "未登记")}</dd><dt>来源</dt><dd>设计模型库（应用数据库）</dd>${node.relationFeatureId ? `<dt>关联特性</dt><dd>${esc(node.relationFeatureId)}（附属关联，非父子层级）</dd>` : `<dt>关联</dt><dd>项目级未关联模型</dd>`}</dl>
           </div>`
         : `<div class="req-map-detail-content">
             <h3>${esc(node.title || node.id)}</h3>
@@ -228,7 +226,7 @@
         ${editing
           ? `<button class="btn sm primary" data-act="req-map-save" data-id="${esc(node.id)}">保存</button><button class="btn sm" data-act="req-map-edit-cancel" data-id="${esc(node.id)}">取消</button>`
           : node.kind === "model"
-            ? `<button class="btn sm" data-act="req-map-open-model" data-id="${esc(node.id)}" data-model-id="${esc(node.modelId || node.id)}">${icon("database", "ico-14")}打开模型文档</button>`
+            ? `<button class="btn sm" data-act="req-map-open-model" data-id="${esc(node.id)}" data-model-id="${esc(node.modelId || node.id)}">${icon("database", "ico-14")}在设计页查看模型</button>`
             : `<button class="btn sm primary" data-act="req-map-edit" data-id="${esc(node.id)}">${icon("edit", "ico-14")}编辑</button><button class="btn sm" data-act="req-map-open-doc" data-id="${esc(node.id)}" data-kind="${esc(node.kind)}">${icon("fileText", "ico-14")}文档</button>`}
       </footer>
     </aside>`;
@@ -326,7 +324,7 @@
       </div>
       ${unlinked.length && unlinkedOpen ? `<div class="req-map-unlinked" id="req-map-unlinked-panel" role="region" aria-label="未关联模型列表">
         <div class="req-map-unlinked-grid">
-          ${unlinked.map(model => `<button class="req-map-unlinked-item${st.selected === model.id ? " on" : ""}" data-act="req-map-select-unlinked" data-id="${esc(model.id)}" title="${esc(model.relPath || model.id)}">
+          ${unlinked.map(model => `<button class="req-map-unlinked-item${st.selected === model.id ? " on" : ""}" data-act="req-map-select-unlinked" data-id="${esc(model.id)}" title="${esc(model.title || model.id)} · ${esc(model.tableName || "")}">
             ${icon("database", "ico-14")}<b>${esc(model.modelId || model.id)}</b><span class="ellipsis">${esc(model.title || "")}</span>
           </button>`).join("")}
         </div>
@@ -523,10 +521,12 @@
   };
   actions["req-map-open-model"] = el => {
     const p = D.projects.find(project => project.id === activeProjectId());
-    const data = p && window.RequirementsWorkspace.inventoryById(p.id);
-    const model = data && data.models.find(node => node.id === (el.dataset.modelId || el.dataset.id) && node.kind === "model");
-    if (!model) { UI.toast("模型源未提供"); return; }
-    UI.toast("模型文档：" + (model.relPath || model.id) + "（设计夹具，无真实文件读取）");
+    if (!p) return;
+    const modelId = el.dataset.modelId || el.dataset.id;
+    UI.openWindow("project", p.id, p.name);
+    store.projectTab = "design"; store.designTab = "db"; store.designModelId = modelId; store.designToc = true;
+    UI.toast("设计模型库（应用数据库）：" + modelId + "（设计夹具，无真实数据库读取）");
+    UI.render();
   };
 
   /** UI-CR188：折叠/展开后把被操作节点滚动定位到画布可视区中央。 */

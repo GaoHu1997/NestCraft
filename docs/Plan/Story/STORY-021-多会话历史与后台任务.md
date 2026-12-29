@@ -216,3 +216,24 @@ UI-CR019-v1-r3对应本轮设计增量及回归技术通过，主代理独立验
 - 范围：`ChatPanel.openSession()` 用户显式点击未读会话时不等草稿保存/消息分页/`chatStatus` 完成即乐观清除本地未读并并发 `chat_session_update({ id, unread: "" })`；成功广播 `notifyChatSessionsChanged({ ..., read: true })`，失败恢复原未读并广播回滚（遵守 CR-065 不假装已读）；`markRead()` 与轮次结束清未读成功后同样广播 `read: true`；`onChatSessionsChanged` 对仅已读/未读轻量事件只就地更新，不重拉分页列表；`sessionEvents.ts` 新增 `read?: boolean`、`unread?: string | null`。
 - 验收标准单源：引用 [STORY-251 AC-BUG069-01～05](STORY-251-工作区多项目会话树.md#bug-069点击打开未读会话后小圆点立即消失2026-12-28授权编码)。
 - 验证结果：`node scripts/verify-cr200-software.mjs` **44/44、0 页面错误**（含真实 ChatPanel 历史浮层慢消息加载 900ms 下点击未读 s2 圆点立即消失、加载后不反弹、已读轻量同步不触发 `chat_sessions_page` 重拉、后端已读失败回滚红点）；`npm run build` 通过；详见 [REPORT-BUG069](../../Test/REPORT-BUG069-工作台已读会话未读点即时消失验证.md)。真实 Tauri/WebView2、真实 SQLite 与用户验收未执行；未打包/未发布/未提交。
+
+<a id="cr-212新建-ai-会话不弹成功提醒2026-12-29仅需求设计"></a>
+
+## CR-212：新建 AI 会话不弹成功提醒（2026-12-29，已授权编码并实现 · 隔离验证 14/14 · 待验收）
+
+- 类型：界面行为调整（去除新建会话成功后的提示浮层）；所属 [FEAT-011 会话历史与后台任务](../Feature/FEAT-011-会话历史与后台任务.md) / [STORY-021](STORY-021-多会话历史与后台任务.md)；需求 [CR-212](../../PRD/CR-212-AI会话框四项体验调整.md)。工作区项目树入口联动见 [STORY-251 CR-212](STORY-251-工作区多项目会话树.md#cr-212工作区新建会话入口去成功提醒联动2026-12-29仅需求设计)，验收标准单源维护于本段。
+- 来源与确认依据：2026-12-29 用户反馈「新建 AI 会话时，不要弹出提醒」，问答确认口径为**移除所有新建成功提醒**（工作区项目行 `+`、默认项目行 `+`、项目 AI 工作台／AI 侧栏 `+` 均不弹成功 toast；保留创建失败错误提示与欢迎区「已恢复上次未发送草稿」轻徽标）。首轮按 `AGENTS.md` 默认工作边界仅更新需求与设计；2026-12-29 用户回复「授权编码」后落地。
+- 负责人 / 优先级 / 状态 / 依赖：主代理 / 中 / **已实现 · 隔离验证通过 · 待验收**（2026-12-29 获「授权编码」，FEAT-011 执行上下文仅修改 `src/modules/workspace/WorkspaceHome.tsx`；`node scripts/verify-cr212-software-a.mjs` **14/14、0 页面异常、5 图**，详见 [REPORT-CR212-软件实现验证](../../Test/REPORT-CR212-软件实现验证.md)；`npx vite build` exit 0；`npx tsc --noEmit` 因他人未提交的 `ChatPanel.tsx:2406` 既有类型错误失败，非本次改动；真实 Tauri/WebView2 与用户验收未执行，未提交／未打包／未发布） / 依赖 `src/modules/workspace/WorkspaceHome.tsx` 的 `createInProject` 与新建入口、`src/modules/chat/ChatPanel.tsx` 的 `newSession`／`enterDraft`。
+- 目标：作为频繁新建会话的用户，我希望新建 AI 会话成功后界面直接进入草稿态／临时行与欢迎态，不再弹出提示浮层打断操作；失败时仍明确告知原因。
+- 本次包含：所有新建成功入口不弹成功 toast；失败错误提示保留；欢迎区草稿恢复轻徽标保留；非新建类提示保持原样；在可操作设计原型中演示并验证。
+- 本次不包含：归档撤销、删除、置顶、重命名、分叉、移除项目等其它提示的增删；CR-200／CR-209／CR-210 草稿生命周期、临时行与列表排序规则；后端接口与 DB 变更。
+- 方案：[LLD-CR212 §2.1／§6](../../LLD/LLD-CR212-AI会话框四项体验调整实现方案.md)；UI 设计：[UI-CR212-v1](../../UI/文档/UI-CR212-AI会话框四项体验调整设计.md)（唯一原型 [仿真原型UI.html?design=chat-composer-cr212](../../UI/仿真原型UI.html?design=chat-composer-cr212)）。DB 不适用。
+- 验收标准（单源）：
+
+| 编号 | 验收标准 |
+| --- | --- |
+| AC-STORY-021-CR212-01 | 给定工作区左侧树普通编码项目、办公项目或默认项目行点击 `+`，或项目 AI 工作台「会话历史」头部 `+`、项目页 AI 侧栏头部 `+` 等任一新会话入口，当新建会话成功（进入草稿态、出现并选中临时「新会话」行或切到空会话欢迎态）时，则**不调用任何 toast／成功提示浮层**，提示区域无新增可见提示；成功仅由临时行、欢迎态、选中高亮与计数变化等界面状态表达。 |
+| AC-STORY-021-CR212-02 | 给定上述任一新会话入口，当创建会话或保存草稿失败时，则仍按既有方式显示错误提示（`toast(errorText(e), "err")` 等错误文案，不静默失败），且不错误地进入成功草稿态；恢复草稿时欢迎区「已恢复上次未发送草稿」轻徽标继续显示。 |
+| AC-STORY-021-CR212-03 | 给定归档（含撤销）、删除、置顶、重命名、分叉、添加／移除项目等非新建操作，其既有提示文案与行为保持不变；去除新建成功提示不影响 CR-200／CR-209／CR-210 的草稿生命周期、临时行选中与列表排序，也不新增横向溢出或页面错误。 |
+
+- UI 准入与验证：设计版本 `UI-CR212-v1`（唯一入口 `docs/UI/仿真原型UI.html?design=chat-composer-cr212`，覆盖宽档工作区、AI 工作台与 372px AI 侧栏三视图），场景 `SC-212-01／02` 由 `scripts/verify-cr212-design.mjs` 验证（点击三类入口后 `toastCalls` 为空、`#toast` 保持隐藏、临时行出现并选中）；设计验证报告见 [REPORT-CR212-设计验证](../../Test/REPORT-CR212-设计验证.md)。2026-12-29 获「授权编码」后已在 FEAT-011 执行上下文完成正式实现：`WorkspaceHome.tsx` `createInProject` 删除默认项目新建成功 `toast` 并清理依赖；其余入口核查无成功提示。隔离验证 `node scripts/verify-cr212-software-a.mjs` **14/14、0 页面异常**（默认项目／编码／办公／非 Git 项目 `+` 与 AI 工作台历史 `+` 均 0 条提示，含真实 `ToastProvider` 探针正向对照；草稿保存失败仍弹 `err`、非新建提示保留；深色与 390×844 无溢出），结果 `docs/Test/cr212-software-a-results.json`、截图 `docs/Test/screenshots/cr212-software-a/`，详见 [REPORT-CR212-软件实现验证](../../Test/REPORT-CR212-软件实现验证.md)。既有行为记录：空白草稿约 600ms 后既有自动保存会清空草稿存储，项目已有会话时左侧临时行随之消失（欢迎态保留），本次未改；视觉逐场景对照与真实桌面未执行。

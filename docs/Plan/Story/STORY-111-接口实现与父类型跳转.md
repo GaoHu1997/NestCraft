@@ -80,3 +80,15 @@ parent: FEAT-007
 - 当前代码审计线索（不是已证实根因）：导航入口按 Ctrl 左键位置启动 `gotoDefinitionAt`；JDT 定义查询最多等待一次后重试，并可能在空结果后继续走语法索引回退；`language/status` ServiceReady 及超过 25 秒的 indexing 状态归一需与项目 classpath 实际可用性区分。真实交互、依赖导入和 `jdt://`/`jar:` 目标打开尚无本次运行证据。
 - 已实施修复：`lspClient.ts` 不再让导航走固定 LSP document version `1`，改为与 `didOpen/didChange` 共用当前单调版本；Rust `lsp_navigate` 接收该版本并在定义查询前同步当前缓冲区。测试 `documentVersions.test.mjs` **2/2** 通过，`npm run build` exit 0；`cargo test --lib commands::lsp::` 编译完成，但测试进程因本机 `0xC0000139 STATUS_ENTRYPOINT_NOT_FOUND` 未能运行。
 - 未验证：用户最小复现、真实 JDT.LS 日志、Maven/Gradle 项目导入状态、依赖缓存、Windows 桌面交互、外部类 source attachment/反编译链路、自动化回归与用户验收。
+
+## BUG-072：Java 注解跳转位置与导入绑定修复（2026-12-29）
+
+- 来源：用户再次反馈「编码区还是有问题，Java 代码点击注解依旧不能跳转到注解类中，我看 openidea 是可以的，为什么我们不行，关于这块你先调研完毕，再给出方案」；调研确认根因后用户回复「授权编码，按照推荐的来」。
+- 归属：FEAT-007 → 本 Story（唯一父项不变）；关联 [BUG-072 需求](../../PRD/BUG-072-Java注解与依赖类跳转位置及导入绑定修复.md)／[LLD-BUG072 实现方案](../../LLD/LLD-BUG072-Java注解跳转位置与导入绑定修复方案.md)。CR-094/CR-160/CR-170/BUG-058 既有验收记录保持不变。
+- 状态：**待验收（2026-12-29 授权编码，已实现并通过技术验证与真实 jdtls 探测；真实桌面点按与用户验收待执行；未提交、未打包、未发布）**。
+- 根因摘要：JDT.LS 对注解 `@` 与注解名的 `definition` 响应随文档是否绑定到导入完成的 Java 项目而反转；原实现一律把 `@` 预偏移为注解名且不做反向重试；jdtls 首次点击才启动并立即 `didOpen` 查询，冷启动导入完成前打开的文档永久停留在 standalone 绑定（不自动重绑），6 秒等待与 25 秒强制 ready 进一步掩盖未导入状态。
+- 修复摘要：后端 `annotation_fallback_position` 支持 `@`↔注解名（含限定名）双向备用锚点，先按点击原位置查询、空结果再查另一锚点；前端不再对 LSP 位置预偏移（Hover 与语法索引词提取保留原对齐）；`lsp_prewarm` 按构建标记后台预热 + `(root, plugin)` 启动单飞；`ServerInstance.opened_docs` 存全文/版本/语言，`ServiceReady`（仅真实信号）后 `didClose+didOpen` 重绑导入前打开的文档；未就绪时有界等待 10 秒并重试，仍为空返回既有 `indexing` 状态；新增 `<data_root>/logs/lsp-navigation.jsonl` 阶段诊断；Java 设置补 `updateBuildConfiguration=automatic`、`referencedLibraries=["lib/**/*.jar"]`、`references.includeDecompiledSources=true`、`import.generatesMetadataFilesAtProjectRoot=false`（保持 Maven 离线与禁构建脚本）。
+- 验收标准：`AC-BUG072-01～06`，以 BUG-072 文档为唯一验收正文。
+- UI 准入：不涉及新布局、样式、文案或交互控件，沿用 UI-CR160-v2 现有索引状态与提示通道，无需新增 UI 设计稿；`UI-SCROLL-001` 不适用（未新增或调整滚动容器）。DB 不适用。
+- 实现位置：`src-tauri/src/commands/lsp/{mod.rs,diag.rs,registry.rs,transport.rs}`、`src-tauri/src/lib.rs`、`src/modules/editor/navigation/{lspClient.ts,goto.ts}`、`src/modules/editor/index.tsx`。
+- 验证结果：见 [REPORT-BUG072](../../Test/REPORT-BUG072-Java注解跳转修复验证.md)（技术验证、真实 jdtls 探测、未验证范围与用户验收状态以该报告为准）。

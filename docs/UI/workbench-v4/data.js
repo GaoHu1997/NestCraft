@@ -1277,18 +1277,32 @@ describe("容量", () => {
   return {
     user, projects, statusMeta, requirements, tasks, design, files, projectReadmes: { "PRJ-1031": "# 运维控制台\n\n本项目用于管理多主机连接、巡检任务与受限命令执行。\n\n## 目标\n\n让运维人员能够安全地连接主机、执行只读巡检，并对高风险操作进行逐次审批。\n" }, office, git, knowledge, servers, terminal,
     settings: { providers, sdks, agents, skills, mcp, tools }, session,
-    /* UI-CR066 r2：数据库／领域设计模型（对应项目 docs/DB 下的设计文档）。
-       合成夹具，只用于演示模型作为项目级独立分支在导图与预览中的位置。 */
+    /* CR-216：数据库设计模型（存应用 SQLite；一表一模型，名称为「中文名（表名）」）。
+       合成夹具，仅用于演示模型在设计页/导图/预览中的展示，不代表真实表结构。 */
     designModels: [
-      { id: "DB-001", title: "预约与容量模型", project: "PRJ-1042", relPath: "docs/DB/DB-001-预约与容量模型.md", featureIds: ["FEAT-011", "FEAT-012"], summary: "booking、slot 与容量扣减的表结构与约束；取消回补在同一事务内提交。", body: "# 预约与容量模型\n\n预约记录与活动时段容量分离。预约状态变更与容量扣减/回补在同一事务提交。", tables: [
-        { name: "booking", description: "预约主记录", fields: [ { name: "id", type: "UUID", constraint: "主键" }, { name: "slot_id", type: "UUID", constraint: "外键 → slot.id；非空" }, { name: "user_id", type: "UUID", constraint: "外键 → user.id；非空" }, { name: "status", type: "TEXT", constraint: "CHECK: pending / confirmed / cancelled" }, { name: "idempotency_key", type: "TEXT", constraint: "唯一；按用户与保留期作用" }, { name: "created_at", type: "TIMESTAMP", constraint: "非空" } ] },
-        { name: "slot", description: "活动时段及剩余容量", fields: [ { name: "id", type: "UUID", constraint: "主键" }, { name: "activity_id", type: "UUID", constraint: "外键 → activity.id" }, { name: "capacity", type: "INTEGER", constraint: "CHECK capacity >= 0" }, { name: "reserved_count", type: "INTEGER", constraint: "CHECK 0 <= reserved_count <= capacity" }, { name: "starts_at", type: "TIMESTAMP", constraint: "按活动时区解释" } ] }
+      { id: "DB-001", modelKey: "booking", project: "PRJ-1042", tableName: "booking", chineseName: "预约主记录", title: "预约主记录（booking）", featureIds: ["FEAT-011", "FEAT-012"], description: "预约记录与活动时段容量扣减；取消回补在同一事务内提交。", fields: [
+        { ordinal: 1, name: "id", chineseName: "主键", type: "UUID", required: true, note: "主键" },
+        { ordinal: 2, name: "slot_id", chineseName: "时段", type: "UUID", required: true, note: "外键 → slot.id；非空" },
+        { ordinal: 3, name: "user_id", chineseName: "用户", type: "UUID", required: true, note: "外键 → user.id；非空" },
+        { ordinal: 4, name: "status", chineseName: "状态", type: "TEXT", required: true, note: "CHECK: pending / confirmed / cancelled" },
+        { ordinal: 5, name: "idempotency_key", chineseName: "幂等键", type: "TEXT", required: true, note: "唯一；按用户与保留期作用" },
+        { ordinal: 6, name: "created_at", chineseName: "创建时间", type: "TIMESTAMP", required: true, note: "非空" }
       ] },
-      { id: "DB-002", title: "用户与角色权限模型", project: "PRJ-1042", relPath: "docs/DB/DB-002-用户与角色权限模型.md", featureIds: ["FEAT-012"], summary: "user、role 与只读运营角色的授权关系；操作审计留痕。", body: "# 用户与角色权限模型\n\n用户通过 user_role 关联角色；运营只读权限不能执行写操作。", tables: [ { name: "user_role", description: "用户与角色的多对多关系", fields: [ { name: "user_id", type: "UUID", constraint: "复合主键之一；外键 → user.id" }, { name: "role_id", type: "UUID", constraint: "复合主键之一；外键 → role.id" }, { name: "granted_at", type: "TIMESTAMP", constraint: "非空" } ] } ] },
-      { id: "DB-003", title: "通知与消息模型", project: "PRJ-1042", relPath: "docs/DB/DB-003-通知与消息模型.md", summary: "站内消息与回执的读写路径；当前受消息通道配置阻塞。" },
-      { id: "DB-004", title: "预约统计模型", project: "PRJ-1042", relPath: "docs/DB/DB-004-预约统计模型.md", summary: "预约占用与取消回补的日汇总维度；只读聚合，不参与预约事务。" },
-      { id: "DB-005", title: "审计留痕模型", project: "PRJ-1042", relPath: "docs/DB/DB-005-审计留痕模型.md", summary: "关键操作与权限变更的审计记录；不保存凭据或密钥明文。" },
-      { id: "DB-011", title: "主机与巡检模型", project: "PRJ-1031", relPath: "docs/DB/DB-011-主机与巡检模型.md", summary: "host、group 与巡检指标的存储；高风险命令逐次审批留档。" }
+      { id: "DB-002", modelKey: "slot", project: "PRJ-1042", tableName: "slot", chineseName: "活动时段", title: "活动时段（slot）", featureIds: ["FEAT-012"], description: "活动时段及剩余容量，容量扣减不得小于 0。", fields: [
+        { ordinal: 1, name: "id", chineseName: "主键", type: "UUID", required: true, note: "主键" },
+        { ordinal: 2, name: "activity_id", chineseName: "活动", type: "UUID", required: true, note: "外键 → activity.id" },
+        { ordinal: 3, name: "capacity", chineseName: "容量", type: "INTEGER", required: true, note: "CHECK capacity >= 0" },
+        { ordinal: 4, name: "reserved_count", chineseName: "已占用", type: "INTEGER", required: true, note: "CHECK 0 <= reserved_count <= capacity" },
+        { ordinal: 5, name: "starts_at", chineseName: "开始时间", type: "TIMESTAMP", required: true, note: "按活动时区解释" }
+      ] },
+      { id: "DB-003", modelKey: "user_role", project: "PRJ-1042", tableName: "user_role", chineseName: "用户与角色权限", title: "用户与角色权限（user_role）", description: "用户与角色的多对多授权关系；操作审计留痕。", fields: [
+        { ordinal: 1, name: "user_id", chineseName: "用户", type: "UUID", required: true, note: "复合主键之一；外键 → user.id" },
+        { ordinal: 2, name: "role_id", chineseName: "角色", type: "UUID", required: true, note: "复合主键之一；外键 → role.id" },
+        { ordinal: 3, name: "granted_at", chineseName: "授权时间", type: "TIMESTAMP", required: true, note: "非空" }
+      ] },
+      { id: "DB-004", modelKey: "notify_message", project: "PRJ-1042", tableName: "notify_message", chineseName: "通知消息", title: "通知消息（notify_message）", description: "站内消息与回执的读写路径；当前受消息通道配置阻塞。", fields: [] },
+      { id: "DB-005", modelKey: "audit_trail", project: "PRJ-1042", tableName: "audit_trail", chineseName: "审计留痕", title: "审计留痕（audit_trail）", description: "关键操作与权限变更的审计记录；不保存凭据或密钥明文。", fields: [] },
+      { id: "DB-011", modelKey: "host_inspection", project: "PRJ-1031", tableName: "host_inspection", chineseName: "主机与巡检", title: "主机与巡检（host_inspection）", description: "host、group 与巡检指标的存储；高风险命令逐次审批留档。", fields: [] }
     ],
     clock: "14:32", date: "2026-11-19 周四"
   };

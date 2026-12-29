@@ -8,7 +8,7 @@ import {
 } from "./requirementMindmap";
 import type { ReverseRequirementScoreItem } from "@/api";
 import type { ReadingSource } from "./requirementSources";
-import { resolveDeclaredModels, type DesignModel } from "./requirementModels";
+import { modelFieldsMarkdown, resolveDeclaredModels, type DesignModel } from "./requirementModels";
 import { deriveFeatureScoreView } from "./reverseScore";
 import { ReverseScoreDetail, ReverseScoreLocalNote, ReverseScoreMark } from "./ReverseScoreView";
 
@@ -84,12 +84,6 @@ function extractAcceptance(markdown: string): { id: string; text: string }[] {
 
 function stripAcceptanceSection(markdown: string): string {
   return markdown.replace(/\n?^##\s+验收标准[^\n]*\n[\s\S]*?(?=\n##\s|$)/m, "\n").trim();
-}
-
-/** 源文档是否含 Markdown 表格结构（用于明确提示「未提供表／实体结构」）。 */
-function markdownHasTable(markdown: string): boolean {
-  const lines = markdown.split(/\r?\n/);
-  return lines.some((line, index) => /\|/.test(line) && /^\s*\|?\s*:?-{2,}[-:|\s]*$/.test(lines[index + 1] ?? ""));
 }
 
 /** 详情 Markdown 渲染后处理：宽表放进局部横滚容器，并给锚点加面板前缀避免与正文页冲突。 */
@@ -203,7 +197,8 @@ export function RequirementMindmapPane(props: MindmapPaneProps) {
   const pageAcs = storyLike ? extractAcceptance(rawSourceBody) : [];
   const sourceDisplayMarkdown = sourceReady ? (storyLike ? stripAcceptanceSection(rawSourceBody) : rawSourceBody) : "";
   const sourceBodyEmpty = sourceReady && !(selectedRead?.body ?? selectedRead?.text ?? "").trim();
-  const modelDisplayMarkdown = detailModel?.content ? sourceBodyMarkdown(detailModel.content) : "";
+  /* CR-216：模型来自应用数据库（一表一模型），详情由结构化字段渲染为表格；无字段时如实提示。 */
+  const modelDisplayMarkdown = detailModel ? modelFieldsMarkdown(detailModel) : "";
   const detailKey = readingSourceDetail && selectedSource
     ? `source:${selectedSource.key}`
     : detailModel
@@ -400,7 +395,7 @@ export function RequirementMindmapPane(props: MindmapPaneProps) {
         </header>
         <div className="req-map-detail-scroll">
           <h3>未找到模型文档（待核对）</h3>
-          <p className="req-map-detail-empty">Feature {selectedMissingModel.relationFeatureId} 的源文档显式列出模型编号 {selectedMissingModel.modelId}，但未在 docs/DB 中找到对应模型文档；不按名称推测或合成内容。</p>
+          <p className="req-map-detail-empty">Feature {selectedMissingModel.relationFeatureId} 的源文档显式列出模型编号 {selectedMissingModel.modelId}，但在该项目的设计模型库中未找到对应记录；不按名称推测或合成内容。</p>
           <dl className="req-map-detail-meta">
             <dt>模型编号</dt><dd>{selectedMissingModel.modelId}</dd>
             <dt>关联特性</dt><dd>{selectedMissingModel.relationFeatureId}（附属关联，非父子层级）</dd>
@@ -413,7 +408,7 @@ export function RequirementMindmapPane(props: MindmapPaneProps) {
     const model = detailModel;
     if (model) {
       const relationFeatureId = selectedModel ? selectedRelation?.relationFeatureId ?? null : null;
-      const modelBodyEmpty = !modelDisplayMarkdown.trim();
+      const modelBodyEmpty = model.fields.length === 0;
       return <aside className="req-map-detail" role="dialog" aria-label={`${model.title}详情`}>
         <header className="req-map-detail-head">
           <span className="req-kind model">模型</span>
@@ -423,27 +418,29 @@ export function RequirementMindmapPane(props: MindmapPaneProps) {
         </header>
         <div className="req-map-detail-scroll">
           <h3>{model.title}</h3>
+          {model.description && <p className="req-map-detail-summary">{model.description}</p>}
           {modelBodyEmpty
-            ? <p className="req-map-detail-empty">模型源文档未提供正文与表／实体结构。</p>
+            ? <p className="req-map-detail-empty">设计模型库未登记该表的字段结构。</p>
             : <>
-              {!markdownHasTable(modelDisplayMarkdown) && <p className="req-map-detail-empty">模型源文档未提供表格形式的表／实体结构；以下为源文档正文。</p>}
-              <h4>模型文档正文</h4>
+              <h4>表结构（{model.fields.length} 个字段）</h4>
               {detailRenderError
-                ? <div className="req-source-error" role="alert">模型正文渲染失败：{detailRender.error}</div>
+                ? <div className="req-source-error" role="alert">字段表格渲染失败：{detailRender.error}</div>
                 : detailRenderLoading
-                  ? <p className="req-map-detail-empty" role="status">模型正文渲染中…</p>
+                  ? <p className="req-map-detail-empty" role="status">字段表格渲染中…</p>
                   : <div className="req-map-doc-body" dangerouslySetInnerHTML={{ __html: detailRender.html ?? "" }} />}
             </>}
           <dl className="req-map-detail-meta">
             <dt>模型编号</dt><dd>{model.id}</dd>
-            <dt>来源</dt><dd className="req-map-detail-uri">{model.relPath}</dd>
+            <dt>数据表</dt><dd>{model.tableName}</dd>
+            <dt>中文名</dt><dd>{model.chineseName}</dd>
+            <dt>来源</dt><dd className="req-map-detail-uri">{model.source}</dd>
             {relationFeatureId
               ? <><dt>关联特性</dt><dd>{relationFeatureId}（附属关联，非父子层级）</dd></>
               : <><dt>关联</dt><dd>项目级未关联模型</dd></>}
           </dl>
         </div>
         <footer className="req-map-detail-foot">
-          <button className="btn sm" onClick={() => props.onOpenModel(model)}><Icon name="database" size={14} />打开模型文档</button>
+          <button className="btn sm" onClick={() => props.onOpenModel(model)}><Icon name="database" size={14} />在设计页查看模型</button>
         </footer>
       </aside>;
     }
@@ -503,7 +500,7 @@ export function RequirementMindmapPane(props: MindmapPaneProps) {
                   <span className="req-map-node-tools">
                     {childKind && source && <button aria-label={`在${node.title}下新增${mindmapKindLabel(childKind)}`} title={`新增${mindmapKindLabel(childKind)}`} onClick={() => props.onAddChild(source)}><Icon name="plus" size={14} /></button>}
                     {source && <button aria-label={`在文档中打开${node.title}`} title="在文档中打开" onClick={() => props.onOpenDoc(source)}><Icon name="fileText" size={14} /></button>}
-                    {model && <button aria-label={`打开模型文档${node.title}`} title="打开模型文档" onClick={() => props.onOpenModel(model)}><Icon name="database" size={14} /></button>}
+                    {model && <button aria-label={`在设计页查看模型${node.title}`} title="在设计页查看模型" onClick={() => props.onOpenModel(model)}><Icon name="database" size={14} /></button>}
                   </span>
                 </div>;
               })}
@@ -536,7 +533,7 @@ export function RequirementMindmapPane(props: MindmapPaneProps) {
       </div>
       {showUnlinked && unlinkedOpen && <div className="req-map-unlinked" id="req-map-unlinked-panel" role="region" aria-label="未关联模型列表">
         <div className="req-map-unlinked-grid">
-          {unlinkedModels.map(model => <button type="button" key={model.id} className={`req-map-unlinked-item${selectedId === model.id ? " on" : ""}`} data-model-id={model.id} title={model.relPath} onClick={() => props.onSelect(model.id)}>
+          {unlinkedModels.map(model => <button type="button" key={model.id} className={`req-map-unlinked-item${selectedId === model.id ? " on" : ""}`} data-model-id={model.id} title={`${model.chineseName}（${model.tableName}）`} onClick={() => props.onSelect(model.id)}>
             <Icon name="database" size={14} /><b>{model.id}</b><span className="ellipsis">{model.title}</span>
           </button>)}
         </div>

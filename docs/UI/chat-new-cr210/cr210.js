@@ -1,4 +1,4 @@
-/* UI-CR210-v1.1：合成交互状态机（仅设计原型演示，不连接真实后端或持久化接口）。 */
+/* UI-CR210-v1.2：合成交互状态机（仅设计原型演示，不连接真实后端或持久化接口）。 */
 (() => {
   const ICONS = {
     sparkles: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3z"/></svg>',
@@ -109,7 +109,6 @@
   }
 
   let state = null;
-  let toastTimer = null;
 
   function makeInitialState() {
     return {
@@ -137,14 +136,6 @@
 
   const $ = (id) => document.getElementById(id);
 
-  function showToast(msg) {
-    const el = $('toast');
-    el.textContent = msg;
-    el.hidden = false;
-    clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => { el.hidden = true; }, 2200);
-  }
-
   function currentProject() {
     return state.projects.find((p) => p.id === state.activeProjectId) || state.projects[1];
   }
@@ -163,10 +154,15 @@
   }
 
   function persistCurrentDraftIfNeeded() {
-    if (!state.draftActive) return;
+    if (!state.draftActive) {
+      const s = currentSession();
+      if (s?.first) s.nextDraft = { text: state.liveText, refs: state.liveRefs.slice() };
+      return;
+    }
     const pid = state.activeProjectId;
-    if (hasLiveDraftContent()) {
+    if (hasLiveDraftContent() || state.savedDrafts[pid]?.retained) {
       state.savedDrafts[pid] = {
+        ...state.savedDrafts[pid],
         text: state.liveText,
         refs: state.liveRefs.slice(),
         runtime: state.liveRuntime,
@@ -178,6 +174,8 @@
   }
 
   function enterDraft(projectId, opts = {}) {
+    const pending = state.sessionsByProject[projectId].find((s) => s.pending);
+    if (pending) return openSession(projectId, pending.id);
     if (state.draftActive && state.activeProjectId === projectId && !opts.forceReset) {
       state.collapsed.delete(projectId);
       render();
@@ -216,6 +214,12 @@
     state.liveRefs = [];
     const list = state.sessionsByProject[projectId] || [];
     const hit = list.find((s) => s.id === sessionId);
+    if (hit?.first) {
+      state.liveText = hit.nextDraft?.text ?? '';
+      state.liveRefs = hit.nextDraft?.refs.slice() ?? [];
+      state.liveModel = hit.first.snapshot.model;
+      state.liveRuntime = hit.first.snapshot.runtime;
+    }
     if (hit && hit.unread !== 'none') hit.unread = 'none';
     document.body.dataset.mobileOpen = 'false';
     render();
@@ -226,15 +230,81 @@
     return idx === -1 ? list.length : idx;
   }
 
+  function countSaved(list) {
+    return list.filter((s) => !s.pending).length;
+  }
+
   function totalPersistedSessions() {
-    return Object.values(state.sessionsByProject).reduce((sum, list) => sum + list.length, 0);
+    return Object.values(state.sessionsByProject).reduce((sum, list) => sum + countSaved(list), 0);
+  }
+
+  function elapsed(first) {
+    const ms = (first.end ?? performance.now()) - first.start;
+    return first.end && ms < 1000 ? '不到 1 秒' : `${Math.floor(ms / 1000)} 秒`;
+  }
+
+  function settleFirst(s, result) {
+    const first = s.first;
+    if (!s.running) return;
+    clearInterval(first.timer);
+    first.end = performance.now();
+    first.result = result;
+    s.running = false;
+    const here = currentSession() === s;
+    if (s.pending) {
+      const list = state.sessionsByProject[s.projectId];
+      list.splice(list.indexOf(s), 1);
+      const next = here ? { text: state.liveText, refs: state.liveRefs } : s.nextDraft;
+      const changed = next && (next.text || next.refs.length);
+      state.savedDrafts[s.projectId] = {
+        ...first.snapshot, ...(changed ? next : {}),
+        notice: result === '停止' ? '已停止，消息未发送。' : '发送失败，消息未写入。',
+        retained: changed ? first.snapshot : null,
+      };
+      if (here) return enterDraft(s.projectId, { noFocus: true });
+    } else if (!here) {
+      s.unread = result === '失败' ? 'failed' : result === '完成' ? 'success' : 'none';
+    }
+    if (here) render();
+    else { renderWorkspaceTree(); renderProjectHistory(); }
+  }
+
+  function beginFirst(s) {
+    const first = s.first;
+    first.timer = setInterval(() => {
+      const ms = performance.now() - first.start;
+      if (s.pending && ms >= 2000) {
+        if (first.scenario === 'rejected') return settleFirst(s, '拒绝');
+        s.pending = false;
+        first.phase = '等待模型响应';
+        if (currentSession() === s) render();
+        else { renderWorkspaceTree(); renderProjectHistory(); }
+      }
+      if (ms >= 6000 && !first.responded) {
+        if (first.scenario === 'failed') return settleFirst(s, '失败');
+        first.responded = true;
+        first.phase = '正在回复';
+        s.msgs.push({ role: 'assistant', text: '已收到你的消息。' });
+        if (currentSession() === s) renderWelcomeAndMessages();
+      }
+      if (ms >= 8000) return settleFirst(s, '完成');
+      if (currentSession() === s) {
+        const clock = $('firstClock');
+        const value = elapsed(first);
+        if (clock && clock.textContent !== value) clock.textContent = value;
+      }
+    }, 100);
   }
 
   function sendCurrentMessage() {
     const text = state.liveText.trim();
-    if (!text) return;
+    if (!text || currentSession()?.first && currentSession().running) return;
     const proj = currentProject();
     if (state.draftActive) {
+      const first = {
+        start: performance.now(), phase: '准备发送', scenario: $('firstScenario').value,
+        snapshot: { text: state.liveText, refs: state.liveRefs.slice(), model: state.liveModel, runtime: state.liveRuntime },
+      };
       const id = `s-${++state.nextSeq}`;
       const newSession = {
         id,
@@ -242,12 +312,11 @@
         title: '新会话',
         pinned: false,
         unread: 'none',
-        running: false,
+        first,
+        pending: true,
+        running: true,
         time: '刚刚',
-        msgs: [
-          { role: 'user', text },
-          { role: 'assistant', text: `已收到你在「${proj.name}」发出的首条消息。该会话已由临时草稿原地转为正式会话，位于置顶会话之后、非置顶第一位。` },
-        ],
+        msgs: [{ role: 'user', text: first.snapshot.text, refs: first.snapshot.refs }],
       };
       const list = state.sessionsByProject[proj.id] || [];
       const pos = draftInsertIndex(list);
@@ -260,7 +329,8 @@
       state.liveRefs = [];
       state.restoredBanner = false;
       render();
-      showToast(`已在「${proj.name}」创建正式会话`);
+      $('messageArea').scrollTop = $('messageArea').scrollHeight;
+      beginFirst(newSession);
       return;
     }
     const sess = currentSession();
@@ -350,7 +420,7 @@
                 </div>
                 ${s.running ? '' : `<div class="ws-sess-meta">${s.time}</div>`}
               </div>
-              <button type="button" class="ws-sess-more" tabindex="-1" aria-label="更多操作：${s.title}" title="更多操作">${ICONS.more}</button>
+              <button type="button" class="ws-sess-more" ${s.pending ? 'hidden' : ''} tabindex="-1" aria-label="更多操作：${s.title}" title="更多操作">${ICONS.more}</button>
             </div>`;
           }).join('');
           if (hiddenCount > 0) {
@@ -389,7 +459,7 @@
     const q = state.histSearch.trim().toLowerCase();
     $('histSearchClear').hidden = !q;
     const filtered = q ? list.filter((s) => s.title.toLowerCase().includes(q)) : list;
-    $('historyCount').textContent = `${filtered.length} / ${list.length}`;
+    $('historyCount').textContent = `${countSaved(filtered)} / ${countSaved(list)}`;
     $('histFoot').textContent = `${proj.name} · 临时新会话不落库、不计数`;
 
     const isDraftHere = !q && state.draftActive;
@@ -428,7 +498,7 @@
           </div>
           <div class="hist-meta">${s.running ? '运行中' : s.time}</div>
         </div>
-        <button type="button" class="hist-more" tabindex="-1" aria-label="更多操作：${s.title}" title="更多操作">${ICONS.more}</button>
+        <button type="button" class="hist-more" ${s.pending ? 'hidden' : ''} tabindex="-1" aria-label="更多操作：${s.title}" title="更多操作">${ICONS.more}</button>
       </div>`;
     }).join('');
   }
@@ -479,6 +549,11 @@
     $('convTitle').textContent = state.draftActive ? '新会话' : (sess ? sess.title : '新会话');
     $('convDraftBadge').hidden = !state.draftActive;
     $('welcomeStage').hidden = !showWelcome;
+    const draft = state.draftActive ? state.savedDrafts[proj.id] : null;
+    $('firstDraftFeedback').hidden = !draft?.notice;
+    $('firstDraftStatus').textContent = draft?.notice ?? '';
+    $('restoreFirst').hidden = !draft?.retained;
+    $('restoreFirst').disabled = hasLiveDraftContent();
     $('messages').hidden = showWelcome;
 
     if (showWelcome) {
@@ -487,12 +562,19 @@
       $('welcomeRestoredPill').hidden = !state.restoredBanner;
       $('statsSlot').innerHTML = '';
     } else {
-      $('messages').innerHTML = sess.msgs.map((m) => `
+      const first = sess.first;
+      const area = $('messageArea');
+      const scrollTop = area.scrollTop;
+      const status = first ? (sess.running
+        ? `<div class="first-status"><svg class="first-working" width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12 2 4 16h8V2Zm2 5v9h6l-6-9ZM3 18l3 4h12l3-4H3Z"/></svg><span>工作中 <span id="firstClock" role="timer">${elapsed(first)}</span></span><span class="first-phase" role="status">${first.phase}</span></div>`
+        : `<div class="first-status" role="status">${first.result === '失败' ? '连接模型失败，消息已保留' : first.result === '停止' ? '已停止，消息已保留' : '已工作'} <span class="first-phase">${elapsed(first)}</span></div>`) : '';
+      $('messages').innerHTML = sess.msgs.map((m, i) => `
         <div class="msg ${m.role}">
           <span class="msg-av">${m.role === 'user' ? '我' : '栖'}</span>
-          <div class="msg-body">${escapeHtml(m.text)}</div>
-        </div>`).join('');
-      $('statsSlot').innerHTML = `<span>本会话 · ${sess.msgs.length} 条消息 · 上下文 14%</span><span>所属项目：${proj.name}</span>`;
+          <div class="msg-body">${escapeHtml(m.text)}${(m.refs ?? []).map((ref) => `<div class="first-phase">${escapeHtml(ref)}</div>`).join('')}</div>
+        </div>${first?.result === '完成' && i === 0 ? status : ''}`).join('') + (first?.result === '完成' ? '' : status);
+      if (area.scrollTop !== scrollTop) area.scrollTop = scrollTop;
+      $('statsSlot').innerHTML = sess.pending ? '' : `<span>本会话 · ${sess.msgs.length} 条消息${first ? '' : ' · 上下文 14%'}</span><span>所属项目：${proj.name}</span>`;
     }
   }
 
@@ -501,7 +583,14 @@
     if (ta.value !== state.liveText) ta.value = state.liveText;
     $('runtimeSel').value = state.liveRuntime;
     $('modelSel').value = state.liveModel;
-    $('sendBtn').disabled = !state.liveText.trim();
+    const s = currentSession();
+    const working = s?.first && s.running;
+    const label = working ? '停止本轮' : '发送消息';
+    $('sendBtn').disabled = !working && !state.liveText.trim();
+    $('sendBtn').title = label;
+    $('sendBtn').setAttribute('aria-label', label);
+    $('sendGlyph').setAttribute('d', working ? 'M6 6H18V18H6Z' : 'M12 19V5M5 12l7-7 7 7');
+    $('sendGlyph').setAttribute('fill', working ? 'currentColor' : 'none');
     const chips = $('draftChips');
     chips.innerHTML = state.liveRefs.map((r, i) =>
       `<span class="chip"><span>${escapeHtml(r)}</span><button type="button" data-rm-ref="${i}" aria-label="移除 ${escapeHtml(r)}">×</button></span>`
@@ -536,7 +625,7 @@
     renderComposerInputs();
 
     const persisted = totalPersistedSessions();
-    const projPersisted = (state.sessionsByProject[proj.id] || []).length;
+    const projPersisted = countSaved(state.sessionsByProject[proj.id] || []);
     document.body.dataset.view = state.view;
     document.body.dataset.scene = state.scene;
     document.body.dataset.draft = state.draftActive ? 'active' : 'idle';
@@ -552,6 +641,9 @@
   }
 
   function applyScene(scene) {
+    if (state) {
+      for (const s of Object.values(state.sessionsByProject).flat()) clearInterval(s.first?.timer);
+    }
     state = makeInitialState();
     state.scene = scene;
     if (scene === 'workspace-code-draft') {
@@ -685,7 +777,8 @@
     state.liveText = e.currentTarget.value;
     renderWorkspaceTree();
     renderProjectHistory();
-    $('sendBtn').disabled = !state.liveText.trim();
+    $('restoreFirst').disabled = hasLiveDraftContent();
+    if (!currentSession()?.first || !currentSession().running) $('sendBtn').disabled = !state.liveText.trim();
   });
   $('chatInput').addEventListener('keydown', (e) => {
     if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
@@ -695,7 +788,19 @@
   });
   $('runtimeSel').addEventListener('change', (e) => { state.liveRuntime = e.currentTarget.value; });
   $('modelSel').addEventListener('change', (e) => { state.liveModel = e.currentTarget.value; });
-  $('sendBtn').addEventListener('click', sendCurrentMessage);
+  $('sendBtn').addEventListener('click', (event) => {
+    if (event.detail > 1) return;
+    const s = currentSession();
+    if (s?.first && s.running) settleFirst(s, '停止');
+    else sendCurrentMessage();
+  });
+  $('restoreFirst').addEventListener('click', () => {
+    const draft = state.savedDrafts[state.activeProjectId];
+    if (!draft?.retained || hasLiveDraftContent()) return;
+    state.savedDrafts[state.activeProjectId] = draft.retained;
+    state.draftActive = false;
+    enterDraft(state.activeProjectId);
+  });
   $('wsSearchInput').addEventListener('input', (e) => { state.wsSearch = e.currentTarget.value; renderWorkspaceTree(); });
   $('wsSearchClear').addEventListener('click', () => { state.wsSearch = ''; $('wsSearchInput').value = ''; renderWorkspaceTree(); });
   $('histSearchInput').addEventListener('input', (e) => { state.histSearch = e.currentTarget.value; renderProjectHistory(); });

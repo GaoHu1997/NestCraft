@@ -178,11 +178,13 @@ impl LspTransport {
                     }
                     continue;
                 }
-                // Eclipse JDT.LS 专属生命周期状态通知 language/status
+                // Eclipse JDT.LS 专属生命周期状态通知 language/status：
+                // 只有 ServiceReady 才代表工作区导入完成；ProjectStatus OK 可能只对应单个项目，
+                // 不能当作全部依赖已就绪的信号。
                 if notif_method == "language/status" {
                     let st_type = msg["params"]["type"].as_str().unwrap_or("");
                     let st_msg = msg["params"]["message"].as_str().unwrap_or("");
-                    if st_type == "ServiceReady" || (st_type == "ProjectStatus" && st_msg == "OK") {
+                    if st_type == "ServiceReady" {
                         if let Some(ready_cb) = &on_service_ready {
                             ready_cb();
                         }

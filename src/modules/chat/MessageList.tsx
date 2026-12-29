@@ -53,6 +53,9 @@ export interface UiMessage {
   workDurationMs?: number | null;
   workDurationSource?: string | null;
   workStartedAt?: number | null;
+  /** 首发从提交起算的显示时钟，仅保留在内存中，与宿主计时独立。 */
+  submittedAt?: number;
+  submittedDurationMs?: number;
   /** 来源标签：cli/model/agent 等，未知时由渲染层显示可读未知状态。 */
   sourceLabel?: string | null;
   producerId?: string | null;
@@ -845,10 +848,32 @@ function buildTurns(blocks: Block[]): Turn[] {
 
 function toolKey({ pair, part }: ToolItem) { return (part === "result" ? pair.resultMsg?.id : pair.useMsg?.id) ?? pair.toolId; }
 
-function ExecutionProcess({ blocks, working, visible, startedAt, recordedDuration, durationSource, renderMessage }: {
+type FirstPhase = "准备发送" | "等待模型响应" | "正在回复";
+
+function FirstWorkingRow({ submittedAt, phase }: { submittedAt: number; phase: FirstPhase }) {
+  const [seconds, setSeconds] = useState(() => Math.max(0, Math.floor((Date.now() - submittedAt) / 1000)));
+  useEffect(() => {
+    let timer: number;
+    const tick = () => {
+      const elapsed = Math.max(0, Date.now() - submittedAt);
+      setSeconds(Math.floor(elapsed / 1000));
+      timer = window.setTimeout(tick, 1000 - elapsed % 1000);
+    };
+    tick();
+    return () => window.clearTimeout(timer);
+  }, [submittedAt]);
+  return <div className="chat-working-row first-status">
+    <svg className="first-working" width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12 2 4 16h8V2Zm2 5v9h6l-6-9ZM3 18l3 4h12l3-4H3Z" /></svg>
+    <span>工作中 <span className="chat-working-duration" role="timer">{formatMessageDuration(seconds * 1000)}</span></span>
+    <span className="first-phase" role="status">{phase}</span>
+  </div>;
+}
+
+function ExecutionProcess({ blocks, working, visible, startedAt, recordedDuration, durationSource, firstRunning, renderMessage }: {
   blocks: Block[];
   working: boolean;
   visible: boolean;
+  firstRunning?: boolean;
   startedAt?: number;
   recordedDuration?: number | null;
   durationSource?: string | null;
@@ -891,9 +916,9 @@ function ExecutionProcess({ blocks, working, visible, startedAt, recordedDuratio
     } else steps.push(block);
   }
   const duration = working ? workDurationMs(startedAt, clock) : recordedDuration ?? null;
-  const label = working ? `工作中${duration !== null ? ` ${formatWorkDuration(duration)}` : ""}`
+  const label = firstRunning ? "执行过程" : working ? `工作中${duration !== null ? ` ${formatWorkDuration(duration)}` : ""}`
     : duration !== null ? `已工作${duration < 1000 ? "" : " "}${formatWorkDuration(duration)}` : "已工作 · 耗时未记录";
-  const timingTitle = working ? "本轮运行经过时间" : durationSource === "codex_native_terminal" ? "来自原生轮次完成记录" : duration !== null ? "来自宿主单调计时，结束后保持不变" : "历史没有可核验的整轮运行耗时";
+  const timingTitle = firstRunning ? undefined : durationSource === "submitted" ? "从提交到本轮结束的经过时间" : working ? "本轮运行经过时间" : durationSource === "codex_native_terminal" ? "来自原生轮次完成记录" : duration !== null ? "来自宿主单调计时，结束后保持不变" : "历史没有可核验的整轮运行耗时";
   return <details className="chat-turn-process" open={open} onToggle={event => setOpen(event.currentTarget.open)}>
     <summary title={timingTitle}><span className="chat-process-label">{label}</span><Icon className="chat-process-chevron" name="chevronRight" size={16} /></summary>
     <div className="chat-turn-process-body">
@@ -922,6 +947,7 @@ export function MessageList(props: {
   visible?: boolean;
   /** 本轮从提交到 settled 的 working 状态；独立于 assistant 消息创建。 */
   working?: boolean;
+  firstPhase?: FirstPhase;
   /** 子会话共用完整呈现，但禁用编辑和重试执行动作；复制仍可用。 */
   readOnly?: boolean;
   stepsSlot?: React.ReactNode;
@@ -1041,6 +1067,13 @@ export function MessageList(props: {
     [props.msgs, props.subagents, props.subagentRevision, props.sessionKey, props.working],
   );
   const turns = useMemo(() => buildTurns(buildBlocks(orderedMsgs)), [orderedMsgs]);
+  const latest = turns[turns.length - 1];
+  const firstStart = latest?.user?.submittedAt;
+  const active = !!props.working && latest?.user?.submittedDurationMs == null;
+  const firstPhase = active && firstStart != null && latest.reply.some(block =>
+    "pair" in block || block.role === "subagent" || block.role === "tool_use" || block.role === "tool_result"
+    || (block.role === "assistant" && (block.content || block.thinking)))
+    ? "正在回复" : props.firstPhase ?? "准备发送";
   /* CR-171：超长会话按最近窗口渐进挂载 Turn，避免一次性挂载数百轮重型 DOM 拖慢首屏与流式打字。 */
   const hiddenTurnCount = Math.max(0, turns.length - visibleTurnBudget);
   const visibleTurns = hiddenTurnCount > 0 ? turns.slice(hiddenTurnCount) : turns;
@@ -1154,7 +1187,8 @@ export function MessageList(props: {
           {visibleTurns.map((turn, visibleIndex) => {
             const index = hiddenTurnCount + visibleIndex;
             const user = turn.user;
-            const working = !!props.working && index === turns.length - 1;
+            const working = active && index === turns.length - 1;
+            const firstRunning = working && firstStart != null;
             const hostNotes = turn.reply.filter((b): b is UiMessage => !("pair" in b) && b.kind === "subagentSummary");
             const approvals = turn.reply.filter((b): b is UiMessage => !("pair" in b) && b.kind === "grokApproval" && b.approvalStatus !== "pending");
             const reply = turn.reply.filter(b => "pair" in b || (b.kind !== "subagentSummary" && b.kind !== "grokApproval"));
@@ -1170,7 +1204,7 @@ export function MessageList(props: {
             const isFlowNote = (b: Block): b is UiMessage => !("pair" in b) && (b.kind === "retrying" || b.kind === "recovered");
             const flowNotes = rawProcess.filter(isFlowNote);
             const process = rawProcess.filter(b => !isFlowNote(b));
-            const hasProcess = turn.user?.workDurationMs != null || process.some(block => "pair" in block || block.thinking || block.role === "subagent" || block.role === "assistant");
+            const hasProcess = firstRunning ? process.length > 0 : working || user?.submittedDurationMs != null || user?.workDurationMs != null || process.some(block => "pair" in block || block.thinking || block.role === "subagent" || block.role === "assistant");
             const changedFiles = Array.from(new Set(turn.reply.flatMap(block => "pair" in block && classifyTool(block.pair.name) === "change" ? changedInputPaths(block.pair.inputJson) : [])));
             const cp = user ? (checkpointByTurnMsg.get(user.id) ?? null) : null;
             return <section className="chat-turn" key={turn.id} data-turn-id={turn.id} style={!working && visibleIndex < visibleTurns.length - 4 ? { contentVisibility: "auto", containIntrinsicSize: "0 180px" } : undefined}>
@@ -1178,7 +1212,11 @@ export function MessageList(props: {
                 onEdit: !props.readOnly && props.onEditUserMessage ? () => props.onEditUserMessage!(user.id, user.content) : undefined,
                 onRestore: !props.readOnly && !props.working && props.onRestoreTurn ? () => props.onRestoreTurn!(user, cp) : undefined,
               })}
-              {hasProcess || working ? <ExecutionProcess blocks={process} working={working} visible={props.visible !== false} startedAt={turn.user?.workStartedAt ?? turn.user?.createdAt} recordedDuration={turn.user?.workDurationMs} durationSource={turn.user?.workDurationSource} renderMessage={renderMessage} /> : process.map(block => "pair" in block ? <ToolBlock key={toolKey(block)} {...block} sessionKey={props.sessionKey} /> : renderMessage(block))}
+              {hasProcess ? <ExecutionProcess blocks={process} working={working} firstRunning={firstRunning} visible={props.visible !== false}
+                startedAt={firstRunning ? undefined : user?.workStartedAt ?? user?.createdAt}
+                recordedDuration={user?.submittedDurationMs ?? user?.workDurationMs}
+                durationSource={user?.submittedDurationMs != null ? "submitted" : user?.workDurationSource}
+                renderMessage={renderMessage} /> : process.map(block => "pair" in block ? <ToolBlock key={toolKey(block)} {...block} sessionKey={props.sessionKey} /> : renderMessage(block))}
               {flowNotes.map(b => renderMessage(b))}
               {approvals.map(b => <ApprovalReceipt key={b.id} message={b} />)}
               {changedFiles.length > 0 && <details className="chat-turn-files">
@@ -1190,7 +1228,7 @@ export function MessageList(props: {
               {terminalError && renderMessage(terminalError)}
             </section>;
           })}
-          {props.working && (
+          {active && (firstStart != null ? <FirstWorkingRow key={firstStart} submittedAt={firstStart} phase={firstPhase} /> :
             <div className="chat-msg assistant chat-working-row">
               <ThinkingIndicator since={workingSince} />
             </div>

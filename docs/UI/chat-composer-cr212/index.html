@@ -1,0 +1,309 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AI 会话框 · UI-CR212-v1（底部预留、变更摘要基线与浮层同宽）</title>
+<link rel="stylesheet" href="../workbench-v4/tokens.css"><link rel="stylesheet" href="../workbench-v4/base.css"><link rel="stylesheet" href="./cr212.css">
+<script defer src="../workbench-v4/scrollbar.js"></script><script defer src="./cr212.js"></script>
+</head><body>
+<header class="review">
+  <a href="../文档/UI-CR212-AI会话框四项体验调整设计.md">UI-CR212-v1 · AI 会话框四项体验调整（仅设计演示）</a>
+  <div class="review-ctl">
+    <select id="view-select" aria-label="视图">
+      <option value="workspace">视图 · 工作区（宽档 · 项目树 +）</option>
+      <option value="workbench">视图 · AI 工作台（宽档 · 历史 +）</option>
+      <option value="sidebar">视图 · 项目 AI 侧栏（372px 窄档）</option>
+    </select>
+    <select id="state-select" aria-label="工作区变更状态"><option value="changed">有变更 · 106 文件</option><option value="clean">无变更</option></select>
+    <select id="stats-select" aria-label="统计状态"><option value="full">统计 · 完整数据</option><option value="empty">统计 · 空白预留</option></select>
+    <select id="popover-select" aria-label="输入框浮层">
+      <option value="none">浮层 · 关闭</option>
+      <option value="plus">浮层 · + 添加与指令</option>
+      <option value="at">浮层 · @ 引用</option>
+      <option value="slash">浮层 · / 能力与指令</option>
+    </select>
+    <button id="theme" type="button">切换深色</button>
+  </div>
+</header>
+
+<div class="readouts" id="readouts" aria-label="几何与行为读数">
+  <span class="rd"><b>面板</b><i id="rd-panel">—</i></span>
+  <span class="rd"><b>卡片宽</b><i id="rd-card">—</i></span>
+  <span class="rd"><b>卡片底→面板底</b><i id="rd-gap">—</i></span>
+  <span class="rd"><b>统计槽</b><i id="rd-slot">—</i></span>
+  <span class="rd"><b>统计内容</b><i id="rd-stats">—</i></span>
+  <span class="rd"><b>浮层−卡片</b><i id="rd-pop">—</i></span>
+  <span class="rd"><b>基线偏差</b><i id="rd-base">—</i></span>
+  <span class="rd"><b>toast 调用</b><i id="rd-toast">0</i></span>
+  <span class="rd rd--hint">读数来自当前浏览器实际计算，随视图／浮层／主题实时更新</span>
+</div>
+
+<main class="stage" id="stage">
+
+  <!-- 视图 1：工作区（左项目/会话树，右宽档 AI 会话） -->
+  <div class="app-shell" id="shell-workspace" data-view="workspace">
+    <aside class="ws-side" aria-label="工作区">
+      <div class="side-head"><span class="side-title">工作区</span><span class="side-count">4 个项目</span></div>
+      <div class="side-scroll" data-scrollbar>
+        <div class="ws-group ws-group--default">
+          <div class="ws-proj ws-proj--default" data-project="default">
+            <button class="ws-proj-main" type="button"><span class="ws-proj-ico">✦</span><span class="ws-proj-name">默认项目</span><span class="ws-proj-badge">默认</span></button>
+            <span class="ws-proj-actions"><button class="ws-new" type="button" data-new-session="default" title="在默认项目新建临时会话" aria-label="在默认项目新建临时会话">＋</button></span>
+          </div>
+          <div class="ws-sess-list" id="ws-sess-default">
+            <div class="ws-sess ws-sess--draft" id="ws-draft-default" hidden><span class="ws-sess-title">新会话</span><span class="ws-sess-tag">草稿</span></div>
+            <button class="ws-sess" type="button" data-session="t1"><span class="ws-sess-title">整理临时任务清单</span></button>
+            <button class="ws-sess" type="button" data-session="t2"><span class="ws-sess-title">把会议速记整理成待办</span></button>
+          </div>
+        </div>
+        <div class="ws-group">
+          <div class="ws-proj ws-proj--active" data-project="service">
+            <button class="ws-proj-main" type="button"><span class="ws-chev">⌄</span><span class="ws-proj-ico">▣</span><span class="ws-proj-name">预约服务</span></button>
+            <span class="ws-proj-actions"><button class="ws-new" type="button" data-new-session="service" title="新建会话" aria-label="在预约服务新建会话">＋</button></span>
+          </div>
+          <div class="ws-sess-list" id="ws-sess-service">
+            <div class="ws-sess ws-sess--draft" id="ws-draft-service" hidden><span class="ws-sess-title">新会话</span><span class="ws-sess-tag">草稿</span></div>
+            <button class="ws-sess is-active" type="button" data-session="s1"><span class="ws-sess-title">预订幂等与超时回滚排查</span><span class="ws-sess-mk" aria-label="未读"></span></button>
+            <button class="ws-sess" type="button" data-session="s2"><span class="ws-sess-title">支付回调重试排查</span></button>
+            <button class="ws-sess" type="button" data-session="s3"><span class="ws-sess-title">库存快照一致性核对</span></button>
+          </div>
+        </div>
+        <div class="ws-group">
+          <div class="ws-proj" data-project="brand">
+            <button class="ws-proj-main" type="button"><span class="ws-chev">›</span><span class="ws-proj-ico">◈</span><span class="ws-proj-name">品牌发布方案</span></button>
+            <span class="ws-proj-actions"><button class="ws-new" type="button" data-new-session="brand" title="新建会话" aria-label="在品牌发布方案新建会话">＋</button></span>
+          </div>
+          <div class="ws-sess-list" id="ws-sess-brand" hidden>
+            <div class="ws-sess ws-sess--draft" id="ws-draft-brand" hidden><span class="ws-sess-title">新会话</span><span class="ws-sess-tag">草稿</span></div>
+            <button class="ws-sess" type="button" data-session="b1"><span class="ws-sess-title">发布会视觉基调</span></button>
+          </div>
+        </div>
+        <div class="ws-group">
+          <div class="ws-proj" data-project="office">
+            <button class="ws-proj-main" type="button"><span class="ws-chev">›</span><span class="ws-proj-ico ws-proj-ico--office">▤</span><span class="ws-proj-name">办公项目</span></button>
+            <span class="ws-proj-actions"><button class="ws-new" type="button" data-new-session="office" title="新建会话" aria-label="在办公项目新建会话">＋</button></span>
+          </div>
+          <div class="ws-sess-list" id="ws-sess-office" hidden>
+            <div class="ws-sess ws-sess--draft" id="ws-draft-office" hidden><span class="ws-sess-title">新会话</span><span class="ws-sess-tag">草稿</span></div>
+            <button class="ws-sess" type="button" data-session="o1"><span class="ws-sess-title">季度复盘纪要</span></button>
+          </div>
+        </div>
+      </div>
+    </aside>
+    <div class="chat-host" id="host-workspace"></div>
+  </div>
+
+  <!-- 视图 2：项目 AI 工作台（左会话历史，右宽档 AI 会话） -->
+  <div class="app-shell" id="shell-workbench" data-view="workbench" hidden>
+    <aside class="wb-side" aria-label="会话历史">
+      <div class="side-head"><span class="side-title">会话历史</span><span class="side-count">9 / 9</span><button class="ws-new ws-new--head" type="button" data-new-session="service" title="新建会话" aria-label="新建会话">＋</button></div>
+      <label class="wb-search"><span aria-hidden="true">⌕</span><input id="wb-search" type="search" placeholder="搜索本项目会话标题" aria-label="搜索本项目会话标题"></label>
+      <div class="side-scroll" data-scrollbar>
+        <div class="ws-sess-list" id="ws-sess-workbench">
+          <div class="ws-sess ws-sess--draft" id="ws-draft-workbench" hidden><span class="ws-sess-title">新会话</span><span class="ws-sess-tag">草稿</span></div>
+          <button class="ws-sess is-active" type="button" data-session="s1"><span class="ws-sess-title">预订幂等与超时回滚排查</span><span class="ws-sess-mk" aria-label="未读"></span></button>
+          <button class="ws-sess" type="button" data-session="s2"><span class="ws-sess-title">支付回调重试排查</span></button>
+          <button class="ws-sess" type="button" data-session="s3"><span class="ws-sess-title">库存快照一致性核对</span></button>
+          <button class="ws-sess" type="button" data-session="s4"><span class="ws-sess-title">预约槽位并发压测</span></button>
+          <button class="ws-sess" type="button" data-session="s5"><span class="ws-sess-title">退款链路超时联调</span></button>
+          <button class="ws-sess" type="button" data-session="s6"><span class="ws-sess-title">门店排班接口重构</span></button>
+          <button class="ws-sess" type="button" data-session="s7"><span class="ws-sess-title">短信模板灰度发布</span></button>
+        </div>
+      </div>
+    </aside>
+    <div class="chat-host" id="host-workbench"></div>
+  </div>
+
+  <!-- 视图 3：项目页 AI 侧栏（372px 窄档） -->
+  <div class="app-shell" id="shell-sidebar" data-view="sidebar" hidden>
+    <section class="page-main" aria-label="项目页">
+      <div class="page-head"><strong>预约服务</strong><span class="page-tabs"><span class="page-tab is-on">工作台</span><span class="page-tab">需求</span><span class="page-tab">设计</span><span class="page-tab">任务</span><span class="page-tab">编码</span></span></div>
+      <div class="page-body" data-scrollbar>
+        <p class="page-note">左侧为项目页占位内容（设计演示，不含真实业务）。右栏为 372px AI 侧栏，用于核对窄档底部预留、变更摘要基线与输入框浮层同宽。</p>
+        <div class="page-card"><b>当前迭代</b><span>预约核心链路稳定性</span></div>
+        <div class="page-card"><b>运行中会话</b><span>预订幂等与超时回滚排查</span></div>
+        <div class="page-card"><b>最近结论</b><span>幂等锁与库存扣减需共用同一事务边界</span></div>
+        <div class="page-card"><b>占位</b><span>设计演示占位，不接入真实执行。</span></div>
+      </div>
+    </section>
+    <div class="chat-host chat-host--sidebar" id="host-sidebar"></div>
+  </div>
+
+  <!-- 单一 AI 会话面板：随视图移动到对应宿主，状态不重建 -->
+  <section class="chat-panel" id="chat-panel" aria-label="AI 会话" hidden>
+    <header class="chat-head">
+      <div class="chat-head-title">
+        <span class="ws-projtag" id="ws-projtag">▣ 预约服务</span>
+        <span class="chat-head-sep">/</span>
+        <strong id="chat-title">预订幂等与超时回滚排查</strong>
+      </div>
+      <div class="chat-head-actions">
+        <button class="chat-head-btn" id="chat-new" type="button" data-new-session="service" title="新建会话" aria-label="新建会话">＋</button>
+      </div>
+    </header>
+
+    <div class="chat-body" id="chat-body" data-scrollbar aria-label="会话内容">
+      <div class="chat-stream" id="chat-stream">
+        <article class="turn">
+          <div class="msg-user"><div class="user-bubble">检查预约创建接口在高并发重试下的幂等键校验，顺便确认超时回滚后库存快照是否一致。</div></div>
+          <details class="proc-box" open>
+            <summary><span class="proc-ico" aria-hidden="true">⚙</span><span>已执行 3 项工具检查 · 读取路由与事务回滚逻辑</span></summary>
+            <div class="proc-list">
+              <div class="proc-item"><code>read</code> src/booking/idempotency.ts · 第 18–74 行</div>
+              <div class="proc-item"><code>grep</code> rollbackInventorySnapshot · 命中 4 处</div>
+              <div class="proc-item"><code>read</code> src/inventory/snapshot.ts · 第 6–52 行</div>
+            </div>
+          </details>
+          <div class="msg-assistant">
+            <p>已核对预约创建与回滚链路：幂等锁在事务提交前释放会导致并发重试穿透，建议改为与库存扣减共用同一事务边界，并在回滚分支同步清理预占槽位。</p>
+            <pre><code>await db.transaction(async (tx) =&gt; {
+  const claimed = await claimIdempotencyKey(tx, req.requestId);
+  if (!claimed) return loadExistingBooking(tx, req.requestId);
+  await reserveSlotWithRollbackGuard(tx, req.slotId, req.userId);
+});</code></pre>
+          </div>
+        </article>
+        <article class="turn">
+          <div class="msg-user"><div class="user-bubble">底部留白、变更摘要对齐和浮动层宽度都按最新设计调整一下。</div></div>
+          <div class="msg-assistant">
+            <p>已按 <code>UI-CR212-v1</code> 收口：统计槽窄档 44px 与底部内边距 8px（合计 52px），变更摘要三段同一基线，<code>+</code> / <code>@</code> / <code>/</code> 浮层锚定输入卡片、与卡片同宽同左右边缘。</p>
+          </div>
+        </article>
+        <article class="turn">
+          <div class="msg-user"><div class="user-bubble">回滚失败时预占槽位会不会残留？</div></div>
+          <div class="msg-assistant">
+            <p>回滚分支在同一事务内清理预占槽位，并用 <code>rollbackInventorySnapshot</code> 重建快照；若事务本身失败，则由补偿任务按 <code>requestId</code> 幂等重放，不会残留预占。</p>
+          </div>
+        </article>
+        <article class="turn">
+          <div class="msg-user"><div class="user-bubble">把压测脚本也补上，覆盖 200 并发重试。</div></div>
+          <div class="msg-assistant">
+            <p>已生成压测脚本：200 并发、每请求携带同一 <code>requestId</code>，断言仅一次创建成功、其余命中幂等返回，并校验库存快照最终一致。</p>
+          </div>
+        </article>
+        <article class="turn">
+          <div class="msg-user"><div class="user-bubble">再跑一次回归，确认没有引入新的失败用例。</div></div>
+          <div class="msg-assistant">
+            <p>回归通过：预约创建、回滚补偿与库存快照三组用例全部通过，未发现新增失败；详细命令与输出见运行记录。</p>
+          </div>
+        </article>
+      </div>
+      <div class="chat-welcome" id="chat-welcome" hidden>
+        <img src="../brand-assets-v2/logo-sail.png" alt="栖造">
+        <h1 id="welcome-title">下午好</h1>
+        <p id="welcome-context">正在「预约服务」中开始一个新会话</p>
+        <span class="welcome-badge" id="welcome-badge" hidden>已恢复上次未发送草稿</span>
+        <p class="welcome-hint">输入 <kbd>/</kbd> 调用指令 · <kbd>@</kbd> 引用项目文件</p>
+      </div>
+    </div>
+
+    <div class="chat-composer-wrap" id="composer-wrap">
+      <div class="chat-composer-input" id="composer-input">
+
+        <div class="chat-refpop chat-addpop" id="pop-plus" role="dialog" aria-label="添加与指令" hidden>
+          <div class="chat-refpop-body" data-scrollbar>
+            <div class="chat-menu-section-head">添加</div>
+            <button class="chat-menu-row" type="button"><span class="chat-menu-row-ico">▤</span><span class="chat-menu-row-label">文件<span class="chat-menu-row-kw">file</span></span><span class="chat-menu-row-desc">插入本地文件完整路径</span></button>
+            <button class="chat-menu-row" type="button"><span class="chat-menu-row-ico">▧</span><span class="chat-menu-row-label">图片<span class="chat-menu-row-kw">image</span></span><span class="chat-menu-row-desc">添加图片附件</span></button>
+            <button class="chat-menu-row" type="button"><span class="chat-menu-row-ico">◎</span><span class="chat-menu-row-label">目标<span class="chat-menu-row-kw">goal</span></span><span class="chat-menu-row-desc">/目标 命令，设置或查看长期任务目标</span></button>
+            <div class="chat-menu-section-head">指令</div>
+            <button class="chat-menu-row" type="button"><span class="chat-menu-row-ico">⛨</span><span class="chat-menu-row-label">权限<span class="chat-menu-row-kw">permission</span></span><span class="chat-menu-row-desc">切换权限预设</span></button>
+            <button class="chat-menu-row" type="button"><span class="chat-menu-row-ico">⌕</span><span class="chat-menu-row-label">搜索授权<span class="chat-menu-row-kw">search</span></span><span class="chat-menu-row-desc">为当前会话添加项目外的搜索目录</span></button>
+            <button class="chat-menu-row" type="button"><span class="chat-menu-row-ico">▦</span><span class="chat-menu-row-label">模型<span class="chat-menu-row-kw">model</span></span><span class="chat-menu-row-desc">选择本会话使用的模型</span></button>
+            <button class="chat-menu-row" type="button"><span class="chat-menu-row-ico">⌘</span><span class="chat-menu-row-label">能力与指令<span class="chat-menu-row-kw">commands</span></span><span class="chat-menu-row-desc">进入 / 指令与技能列表</span></button>
+            <button class="chat-menu-row" type="button"><span class="chat-menu-row-ico">⤓</span><span class="chat-menu-row-label">下载日志<span class="chat-menu-row-kw">logs</span></span><span class="chat-menu-row-desc">导出本次运行日志</span></button>
+            <button class="chat-menu-row" type="button"><span class="chat-menu-row-ico">✎</span><span class="chat-menu-row-label">重命名会话<span class="chat-menu-row-kw">rename</span></span><span class="chat-menu-row-desc">修改当前会话标题</span></button>
+            <button class="chat-menu-row" type="button"><span class="chat-menu-row-ico">⇄</span><span class="chat-menu-row-label">分叉会话<span class="chat-menu-row-kw">fork</span></span><span class="chat-menu-row-desc">保留上下文另开一条会话</span></button>
+            <button class="chat-menu-row" type="button"><span class="chat-menu-row-ico">⌫</span><span class="chat-menu-row-label">清空上下文<span class="chat-menu-row-kw">clear</span></span><span class="chat-menu-row-desc">从本会话移除历史上下文</span></button>
+            <button class="chat-menu-row" type="button"><span class="chat-menu-row-ico">▤</span><span class="chat-menu-row-label">会话记录<span class="chat-menu-row-kw">history</span></span><span class="chat-menu-row-desc">查看本项目全部会话</span></button>
+          </div>
+        </div>
+
+        <div class="chat-refpop" id="pop-at" role="dialog" aria-label="引用浮层" hidden>
+          <div class="chat-refpop-head"><span>@</span><input type="text" aria-label="筛选项目文件、对话、已授权知识" placeholder="筛选项目文件、对话、已授权知识" value=""></div>
+          <div class="chat-refpop-body" data-scrollbar>
+            <div class="chat-ref-group-title">项目文件</div>
+            <button class="chat-ref-row" type="button"><span class="name">idempotency.ts</span><span class="sub">src/booking/idempotency.ts</span></button>
+            <button class="chat-ref-row" type="button"><span class="name">snapshot.ts</span><span class="sub">src/inventory/snapshot.ts</span></button>
+            <button class="chat-ref-row" type="button"><span class="name">booking.ts</span><span class="sub">src/routes/booking.ts</span></button>
+            <button class="chat-ref-row" type="button"><span class="name">retry.ts</span><span class="sub">src/lib/retry.ts</span></button>
+            <button class="chat-ref-row" type="button"><span class="name">schema.sql</span><span class="sub">db/schema.sql</span></button>
+            <div class="chat-ref-group-title">当前项目会话</div>
+            <button class="chat-ref-row" type="button"><span class="name">支付回调重试排查</span><span class="sub">引用仅本项目会话正文</span></button>
+            <button class="chat-ref-row" type="button"><span class="name">库存快照一致性核对</span><span class="sub">引用仅本项目会话正文</span></button>
+            <div class="chat-ref-group-title">已授权知识</div>
+            <button class="chat-ref-row" type="button"><span class="name">预约服务技术方案</span><span class="sub">工程知识库 · tech/booking.md</span></button>
+            <button class="chat-ref-row" type="button"><span class="name">幂等设计规范</span><span class="sub">工程知识库 · spec/idempotency.md</span></button>
+            <button class="chat-ref-row" type="button"><span class="name">回滚与补偿约定</span><span class="sub">工程知识库 · spec/rollback.md</span></button>
+            <button class="chat-ref-row" type="button"><span class="name">压测报告 2026-11</span><span class="sub">工程知识库 · report/load-1126.md</span></button>
+          </div>
+        </div>
+
+        <div class="chat-refpop" id="pop-slash" role="dialog" aria-label="能力与指令" hidden>
+          <div class="chat-refpop-head"><span>/</span><input type="text" aria-label="筛选 Skill / MCP / Tool" placeholder="筛选 Skill / MCP / Tool" value=""></div>
+          <div class="chat-refpop-body" data-scrollbar>
+            <button class="chat-ref-row" type="button"><span class="name">/goal</span><span class="sub">设置或查看长期任务目标</span></button>
+            <div class="chat-ref-group-title">Skill</div>
+            <button class="chat-ref-row" type="button"><span class="name">frontend-design</span><span class="sub">已启用 · 随消息选择，不代表已执行</span></button>
+            <button class="chat-ref-row" type="button"><span class="name">docs-writer</span><span class="sub">已启用 · 随消息选择，不代表已执行</span></button>
+            <button class="chat-ref-row" type="button"><span class="name">test-planner</span><span class="sub">已启用 · 随消息选择，不代表已执行</span></button>
+            <div class="chat-ref-group-title">MCP</div>
+            <button class="chat-ref-row" type="button"><span class="name">playwright</span><span class="sub">6 个已发现工具 · 按消息请求</span></button>
+            <button class="chat-ref-row" type="button"><span class="name">codebase-memory</span><span class="sub">8 个已发现工具 · 按消息请求</span></button>
+            <div class="chat-ref-group-title">Tool</div>
+            <button class="chat-ref-row" type="button"><span class="name">read_file</span><span class="sub">低风险 · 请求不代表审批或已调用</span></button>
+            <button class="chat-ref-row" type="button"><span class="name">run_command</span><span class="sub">中风险 · 请求不代表审批或已调用</span></button>
+            <button class="chat-ref-row" type="button"><span class="name">write_file</span><span class="sub">中风险 · 请求不代表审批或已调用</span></button>
+            <button class="chat-ref-row" type="button"><span class="name">web_fetch</span><span class="sub">低风险 · 请求不代表审批或已调用</span></button>
+          </div>
+        </div>
+
+        <div class="chat-workspace" id="workspace-line">
+          <div class="chat-ws-left">
+            <button class="chat-ws-place" type="button" id="placement" aria-label="工作区：本地">▣ <span>本地</span>⌄</button>
+            <span class="ws-projtag ws-projtag--inline" id="ws-project-inline">▣ 预约服务</span>
+          </div>
+          <div class="chat-ws-detail">
+            <button class="chat-ws-changes-toggle" id="changes-toggle" type="button" aria-haspopup="dialog" aria-expanded="false">
+              <span class="chat-ws-changes-summary" id="changes-summary"><span class="chat-ws-changes-label">106个文件已更改</span><span class="chat-ws-stat-add">+13.1k</span><span class="chat-ws-stat-del">-23</span></span>
+            </button>
+            <button class="chat-ws-branch" type="button" id="branch">⌘ feature/booking-idempotency⌄</button>
+          </div>
+        </div>
+
+        <div class="chat-composer" id="composer-card">
+          <textarea class="chat-ta" id="chat-ta" rows="1" placeholder="描述你想构建的内容…" aria-label="会话输入"></textarea>
+          <div class="chat-tools">
+            <div class="chat-tools-left">
+              <button class="chat-ctl-chip icon-only" id="btn-plus" type="button" title="添加" aria-label="添加" aria-haspopup="dialog" aria-expanded="false">＋</button>
+              <span class="chat-tool-divider"></span>
+              <button class="chat-ctl-chip" type="button">栖造</button>
+              <button class="chat-ctl-chip" type="button">⛨ 受限</button>
+              <button class="chat-ctl-chip icon-only" id="btn-at" type="button" title="引用" aria-label="引用" aria-haspopup="dialog" aria-expanded="false">@</button>
+              <button class="chat-ctl-chip icon-only" id="btn-slash" type="button" title="能力与指令" aria-label="能力与指令" aria-haspopup="dialog" aria-expanded="false">/</button>
+            </div>
+            <div class="chat-tools-right">
+              <button class="chat-ctl-chip" type="button">GPT-6.1 · High⌄</button>
+              <button class="chat-send" type="button" aria-label="发送">↑</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="chat-stats-slot" id="stats-slot"><div class="chat-stats cr074-stats" id="stats-line"></div></div>
+    </div>
+  </section>
+
+  <div class="changes-pop" id="changes-pop" role="dialog" aria-label="工作区变更文件" hidden>
+    <div class="changes-pop-head"><span>工作区变更 · 106 文件</span><span class="changes-pop-tip">设计演示 · 数据为合成夹具</span></div>
+    <div class="changes-pop-body" data-scrollbar>
+      <div class="changes-row"><span class="st">M</span><code>src/modules/chat/ChatPanel.tsx</code><span class="d"><b class="add">+128</b> <b class="del">-34</b></span></div>
+      <div class="changes-row"><span class="st">M</span><code>src/modules/chat/chat.css</code><span class="d"><b class="add">+6</b> <b class="del">-6</b></span></div>
+      <div class="changes-row"><span class="st">M</span><code>src/modules/chat/stats-bar.css</code><span class="d"><b class="add">+4</b> <b class="del">-3</b></span></div>
+      <div class="changes-row"><span class="st">M</span><code>src/modules/chat/workspace-changes.css</code><span class="d"><b class="add">+5</b> <b class="del">-4</b></span></div>
+      <div class="changes-row"><span class="st">M</span><code>src/modules/chat/WorkspaceChangesBar.tsx</code><span class="d"><b class="add">+3</b> <b class="del">-3</b></span></div>
+    </div>
+  </div>
+</main>
+
+<div class="toast" id="toast" role="status" hidden></div>
+</body></html>

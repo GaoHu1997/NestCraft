@@ -88,9 +88,7 @@ export function WorkspaceChangesBar(props: {
             aria-expanded={expanded}
             onClick={event => overlay.toggle("workspace-changes", event.currentTarget)}
           >
-            <span>{summary.files.length}个文件已更改</span>
-            <span className="chat-ws-stat-add" data-testid="chat-workspace-additions" aria-label={`新增 ${summary.totalAdditions} 行`}>+{compact(summary.totalAdditions)}</span>
-            <span className="chat-ws-stat-del" data-testid="chat-workspace-deletions" aria-label={`删除 ${summary.totalDeletions} 行`}>-{compact(summary.totalDeletions)}</span>
+            <span className="chat-ws-changes-summary"><span>{summary.files.length}个文件已更改</span><span className="chat-ws-stat-add" data-testid="chat-workspace-additions" aria-label={`新增 ${summary.totalAdditions} 行`}>+{compact(summary.totalAdditions)}</span><span className="chat-ws-stat-del" data-testid="chat-workspace-deletions" aria-label={`删除 ${summary.totalDeletions} 行`}>-{compact(summary.totalDeletions)}</span></span>
           </button>
         {expanded && <ChatConfigPopup name="workspace-changes" className="chat-ws-changes-pop" label="工作区变更文件">
           <div className="chat-ws-changes-head">

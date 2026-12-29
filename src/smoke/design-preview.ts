@@ -11,7 +11,7 @@ import type {
   ExecResult, KnowledgeLibrary, NoteNode, NoteContent, KnowledgeFileInfo, KnowledgeFileData,
   KnowledgeUploadResult, KnowledgeHit, LibraryGrant,
   GitStatus, GitChange, BranchEntry, CommitEntry, CommitFileEntry,
-  ExecutorDescriptor, ExecutorReadiness, ExecutorCapabilityProjection,
+  ExecutorDescriptor, ExecutorReadiness, ExecutorCapabilityProjection, DesignModelItem, DesignModelField,
 } from "../api/index";
 import { PROJECT_ICON_IDS, KB_ICON_IDS, ICON_COLORS } from "@/components/icon-tiles";
 import { cliDefaultPermission, lastModelPreference, platformPermissionChoice } from "@/modules/chat/sessionDefaults";
@@ -157,6 +157,8 @@ function createFixture() {
   const projectById = (id: string) => lookup(projects, id, p => p.id, "项目");
   const projectByRoot = (root: unknown) => lookup(projects, absolute(root), p => p.rootUri, "项目根");
   const disks = new Map<string, Disk>();
+  /* CR-216：应用 SQLite 的设计模型夹具（一表一模型）；与项目文件无关。 */
+  const designModelRows = new Map<string, DesignModelItem[]>();
   const projectDisk = (p: Project) => { const d = disks.get(p.id); if (!d) fail("项目内存文件尚未初始化"); return d; };
   const settings = new Map<string, string>(Object.entries({
     theme: "light", "user.name": "林澈", "user.email": "lin.che@example.invalid", "user.role": "研发负责人", "user.timezone": "Asia/Shanghai",
@@ -586,33 +588,38 @@ let avatarImage: { path: string; hash: string } | null = null;
       const dir = kind === "vision" ? "" : `${kind === "epic" ? "Epic" : kind === "feature" ? "Feature" : "Story"}/`;
       put(d, `docs/Plan/${dir}${id}-${title}.md`, `---\nid: ${id}\ntype: ${kind}\nparent: ${parent ?? ""}\ntitle: ${title}\nstatus: ${status}\nowner: 林澈\n---\n\n# ${id}：${title}\n\n> ${LABEL}\n\n## 目标\n${body}\n\n## 验收标准\n- AC-${id}-01：${body}\n\n## 验证记录\n仅合成状态展示，未执行真实测试或用户验收。\n`);
     }
-    /* CR-187：只在 FEAT-011／FEAT-012 源文档显式列出关联模型编号，作为 Feature—模型关系夹具。 */
-    if (p.id === "PRJ-1042") {
-      const refs: Record<string, string[]> = {
-        "FEAT-011": ["DB-001"],
-        "FEAT-012": ["DB-001", "DB-002"],
-      };
-      for (const [featureId, modelIds] of Object.entries(refs)) {
-        const path = [...d.files.keys()].find(key => key.startsWith(`docs/Plan/Feature/${featureId}-`) && key.endsWith(".md"));
-        if (path) d.files.set(path, `${d.files.get(path)}\n## 关联模型\n\n${modelIds.map(id => `- ${id}`).join("\n")}\n`);
-      }
-    }
-    for (const dir of ["PRD", "LLD", "UI", "DB"]) {
+    for (const dir of ["PRD", "LLD", "UI"]) {
       put(d, `docs/${dir}/${dir}-${p.id.slice(4)}-${p.name}.md`, `# ${dir}：${p.name}\n\n> ${LABEL}\n\n## 范围\n${p.kind === "work" ? p.id === "PRJ-1018" ? activitySummary : brandSummary : "容量、幂等、权限与可复核交付。"}\n\n## 数据与边界\n仅本项目内存文件，不访问生产、个人或应用数据。\n\n## 未验证\n真实执行、原生权限、格式保真与视觉验收均未验证。\n`);
     }
-    /* UI-CR066 r2／CR-187：数据库／领域设计模型以带编号的独立文档存在，正文保真供只读详情渲染；
-       编号与标题可被解析为稳定身份；正文是合成夹具，不代表真实表结构。 */
+    /* CR-216：数据库设计模型改存应用数据库（一表一模型），预览夹具以 design_model_rows 记录表达；
+       合成夹具不代表真实表结构。字段：序号/字段名/中文名/类型/是否必填/备注。 */
     if (p.kind === "code") {
-      const modelSeeds: [string, string, string][] = p.id === "PRJ-1042" ? [
-        ["DB-001", "预约与容量模型", `## 范围\nbooking、slot 与容量扣减的表结构与约束；取消回补在同一事务内提交。\n\n## 表与字段\n\n### booking（预约主记录）\n\n| 字段 | 类型 | 约束／说明 |\n| --- | --- | --- |\n| id | UUID | 主键 |\n| slot_id | UUID | 外键 → slot.id；非空 |\n| user_id | UUID | 外键 → user.id；非空 |\n| status | TEXT | CHECK: pending / confirmed / cancelled |\n| idempotency_key | TEXT | 唯一；按用户与保留期作用 |\n| created_at | TIMESTAMP | 非空 |\n\n### slot（活动时段及剩余容量）\n\n| 字段 | 类型 | 约束／说明 |\n| --- | --- | --- |\n| id | UUID | 主键 |\n| activity_id | UUID | 外键 → activity.id |\n| capacity | INTEGER | CHECK capacity >= 0 |\n| reserved_count | INTEGER | CHECK 0 <= reserved_count <= capacity |\n| starts_at | TIMESTAMP | 按活动时区解释 |`],
-        ["DB-002", "用户与角色权限模型", `## 范围\nuser、role 与只读运营角色的授权关系；操作审计留痕。\n\n## 表与字段\n\n### user_role（用户与角色的多对多关系）\n\n| 字段 | 类型 | 约束／说明 |\n| --- | --- | --- |\n| user_id | UUID | 复合主键之一；外键 → user.id |\n| role_id | UUID | 复合主键之一；外键 → role.id |\n| granted_at | TIMESTAMP | 非空 |`],
-        ["DB-003", "通知与消息模型", "## 范围\n站内消息与回执的读写路径；当前受消息通道配置阻塞。\n\n本合成模型源文档未提供表结构。\n"],
-        ["DB-004", "预约统计模型", "## 范围\n预约占用与取消回补的日汇总维度；只读聚合，不参与预约事务。\n\n本合成模型源文档未提供表结构。\n"],
-        ["DB-005", "审计留痕模型", "## 范围\n关键操作与权限变更的审计记录；不保存凭据或密钥明文。\n\n本合成模型源文档未提供表结构。\n"],
-      ] : [["DB-011", "主机与巡检模型", "## 范围\nhost、group 与巡检指标的存储；高风险命令逐次审批留档。\n\n本合成模型源文档未提供表结构。\n"]];
-      for (const [id, title, body] of modelSeeds) {
-        put(d, `docs/DB/${id}-${title}.md`, `# ${id}：${title}\n\n> ${LABEL}\n\n${body}\n`);
-      }
+      const fields = (rows: [number, string, string, string, boolean, string][]): DesignModelField[] => rows.map(([ordinal, name, chineseName, type, required, note]) => ({ ordinal, name, chineseName, type, required, note }));
+      const record = (id: string, modelKey: string, tableName: string, chineseName: string, description: string, featureIds: string[], fieldRows: [number, string, string, string, boolean, string][]): DesignModelItem => ({ id, modelKey, tableName, chineseName, title: `${chineseName}（${tableName}）`, description, fields: fields(fieldRows), featureIds, createdAt: "2026-12-29T09:00:00.000Z", updatedAt: "2026-12-29T09:00:00.000Z" });
+      designModelRows.set(p.id, p.id === "PRJ-1042" ? [
+        record("DB-001", "booking-slot", "booking", "预约主记录", "预约记录与活动时段容量扣减；取消回补在同一事务内提交。", ["FEAT-011", "FEAT-012"], [
+          [1, "id", "主键", "UUID", true, "主键"],
+          [2, "slot_id", "时段", "UUID", true, "外键 → slot.id；非空"],
+          [3, "user_id", "用户", "UUID", true, "外键 → user.id；非空"],
+          [4, "status", "状态", "TEXT", true, "CHECK: pending / confirmed / cancelled"],
+          [5, "idempotency_key", "幂等键", "TEXT", true, "唯一；按用户与保留期作用"],
+          [6, "created_at", "创建时间", "TIMESTAMP", true, "非空"],
+        ]),
+        record("DB-002", "slot-capacity", "slot", "活动时段", "活动时段及剩余容量，容量扣减不得小于 0。", ["FEAT-012"], [
+          [1, "id", "主键", "UUID", true, "主键"],
+          [2, "activity_id", "活动", "UUID", true, "外键 → activity.id"],
+          [3, "capacity", "容量", "INTEGER", true, "CHECK capacity >= 0"],
+          [4, "reserved_count", "已占用", "INTEGER", true, "CHECK 0 <= reserved_count <= capacity"],
+          [5, "starts_at", "开始时间", "TIMESTAMP", true, "按活动时区解释"],
+        ]),
+        record("DB-003", "user-role", "user_role", "用户与角色权限", "用户与角色的多对多授权关系；操作审计留痕。", [], [
+          [1, "user_id", "用户", "UUID", true, "复合主键之一；外键 → user.id"],
+          [2, "role_id", "角色", "UUID", true, "复合主键之一；外键 → role.id"],
+          [3, "granted_at", "授权时间", "TIMESTAMP", true, "非空"],
+        ]),
+        record("DB-004", "notify-message", "notify_message", "通知消息", "站内消息与回执的读写路径；当前受消息通道配置阻塞。", [], []),
+        record("DB-005", "audit-trail", "audit_trail", "审计留痕", "关键操作与权限变更的审计记录；不保存凭据或密钥明文。", [], []),
+      ] : [record(`DB-${p.id.slice(4)}`, "host-inspection", "host_inspection", "主机与巡检", "host、group 与巡检指标的存储；高风险命令逐次审批留档。", [], [])]);
     }
     // 可直接阅读的内存 HTML 仅作项目设计附件；无脚本、外链与真实业务执行。
     put(d, "docs/UI/index.html", `<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>${p.id} 合成UI附件</title><body><h1>${p.id} 设计附件</h1><p>${LABEL}</p></body></html>`);
@@ -1304,6 +1311,10 @@ let avatarImage: { path: string; hash: string } | null = null;
   on("read_doc", a => { const { d, rel } = docTarget(a.sourceUri); return read(d, rel); });
   on("write_doc", a => { const { p, rel } = docTarget(a.sourceUri); writeProject(p, rel, str(a, "content", true)); return null; });
   on("fs_list_dir", a => { const p = projectByRoot(a.rootUri); return listing(projectDisk(p), p.rootUri, within(p.rootUri, a.relPath ?? "", true)); });
+  on("design_model_list", a => {
+    const p = projectById(str(a, "projectId"));
+    return copy({ projectId: p.id, items: designModelRows.get(p.id) ?? [] });
+  });
   on("fs_list_tree", a => {
     const p = projectByRoot(a.rootUri), raw = text(a.relPath ?? "", "relPath", true, 500).replace(/\\/g, "/");
     if (raw.startsWith("/") || /^[A-Za-z]:/.test(raw)) fail("资料域必须为项目内相对路径");

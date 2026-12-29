@@ -61,3 +61,13 @@ parent: FEAT-011
 | AC-STORY-048-07 / UI-SCROLL-001 | 对比键盘操作、深浅色与窄宽屏。检查消息、任务、编辑器、弹窗和输入区的实际滚动、持续滚动、停止、嵌套及编辑保持。 | 1430×1158浅色任务列表显隐、原生滚轮/静止hover及长目标创建/120px行内编辑滚动、文字/选区保持，两端限定动态截图已核查；第6轮任务圆角16px/目标12px和动作padding0经参考源核实修复。第8轮目标组合生命周期/原生标志/229保护后不提前保存，结束后正常Enter/Escape及焦点保持通过浏览器兼容序列；非系统IME实测。第9轮参考共享状态点实际实现已定位，14px进行中环形/6px实心点和浅深色、相位/减弱动画局部对照通过，修复旧背景污染；真实长任务滚动/连续/停止及选区保持限定通过。第10轮卡面真实阴影/填色/模糊令牌已解析，局部卡面和900字符编辑滚动通过，原型软件330px几何保持。D-CR076-V01输入区排布子项、完整参考卡面文字图标和其他状态/IME/原生矩阵仍未验证。 |
 
 设计使用 [可操作原型](../../UI/仿真原型UI.html)。范围、事件与数据契约采用 [CR-076](../../PRD/CR-076-会话任务与目标置顶.md) 和 [LLD-CR076](../../LLD/LLD-CR076-会话任务与目标置顶实现.md)。验证执行与证据以 [REPORT-CR076](../../Test/REPORT-CR076-会话任务与目标置顶验证.md) 为准。
+
+<a id="cr-215任务-dock-显示任务指定-cli-标记联动2026-12-29仅需求与设计"></a>
+
+## CR-215：任务 dock 显示任务指定 CLI 标记联动（2026-12-29，仅需求与设计）
+
+- 类型：界面增量（任务 dock 行显示任务级 CLI 指定标记）；所属 [FEAT-011 会话历史与后台任务](../Feature/FEAT-011-会话历史与后台任务.md) / [STORY-048](STORY-048-会话任务折叠与目标管理.md)；验收标准单源引用 [STORY-129 AC-STORY-129-CR215-01～06](STORY-129-平台主代理派发CLI子智能体.md#cr-215输入框为任务指定-cli-并由平台主代理派发子智能体2026-12-29仅需求与设计)，需求见 [CR-215](../../PRD/CR-215-AI会话引用空态递归与感叹号CLI指定.md)。
+- 范围：`src/modules/chat/ChatDock.tsx` `TodoPanel` 的每条任务行（`li[data-status]`）在既有状态图标与任务文本之外，当该任务被用户在输入框用 `!` 指定了 CLI 时显示只读 `! <cli>` 标记（如 `! codex`，含可读 `title`/`aria-label`「任务已指定由 codex 执行」）；未指定时不显示标记；任务状态、文本、顺序、折叠与展开交互不变；任务被移除/替换时标记随之清理。标记只反映任务级指定，不改变任务 dock 的数据来源与 `sessionPlan.ts` 投影规则。
+- 交互与输入：指定、更改、清除均在消息输入框的 `!` 浮层或输入区 chip 完成（见 STORY-129 CR-215 与 UI-CR215-v2）；任务 dock 行不新增操作按钮。
+- 设计与验证：[UI-CR215-v2](../../UI/文档/UI-CR215-AI会话引用空态递归与感叹号CLI指定设计.md)（唯一入口 [仿真原型UI.html?design=chat-composer-cr215](../../UI/仿真原型UI.html?design=chat-composer-cr215)，场景 `task-excl-assigned`／`task-excl-sent`）；由 `scripts/verify-cr215-design.mjs` 验证。
+- 状态：**已实现 · 隔离验证通过 · 待验收**（2026-12-29 获「授权编码」，在 FEAT-025／STORY-129 执行上下文实现 `TodoPanel` 行内只读 `.chat-todo-cli` 标记并传入 `assignments`/`cliLabel`；软件隔离验证 `node scripts/verify-cr215-software-b.mjs` **52/52、0 页面异常**（任务 dock 标记 t1 `!codex`、t2 `!claude`、清除同步、已完成任务保留标记但不写入指令块），`npx tsc --noEmit` exit 0、`npx vite build` exit 0；详见 [REPORT-CR215-软件实现验证](../../Test/REPORT-CR215-软件实现验证.md)。真实 Tauri/WebView2、逐场景视觉对照与用户验收未执行，未提交／未打包／未发布）。

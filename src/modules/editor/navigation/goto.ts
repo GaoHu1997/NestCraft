@@ -257,7 +257,9 @@ export async function gotoDefinitionAt(deps: GotoDeps, offset: number): Promise<
     const scope = deps.currentScope?.() ?? "";
     let lspRes: LspNavResult | null = null;
     if (hasLspBackend() && scope && text != null) {
-      lspRes = await lspNavigate(scope, path, text, effectiveOffset, "definition");
+      // 注解点击按原位置发出；JDT.LS 对 '@' 与注解名两个锚点的解析会随项目导入状态变化，
+      // 由后端在空结果时自动改查另一个锚点，前端不再预先偏移。
+      lspRes = await lspNavigate(scope, path, text, offset, "definition");
       if (!isCurrent()) return;
       if (lspRes?.engineReady) {
         const origin = lineColOfOffset(text, effectiveOffset);

@@ -72,7 +72,11 @@ export function hasComposerDraftExtras(key: string): boolean {
   return current.refs.length > 0 || current.atts.length > 0;
 }
 
+let attemptSerial = 0;
+
 export interface SendDraftAttempt {
+  readonly attemptId: string;
+  readonly submittedAt: number;
   scope: string;
   sessionId: string | null;
   draftKey: string;
@@ -96,9 +100,12 @@ export interface SendDraftState {
   hasExtras: boolean;
 }
 
-export function createSendDraftAttempt(input: Omit<SendDraftAttempt, "accepted">): SendDraftAttempt {
+export function createSendDraftAttempt(input: Omit<SendDraftAttempt, "accepted" | "attemptId" | "submittedAt">): SendDraftAttempt {
+  const submittedAt = Date.now();
   return {
     ...input,
+    attemptId: `submit-${submittedAt}-${++attemptSerial}`,
+    submittedAt,
     refs: input.refs.map(ref => ({ ...ref })),
     atts: input.atts.map(att => ({ ...att })),
     accepted: false,

@@ -51,22 +51,31 @@
   background: var(--surface-2);
 }
 
+.chat-ws-changes-summary { display: inline; line-height: 15px; white-space: nowrap; }
+
 .chat-ws-stat-add,
 .chat-ws-stat-del {
-  display: inline-flex;
-  align-items: center;
+  display: inline;
   padding: 0;
   border-radius: 0;
   background: transparent;
   font-family: var(--mono);
   font-weight: 600;
   font-size: 10px;
-  line-height: 15px;
+  line-height: inherit;
   white-space: nowrap;
 }
 
-.chat-ws-stat-add { color: var(--diff-add-ink); }
-.chat-ws-stat-del { color: var(--diff-del-ink); }
+.chat-ws-stat-add { color: var(--diff-add-ink); margin-left: 4px; }
+.chat-ws-stat-del { color: var(--diff-del-ink); margin-left: 3px; }
+
+/* CR-212 窄档：372px 侧栏下摘要与分支共处一行时按设计收窄，避免顶栏 7px 内溢出。
+   仅影响变更摘要本身，不改变分支按钮既有省略与点击语义。 */
+@container chat-panel (max-width: 619px) {
+  .chat-workspace .chat-ws-changes-toggle { font-size: 10.5px; padding: 0 3px; }
+  .chat-ws-changes-summary { font-size: 10.5px; line-height: 14px; }
+  .chat-ws-stat-add { margin-left: 3px; }
+}
 
 .chat-ws-changes-actions {
   display: flex;
