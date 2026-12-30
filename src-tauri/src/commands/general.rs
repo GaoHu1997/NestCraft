@@ -13,8 +13,9 @@ pub fn startup_present_main(window: tauri::WebviewWindow) -> Result<(), String> 
     if window.label() != "main" {
         return Err("仅主窗口可以完成启动交接".into());
     }
-    window.show().map_err(|error| error.to_string())?;
-    let _ = window.set_focus();
+    if !window.is_visible().map_err(|error| error.to_string())? {
+        window.show().map_err(|error| error.to_string())?;
+    }
     crate::startup_splash::finish();
     Ok(())
 }
