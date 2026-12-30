@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta http-equiv="Content-Security-Policy" content="connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
-  <title>UI-CR193-v4 · 模型检测：三题取样 + 指纹库概率排序（设计稿）</title>
+  <title>UI-CR226-v1 · 设置导航名称 + 模型检测：悬浮全名、元信息换位与历史记录回看（设计稿）</title>
   <link rel="icon" type="image/png" href="../brand-assets-v2/favicon.png">
   <style>
     :root {
@@ -141,7 +141,6 @@
     .res-head > div { display:flex; align-items:baseline; gap:8px; min-width:0; }
     .res-head b { font-size:13.5px; white-space:nowrap; }
     .res-head .note { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
-    .res-meta { font-size:11px; color:var(--muted); font-variant-numeric:tabular-nums; white-space:nowrap; }
     .res-banner-slot { height:26px; display:flex; align-items:center; }
     .res-banner { width:100%; height:24px; display:flex; align-items:center; gap:8px; padding:0 8px; border-radius:6px; font-size:11px; line-height:16px; overflow:hidden; }
     .res-banner.warn { background:var(--warn-soft); border:1px solid var(--warn-line); color:var(--warn); }
@@ -178,11 +177,35 @@
     .cand-row .bar { height:4px; }
     .cand-row .pc { text-align:right; font-size:11.5px; font-weight:650; font-variant-numeric:tabular-nums; }
     .cand-rest { height:18px; display:flex; align-items:center; font-size:11px; color:var(--muted); }
-    .cand-toggle { font-size:11.5px; height:18px; }
-    .cand-pop { position:fixed; left:0; top:0; z-index:70; width:min(430px, calc(100vw - 16px)); max-height:min(300px, calc(100vh - 24px)); overflow:auto; background:var(--surface); border:1px solid var(--line); border-radius:10px; box-shadow:0 14px 36px rgba(15,23,42,.2); padding:8px 12px; }
-    html[data-theme="dark"] .cand-pop { box-shadow:0 14px 36px rgba(0,0,0,.55); }
-    .cand-pop .pop-head { position:sticky; top:0; background:var(--surface); padding:2px 0 6px; margin-bottom:0; }
-    .cand-pop .cand-row { grid-template-columns:22px minmax(0,190px) minmax(0,1fr) 90px 54px; height:24px; }
+    /* CR-226：历史记录按钮位于「指纹库候选」标题行右侧（原有效样本/用时位置） */
+    .hist-btn { height:26px; padding:0 8px; font-size:11.5px; color:var(--ink-2); display:inline-flex; align-items:center; gap:4px; flex:none; }
+    .hist-btn.active { color:var(--primary); border-color:var(--primary-line); background:var(--primary-soft); }
+    .hist-btn[disabled] { opacity:.45; cursor:default; }
+    .res-tools { display:flex; align-items:center; gap:6px; flex:none; }
+    .match-btn { height:26px; padding:0 8px; font-size:11.5px; color:var(--ink-2); display:inline-flex; align-items:center; gap:4px; flex:none; }
+    .match-btn[disabled] { opacity:.45; cursor:default; }
+    /* 历史记录浮层：JS 锚定在历史记录按钮附近（下方放不下翻到上方），不改卡片尺寸；
+       自身滚动由全局按需滚动条接管（UI-SCROLL-001）。 */
+    .hist-pop { position:fixed; left:0; top:0; z-index:70; width:min(392px, calc(100vw - 16px)); max-height:min(272px, calc(100vh - 24px)); overflow:auto; background:var(--surface); border:1px solid var(--line); border-radius:10px; box-shadow:0 14px 36px rgba(15,23,42,.2); padding:8px 10px; }
+    html[data-theme="dark"] .hist-pop { box-shadow:0 14px 36px rgba(0,0,0,.55); }
+    .hist-pop .pop-head { position:sticky; top:0; z-index:1; background:var(--surface); padding:2px 2px 6px; margin-bottom:2px; }
+    .hist-list { display:flex; flex-direction:column; gap:2px; }
+    .hist-row { display:block; width:100%; border:0; background:transparent; text-align:left; padding:6px 8px; border-radius:8px; cursor:pointer; color:var(--ink); font:inherit; }
+    .hist-row:hover { background:var(--surface-2); }
+    .hist-row:focus-visible { outline:2px solid var(--primary); outline-offset:-2px; }
+    .hist-row.active { background:var(--primary-soft); }
+    .hist-line { display:flex; align-items:baseline; justify-content:space-between; gap:8px; min-width:0; }
+    .hist-name { font-size:12px; font-weight:650; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; min-width:0; }
+    .hist-conf { flex:none; font-size:11px; font-weight:650; font-variant-numeric:tabular-nums; color:var(--primary); }
+    .hist-row.active .hist-conf { color:var(--primary); }
+    .hist-sub { margin-top:2px; font-size:11px; color:var(--muted); }
+    .hist-target { font-size:11px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; min-width:0; }
+    .hist-meta { flex:none; font-size:10.5px; font-variant-numeric:tabular-nums; white-space:nowrap; }
+    .hist-state { margin:0; padding:14px 8px 12px; font-size:11.5px; color:var(--muted); text-align:center; }
+    .hist-state b { display:block; color:var(--ink); font-size:12.5px; margin-bottom:3px; }
+    .hist-state .note { margin:0; }
+    .hist-error { display:flex; align-items:center; justify-content:center; gap:8px; color:var(--danger); }
+    .hist-error .link { color:var(--danger); }
 
     /* 空态 / 运行中 / 不像语言模型：共用结果卡固定高度 */
     .steps { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:14px; padding-top:6px; }
@@ -216,6 +239,8 @@
       .cfg-alert { height:auto; min-height:18px; white-space:normal; }
       .probe-page { height:auto; }
       .chals { height:auto; }
+      .sec-head { height:auto; min-height:26px; flex-wrap:wrap; row-gap:4px; }
+      .sec-tools { width:100%; justify-content:flex-end; }
       .chal { height:130px; }
       .chal-grid { grid-template-columns:1fr; }
       .res { height:auto; min-height:226px; }
@@ -226,14 +251,12 @@
       .steps { grid-template-columns:1fr; gap:10px; }
       .sec-head .note { display:none; }
       .notmodel { flex-wrap:wrap; }
-      .cand-pop .cand-row { grid-template-columns:22px minmax(0,1.2fr) minmax(0,1fr) 54px; }
-      .cand-pop .cand-row .bar { display:none; }
     }
   </style>
 </head>
 <body data-scene="done">
   <header class="review">
-    <strong>UI-CR193-v5 · 模型检测：三题取样 + 指纹库概率排序（无状态提示行 · 单题重试）</strong>
+    <strong>UI-CR226-v1 · 设置导航名称 + 模型检测（悬浮显示全名 · 有效样本/用时移至三道挑战 · 历史记录回看）</strong>
     <span class="pill">设计稿 · 可操作演示</span>
     <span class="pill">演示数据为情景夹具</span>
     <label>菜单 <select id="menu"></select></label>
@@ -255,18 +278,18 @@
   <div id="modal-root"></div>
   <script>
     const menus = [
-      ['general', '通用', '用户信息、代码样式与服务器默认值。'],
+      ['general', '通用设置', '用户信息、代码样式与服务器默认值。'],
       ['models', '模型管理', '供应商、密钥、端点与模型配置。'],
       ['routes', '模型路由', '把已配置模型编组并按规则选择。'],
       ['probe', '模型检测', '三道整数挑战取样，比对指纹库列出最可能的模型。'],
       ['sdk', 'SDK 与 CLI', 'CLI 管理与 SDK 管理。'],
       ['abilities', '能力管理', '统一管理智能体可用的技能、MCP 服务、内置工具与联网搜索'],
-      ['plugins', '插件', '本机受管插件、下载进度与安装位置。']
+      ['plugins', '插件管理', '本机受管插件、下载进度与安装位置。']
     ];
 
     const SCENES = [
       ['idle', '待检测'], ['running', '取样中'], ['done', '已出结果'], ['lowconf', '置信度不足'],
-      ['partial', '证据不足'], ['one-failed', '单题失败（重试仅该题）'], ['notmodel', '不像语言模型回答'], ['anomaly', '样本分布异常'],
+      ['partial', '证据不足'], ['one-failed', '单题失败（重试仅该题）'], ['notmodel', '不像语言模型回答'], ['anomaly', '样本分布异常'], ['longname', '长模型名称（悬浮显示全名）'],
       ['error', '配置读取失败']
     ];
 
@@ -288,7 +311,7 @@
     const LIB = [['gpt-6.2-sol','OpenAI · GPT'],['claude-opus-5.6','Anthropic · Claude'],['gpt-6.3-astra','OpenAI · GPT'],['gemini-4-neon','Google · Gemini'],['deepseek-v4.1-flash','DeepSeek'],['claude-opus-5.5','Anthropic · Claude'],['qwen4-max','Alibaba · Qwen'],['kimi-k3.2-flash','Moonshot · Kimi'],['glm-5.4','Zhipu · GLM'],['claude-haiku-4.5','Anthropic · Claude'],['claude-sonnet-4.6','Anthropic · Claude'],['claude-sonnet-5','Anthropic · Claude'],['claude-opus-4.6','Anthropic · Claude'],['claude-opus-4.7','Anthropic · Claude'],['claude-opus-4.8','Anthropic · Claude'],['claude-opus-5','Anthropic · Claude'],['claude-fable-5.1','Anthropic · Claude'],['claude-fable-5','Anthropic · Claude'],['gemini-2.5-pro','Google · Gemini'],['gemini-3.1-pro-preview','Google · Gemini'],['gemini-3.5-flash','Google · Gemini'],['gemini-3.6-flash','Google · Gemini'],['gemini-3.7-flash','Google · Gemini'],['gemini-3.8-flash','Google · Gemini'],['grok-4.5','xAI · Grok'],['grok-4.6','xAI · Grok'],['gpt-4o','OpenAI · GPT'],['glm-5.2','Zhipu · GLM'],['glm-5.3','Zhipu · GLM'],['qwen3.8-max-0902','Alibaba · Qwen'],['qwen3.8-27b','Alibaba · Qwen'],['kimi-k3','Moonshot · Kimi'],['hy4-preview','Tencent · Hunyuan'],['muse-spark-1.2','Muse'],['muse-spark-1.3','Muse'],['kimi-k2.8-preview','Moonshot · Kimi'],['grok-4.7','xAI · Grok'],['mimo-v2.5','Xiaomi · MiMo'],['mimo-v2.5-pro','Xiaomi · MiMo'],['mimo-v2.6-flash','Xiaomi · MiMo'],['mimo-v2.6-pro','Xiaomi · MiMo'],['step-5-preview','StepFun · Step'],['gpt-6-luna','OpenAI · GPT'],['glm-5.3-flashx','Zhipu · GLM'],['glm-5.3-flash','Zhipu · GLM'],['deepseek-v4-flash','DeepSeek'],['deepseek-v4-pro-0813','DeepSeek'],['deepseek-v4-pro','DeepSeek'],['deepseek-v4-flash-0731','DeepSeek'],['deepseek-v3.2','DeepSeek'],['gpt-6-sol','OpenAI · GPT'],['claude-sonnet-5.5','Anthropic · Claude'],['gpt-6-astra/6.1-sol','OpenAI · GPT'],['gpt-5.4','OpenAI · GPT'],['gpt-5.5','OpenAI · GPT'],['gpt-5.6-sol','OpenAI · GPT'],['gpt-5.6-terra','OpenAI · GPT'],['gpt-5.6-luna','OpenAI · GPT'],['seed-2.0-mini','Bytdance · Seed'],['seed-2.0-lite','Bytdance · Seed'],['qwen3.8-omni-flash','Alibaba · Qwen'],['seed-2.1-turbo','Bytdance · Seed'],['qwen3.8-flash','Alibaba · Qwen'],['claude-haiku-5.5','Anthropic · Claude'],['muse-wonder','Muse'],['deepseek-v4.1-flash-1017','DeepSeek'],['kimi-k3.1-pro','Moonshot · Kimi'],['gemini-3.5-flash-lite','Google · Gemini'],['minimax-m3.1-flash','MiniMax'],['gpt-6.1-terra','OpenAI · GPT'],['muse-ember','Muse'],['claude-fable-5.2','Anthropic · Claude'],['gemini-4-carbon','Google · Gemini'],['gemini-4-argon','Google · Gemini'],['gemini-4-hydrogen','Google · Gemini'],['gpt-6.2-astra','OpenAI · GPT'],['hy4','Tencent · Hunyuan'],['hy4-flash','Tencent · Hunyuan'],['SWE-2.1','SWE'],['step-5','StepFun · Step'],['ergo-1.0','Amazon · Ergo'],['minimax-m4','MiniMax'],['qwen4-35b-a3b','Alibaba · Qwen'],['muse-ember-1.1','Muse'],['deepseek-v4.1-flash-1214','DeepSeek'],['gemini-helium','Google · Gemini'],['claude-sonnet-5.6','Anthropic · Claude'],['mistral-5-flash','Mistral'],['mistral-5-nano','Mistral']];
 
     const PROVIDERS = {
-      'OpenAI 官方': ['gpt-6.2-sol', 'gpt-6.3-astra', 'gpt-6.1-terra'],
+      'OpenAI 官方': ['gpt-6.2-sol', 'gpt-6.3-astra', 'gpt-6.1-terra', 'gpt-6.2-sol-20261218-long-context-experimental'],
       'Anthropic 官方': ['claude-opus-5.6', 'claude-sonnet-5.6'],
       'Google 官方': ['gemini-4-neon', 'gemini-4-argon'],
       'DeepSeek 官方': ['deepseek-v4.1-flash', 'deepseek-v4-pro'],
@@ -477,10 +500,146 @@
               banner: { tone: 'warn', text: '样本 2 的最小有效数字为 214（≥200），分布异常；建议只更换该题后重测。', action: '更换第 2 题并重测', i: 1 }
             }
           };
+        case 'longname':
+          return {
+            provider: 'OpenAI 官方', model: 'gpt-6.2-sol-20261218-long-context-experimental',
+            samples: OK_SAMPLES,
+            result: {
+              kind: 'ranked', used: 3, elapsed: '26.4s', conf: true, lib: 89,
+              top: { name: 'gpt-6.2-sol-20261218-long-context-experimental', family: 'OpenAI · GPT 家族', conf: 86 },
+              rows: [
+                { rank: 2, name: 'claude-opus-5.6-20261218-long-context', family: 'Anthropic · Claude', conf: 5.8 },
+                { rank: 3, name: 'gpt-6.3-astra-20261218-preview-build', family: 'OpenAI · GPT', conf: 3.1 },
+                { rank: 4, name: 'gemini-4-neon', family: 'Google · Gemini', conf: 1.4 },
+                { rank: 5, name: 'deepseek-v4.1-flash', family: 'DeepSeek', conf: 0.9 }
+              ],
+              more: [
+                { rank: 6, name: 'claude-opus-5.5', family: 'Anthropic · Claude', conf: 0.6 },
+                { rank: 7, name: 'qwen4-max', family: 'Alibaba · Qwen', conf: 0.5 },
+                { rank: 8, name: 'kimi-k3.2-flash', family: 'Moonshot · Kimi', conf: 0.4 },
+                { rank: 9, name: 'glm-5.4', family: 'Zhipu · GLM', conf: 0.3 }
+              ],
+              rest: '其余 84 个模型合计 2.8%'
+            }
+          };
         default:
           return done;
       }
     }
+
+    /* CR-226：检测历史夹具（8 条，演示最近 20 条列表与点击回显；情景夹具，不代表真实检测历史） */
+    const HIST_AT = ['2026-12-30 14:32', '2026-12-30 13:05', '2026-12-29 21:40', '2026-12-29 20:12', '2026-12-29 18:30', '2026-12-28 22:15', '2026-12-28 10:02', '2026-12-27 16:45'];
+    const HISTORY = [
+      {
+        id: 'h1', provider: 'OpenAI 官方', model: 'gpt-6.2-sol', promptSet: 0,
+        samples: [
+          { st: 'ok', lang: '中文', need: 312, valid: 318, time: '18.2s' },
+          { st: 'ok', lang: 'English', need: 298, valid: 301, time: '19.4s' },
+          { st: 'ok', lang: '中文', need: 305, valid: 312, time: '21.0s' }
+        ],
+        result: {
+          kind: 'ranked', used: 3, elapsed: '58.6s', conf: true, lib: 89,
+          top: { name: 'gpt-6.2-sol', family: 'OpenAI · GPT 家族', conf: 86 },
+          rows: [
+            { rank: 2, name: 'claude-opus-5.6', family: 'Anthropic · Claude', conf: 5.8 },
+            { rank: 3, name: 'gpt-6.3-astra', family: 'OpenAI · GPT', conf: 3.1 },
+            { rank: 4, name: 'gemini-4-neon', family: 'Google · Gemini', conf: 1.4 },
+            { rank: 5, name: 'deepseek-v4.1-flash', family: 'DeepSeek', conf: 0.9 }
+          ],
+          rest: '其余 84 个模型合计 2.8%'
+        }
+      },
+      {
+        id: 'h2', provider: '中转站 A', model: 'gpt-6.2-sol', promptSet: 1, samples: OK_SAMPLES,
+        result: {
+          kind: 'ranked', used: 3, elapsed: '27.9s', conf: true, lib: 89, low: true,
+          top: { name: 'gpt-6.2-sol', family: 'OpenAI · GPT 家族', conf: 41 },
+          rows: [
+            { rank: 2, name: 'claude-opus-5.6', family: 'Anthropic · Claude', conf: 33.5 },
+            { rank: 3, name: 'gpt-6.3-astra', family: 'OpenAI · GPT', conf: 14.2 },
+            { rank: 4, name: 'gemini-4-neon', family: 'Google · Gemini', conf: 4.1 },
+            { rank: 5, name: 'deepseek-v4.1-flash', family: 'DeepSeek', conf: 2.2 }
+          ],
+          rest: '其余 84 个模型合计 5.0%'
+        }
+      },
+      {
+        id: 'h3', provider: 'Anthropic 官方', model: 'claude-opus-5.6', promptSet: 0, samples: OK_SAMPLES,
+        result: {
+          kind: 'ranked', used: 3, elapsed: '31.2s', conf: true, lib: 89,
+          top: { name: 'claude-opus-5.6', family: 'Anthropic · Claude 家族', conf: 92 },
+          rows: [
+            { rank: 2, name: 'gpt-6.2-sol', family: 'OpenAI · GPT', conf: 4.1 },
+            { rank: 3, name: 'claude-opus-5.5', family: 'Anthropic · Claude', conf: 1.8 },
+            { rank: 4, name: 'gpt-6.3-astra', family: 'OpenAI · GPT', conf: 1.0 },
+            { rank: 5, name: 'gemini-4-neon', family: 'Google · Gemini', conf: 0.6 }
+          ],
+          rest: '其余 84 个模型合计 0.5%'
+        }
+      },
+      { id: 'h4', provider: 'OpenAI 官方', model: 'gpt-6.2-sol', promptSet: 1, samples: OK_SAMPLES, result: { kind: 'notmodel', used: 3, elapsed: '25.3s' } },
+      {
+        id: 'h5', provider: 'OpenAI 官方', model: 'gpt-6.2-sol', promptSet: 0,
+        samples: [
+          { st: 'ok', lang: '中文', need: 312, valid: 318, time: '8.2s' },
+          { st: 'fail', lang: 'English', need: 298, err: 'HTTP 429 · 上游限流', time: '2.1s' },
+          { st: 'ok', lang: '中文', need: 305, valid: 312, time: '10.8s' }
+        ],
+        result: {
+          kind: 'ranked', used: 2, elapsed: '21.1s', conf: false, lib: 89,
+          top: { name: 'gpt-6.2-sol', family: 'OpenAI · GPT 家族' },
+          rows: [
+            { rank: 2, name: 'claude-opus-5.6', family: 'Anthropic · Claude' },
+            { rank: 3, name: 'gpt-6.3-astra', family: 'OpenAI · GPT' },
+            { rank: 4, name: 'gemini-4-neon', family: 'Google · Gemini' },
+            { rank: 5, name: 'deepseek-v4.1-flash', family: 'DeepSeek' }
+          ],
+          rest: '其余 84 个模型按相似度排在后面'
+        }
+      },
+      {
+        id: 'h6', provider: 'DeepSeek 官方', model: 'deepseek-v4.1-flash', promptSet: 1, samples: OK_SAMPLES,
+        result: {
+          kind: 'ranked', used: 3, elapsed: '33.8s', conf: true, lib: 89,
+          top: { name: 'deepseek-v4.1-flash', family: 'DeepSeek 家族', conf: 78 },
+          rows: [
+            { rank: 2, name: 'deepseek-v4-pro', family: 'DeepSeek', conf: 9.4 },
+            { rank: 3, name: 'gpt-6.2-sol', family: 'OpenAI · GPT', conf: 5.2 },
+            { rank: 4, name: 'qwen4-max', family: 'Alibaba · Qwen', conf: 2.7 },
+            { rank: 5, name: 'kimi-k3.2-flash', family: 'Moonshot · Kimi', conf: 1.6 }
+          ],
+          rest: '其余 84 个模型合计 3.1%'
+        }
+      },
+      {
+        id: 'h7', provider: 'Google 官方', model: 'gemini-4-neon', promptSet: 0, samples: OK_SAMPLES,
+        result: {
+          kind: 'ranked', used: 3, elapsed: '29.5s', conf: true, lib: 89,
+          top: { name: 'gemini-4-neon', family: 'Google · Gemini 家族', conf: 88 },
+          rows: [
+            { rank: 2, name: 'gemini-3.8-flash', family: 'Google · Gemini', conf: 5.5 },
+            { rank: 3, name: 'gpt-6.2-sol', family: 'OpenAI · GPT', conf: 2.6 },
+            { rank: 4, name: 'claude-opus-5.6', family: 'Anthropic · Claude', conf: 1.7 },
+            { rank: 5, name: 'deepseek-v4.1-flash', family: 'DeepSeek', conf: 0.8 }
+          ],
+          rest: '其余 84 个模型合计 1.4%'
+        }
+      },
+      {
+        id: 'h8', provider: 'OpenAI 官方', model: 'gpt-6.3-astra', promptSet: 1, samples: OK_SAMPLES,
+        result: {
+          kind: 'ranked', used: 3, elapsed: '30.6s', conf: true, lib: 89,
+          top: { name: 'gpt-6.3-astra', family: 'OpenAI · GPT 家族', conf: 81 },
+          rows: [
+            { rank: 2, name: 'gpt-6.2-sol', family: 'OpenAI · GPT', conf: 7.9 },
+            { rank: 3, name: 'claude-opus-5.6', family: 'Anthropic · Claude', conf: 4.4 },
+            { rank: 4, name: 'gemini-4-neon', family: 'Google · Gemini', conf: 2.1 },
+            { rank: 5, name: 'deepseek-v4.1-flash', family: 'DeepSeek', conf: 1.2 }
+          ],
+          rest: '其余 84 个模型合计 3.4%'
+        }
+      }
+    ].map((h, i) => ({ ...h, at: HIST_AT[i] }));
 
     const $ = (id) => document.getElementById(id);
     let menu = 'probe';
@@ -489,13 +648,32 @@
     let promptOverride = {};
     let retryTimer = null;
     let override = null;
-    let candOpen = false;
     let openPrompts = new Set();
+    /* CR-226：历史记录浮层与回看态（原型以本地夹具模拟，不代表真实持久化） */
+    let histOpen = false;
+    let histState = 'ready'; // ready | loading | empty | error
+    let histView = null;
+    /* CR-226：重新匹配（只用当前已取到的样本重新比对指纹库，不重新发送挑战） */
+    let matching = false;
 
     const chev = (up) => `<svg class="chev ${up ? 'up' : ''}" viewBox="0 0 10 6" width="8" height="5" aria-hidden="true"><path d="M1 1l4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
     const reloadIco = `<svg class="ico" viewBox="0 0 14 14" width="12" height="12" aria-hidden="true"><path d="M11.6 7a4.6 4.6 0 1 1-1.5-3.35" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><path d="M11.7 1.1v2.9H8.8" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+    const histIco = `<svg class="ico" viewBox="0 0 14 14" width="12" height="12" aria-hidden="true"><circle cx="7" cy="7" r="5.2" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M7 4.2V7l2 1.4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+    const matchIco = `<svg class="ico" viewBox="0 0 14 14" width="12" height="12" aria-hidden="true"><path d="M11.2 5.2A4.6 4.6 0 0 0 2.8 4.3" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><path d="M2.4 1.7v2.8h2.8" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/><path d="M2.8 8.8a4.6 4.6 0 0 0 8.4.9" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><path d="M11.6 12.3V9.5H8.8" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
 
-    function activeFixture() { return override || fixture(scene); }
+    function currentFixture() { return override || fixture(scene); }
+    function displayFixture() {
+      const cur = currentFixture();
+      if (!histView) return cur;
+      return { provider: cur.provider, model: cur.model, samples: histView.samples, result: histView.result, history: histView };
+    }
+    function metaFor(d) {
+      const r = d.result;
+      if (!r || r.kind === 'empty') return '有效样本 0 / 3';
+      if (r.kind === 'pending') return `有效样本 ${r.used} / 3`;
+      if (r.kind === 'notmodel') return `有效样本 ${r.used} / 3 · 用时 ${r.elapsed}`;
+      return r.conf ? `有效样本 ${r.used} / 3 · 用时 ${r.elapsed}` : `有效样本 ${r.used} / 3 · 仅排名`;
+    }
     function pctText(v) { const n = Number(v); return n >= 0.05 ? n.toFixed(1) + '%' : '<0.1%'; }
     function pctBar(v) { const n = Number(v); return n; }
 
@@ -540,11 +718,11 @@
 
     function renderChallenges(d) {
       const s = d.samples || [];
-      const set = currentSet();
-      let count = '0 / 3 有效';
-      if (s.length) count = `${s.filter(x => x.st === 'ok' || x.st === 'anomaly').length} / 3 有效`;
+      const readOnly = Boolean(d.history);
+      const set = readOnly ? PROMPTS[d.history.promptSet] : currentSet();
+      const meta = metaFor(d);
       const head = `<div class="sec-head"><div><b>三道挑战</b><span class="note">每道要求写出约 300 个 1–355 的整数，语言与措辞随机</span></div>
-        <div class="sec-tools"><span class="sec-meta">${count}</span><button class="btn sm" type="button" data-act="refresh" ${scene === 'running' ? 'disabled' : ''}>${reloadIco}换一组提示词</button></div></div>`;
+        <div class="sec-tools"><span class="sec-meta">${meta}</span><button class="btn sm" type="button" data-act="refresh" ${scene === 'running' && !readOnly ? 'disabled' : ''}>${reloadIco}换一组提示词</button></div></div>`;
 
       const cards = [0, 1, 2].map(i => {
         const x = s[i] || { st: 'wait', lang: set[i].lang, need: set[i].need };
@@ -554,8 +732,8 @@
         else if (x.st === 'anomaly') stat = `<span>有效整数 <b>${x.valid}</b></span><span>${x.time}</span>`;
         else if (x.st === 'running') stat = `<span>已接收 <b>${x.received}</b> 个整数 · ${x.time}</span><button class="link" type="button">停止</button>`;
         else if (x.st === 'wait') stat = `<span>等待发送</span><span>—</span>`;
-        else if (x.st === 'bad') stat = `<span class="err">有效整数 ${x.valid} · 需 ≥ ${Math.max(80, Math.ceil(x.need * 0.55))}</span><button class="link" type="button" data-act="retry" data-i="${i}">重试</button>`;
-        else if (x.st === 'fail') stat = `<span class="err">${x.err}</span><button class="link" type="button" data-act="retry" data-i="${i}">重试</button>`;
+        else if (x.st === 'bad') stat = `<span class="err">有效整数 ${x.valid} · 需 ≥ ${Math.max(80, Math.ceil(x.need * 0.55))}</span>${readOnly ? '' : `<button class="link" type="button" data-act="retry" data-i="${i}">重试</button>`}`;
+        else if (x.st === 'fail') stat = `<span class="err">${x.err}</span>${readOnly ? '' : `<button class="link" type="button" data-act="retry" data-i="${i}">重试</button>`}`;
         const tone = x.st === 'ok' ? 'ok' : x.st === 'running' ? 'run' : x.st === 'anomaly' ? 'warn' : (x.st === 'bad' || x.st === 'fail') ? 'bad' : '';
         return `<article class="chal ${tone}" aria-label="挑战 ${i + 1}">
           <div class="chal-top"><span class="chal-idx">挑战 ${i + 1}<span class="chal-lang">${set[i].lang}</span></span>${badge(x.st)}</div>
@@ -567,25 +745,18 @@
       return `<div class="card chals">${head}<div class="chal-grid">${cards}</div></div>`;
     }
 
-    function fullList(r) {
-      const shown = [r.top].concat(r.rows, r.more);
-      const used = new Set(shown.map(x => x.name));
-      const rows = shown.map((x, i) => ({ rank: i + 1, name: x.name, family: x.family, conf: r.conf ? Number(x.conf) : null, top: i === 0 }));
-      const rest = LIB.filter(pair => !used.has(pair[0]));
-      if (r.conf) {
-        const known = rows.reduce((a, x) => a + x.conf, 0);
-        const each = rest.length ? Math.max(0, 100 - known) / rest.length : 0;
-        rest.forEach(pair => rows.push({ rank: rows.length + 1, name: pair[0], family: pair[1], conf: each }));
-      } else {
-        rest.forEach(pair => rows.push({ rank: rows.length + 1, name: pair[0], family: pair[1], conf: null }));
-      }
-      return rows;
-    }
-
     function renderResult(d) {
       const r = d.result;
+      const history = d.history || null;
+      const histDisabled = scene === 'running' && !history;
+      const validSamples = (d.samples || []).filter(x => x.st === 'ok' || x.st === 'anomaly').length;
+      const hasResult = r.kind !== 'empty' && r.kind !== 'pending';
+      const matchLabel = matching ? '匹配中…' : (hasResult ? '重新匹配' : '匹配');
+      const matchDisabled = matching || Boolean(history) || scene === 'running' || validSamples < 1;
+      const resTools = `<div class="res-tools"><button type="button" class="btn sm match-btn" data-act="match" title="${history ? '历史记录回看为只读' : ''}"${matchDisabled ? ' disabled' : ''}>${matchIco}${matchLabel}</button><button type="button" class="btn sm hist-btn${histView ? ' active' : ''}" data-act="hist" aria-haspopup="dialog" aria-expanded="${histOpen}"${histDisabled ? ' disabled' : ''}>${histIco}历史记录</button></div>`;
       if (r.kind === 'empty') {
         return `<div class="card res">
+          <div class="res-head"><div><b>指纹库候选</b><span class="note">尚未检测</span></div>${resTools}</div>
           <div class="steps">
             <div class="step"><span class="snum">1</span><div><b>三道挑战已生成</b><p>每道要求凭第一反应写出约 300 个 1–355 的整数，语言与措辞随机</p></div></div>
             <div class="step"><span class="snum">2</span><div><b>模型作答</b><p>三道题自动发送给所选模型，逐题收取整数序列并统计有效整数</p></div></div>
@@ -597,7 +768,7 @@
       const retrying = r.retrying != null ? r.retrying : null;
       if (r.kind === 'pending') {
         return `<div class="card res">
-          <div class="res-head"><div><b>指纹库候选</b><span class="note">${retrying != null ? `正在重试第 ${retrying + 1} 题，完成后自动比对` : '取样完成后自动比对'}</span></div><span class="res-meta">有效样本 ${r.used} / 3</span></div>
+          <div class="res-head"><div><b>指纹库候选</b><span class="note">${retrying != null ? `正在重试第 ${retrying + 1} 题，完成后自动比对` : '取样完成后自动比对'}</span></div>${resTools}</div>
           <div class="res-banner-slot"></div>
           <div class="pending">
             <div class="pending-head"><b>${retrying != null ? `正在重试第 ${retrying + 1} 题…` : '正在取样…'}</b><span class="note">已有效 ${r.used} / 3 道</span></div>
@@ -606,50 +777,42 @@
           </div>
         </div>`;
       }
+      const histBanner = history
+        ? `<div class="res-banner info" role="status"><span class="btext" title="${history.at} · ${history.provider} · ${history.model}">${history.at} · ${history.provider} · ${history.model}</span><button class="link" type="button" data-act="hist-exit">退出回看</button></div>`
+        : '';
       if (r.kind === 'notmodel') {
         return `<div class="card res">
-          <div class="res-head"><div><b>指纹库候选</b><span class="note">未给出排名</span></div><span class="res-meta">有效样本 ${r.used} / 3 · 用时 ${r.elapsed}</span></div>
-          <div class="res-banner-slot"></div>
+          <div class="res-head"><div><b>指纹库候选</b><span class="note">${history ? '历史记录回看' : '未给出排名'}</span></div>${resTools}</div>
+          <div class="res-banner-slot">${histBanner}</div>
           <div class="notmodel">
             <span class="nm-ico" aria-hidden="true"><svg viewBox="0 0 16 16" width="15" height="15"><path d="M8 2.2 14.4 13H1.6L8 2.2Z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/><path d="M8 6.4v3.2" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/><circle cx="8" cy="11.3" r=".9" fill="currentColor"/></svg></span>
             <div class="nm-copy"><b>不像语言模型回答</b><p>三道回答的相邻数字过于规则，疑似由程序、脚本或人工排列生成，因此不给出候选排名与置信度。</p></div>
-            <button class="btn" type="button">换一组提示词并重测</button>
+            ${history ? '' : '<button class="btn" type="button">换一组提示词并重测</button>'}
           </div>
           <p class="res-foot-note">该判定只检查数字序列形态，不能证明数字来源。</p>
         </div>`;
       }
 
       const conf = r.conf;
-      const banner = r.banner ? `<div class="res-banner ${r.banner.tone}" role="status">${r.banner.tone === 'warn' ? '<span class="bi" aria-hidden="true">!</span>' : ''}<span class="btext">${r.banner.text}</span>${r.banner.action ? `<button class="link" type="button" data-act="retry-reroll" data-i="${r.banner.i}">${r.banner.action}</button>` : ''}</div>` : '';
+      const banner = history ? histBanner : r.banner ? `<div class="res-banner ${r.banner.tone}" role="status">${r.banner.tone === 'warn' ? '<span class="bi" aria-hidden="true">!</span>' : ''}<span class="btext">${r.banner.text}</span>${r.banner.action ? `<button class="link" type="button" data-act="retry-reroll" data-i="${r.banner.i}">${r.banner.action}</button>` : ''}</div>` : '';
       const lowBadge = r.low ? '<span class="badge warn"><i class="bdot"></i>置信度不足</span>' : '';
       const heroScore = conf ? `<b>${r.top.conf}%</b><span>置信度（指纹库内）</span>` : '<b class="na">—</b><span>置信度不可用</span>';
       const heroBar = conf ? `<div class="bar hero-bar"><i style="width:${r.top.conf}%"></i></div>` : '<div class="bar hero-bar empty" aria-hidden="true"><i></i></div>';
-      const rowHtml = r.rows.map(x => `<li class="cand-row"><span class="rk">${x.rank}</span><span class="nm">${x.name}</span><span class="fm">${x.family}</span>${conf ? `<span class="bar" aria-hidden="true"><i style="width:${pctBar(x.conf)}%"></i></span><span class="pc">${pctText(x.conf)}</span>` : ''}</li>`).join('');
-      const meta = conf ? `有效样本 ${r.used} / 3 · 用时 ${r.elapsed}` : `有效样本 ${r.used} / 3 · 仅排名`;
+      const rowHtml = r.rows.map(x => `<li class="cand-row"><span class="rk">${x.rank}</span><span class="nm" title="${x.name}">${x.name}</span><span class="fm" title="${x.family}">${x.family}</span>${conf ? `<span class="bar" aria-hidden="true"><i style="width:${pctBar(x.conf)}%"></i></span><span class="pc">${pctText(x.conf)}</span>` : ''}</li>`).join('');
       const note = conf
         ? `置信度只在指纹库 ${r.lib} 个模型之间分配，合计 100%，不包含库外模型；排名不是身份证明。`
         : '有效回答不足 3 道，不计算置信度；排名只反映与指纹库参考回答的相似程度，不是身份证明。';
 
-      let candPop = '';
-      if (candOpen) {
-        const all = fullList(r);
-        const allRows = all.map(x => `<li class="cand-row"><span class="rk">${x.rank}</span><span class="nm">${x.name}</span><span class="fm">${x.family}</span>${conf ? `<span class="bar" aria-hidden="true"><i style="width:${x.top ? x.conf : Math.max(x.conf, 0.0125)}%"></i></span><span class="pc">${x.top ? x.conf + '%' : pctText(x.conf)}</span>` : ''}</li>`).join('');
-        candPop = `<div class="cand-pop" role="dialog" aria-label="全部候选模型" data-scrollbar>
-          <div class="pop-head"><span>全部 ${all.length} 个候选 · 按${conf ? '库内相对概率' : '相似度'}排序</span><button class="link" type="button" data-act="cand">收起候选列表 ${chev(true)}</button></div>
-          <ol class="cand-list">${allRows}</ol>
-        </div>`;
-      }
-
       return `<div class="card res">
-        <div class="res-head"><div><b>指纹库候选</b><span class="note">${r.banner && r.banner.tone === 'info' ? '历史记录回看' : '按库内相对概率从高到低'}</span></div><span class="res-meta">${meta}</span></div>
+        <div class="res-head"><div><b>指纹库候选</b><span class="note">${history ? '历史记录回看' : '按库内相对概率从高到低'}</span></div>${resTools}</div>
         <div class="res-banner-slot">${banner}</div>
         <div class="res-body">
           <div class="hero">
             <div class="hero-top">
               <div class="hero-id">
                 <div class="hero-label">第一候选 ${lowBadge}</div>
-                <div class="hero-name">${r.top.name}</div>
-                <div class="hero-family">${r.top.family}</div>
+                <div class="hero-name" title="${r.top.name}">${r.top.name}</div>
+                <div class="hero-family" title="${r.top.family}">${r.top.family}</div>
               </div>
               <div class="hero-score">${heroScore}</div>
             </div>
@@ -659,17 +822,44 @@
           <div class="cand ${conf ? '' : 'noconf'}">
             <ol class="cand-list" aria-label="其余候选模型">${rowHtml}</ol>
             <div class="cand-rest">${r.rest}</div>
-            <button class="link cand-toggle" type="button" data-act="cand" aria-expanded="${candOpen}">${candOpen ? '收起候选列表' : `查看全部 ${r.lib} 个候选`} ${chev(candOpen)}</button>
           </div>
         </div>
-        ${candPop}
+      </div>`;
+    }
+
+    /* CR-226：历史记录浮层——列出最近 20 条（原型夹具 8 条），点击一条整次回显；不改卡片尺寸。 */
+    function historyPop() {
+      if (!histOpen) return '';
+      let body;
+      if (histState === 'loading') body = '<p class="hist-state">正在加载检测历史…</p>';
+      else if (histState === 'error') body = '<div class="hist-state hist-error" role="alert"><span>历史记录读取失败</span><button class="link" type="button" data-act="hist-retry">重试</button></div>';
+      else if (histState === 'empty') body = '<div class="hist-state"><b>暂无检测记录</b><p class="note">完成一次检测后会自动记录，仅保留最近 20 次。</p></div>';
+      else {
+        const rows = HISTORY.map((h, i) => {
+          const rr = h.result;
+          const name = rr.kind === 'notmodel' ? '不像语言模型回答' : (rr.top ? rr.top.name : '未给出排名');
+          const conf = rr.kind === 'ranked' && rr.conf && rr.top && rr.top.conf != null ? `${rr.top.conf}%` : '';
+          const meta = metaFor(h).replace('有效样本 ', '');
+          const target = `${h.provider} · ${h.model}`;
+          const active = Boolean(histView && histView.id === h.id);
+          return `<button type="button" class="hist-row${active ? ' active' : ''}" role="option" aria-selected="${active}" data-act="hist-pick" data-i="${i}">
+            <span class="hist-line"><b class="hist-name" title="${name}">${name}</b>${conf ? `<span class="hist-conf">${conf}</span>` : ''}</span>
+            <span class="hist-line hist-sub"><span class="hist-target" title="${target} · ${h.at}">${target}</span><span class="hist-meta" title="${h.at}">${h.at.slice(5)} · ${meta}</span></span>
+          </button>`;
+        }).join('');
+        body = `<div class="hist-list" role="listbox" aria-label="检测历史记录">${rows}</div>`;
+      }
+      return `<div class="hist-pop" role="dialog" aria-label="检测历史记录" data-scrollbar>
+        <div class="pop-head"><span>检测历史 · 最近 20 次</span><button class="link" type="button" data-act="hist-close">收起历史记录</button></div>
+        ${body}
       </div>`;
     }
 
     function promptModal() {
       if (!openPrompts.size) return '';
       const i = [...openPrompts][0];
-      const set = currentSet();
+      const d = displayFixture();
+      const set = d.history ? PROMPTS[d.history.promptSet] : currentSet();
       return `<div class="prompt-pop" role="dialog" aria-label="挑战 ${i + 1} 原题" data-i="${i}" data-scrollbar>
           <div class="pop-head"><span>挑战 ${i + 1} · ${set[i].lang} · 要求 ${set[i].need} 个 1–355 的整数</span><button class="link" type="button" data-act="prompt" data-i="${i}">收起原题</button></div>
           <p>${set[i].text}</p>
@@ -677,8 +867,9 @@
     }
 
     function probeHtml() {
-      const d = activeFixture();
-      return `<div class="probe-page${d.cfgAlert ? ' has-alert' : ''}">${renderConfig(d)}${renderChallenges(d)}${renderResult(d)}</div>`;
+      const cur = currentFixture();
+      const d = displayFixture();
+      return `<div class="probe-page${cur.cfgAlert ? ' has-alert' : ''}">${renderConfig(cur)}${renderChallenges(d)}${renderResult(d)}</div>`;
     }
 
     /* v5：单题重试 —— 只重新请求被点击的那一道题；其他挑战的题目、状态、有效整数与耗时保持不变。
@@ -686,8 +877,9 @@
        「换一组提示词」仍为整组替换三道题面并清空全部取样与结果。 */
     function startSingleRetry(i, reroll) {
       if (retryTimer) return;
-      const base = activeFixture();
+      const base = currentFixture();
       if (!base.provider || !base.model) return;
+      histView = null; histOpen = false;
       const snapshot = JSON.parse(JSON.stringify(base));
       const samples = snapshot.samples || [];
       if (reroll) {
@@ -699,11 +891,10 @@
       const validBefore = samples.filter(x => x.st === 'ok' || x.st === 'anomaly').length;
       snapshot.result = { kind: 'pending', used: validBefore, retrying: i };
       override = snapshot;
-      candOpen = false;
       render();
       retryTimer = setTimeout(() => {
         retryTimer = null;
-        const cur = activeFixture();
+        const cur = currentFixture();
         const next = JSON.parse(JSON.stringify(cur));
         const q = currentSet()[i];
         next.samples[i] = { st: 'ok', lang: q.lang, need: q.need, valid: q.need + 3, time: '7.4s' };
@@ -722,13 +913,16 @@
       $('sub').textContent = m[2];
       [...$('navlist').children].forEach((b, i) => { b.className = menus[i][0] === menu ? 'active' : ''; });
       if (menu === 'probe') content.innerHTML = probeHtml();
-      if (menu === 'probe') { const mask = document.getElementById('modal-root'); mask.innerHTML = promptModal(); }
+      if (menu === 'probe') { const mask = document.getElementById('modal-root'); mask.innerHTML = promptModal() + historyPop(); }
       else if (menu === 'abilities') content.innerHTML = '<div class="card other-card"><b>能力管理</b><p class="note">CR-164 能力管理工作台；本稿只继承设置中心统一壳：1040×700 弹窗、68px 页头、224px 左栏与 10px 圆角卡片。</p></div>';
       else content.innerHTML = `<div class="card other-card"><p class="note">${m[1]} 页面；沿用设置中心统一壳（1040×700、68px 页头、18/24/28 正文内边距），本次不改动该页内容。</p></div>`;
       content.scrollTop = keepTop;
       if (menu !== 'probe') { const mask = document.getElementById('modal-root'); mask.innerHTML = ''; }
       document.body.dataset.scene = scene;
-      const cur = activeFixture();
+      document.body.dataset.history = histView ? histView.id : '';
+      document.body.dataset.histopen = histOpen ? '1' : '';
+      document.body.dataset.matching = matching ? '1' : '';
+      const cur = displayFixture();
       document.body.dataset.retrying = menu === 'probe' && cur.result && cur.result.retrying != null ? String(cur.result.retrying) : '';
       bindScrollbars();
       positionPopovers();
@@ -751,8 +945,8 @@
       };
       const pp = document.querySelector('.prompt-pop');
       if (pp) place(pp, document.querySelector('.chal-toggle[data-i="' + pp.dataset.i + '"]'), 'left');
-      const cp = document.querySelector('.cand-pop');
-      if (cp) place(cp, document.querySelector('.cand-toggle'), 'right');
+      const hp = document.querySelector('.hist-pop');
+      if (hp) place(hp, document.querySelector('.hist-btn'), 'right');
     }
 
     function bindScrollbars() {
@@ -770,31 +964,47 @@
 
     function closeOverlays() {
       let dirty = false;
-      if (candOpen) { candOpen = false; dirty = true; }
       if (openPrompts.size) { openPrompts = new Set(); dirty = true; }
+      if (histOpen) { histOpen = false; dirty = true; }
       if (dirty) render();
     }
 
     document.addEventListener('click', (e) => {
       const t = e.target.closest('[data-act]');
-      if (!t) { if (e.target.closest('.prompt-pop, .cand-pop')) return; closeOverlays(); return; }
+      if (!t) { if (e.target.closest('.prompt-pop, .hist-pop, .hist-btn')) return; closeOverlays(); return; }
       const act = t.dataset.act;
       if (act === 'prompt') {
         const i = Number(t.dataset.i);
         openPrompts = openPrompts.has(i) ? new Set() : new Set([i]);
-        candOpen = false;
+        histOpen = false;
         render();
-      } else if (act === 'cand') { candOpen = !candOpen; openPrompts = new Set(); render(); }
+      } else if (act === 'match') {
+        if (matching || histView || scene === 'running') return;
+        const d = displayFixture();
+        if (!(d.samples || []).some(x => x.st === 'ok' || x.st === 'anomaly')) return;
+        matching = true; render();
+        setTimeout(() => { matching = false; render(); }, 900);
+      } else if (act === 'hist') {
+        if (t.disabled) return;
+        openPrompts = new Set();
+        if (!histOpen) histState = HISTORY.length ? 'ready' : 'empty';
+        histOpen = !histOpen;
+        render();
+      } else if (act === 'hist-close') { histOpen = false; render(); }
+      else if (act === 'hist-retry') { histState = HISTORY.length ? 'ready' : 'empty'; render(); }
+      else if (act === 'hist-pick') { histView = HISTORY[Number(t.dataset.i)] || null; histOpen = false; openPrompts = new Set(); render(); }
+      else if (act === 'hist-exit') { histView = null; histOpen = false; render(); }
       else if (act === 'retry') { startSingleRetry(Number(t.dataset.i), false); }
       else if (act === 'retry-reroll') { startSingleRetry(Number(t.dataset.i), true); }
       else if (act === 'refresh') {
         if (retryTimer) { clearTimeout(retryTimer); retryTimer = null; }
-        const d = activeFixture();
+        const d = currentFixture();
         override = { provider: d.provider, model: d.model, samples: [], result: { kind: 'empty' }, fresh: true };
         promptSet = (promptSet + 1) % PROMPTS.length;
         promptOverride = {};
         scene = 'idle';
-        candOpen = false; openPrompts = new Set();
+        histView = null; histOpen = false; matching = false;
+        openPrompts = new Set();
         syncControls(); render();
       }
     });
@@ -810,7 +1020,7 @@
 
     menus.forEach(([id, label]) => {
       const b = document.createElement('button');
-      b.type = 'button'; b.textContent = label; b.onclick = () => { menu = id; render(); };
+      b.type = 'button'; b.textContent = label; b.onclick = () => { menu = id; histOpen = false; matching = false; openPrompts = new Set(); render(); };
       $('navlist').appendChild(b);
     });
     $('menu').innerHTML = menus.map(([id, label]) => `<option value="${id}">${label}</option>`).join('');
@@ -819,9 +1029,13 @@
     if (params.get('scene') && SCENES.some(s => s[0] === params.get('scene'))) scene = params.get('scene');
     if (params.get('theme') === 'dark') document.documentElement.dataset.theme = 'dark';
     if (params.get('menu')) menu = params.get('menu');
-    if (params.get('cand') === 'open') candOpen = true;
-    $('menu').onchange = (e) => { menu = e.target.value; render(); };
-    $('scene').onchange = (e) => { if (retryTimer) { clearTimeout(retryTimer); retryTimer = null; } scene = e.target.value; override = null; promptOverride = {}; candOpen = false; openPrompts = new Set(); render(); };
+    const hv = params.get('hist');
+    if (hv === 'open') histOpen = true;
+    else if (hv === 'empty' || hv === 'error' || hv === 'loading') { histOpen = true; histState = hv; }
+    else if (hv === 'view') histView = HISTORY[Number(params.get('hi') || 0)] || HISTORY[0];
+    if (params.get('match') === 'busy') matching = true;
+    $('menu').onchange = (e) => { menu = e.target.value; histOpen = false; matching = false; openPrompts = new Set(); render(); };
+    $('scene').onchange = (e) => { if (retryTimer) { clearTimeout(retryTimer); retryTimer = null; } scene = e.target.value; override = null; promptOverride = {}; histView = null; histOpen = false; matching = false; openPrompts = new Set(); render(); };
     $('theme').onchange = (e) => { document.documentElement.dataset.theme = e.target.value; };
     syncControls();
     render();

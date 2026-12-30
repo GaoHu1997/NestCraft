@@ -864,6 +864,7 @@ pub(super) fn probe(
  * 不再运行 20 针探针，也不再输出评分／等级／真伪／渠道。
  * ========================================================================== */
 
+#[allow(dead_code)]
 pub(super) fn challenge_version() -> String {
     serde_json::from_str::<Value>(TEMPLATES)
         .ok()
@@ -872,6 +873,7 @@ pub(super) fn challenge_version() -> String {
 }
 
 /// 挑战语言标签：只按题面是否含 CJK 判定，供界面展示；不参与排名。
+#[allow(dead_code)]
 pub(super) fn language_of(prompt: &str) -> &'static str {
     if prompt.chars().any(|c| {
         ('\u{4e00}'..='\u{9fff}').contains(&c)
@@ -1284,6 +1286,7 @@ pub(super) fn detect(
 }
 
 /// 与 [`detect`] 完全相同的全量三题流程，同时返回逐题输出与样本，供单题重试缓存。
+#[allow(dead_code)]
 pub(super) fn detect_capture(
     target: &Target,
     model: &str,
@@ -1420,6 +1423,7 @@ fn store_carry_locked(map: &mut HashMap<String, DetectCarry>, run_id: &str, mut 
 }
 
 /// `model_detect_run` 完成后记住本次 run 的三题挑战、原始输出与逐题样本（仅内存）。
+#[allow(dead_code)]
 pub(super) fn remember_detect(
     run_id: &str,
     provider_id: &str,
@@ -1446,6 +1450,7 @@ pub(super) fn remember_detect(
 /// CR-201 单题重试：只重新取样指定下标的挑战，另外两题的样本与原始输出保持原样，
 /// 重新计算并返回完整报告（schema 与 `detect` 相同）。缓存缺失或目标不匹配返回明确错误。
 #[allow(clippy::too_many_arguments)]
+#[allow(dead_code)]
 pub(super) fn retry_detect(
     run_id: &str,
     provider_id: &str,

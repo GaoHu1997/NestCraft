@@ -171,7 +171,17 @@ const realCandidates = () => (w.__mockProviders || []).filter((p: any) => !p.dis
 w.__detect = {
   promptSet: 0, scenario: "done", retryMode: "ok", retryDelay: 380, retryGate: null,
   names: candidateNames, challengeCalls: 0, runCalls: [], retryCalls: [], cancelCalls: [], lastRun: null, retryEvents: [],
+  /* CR-226：历史记录合成存储（模拟应用数据库最近 20 条；不代表真实 SQLite/持久化） */
+  history: [], historyFailList: false, historyFailGet: false, historyGetCalls: [], historyListCalls: 0,
+  matchCalls: [], matchDelay: 0, matchFail: false,
 };
+let historyClock = Date.UTC(2026, 11, 30, 6, 32);
+const nextHistoryTime = () => { historyClock += 60_000; return historyClock; };
+w.__nextHistoryTime = nextHistoryTime;
+w.__makeDetectReport = makeDetectReport;
+w.__mkSample = mkSample;
+w.__promptSets = promptSets;
+w.__candidateNames = candidateNames;
 w.__routeCalls = [];
 w.__failProviderList = false;
 
@@ -217,7 +227,15 @@ w.__ipc = async (cmd: string, args: any) => {
       samples: structuredClone(samples),
       state,
     };
-    return makeDetectReport({ providerId, modelId, scenario }, samples, state, 26400);
+    const report = makeDetectReport({ providerId, modelId, scenario }, samples, state, 26400);
+    const createdAt = nextHistoryTime();
+    report.createdAt = createdAt;
+    const historyId = `mdt_${runId}`;
+    d.history = d.history.filter((x: any) => x.id !== historyId);
+    d.history.push({ id: historyId, createdAt, report: structuredClone(report) });
+    d.history.sort((a: any, b: any) => a.createdAt - b.createdAt);
+    if (d.history.length > 20) d.history = d.history.slice(-20);
+    return report;
   }
   if (cmd === "model_detect_retry") {
     const d = w.__detect;
@@ -241,7 +259,55 @@ w.__ipc = async (cmd: string, args: any) => {
     post({ type: "detect", phase: "sample-done", index, sample });
     d.retryEvents.push({ phase: "sample-done", index, status: sample.status });
     post({ type: "detect", phase: "progress", completed: samples.length, valid: validSamples });
-    return makeDetectReport({ providerId, modelId, scenario: "done" }, samples, state, 27600);
+    const report = makeDetectReport({ providerId, modelId, scenario: "done" }, samples, state, 27600);
+    const hid = `mdt_${runId}`;
+    const existing = d.history.find((x: any) => x.id === hid);
+    if (existing) {
+      report.createdAt = existing.createdAt;
+      existing.report = structuredClone(report);
+    } else {
+      const createdAt = nextHistoryTime();
+      report.createdAt = createdAt;
+      d.history.push({ id: hid, createdAt, report: structuredClone(report) });
+      d.history.sort((a: any, b: any) => a.createdAt - b.createdAt);
+      if (d.history.length > 20) d.history = d.history.slice(-20);
+    }
+    return report;
+  }
+  if (cmd === "model_detect_match") {
+    const d = w.__detect;
+    const { providerId, modelId, runId } = args || {};
+    d.matchCalls.push({ providerId, modelId, runId });
+    if (d.matchDelay) await sleep(d.matchDelay);
+    if (d.matchFail) throw new Error("检测会话已过期，请重新开始检测。");
+    const run = d.lastRun;
+    if (!run) throw new Error("检测会话已过期，请重新开始检测。");
+    const report = makeDetectReport({ providerId, modelId, scenario: "done" }, run.samples, run.state, 26400);
+    const hid = `mdt_${runId}`;
+    const rec = d.history.find((x: any) => x.id === hid);
+    if (rec) { report.createdAt = rec.createdAt; rec.report = structuredClone(report); }
+    return report;
+  }
+  if (cmd === "model_detect_history_list") {
+    const d = w.__detect;
+    d.historyListCalls += 1;
+    if (d.historyListDelay) await sleep(d.historyListDelay);
+    if (d.historyFailList) throw new Error("历史记录暂时不可用");
+    const limit = Math.max(1, Math.min(20, Number(args?.limit ?? 20)));
+    return d.history.slice().sort((a: any, b: any) => b.createdAt - a.createdAt).slice(0, limit).map((h: any) => ({
+      id: h.id, providerId: h.report.providerId, providerName: h.report.providerName,
+      modelId: h.report.modelId, modelDisplayName: h.report.modelDisplayName, state: h.report.state,
+      topName: h.report.candidates?.[0]?.name || "", topProbability: h.report.candidates?.[0]?.probability ?? null,
+      validSamples: h.report.validSamples, durationMs: h.report.durationMs, createdAt: h.createdAt,
+    }));
+  }
+  if (cmd === "model_detect_history_get") {
+    const d = w.__detect;
+    d.historyGetCalls.push(args?.id ?? "");
+    if (d.historyFailGet) throw new Error("检测记录内容无法读取");
+    const h = d.history.find((x: any) => x.id === args?.id);
+    if (!h) throw new Error("检测记录不存在或已被清理");
+    return { id: h.id, createdAt: h.createdAt, report: structuredClone(h.report) };
   }
   /* ----- 模型管理 / 模型路由 ----- */
   if (cmd === "get_theme") return "light";

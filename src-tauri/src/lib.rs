@@ -513,6 +513,9 @@ pub fn run() {
             commands::model_probe::detect::model_detect_run,
             commands::model_probe::detect::model_detect_cancel,
             commands::model_probe::detect::model_detect_retry,
+            commands::model_probe::detect::model_detect_match,
+            commands::model_probe::detect::model_detect_history_list,
+            commands::model_probe::detect::model_detect_history_get,
 
             // SDK
             commands::sdk::sdk_list,

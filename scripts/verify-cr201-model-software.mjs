@@ -157,8 +157,8 @@ async function runProbe() {
   check('初始加载', (await page.locator('dialog.set-modal').evaluate(e => { const r = e.getBoundingClientRect(); return Math.round(r.width) === 1040 && Math.round(r.height) === 700; })) && (await page.locator('.cr193-chal-prompt').count()) === 3);
   check('初始：无 .cr193-cfg-meta / 无告警 / 无常规状态文案', await noMetaOk(), await noMeta());
   check('初始待发送几何 100/522 且无溢出', geoIs(await geo(), 100, 522), await geo());
-  check('初始徽章全为待发送、计数 0 / 3 有效、开始检测禁用', (await page.locator('.cr193-chal .cr193-badge--wait').count()) === 3 && (await page.locator('.cr193-sec-meta').innerText()) === '0 / 3 有效' && (await page.locator('.cr193-run-btn').isDisabled()));
-  check('待发送结果卡为空态步骤（不显示有效样本 meta）', (await page.locator('.cr193-steps').count()) === 1 && (await page.locator('.cr193-res-meta').count()) === 0);
+  check('初始徽章全为待发送、有效样本 0 / 3、开始检测禁用', (await page.locator('.cr193-chal .cr193-badge--wait').count()) === 3 && (await page.locator('.cr193-sec-meta').innerText()) === '有效样本 0 / 3' && (await page.locator('.cr193-run-btn').isDisabled()));
+  check('待发送结果卡为空态步骤（尚未检测 + 历史按钮 + 无有效样本 meta）', (await page.locator('.cr193-steps').count()) === 1 && (await page.locator('.cr193-res-meta').count()) === 0 && (await page.locator('.cr193-res-head .set-caption').innerText()) === '尚未检测' && (await page.locator('.cr193-hist-btn').count()) === 1 && !(await page.locator('.cr193-hist-btn').isDisabled()));
   await shot(page, '01-probe-initial-light-1440.png');
 
   await page.selectOption('select[aria-label="选择供应商"]', 'prv-openai');
@@ -170,7 +170,7 @@ async function runProbe() {
   await page.locator('.cr193-run-btn').click();
   await page.waitForSelector('.cr193-hero-name', { timeout: 15000 });
   await page.waitForTimeout(150);
-  check('已出结果：第一候选 / 86% / 有效样本 3 / 3 · 用时', (await page.locator('.cr193-hero-name').innerText()) === 'gpt-6.2-sol' && (await page.locator('.cr193-hero-score').innerText()).includes('86%') && (await page.locator('.cr193-res-meta').innerText()).includes('有效样本 3 / 3 · 用时') && (await page.locator('.cr193-sec-meta').innerText()) === '3 / 3 有效');
+  check('已出结果：第一候选 / 86% / 有效样本 3 / 3 · 用时显示在三道挑战标题区（结果标题行已无 res-meta）', (await page.locator('.cr193-hero-name').innerText()) === 'gpt-6.2-sol' && (await page.locator('.cr193-hero-score').innerText()).includes('86%') && (await page.locator('.cr193-sec-meta').innerText()).includes('有效样本 3 / 3 · 用时') && (await page.locator('.cr193-res-meta').count()) === 0 && (await page.locator('.cr193-history, .cr193-hist-btn').count()) >= 1);
   check('已出结果：3 题有效、无状态提示行、几何 100/522', (await page.locator('.cr193-chal .cr193-badge--ok').count()) === 3 && await noMetaOk() && geoIs(await geo(), 100, 522), await geo());
   await shot(page, '03-probe-done-light-1440.png');
 
@@ -180,7 +180,7 @@ async function runProbe() {
   await page.waitForFunction(prev => document.querySelector('.cr193-chal-prompt')?.textContent !== prev, p0[0], { timeout: 10000 });
   await page.waitForTimeout(120);
   const p1 = await prompts();
-  check('换一组提示词：三道题全部替换、清空为待发送、结果回到步骤空态', p1.every((t, i) => t !== p0[i]) && (await page.locator('.cr193-chal .cr193-badge--wait').count()) === 3 && (await page.locator('.cr193-steps').count()) === 1 && (await page.locator('.cr193-res-meta').count()) === 0 && await noMetaOk() && geoIs(await geo(), 100, 522), { p0, p1 });
+  check('换一组提示词：三道题全部替换、清空为待发送、结果回到步骤空态', p1.every((t, i) => t !== p0[i]) && (await page.locator('.cr193-chal .cr193-badge--wait').count()) === 3 && (await page.locator('.cr193-steps').count()) === 1 && (await page.locator('.cr193-res-meta').count()) === 0 && (await page.locator('.cr193-sec-meta').innerText()) === '有效样本 0 / 3' && await noMetaOk() && geoIs(await geo(), 100, 522), { p0, p1 });
   check('换一组提示词不触发重试或整组检测请求', (await page.evaluate(() => ({ retry: window.__detect.retryCalls.length, run: window.__detect.runCalls.length }))).run === 1 && (await page.evaluate(() => window.__detect.retryCalls.length)) === 0);
 
   // 4. 各常规状态均无状态提示行
@@ -195,11 +195,11 @@ async function runProbe() {
   await shot(page, '04-probe-lowconf-light-1440.png');
 
   await runScenario('partial', '.cr193-hero-name');
-  check('证据不足：仅排名 / 有效样本 1 / 3 · 仅排名 / 无效与失败徽章 / 无状态行 / 几何 100/522', (await page.locator('.cr193-res-banner--warn').innerText()).includes('证据不足') && (await page.locator('.cr193-hero-score').innerText()).includes('置信度不可用') && (await page.locator('.cr193-res-meta').innerText()).includes('有效样本 1 / 3 · 仅排名') && (await page.locator('.cr193-chal .cr193-badge--bad').count()) === 2 && await noMetaOk() && geoIs(await geo(), 100, 522));
+  check('证据不足：仅排名 / 有效样本 1 / 3 · 仅排名 / 无效与失败徽章 / 无状态行 / 几何 100/522', (await page.locator('.cr193-res-banner--warn').innerText()).includes('证据不足') && (await page.locator('.cr193-hero-score').innerText()).includes('置信度不可用') && (await page.locator('.cr193-sec-meta').innerText()).includes('有效样本 1 / 3 · 仅排名') && (await page.locator('.cr193-chal .cr193-badge--bad').count()) === 2 && await noMetaOk() && geoIs(await geo(), 100, 522));
   await shot(page, '05-probe-partial-light-1440.png');
 
   await runScenario('notmodel', '.cr193-state-block');
-  check('不像语言模型回答：状态块 + 无排名 + 无状态提示行 + 几何 100/522', (await page.locator('.cr193-state-block').innerText()).includes('不像语言模型回答') && (await page.locator('.cr193-hero').count()) === 0 && (await page.locator('.cr193-res-meta').innerText()).includes('有效样本 3 / 3 · 用时') && await noMetaOk() && geoIs(await geo(), 100, 522));
+  check('不像语言模型回答：状态块 + 无排名 + 无状态提示行 + 几何 100/522', (await page.locator('.cr193-state-block').innerText()).includes('不像语言模型回答') && (await page.locator('.cr193-hero').count()) === 0 && (await page.locator('.cr193-sec-meta').innerText()).includes('有效样本 3 / 3 · 用时') && await noMetaOk() && geoIs(await geo(), 100, 522));
   await shot(page, '06-probe-notmodel-light-1440.png');
 
   // 5. 分布异常：只更换并重试第 2 题
@@ -221,7 +221,7 @@ async function runProbe() {
     lastSet: window.__detect.lastChallengeSet,
   }));
   check('更换第 2 题并重测：只请求新题面 + 只重发第 2 题（不整组重跑）', aInfo.retryCalls === aRetries + 1 && aInfo.runCalls === aRuns && aInfo.lastRetry.index === 1 && aInfo.lastRetry.challenge.prompt === aInfo.lastSet[1].prompt && aInfo.lastRetry.challenge.count === aInfo.lastSet[1].count, aInfo);
-  check('更换第 2 题并重测：仅第 2 题题面替换，第 1/3 题题面与统计不变；第 2 题完成后有效', aAfter.prompts[0] === aBefore.prompts[0] && aAfter.prompts[2] === aBefore.prompts[2] && aAfter.prompts[1] !== aBefore.prompts[1] && aAfter.stats[0] === aBefore.stats[0] && aAfter.stats[2] === aBefore.stats[2] && aAfter.prompts[1] === aInfo.lastSet[1].prompt && aAfter.badges.every(b => b === '有效') && (await page.locator('.cr193-hero-score').innerText()).includes('86%') && (await page.locator('.cr193-sec-meta').innerText()) === '3 / 3 有效' && await noMetaOk() && geoIs(await geo(), 100, 522), { aBefore, aAfter });
+  check('更换第 2 题并重测：仅第 2 题题面替换，第 1/3 题题面与统计不变；第 2 题完成后有效', aAfter.prompts[0] === aBefore.prompts[0] && aAfter.prompts[2] === aBefore.prompts[2] && aAfter.prompts[1] !== aBefore.prompts[1] && aAfter.stats[0] === aBefore.stats[0] && aAfter.stats[2] === aBefore.stats[2] && aAfter.prompts[1] === aInfo.lastSet[1].prompt && aAfter.badges.every(b => b === '有效') && (await page.locator('.cr193-hero-score').innerText()).includes('86%') && (await page.locator('.cr193-sec-meta').innerText()).includes('有效样本 3 / 3 · 用时') && await noMetaOk() && geoIs(await geo(), 100, 522), { aBefore, aAfter });
   await shot(page, '08-probe-anomaly-rerolled-light-1440.png');
 
   // 6. 单题失败：点击失败题「重试」只重试该题（重试期间 + 完成后）
@@ -234,7 +234,7 @@ async function runProbe() {
   await page.locator('.cr193-run-btn').click();
   await page.waitForFunction(() => document.querySelectorAll('.cr193-chal .cr193-badge--bad').length === 1 && !document.querySelector('.cr193-pending'), null, { timeout: 15000 });
   await page.waitForTimeout(150);
-  check('单题失败初始：第 2 题失败（重试链接）+ 部分排名 / 证据不足 / 无状态行 / 几何 100/522', (await page.locator('.cr193-chal').nth(1).locator('.cr193-badge--bad').count()) === 1 && (await page.locator('.cr193-chal').nth(1).innerText()).includes('重试') && (await page.locator('.cr193-chal').nth(1).innerText()).includes('HTTP 429') && (await page.locator('.cr193-res-banner--warn').innerText()).includes('证据不足') && (await page.locator('.cr193-res-meta').innerText()).includes('有效样本 2 / 3 · 仅排名') && await noMetaOk() && geoIs(await geo(), 100, 522), await geo());
+  check('单题失败初始：第 2 题失败（重试链接）+ 部分排名 / 证据不足 / 无状态行 / 几何 100/522', (await page.locator('.cr193-chal').nth(1).locator('.cr193-badge--bad').count()) === 1 && (await page.locator('.cr193-chal').nth(1).innerText()).includes('重试') && (await page.locator('.cr193-chal').nth(1).innerText()).includes('HTTP 429') && (await page.locator('.cr193-res-banner--warn').innerText()).includes('证据不足') && (await page.locator('.cr193-sec-meta').innerText()).includes('有效样本 2 / 3 · 仅排名') && await noMetaOk() && geoIs(await geo(), 100, 522), await geo());
   await shot(page, '09-probe-one-failed-light-1440.png');
   const rBefore = { prompts: await prompts(), badges: await badges(), stats: await stats() };
   const runCountBefore = await page.evaluate(() => window.__detect.runCalls.length);
@@ -245,7 +245,7 @@ async function runProbe() {
   const rDuring = { prompts: await prompts(), badges: await badges(), stats: await stats() };
   const during = await page.evaluate(() => ({
     resNote: document.querySelector('.cr193-res-title .set-caption')?.textContent || '',
-    resMeta: document.querySelector('.cr193-res-meta')?.textContent || '',
+    resMeta: document.querySelector('.cr193-sec-meta')?.textContent || '',
     pendingHead: document.querySelector('.cr193-pending-head')?.innerText || '',
     pendingNote: document.querySelector('.cr193-pending p')?.textContent || '',
     pendingNow: document.querySelector('.cr193-pending-bar')?.getAttribute('aria-valuenow'),
@@ -274,7 +274,7 @@ async function runProbe() {
   await page.waitForFunction(() => !document.querySelector('.cr193-pending') && !!document.querySelector('.cr193-hero-name') && document.querySelectorAll('.cr193-chal .cr193-badge--ok').length === 3, null, { timeout: 15000 });
   await page.waitForTimeout(160);
   const rAfter = { prompts: await prompts(), badges: await badges(), stats: await stats() };
-  check('单题重试完成：自动恢复完整排名与置信度 86% / 3 题有效 / 有效样本 3 / 3 · 用时 27.6s', (await page.locator('.cr193-hero-name').innerText()) === 'gpt-6.2-sol' && (await page.locator('.cr193-hero-score').innerText()).includes('86%') && (await page.locator('.cr193-hero-score').innerText()).includes('置信度（指纹库内）') && (await page.locator('.cr193-sec-meta').innerText()) === '3 / 3 有效' && (await page.locator('.cr193-res-meta').innerText()).includes('有效样本 3 / 3 · 用时 27.6s') && (await page.locator('.cr193-res-banner').count()) === 0);
+  check('单题重试完成：自动恢复完整排名与置信度 86% / 有效样本 3 / 3 · 用时 27.6s（挑战标题区）', (await page.locator('.cr193-hero-name').innerText()) === 'gpt-6.2-sol' && (await page.locator('.cr193-hero-score').innerText()).includes('86%') && (await page.locator('.cr193-hero-score').innerText()).includes('置信度（指纹库内）') && (await page.locator('.cr193-sec-meta').innerText()).includes('有效样本 3 / 3 · 用时 27.6s') && (await page.locator('.cr193-res-meta').count()) === 0 && (await page.locator('.cr193-res-banner').count()) === 0);
   check('单题重试完成：第 1/3 题题面、徽章、统计完全不变；第 2 题题面未换且恢复有效整数', rAfter.prompts[0] === rBefore.prompts[0] && rAfter.prompts[2] === rBefore.prompts[2] && rAfter.prompts[1] === rBefore.prompts[1] && rAfter.badges[0] === rBefore.badges[0] && rAfter.badges[2] === rBefore.badges[2] && rAfter.stats[0] === rBefore.stats[0] && rAfter.stats[2] === rBefore.stats[2] && rAfter.badges[1] === '有效' && rAfter.stats[1].includes('有效整数') && rAfter.stats[1].includes('304') && await noMetaOk() && geoIs(await geo(), 100, 522), { rBefore, rAfter, geo: await geo() });
   await shot(page, '11-probe-retried-complete-light-1440.png');
 
@@ -288,7 +288,7 @@ async function runProbe() {
   await page.waitForFunction(prev => document.querySelectorAll('.cr193-chal .cr193-badge--run').length === 0 && !document.querySelector('.cr193-pending') && document.querySelectorAll('.cr193-chal .cr193-badge--bad').length === 1, null, { timeout: 15000 });
   await page.waitForTimeout(140);
   const fAfter = { prompts: await prompts(), stats: await stats(), badges: await badges() };
-  check('单题重试仍未通过：维持部分排名（置信度不可用）/ 证据不足 / 有效样本 2 / 3 · 仅排名 / 可再次重试', (await page.locator('.cr193-hero-score').innerText()).includes('置信度不可用') && (await page.locator('.cr193-res-banner--warn').innerText()).includes('证据不足') && (await page.locator('.cr193-res-meta').innerText()).includes('有效样本 2 / 3 · 仅排名') && fAfter.badges[1] === '失败' && (await page.locator('.cr193-chal').nth(1).innerText()).includes('重试'));
+  check('单题重试仍未通过：维持部分排名（置信度不可用）/ 证据不足 / 有效样本 2 / 3 · 仅排名 / 可再次重试', (await page.locator('.cr193-hero-score').innerText()).includes('置信度不可用') && (await page.locator('.cr193-res-banner--warn').innerText()).includes('证据不足') && (await page.locator('.cr193-sec-meta').innerText()).includes('有效样本 2 / 3 · 仅排名') && fAfter.badges[1] === '失败' && (await page.locator('.cr193-chal').nth(1).innerText()).includes('重试'));
   check('单题重试仍未通过：第 1/3 题题面与统计不变、第 2 题题面未换、几何 100/522', fAfter.prompts[0] === fBefore.prompts[0] && fAfter.prompts[2] === fBefore.prompts[2] && fAfter.prompts[1] === fBefore.prompts[1] && fAfter.stats[0] === fBefore.stats[0] && fAfter.stats[2] === fBefore.stats[2] && await noMetaOk() && geoIs(await geo(), 100, 522), { fBefore, fAfter });
   await shot(page, '12-probe-retry-partial-light-1440.png');
 
@@ -319,30 +319,31 @@ async function runProbe() {
   await page.waitForTimeout(150);
   check('失败告警重试后可恢复：告警消失、几何回到 100/522、仍无状态提示行', (await page.locator('.cr193-cfg-alert').count()) === 0 && geoIs(await geo(), 100, 522) && await noMetaOk(), await geo());
 
-  // 9. 候选浮层：UI-SCROLL-001 动态三态 + 几何不变
+  // 9. 历史记录浮层：UI-SCROLL-001 动态三态 + 几何不变（CR-226 替代原全部候选浮层）
   await page.evaluate(() => { window.__detect.scenario = 'done'; window.__detect.retryMode = 'ok'; window.__detect.retryGate = null; });
   await page.locator('.cr193-run-btn').click();
   await page.waitForSelector('.cr193-hero-name', { timeout: 15000 });
   await page.waitForTimeout(150);
-  await page.locator('.cr193-cand-toggle').click();
-  await page.waitForSelector('.cr193-cand-pop');
+  check('全部候选浮层已移除：无 .cr193-cand-toggle / .cr193-cand-pop，存在历史记录按钮', (await page.locator('.cr193-cand-toggle, .cr193-cand-pop').count()) === 0 && (await page.locator('.cr193-hist-btn').count()) === 1);
+  await page.locator('.cr193-hist-btn').click();
+  await page.waitForSelector('.cr193-hist-row');
   await page.waitForTimeout(150);
   const popState = () => page.evaluate(() => {
-    const pop = document.querySelector('.cr193-cand-pop'); const res = document.querySelector('.cr193-res'); const scroll = document.querySelector('.set-scroll:not([hidden])');
+    const pop = document.querySelector('.cr193-hist-pop'); const res = document.querySelector('.cr193-res'); const scroll = document.querySelector('.set-scroll:not([hidden])');
     if (!pop) return null;
-    return { over: pop.scrollHeight - pop.clientHeight, active: pop.classList.contains('scrollbar-active'), resActive: res?.classList.contains('scrollbar-active') ?? false, scrollActive: scroll?.classList.contains('scrollbar-active') ?? false, w: Math.round(pop.getBoundingClientRect().width), scrollTop: pop.scrollTop };
+    return { over: pop.scrollHeight - pop.clientHeight, active: pop.classList.contains('scrollbar-active'), resActive: res?.classList.contains('scrollbar-active') ?? false, scrollActive: scroll?.classList.contains('scrollbar-active') ?? false, w: Math.round(pop.getBoundingClientRect().width), scrollTop: pop.scrollTop, rows: document.querySelectorAll('.cr193-hist-row').length };
   });
   const s0 = await popState();
-  await page.locator('.cr193-cand-pop').hover();
+  await page.locator('.cr193-hist-pop').hover();
   await page.waitForTimeout(110);
   const sHover = await popState();
-  await page.mouse.wheel(0, 70);
+  await page.mouse.wheel(0, 120);
   await page.waitForTimeout(110);
   const sWheel = await popState();
-  await shot(page, '14-probe-cand-popover-scroll-active-light-1440.png');
+  await shot(page, '14-probe-history-popover-scroll-active-light-1440.png');
   await page.waitForTimeout(840);
   const sAfter = await popState();
-  check('UI-SCROLL-001 候选浮层：溢出初始隐藏、悬停不唤醒、实际滚动仅该浮层显现、停止 700ms 后隐藏、宽度不变', s0.over > 0 && !s0.active && sHover.active === false && sWheel.active === true && sWheel.scrollTop > 0 && sWheel.w === s0.w && sWheel.resActive === false && sWheel.scrollActive === false && sAfter.active === false && sAfter.w === s0.w && geoIs(await geo(), 100, 522), { s0, sHover, sWheel, sAfter });
+  check('UI-SCROLL-001 历史记录浮层：溢出初始隐藏、悬停不唤醒、实际滚动仅该浮层显现、停止 700ms 后隐藏、宽度不变、定高 100/522', s0.rows > 0 && s0.over > 0 && !s0.active && sHover.active === false && sWheel.active === true && sWheel.scrollTop > 0 && sWheel.w === s0.w && sWheel.resActive === false && sWheel.scrollActive === false && sAfter.active === false && sAfter.w === s0.w && geoIs(await geo(), 100, 522), { s0, sHover, sWheel, sAfter });
   await page.keyboard.press('Escape');
   await page.waitForTimeout(100);
 

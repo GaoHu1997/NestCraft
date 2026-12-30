@@ -1021,6 +1021,36 @@ export const modelDetectRetry = (
     ch.onmessage = onEvent;
     return inv<DetectReport>("model_detect_retry", { providerId, modelId, runId, index, challenge, channel: ch });
   });
+/** CR-226：重新匹配——只用本次检测已取到的样本重新比对指纹库，不重新发送挑战。 */
+export const modelDetectMatch = (
+  providerId: string,
+  modelId: string,
+  runId: string,
+  providerName: string,
+  modelDisplayName: string,
+  protocol: string,
+) => invoke<DetectReport>("model_detect_match", { providerId, modelId, runId, providerName, modelDisplayName, protocol });
+/** CR-226：模型检测历史记录（应用数据库仅保留最近 20 条；回看只读）。 */
+export interface DetectHistoryItem {
+  id: string;
+  providerId: string;
+  providerName: string;
+  modelId: string;
+  modelDisplayName: string;
+  state: DetectState;
+  topName: string;
+  topProbability: number | null;
+  validSamples: number;
+  durationMs: number;
+  createdAt: number;
+}
+export interface DetectHistoryRecord {
+  id: string;
+  createdAt: number;
+  report: DetectReport;
+}
+export const modelDetectHistoryList = (limit = 20) => invoke<DetectHistoryItem[]>("model_detect_history_list", { limit });
+export const modelDetectHistoryGet = (id: string) => invoke<DetectHistoryRecord>("model_detect_history_get", { id });
 
 // ---------- SDK ----------
 

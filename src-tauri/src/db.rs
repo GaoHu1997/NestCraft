@@ -27,7 +27,9 @@ pub const BUSY_TIMEOUT_MS: u64 = 5000;
 /// **任何新增或修改 `migrate()`、`deployment::migrate`、`knowledge::{entities,auto,compile,
 /// compile_host}::migrate` 的 DDL 或一次性回填后，必须递增 `SCHEMA_VERSION`**，否则已升级
 /// 的库会跳过新迁移，导致运行期缺表/缺列。
-pub const SCHEMA_VERSION: i64 = 6;
+///
+/// CR-226：6 → 7，为既有 v6 库补建模型检测历史表 `model_detect_history`（复用 CR-193 v1 结构）。
+pub const SCHEMA_VERSION: i64 = 7;
 
 /// BUG-046：是否可识别的并发写冲突。SQLite 的 busy/snapshot 两类扩展码都归到这里，
 /// 供上层给出「可直接重试」的提示，而不是伪装成配置损坏。
@@ -496,6 +498,8 @@ fn migrate(conn: &Connection) -> Result<(), String> {
     migrate_cr072(conn)?;
     // CR-078：概览页日程 / 待办两表与索引（DB-CR078）。纯新增、幂等。
     migrate_cr078(conn)?;
+    // CR-226：模型检测历史记录（DB-CR226，复用 CR-193 v1 同名表结构）。纯新增、幂等。
+    migrate_cr226_model_detect_history(conn)?;
     // CR-208 / FEAT-005：逆向特性评分台账与来源台账两表与索引（DB-CR208）。纯新增、幂等。
     crate::commands::orchestration::reverse_score::ensure_schema(conn)?;
     // CR-216：数据库设计模型（一表一模型）与字段/Feature 关联存入应用 SQLite，不再写 docs/DB 文件。
@@ -756,6 +760,33 @@ fn migrate_cr058_model_probe(conn: &Connection) -> Result<(), String> {
             createdAt         INTEGER NOT NULL
         );
         CREATE INDEX IF NOT EXISTS idx_model_probe_history_created ON model_probe_history(createdAt DESC);
+        "#,
+    ).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// CR-226：模型检测历史记录表（DB-CR226）。
+/// 结构与 CR-193 v1 一致；既有数据库若已存在同名表（v1 创建、v4 起未使用）则幂等保留，
+/// 不删旧数据、不改列。SCHEMA_VERSION 6 → 7 让既有 v6 库也能补建。
+pub(crate) fn migrate_cr226_model_detect_history(conn: &Connection) -> Result<(), String> {
+    conn.execute_batch(
+        r#"
+        CREATE TABLE IF NOT EXISTS model_detect_history (
+            id                TEXT PRIMARY KEY,
+            providerId        TEXT NOT NULL,
+            providerName      TEXT NOT NULL,
+            modelId           TEXT NOT NULL,
+            modelDisplayName  TEXT NOT NULL,
+            protocol          TEXT NOT NULL,
+            state             TEXT NOT NULL,
+            topName           TEXT NOT NULL,
+            topProbability    REAL,
+            validSamples      INTEGER NOT NULL,
+            durationMs        INTEGER NOT NULL,
+            resultJson        TEXT NOT NULL,
+            createdAt         INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_model_detect_history_created ON model_detect_history(createdAt DESC);
         "#,
     ).map_err(|e| e.to_string())?;
     Ok(())

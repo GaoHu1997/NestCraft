@@ -2737,6 +2737,8 @@ fn probe_cache_hit(target: &Target, model: &str, reasoning: bool) -> ProbeOutcom
 // ---------------------------------------------------------------------------
 // CR-120：固定公开参考、本地排名、三样本与执行原因分离。
 mod fingerprint;
+// CR-224：模型检测后端接入官方 lmfpd 指纹引擎与参考数据（密钥仍在本机）。
+mod lmfpd_detect;
 // CR-193：模型检测＝三题整数挑战取样 + 指纹库概率排序（独立命令，不再走 20 针）。
 pub mod detect;
 

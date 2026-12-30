@@ -1,17 +1,19 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import * as api from "@/api";
-import type { DetectChallenge, DetectEvent, DetectReport, DetectSample, Provider } from "@/api";
+import type { DetectChallenge, DetectEvent, DetectHistoryItem, DetectReport, DetectSample, Provider } from "@/api";
 import { useToast } from "@/components/ui";
 import { errMsg } from "./shared";
 import "./cr085-models.css";
 import "./cr193-probe.css";
 
-/* CR-193（UI-CR193-v5）：模型检测＝三道整数挑战取样 → 指纹库候选概率排序。
+/* CR-193（UI-CR193-v5）· CR-226（UI-CR226-v1）：模型检测＝三道整数挑战取样 → 指纹库候选概率排序。
    固定高度三段卡片（检测目标 100px·配置读取失败 122px / 三道挑战 180px·单卡 130px / 指纹库候选 226px；
-   页面正常 522px·错误 544px），数据、状态、换词与浮层（原题、全部候选）都不改变版面尺寸。
+   页面正常 522px·错误 544px），数据、状态、换词与浮层（原题、历史记录）都不改变版面尺寸。
    移除检测目标卡底部常规状态提示行，仅保留配置读取失败告警；失败/无效挑战「重试」只重发该题，
    不换题、不清空或重跑其他两题；分布异常「更换第 N 题并重测」只替换该题题面并只重试该题。
-   不带客户端身份、20 针、评分/等级/真伪/渠道。 */
+   CR-226：移除全部候选浮层，保留第一候选 + 第 2–5 名；长名称带 title 全名；
+   「有效样本 X / 3 · 用时 T」显示在三道挑战标题右侧；指纹库候选标题右侧为「历史记录」按钮，
+   列出最近 20 次检测记录，点击整次回显（只读）并可退出回看。 */
 
 type CardStatus = "wait" | "running" | "ok" | "invalid" | "failed" | "anomaly" | "stopped";
 
@@ -57,6 +59,17 @@ const topPctText = (p: number | null | undefined) => {
 /** 候选行的概率：一位小数，低于 0.05% 记作 <0.1%。 */
 const rowPctText = (p: number) => (p * 100 >= 0.05 ? `${(p * 100).toFixed(1)}%` : "<0.1%");
 const fmtDuration = (ms: number) => (ms >= 1000 ? `${(ms / 1000).toFixed(1)}s` : `${Math.round(ms)}ms`);
+const pad2 = (n: number) => String(n).padStart(2, "0");
+/** 历史记录时间：本地时间 `YYYY-MM-DD HH:mm`。 */
+const fmtDateTime = (ms: number) => {
+  const d = new Date(ms);
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+};
+/** 历史行时间：本地时间 `MM-DD HH:mm`。 */
+const fmtShortTime = (ms: number) => {
+  const d = new Date(ms);
+  return `${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+};
 
 const Chevron = ({ open }: { open?: boolean }) => (
   <svg className={`cr193-chev${open ? " up" : ""}`} viewBox="0 0 10 6" width="8" height="5" aria-hidden="true">
@@ -76,6 +89,25 @@ const WarnIcon = () => (
     <circle cx="8" cy="11.3" r=".9" fill="currentColor" />
   </svg>
 );
+const HistoryIcon = () => (
+  <svg className="cr193-ico" viewBox="0 0 14 14" width="12" height="12" aria-hidden="true">
+    <circle cx="7" cy="7" r="5.2" fill="none" stroke="currentColor" strokeWidth="1.5" />
+    <path d="M7 4.2V7l2 1.4" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+  </svg>
+);
+const MatchIcon = () => (
+  <svg className="cr193-ico" viewBox="0 0 14 14" width="12" height="12" aria-hidden="true">
+    <path d="M11.2 5.2A4.6 4.6 0 0 0 2.8 4.3" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+    <path d="M2.4 1.7v2.8h2.8" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+    <path d="M2.8 8.8a4.6 4.6 0 0 0 8.4.9" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+    <path d="M11.6 12.3V9.5H8.8" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+  </svg>
+);
+/** 历史记录摘要：第一候选名/状态、置信度、时间与有效样本。 */
+const historyLabel = (item: DetectHistoryItem) => (item.state === "not_model" ? "不像语言模型回答" : item.topName || "未给出排名");
+const historyConfidence = (item: DetectHistoryItem) => (item.state === "complete" && item.topProbability != null ? topPctText(item.topProbability) : "");
+const historyMeta = (item: DetectHistoryItem) =>
+  `${item.validSamples} / 3 · ${item.state === "complete" || item.state === "not_model" ? `用时 ${fmtDuration(item.durationMs)}` : "仅排名"}`;
 
 function CardBadge({ status }: { status: CardStatus }) {
   const label: Record<CardStatus, string> = {
@@ -93,9 +125,9 @@ function CardBadge({ status }: { status: CardStatus }) {
 }
 
 function ChalStat({
-  card, running, stopping, canAct, onStop, onRetry,
+  card, running, stopping, canAct, readOnly, onStop, onRetry,
 }: {
-  card: ChalCard; running: boolean; stopping: boolean; canAct: boolean; onStop: () => void; onRetry: () => void;
+  card: ChalCard; running: boolean; stopping: boolean; canAct: boolean; readOnly?: boolean; onStop: () => void; onRetry: () => void;
 }) {
   const s = card.sample;
   switch (card.status) {
@@ -120,14 +152,14 @@ function ChalStat({
       return (
         <div className="cr193-chal-stat">
           <span className="cr193-err" title={s?.error}>有效整数 {s?.validNumbers ?? 0} · 需 ≥ {s?.minimumNumbers ?? 0}</span>
-          <button type="button" className="cr193-link" disabled={!canAct || running} onClick={onRetry}>重试</button>
+          {!readOnly && <button type="button" className="cr193-link" disabled={!canAct || running} onClick={onRetry}>重试</button>}
         </div>
       );
     case "failed":
       return (
         <div className="cr193-chal-stat">
           <span className="cr193-err" title={s?.error}>{s?.error || "取样失败"}</span>
-          <button type="button" className="cr193-link" disabled={!canAct || running} onClick={onRetry}>重试</button>
+          {!readOnly && <button type="button" className="cr193-link" disabled={!canAct || running} onClick={onRetry}>重试</button>}
         </div>
       );
     case "stopped":
@@ -153,7 +185,15 @@ export function SettingsModelProbe() {
   const [completedCount, setCompletedCount] = useState(0);
   const [report, setReport] = useState<DetectReport | null>(null);
   const [promptOpen, setPromptOpen] = useState<number | null>(null);
-  const [candOpen, setCandOpen] = useState(false);
+  /* CR-226：历史记录浮层与回看态（只读回显；不改写当前结果与检测目标）。 */
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [historyList, setHistoryList] = useState<DetectHistoryItem[] | null>(null);
+  const [historyState, setHistoryState] = useState<"idle" | "loading" | "ready" | "empty" | "error">("idle");
+  const [historyError, setHistoryError] = useState("");
+  const [historyView, setHistoryView] = useState<{ id: string; createdAt: number; report: DetectReport } | null>(null);
+  const [historyLoadingId, setHistoryLoadingId] = useState<string | null>(null);
+  /** CR-226：重新匹配进行中（只用已取到的样本重算指纹库，不重新发送挑战）。 */
+  const [matching, setMatching] = useState(false);
 
   const runId = useRef("");
   const runningRef = useRef(running); runningRef.current = running;
@@ -161,7 +201,6 @@ export function SettingsModelProbe() {
   const modelIdRef = useRef(modelId); modelIdRef.current = modelId;
   const runningIndexRef = useRef<number | null>(null); runningIndexRef.current = runningIndex;
   const rootRef = useRef<HTMLDivElement>(null);
-  const resRef = useRef<HTMLDivElement>(null);
   const reloadTimer = useRef<number | undefined>(undefined);
 
   /* CR-068 P01：检测页读取供应商配置权威，并订阅供应商增删启停事件；读取失败保留旧候选并可重试。 */
@@ -178,7 +217,7 @@ export function SettingsModelProbe() {
       if (pid && !enabled.some(p => p.id === pid)) {
         setProviderId(""); setModelId("");
         toast("原选择的供应商已停用或删除，候选已清理，请重新选择。", "warn");
-        setReport(null); setRuntimeSamples(EMPTY_SAMPLES);
+        setReport(null); setRuntimeSamples(EMPTY_SAMPLES); setHistoryView(null); setHistoryOpen(false);
         return;
       }
       const mid = modelIdRef.current;
@@ -187,7 +226,7 @@ export function SettingsModelProbe() {
         if (!(p?.models || []).some(m => m.modelId === mid && !m.imageGen)) {
           setModelId("");
           toast("原选择的模型已删除或停用，已清理该选择，请重新选择。", "warn");
-          setReport(null); setRuntimeSamples(EMPTY_SAMPLES);
+          setReport(null); setRuntimeSamples(EMPTY_SAMPLES); setHistoryView(null); setHistoryOpen(false);
         }
       }
     } catch (e) {
@@ -229,26 +268,26 @@ export function SettingsModelProbe() {
     };
   }, [loadProviders, loadChallenges]);
 
-  /* 浮层关闭：点击外部或 Esc（历史下拉 / 全部候选 / 原题对话框）。 */
+  /* 浮层关闭：点击外部或 Esc（历史记录浮层 / 原题浮层）。 */
   useEffect(() => {
-    if (!candOpen && promptOpen === null) return;
+    if (!historyOpen && promptOpen === null) return;
     const onDown = (e: MouseEvent) => {
       const target = e.target as Node;
-      if (candOpen && resRef.current && !resRef.current.contains(target)) setCandOpen(false);
+      if (historyOpen && !(target instanceof Element && (target.closest(".cr193-hist-pop") || target.closest("[data-cr193-hist]")))) setHistoryOpen(false);
       if (promptOpen !== null && !(target instanceof Element && (target.closest(".cr193-prompt-pop") || target.closest("[data-cr193-prompt]")))) setPromptOpen(null);
     };
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
-      setCandOpen(false); setPromptOpen(null);
+      setHistoryOpen(false); setPromptOpen(null);
     };
     document.addEventListener("mousedown", onDown);
     document.addEventListener("keydown", onKey);
     return () => { document.removeEventListener("mousedown", onDown); document.removeEventListener("keydown", onKey); };
-  }, [candOpen, promptOpen]);
+  }, [historyOpen, promptOpen]);
 
   /* 浮层锚定触发按钮附近：优先按钮下方，放不下翻到上方，并夹在视口内；不改卡片尺寸。 */
   useEffect(() => {
-    if (promptOpen === null && !candOpen) return;
+    if (promptOpen === null && !historyOpen) return;
     const position = () => {
       const root = rootRef.current;
       if (!root) return;
@@ -272,17 +311,17 @@ export function SettingsModelProbe() {
         const pa = root.querySelector(`[data-cr193-prompt="${promptOpen}"]`) as HTMLElement;
         if (pp && pa) place(pp, pa, "left");
       }
-      if (candOpen) {
-        const cp = root.querySelector(".cr193-cand-pop") as HTMLElement;
-        const ca = root.querySelector("[data-cr193-cand]") as HTMLElement;
-        if (cp && ca) place(cp, ca, "right");
+      if (historyOpen) {
+        const hp = root.querySelector(".cr193-hist-pop") as HTMLElement;
+        const ha = root.querySelector("[data-cr193-hist]") as HTMLElement;
+        if (hp && ha) place(hp, ha, "right");
       }
     };
     position();
     window.addEventListener("resize", position);
     document.addEventListener("scroll", position, true);
     return () => { window.removeEventListener("resize", position); document.removeEventListener("scroll", position, true); };
-  }, [promptOpen, candOpen, report, running]);
+  }, [promptOpen, historyOpen, report, running, historyView]);
 
   const provider = providers.find(p => p.id === providerId);
   const models = (provider?.models || []).filter(m => !m.imageGen);
@@ -292,7 +331,8 @@ export function SettingsModelProbe() {
     setReport(null);
     setRuntimeSamples(EMPTY_SAMPLES); setRunningIndex(null); setCompletedCount(0);
     setRetryingIndex(null);
-    setPromptOpen(null); setCandOpen(false);
+    setPromptOpen(null);
+    setHistoryView(null); setHistoryOpen(false);
   };
 
   const onDetectEvent = (ev: DetectEvent) => {
@@ -322,7 +362,8 @@ export function SettingsModelProbe() {
     setCompletedCount(0);
     setReport(null);
     setPromptOpen(null);
-    setCandOpen(false);
+    setHistoryView(null);
+    setHistoryOpen(false);
     runId.current = crypto.randomUUID();
     try {
       const finalReport = await api.modelDetectRun(providerId, modelId, list, onDetectEvent, runId.current);
@@ -376,7 +417,7 @@ export function SettingsModelProbe() {
    * 不清空、不重跑其他两题；结果卡显示「正在重试第 N 题…」等待态，完成后自动更新结果。
    */
   const retrySingleChallenge = async (index: number, override?: DetectChallenge) => {
-    if (!providerId || !modelId || running) return;
+    if (!providerId || !modelId || running || historyView) return;
     const challenge = override || challenges.find(c => c.index === index) || challenges[index];
     if (!challenge || challenges.length !== 3) return;
     if (!runId.current) runId.current = crypto.randomUUID();
@@ -385,7 +426,7 @@ export function SettingsModelProbe() {
     setRetryingIndex(index);
     setRunningIndex(index);
     setPromptOpen(null);
-    setCandOpen(false);
+    setHistoryOpen(false);
     try {
       const nextReport = await api.modelDetectRetry(
         providerId,
@@ -411,7 +452,7 @@ export function SettingsModelProbe() {
    * 随后只重试该题；另外两题题面、状态与统计保持不变。
    */
   const rerollSingleAndRetry = async (index: number) => {
-    if (!providerId || !modelId || running) return;
+    if (!providerId || !modelId || running || historyView) return;
     try {
       const res = await api.modelDetectChallenges();
       if (!Array.isArray(res?.challenges) || res.challenges.length !== 3) throw new Error("题目生成异常");
@@ -437,8 +478,81 @@ export function SettingsModelProbe() {
     if (providerId && modelId) await run(list);
   };
 
-  const shownReport = report;
-  const retrying = retryingIndex !== null;
+  /* ---------- CR-226：历史记录（最近 20 条，持久化在应用数据库；回看只读） ---------- */
+  const loadHistoryList = async () => {
+    setHistoryState("loading");
+    setHistoryError("");
+    try {
+      const rows = await api.modelDetectHistoryList(20);
+      const items = Array.isArray(rows) ? rows.slice(0, 20) : [];
+      setHistoryList(items);
+      setHistoryState(items.length ? "ready" : "empty");
+    } catch (e) {
+      setHistoryList(null);
+      setHistoryState("error");
+      setHistoryError(errMsg(e) || "读取失败");
+    }
+  };
+
+  const toggleHistory = () => {
+    if (running && !historyView) return;
+    setPromptOpen(null);
+    if (historyOpen) { setHistoryOpen(false); return; }
+    setHistoryOpen(true);
+    void loadHistoryList();
+  };
+
+  const pickHistory = async (item: DetectHistoryItem) => {
+    if (historyLoadingId) return;
+    setHistoryLoadingId(item.id);
+    try {
+      const rec = await api.modelDetectHistoryGet(item.id);
+      if (!rec || !rec.report || typeof rec.report !== "object") throw new Error("检测记录内容无法读取");
+      setHistoryView({ id: rec.id || item.id, createdAt: rec.createdAt ?? item.createdAt, report: rec.report });
+      setHistoryOpen(false);
+      setPromptOpen(null);
+    } catch (e) {
+      toast(errMsg(e) || "读取检测记录失败", "err");
+    } finally {
+      setHistoryLoadingId(null);
+    }
+  };
+
+  const exitHistoryView = () => { setHistoryView(null); setHistoryOpen(false); };
+
+  /** CR-226：重新匹配——使用当前本次检测已取到的样本重新比对指纹库（不重新发送挑战）。 */
+  const rematch = async () => {
+    const current = report;
+    if (!current || running || historyMode || matching) return;
+    if ((current.validSamples ?? 0) < 1) {
+      toast("没有有效样本，无法匹配指纹库", "warn");
+      return;
+    }
+    if (!runId.current) {
+      toast("检测会话已过期，请重新开始检测。", "warn");
+      return;
+    }
+    setMatching(true);
+    try {
+      const next = await api.modelDetectMatch(
+        current.providerId, current.modelId, runId.current,
+        current.providerName, current.modelDisplayName, current.protocol,
+      );
+      setReport(next);
+      const top = next.candidates?.[0];
+      if (next.state === "complete" && top) toast(`已重新匹配：第一候选 ${top.name}${top.probability != null ? ` · ${topPctText(top.probability)}` : ""}`);
+      else if (next.state === "not_model") toast("已重新匹配：不像语言模型回答", "warn");
+      else toast("已重新匹配：有效样本不足 3 道，仅显示排名", "warn");
+    } catch (e) {
+      toast(errMsg(e) || "重新匹配失败", "err");
+    } finally {
+      setMatching(false);
+    }
+  };
+
+  const shownReport = historyView ? historyView.report : report;
+  const historyMode = historyView !== null;
+  const retrying = retryingIndex !== null && !historyMode;
 
   /* ---------- 三道挑战卡片视图（来自报告 / 取样中 / 待发送） ---------- */
   const cards: ChalCard[] = [0, 1, 2].map(i => {
@@ -469,7 +583,6 @@ export function SettingsModelProbe() {
     const placeholder = challengeState === "loading" ? "正在生成题目…" : challengeState === "error" ? "题目生成失败，请点击「换一组提示词」重试。" : "";
     return { index: i, lang: fallback?.lang ?? "—", prompt: fallback?.prompt ?? placeholder, count: fallback?.count ?? 0, status: "wait" };
   });
-  const validCards = cards.filter(c => c.status === "ok" || c.status === "anomaly").length;
   const runtimeValid = runtimeSamples.filter(s => s && (s.status === "ok" || s.status === "anomaly")).length;
   /** 单题重试期间结果卡/进度条使用的有效题数（不含正在重试的那一题）。 */
   const retryValid = retrying
@@ -491,7 +604,7 @@ export function SettingsModelProbe() {
     : `其余 ${hiddenRest} 个模型按相似度排在后面`;
 
   const banner = (() => {
-    if (!shownReport || retrying) return null;
+    if (!shownReport || retrying || historyMode) return null;
     if (anomalySample) {
       const idx = anomalySample.index;
       return {
@@ -517,14 +630,23 @@ export function SettingsModelProbe() {
 
   /* ---------- 配置卡与结果卡数据（不输出常规状态提示行） ---------- */
   const runDisabled = running || !providerId || !modelId || providerState === "error" || !challengesReady;
+  /* CR-226：有效样本/用时移至三道挑战标题右侧（原「x / 3 有效」位置）。 */
   const metaLine = retrying
     ? `有效样本 ${retryValid} / 3`
     : shownReport
       ? `有效样本 ${shownReport.validSamples} / 3 · ${(shownReport.state === "complete" || shownReport.state === "not_model") ? `用时 ${fmtDuration(shownReport.durationMs)}` : "仅排名"}`
-      : running ? `有效样本 ${runtimeValid} / 3` : "";
+      : running ? `有效样本 ${runtimeValid} / 3` : "有效样本 0 / 3";
   const resNoteTitle = retrying
     ? `正在重试第 ${(retryingIndex ?? 0) + 1} 题，完成后自动比对`
-    : shownReport && !hasCandidates ? "未给出排名" : "按库内相对概率从高到低";
+    : historyMode ? "历史记录回看"
+      : !shownReport && !running ? "尚未检测"
+        : running ? "取样完成后自动比对"
+          : !hasCandidates ? "未给出排名" : "按库内相对概率从高到低";
+  const historyBannerText = historyView
+    ? `${fmtDateTime(historyView.createdAt)} · ${shownReport?.providerName || "—"} · ${(shownReport?.modelDisplayName || shownReport?.modelId) || "—"}`
+    : "";
+  /** CR-226：主导样阶段结束且至少 1 道有效样本才可重新匹配；运行中/回看态/匹配中禁用。 */
+  const canRematch = Boolean(report) && (report?.validSamples ?? 0) >= 1 && !running && !historyMode && !matching;
 
   return (
     <div className="set-section cr193-probe" role="region" aria-label="模型检测" ref={rootRef}>
@@ -600,7 +722,7 @@ export function SettingsModelProbe() {
               <span className="set-caption">每道要求写出约 300 个 1–355 的整数，语言与措辞随机</span>
             </div>
             <div className="cr193-sec-tools">
-              <span className="cr193-sec-meta">{validCards} / 3 有效</span>
+              <span className="cr193-sec-meta">{metaLine}</span>
               <button type="button" className="btn sm cr193-refresh" disabled={running || challengeState === "loading"} onClick={() => void refreshPrompts()}>
                 <RefreshIcon />换一组提示词
               </button>
@@ -630,6 +752,7 @@ export function SettingsModelProbe() {
                     running={running}
                     stopping={stopping}
                     canAct={canRetryQuestion}
+                    readOnly={historyMode}
                     onStop={() => void stopDetection()}
                     onRetry={() => void retrySingleChallenge(card.index)}
                   />
@@ -640,7 +763,33 @@ export function SettingsModelProbe() {
         </div>
 
         {/* 指纹库候选：定高 226px */}
-        <div className="cr193-card cr193-res" ref={resRef}>
+        <div className="cr193-card cr193-res">
+          <div className="cr193-res-head">
+            <div className="cr193-res-title"><b>指纹库候选</b><span className="set-caption">{resNoteTitle}</span></div>
+            <div className="cr193-res-tools">
+              <button
+                type="button"
+                className="btn sm cr193-match-btn"
+                data-cr193-match="1"
+                disabled={!canRematch}
+                title={historyMode ? "历史记录回看为只读" : undefined}
+                onClick={() => void rematch()}
+              >
+                <MatchIcon />{matching ? "匹配中…" : (report || historyView) ? "重新匹配" : "匹配"}
+              </button>
+              <button
+                type="button"
+                className={`btn sm cr193-hist-btn${historyMode ? " active" : ""}`}
+                data-cr193-hist="1"
+                aria-haspopup="dialog"
+                aria-expanded={historyOpen}
+                disabled={running && !historyMode}
+                onClick={toggleHistory}
+              >
+                <HistoryIcon />历史记录
+              </button>
+            </div>
+          </div>
           {!shownReport && !running ? (
             <>
               <div className="cr193-steps">
@@ -652,12 +801,13 @@ export function SettingsModelProbe() {
             </>
           ) : (
             <>
-              <div className="cr193-res-head">
-                <div className="cr193-res-title"><b>指纹库候选</b><span className="set-caption">{resNoteTitle}</span></div>
-                <span className="cr193-res-meta">{metaLine}</span>
-              </div>
               <div className="cr193-res-slot">
-                {banner && (
+                {historyMode ? (
+                  <div className="cr193-res-banner cr193-res-banner--info" role="status">
+                    <span className="cr193-btext" title={historyBannerText}>{historyBannerText}</span>
+                    <button type="button" className="cr193-link" onClick={exitHistoryView}>退出回看</button>
+                  </div>
+                ) : banner && (
                   <div className={`cr193-res-banner cr193-res-banner--${banner.tone}`} role="status">
                     {banner.tone === "warn" && <span className="cr193-bi" aria-hidden="true">!</span>}
                     <span className="cr193-btext">{banner.text}</span>
@@ -689,8 +839,8 @@ export function SettingsModelProbe() {
                           第一候选
                           {lowConfidence && <span className="cr193-badge cr193-badge--warn"><i className="cr193-bdot" aria-hidden="true" />置信度不足</span>}
                         </div>
-                        <div className="cr193-hero-name">{top.name}</div>
-                        <div className="cr193-hero-family">{familyLabel(top.familyName)} 家族</div>
+                        <div className="cr193-hero-name" title={top.name}>{top.name}</div>
+                        <div className="cr193-hero-family" title={`${familyLabel(top.familyName)} 家族`}>{familyLabel(top.familyName)} 家族</div>
                       </div>
                       <div className="cr193-hero-score">
                         <b className={withConfidence ? "" : "cr193-na"}>{withConfidence ? topPctText(top.probability) : "—"}</b>
@@ -711,8 +861,8 @@ export function SettingsModelProbe() {
                       {candidates.slice(1, 5).map((c, i) => (
                         <li key={c.modelId} className="cr193-cand-row">
                           <span className="cr193-rk">{i + 2}</span>
-                          <span className="cr193-nm">{c.name}</span>
-                          <span className="cr193-fm">{familyLabel(c.familyName)}</span>
+                          <span className="cr193-nm" title={c.name}>{c.name}</span>
+                          <span className="cr193-fm" title={familyLabel(c.familyName)}>{familyLabel(c.familyName)}</span>
                           {withConfidence && c.probability != null && (
                             <>
                               <span className="cr193-bar" aria-hidden="true"><i style={{ width: `${clampPct(c.probability)}%` }} /></span>
@@ -722,10 +872,7 @@ export function SettingsModelProbe() {
                         </li>
                       ))}
                     </ol>
-                    <div className="cr193-cand-rest">{restText}</div>
-                    <button type="button" className="cr193-link cr193-cand-toggle" data-cr193-cand="1" aria-expanded={candOpen} onClick={() => setCandOpen(v => !v)}>
-                      {candOpen ? "收起候选列表" : `查看全部 ${candidates.length} 个候选`} <Chevron open={candOpen} />
-                    </button>
+                    {hiddenRest > 0 && <div className="cr193-cand-rest">{restText}</div>}
                   </div>
                 </div>
               ) : shownReport ? (
@@ -740,40 +887,69 @@ export function SettingsModelProbe() {
                           : (shownReport.note || "没有足够的有效数字回复，无法给出候选模型。")}
                       </p>
                     </div>
-                    <button type="button" className="btn sm" disabled={running} onClick={() => void refreshAndRetry()}>换一组提示词并重测</button>
+                    {!historyMode && <button type="button" className="btn sm" disabled={running} onClick={() => void refreshAndRetry()}>换一组提示词并重测</button>}
                   </div>
                   <p className="cr193-res-foot-note">
                     {shownReport.state === "not_model" ? "该判定只检查数字序列形态，不能证明数字来源。" : "可检查该模型的协议与额度后重试；本次结果已写入历史记录。"}
                   </p>
                 </>
               ) : null}
-              {candOpen && shownReport && hasCandidates ? (
-                <div className="cr193-cand-pop" role="dialog" aria-label="全部候选模型">
-                  <div className="cr193-pop-head">
-                    <span>全部 {candidates.length} 个候选 · 按{withConfidence ? "库内相对概率" : "相似度"}排序</span>
-                    <button type="button" className="cr193-link" onClick={() => setCandOpen(false)}>收起候选列表 <Chevron open /></button>
-                  </div>
-                  <ol className="cr193-cand-list">
-                    {candidates.map((c, i) => (
-                      <li key={c.modelId} className="cr193-cand-row cr193-cand-row--pop">
-                        <span className="cr193-rk">{i + 1}</span>
-                        <span className="cr193-nm">{c.name}</span>
-                        <span className="cr193-fm">{familyLabel(c.familyName)}</span>
-                        {withConfidence && c.probability != null && (
-                          <>
-                            <span className="cr193-bar" aria-hidden="true"><i style={{ width: `${clampPct(c.probability)}%` }} /></span>
-                            <span className="cr193-pc">{i === 0 ? topPctText(c.probability) : rowPctText(c.probability)}</span>
-                          </>
-                        )}
-                      </li>
-                    ))}
-                  </ol>
-                </div>
-              ) : null}
             </>
           )}
         </div>
       </div>
+
+      {/* 历史记录浮层：最近 20 条，锚定历史记录按钮附近，不改卡片尺寸 */}
+      {historyOpen && (
+        <div className="cr193-hist-pop" role="dialog" aria-label="检测历史记录" data-cr193-hist-pop="1" data-scrollbar>
+          <div className="cr193-pop-head">
+            <span>检测历史 · 最近 20 次</span>
+            <button type="button" className="cr193-link" onClick={() => setHistoryOpen(false)}>收起历史记录</button>
+          </div>
+          {historyState === "loading" || historyState === "idle" ? (
+            <p className="cr193-hist-state">正在加载检测历史…</p>
+          ) : historyState === "error" ? (
+            <div className="cr193-hist-state cr193-hist-error" role="alert">
+              <span>历史记录读取失败</span>
+              <button type="button" className="cr193-link" onClick={() => void loadHistoryList()}>重试</button>
+            </div>
+          ) : !historyList || historyList.length === 0 ? (
+            <div className="cr193-hist-state">
+              <b>暂无检测记录</b>
+              <p className="set-caption">完成一次检测后会自动记录，仅保留最近 20 次。</p>
+            </div>
+          ) : (
+            <div className="cr193-hist-list" role="listbox" aria-label="检测历史记录">
+              {historyList.map(item => {
+                const label = historyLabel(item);
+                const conf = historyConfidence(item);
+                const target = `${item.providerName} · ${item.modelDisplayName || item.modelId}`;
+                const active = historyView?.id === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    className={`cr193-hist-row${active ? " active" : ""}`}
+                    role="option"
+                    aria-selected={active}
+                    disabled={historyLoadingId !== null}
+                    onClick={() => void pickHistory(item)}
+                  >
+                    <span className="cr193-hist-line">
+                      <b className="cr193-hist-name" title={label}>{label}</b>
+                      {conf && <span className="cr193-hist-conf">{conf}</span>}
+                    </span>
+                    <span className="cr193-hist-line cr193-hist-sub">
+                      <span className="cr193-hist-target" title={`${target} · ${fmtDateTime(item.createdAt)}`}>{target}</span>
+                      <span className="cr193-hist-meta" title={fmtDateTime(item.createdAt)}>{fmtShortTime(item.createdAt)} · {historyMeta(item)}</span>
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* 原题浮层：锚定在「展开原题」按钮附近，不改卡片尺寸 */}
       {promptOpen !== null && cards[promptOpen] && (

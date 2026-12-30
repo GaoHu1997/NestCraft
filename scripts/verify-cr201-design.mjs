@@ -289,16 +289,23 @@ try {
   const pop1 = await page.evaluate(() => ({ pop: !!document.querySelector('.prompt-pop'), geo: (() => { const sz = (s) => Math.round(document.querySelector(s).getBoundingClientRect().height); return JSON.stringify({ cfg: sz('.cfg'), page: sz('.probe-page') }); })(), meta: document.querySelectorAll('.cfg-meta').length }));
   await page.keyboard.press('Escape');
   await wait(120);
-  await page.locator('.cand-toggle').click();
-  await wait(180);
-  const pop2 = await page.evaluate(() => ({ pop: !!document.querySelector('.cand-pop'), rows: document.querySelectorAll('.cand-pop .cand-row').length, geo: (() => { const sz = (s) => Math.round(document.querySelector(s).getBoundingClientRect().height); return JSON.stringify({ cfg: sz('.cfg'), page: sz('.probe-page') }); })() }));
+  const noCand = await page.evaluate(() => ({ toggle: document.querySelectorAll('.cand-toggle, .cand-pop').length, hist: document.querySelectorAll('.hist-btn').length }));
+  check('B-cand 全部候选浮层已移除（无 .cand-toggle/.cand-pop），存在历史记录按钮', noCand.toggle === 0 && noCand.hist === 1, JSON.stringify(noCand));
+  await page.locator('.hist-btn').click();
+  await wait(200);
+  const pop2 = await page.evaluate(() => {
+    const pop = document.querySelector('.hist-pop'); const btn = document.querySelector('.hist-btn');
+    const a = btn.getBoundingClientRect(); const b = pop ? pop.getBoundingClientRect() : null;
+    const sz = (s) => Math.round(document.querySelector(s).getBoundingClientRect().height);
+    return { pop: !!pop, rows: document.querySelectorAll('.hist-pop .hist-row').length, near: !!b && ((b.top >= a.bottom && b.top - a.bottom <= 8) || (b.bottom <= a.top && a.top - b.bottom <= 8)), inView: !!b && b.left >= 0 && b.right <= innerWidth && b.top >= 0 && b.bottom <= innerHeight, geo: JSON.stringify({ cfg: sz('.cfg'), page: sz('.probe-page') }) };
+  });
   await page.keyboard.press('Escape');
   await wait(120);
   await page.locator('[data-act="refresh"]').click();
   await wait(220);
   const rAfter = await page.locator('.chal-prompt').allInnerTexts();
   const rState = await page.evaluate(() => ({ scene: document.body.dataset.scene, meta: document.querySelectorAll('.cfg-meta').length, badges: [...document.querySelectorAll('.chal .badge')].map((x) => x.textContent.trim()), geo: (() => { const sz = (s) => Math.round(document.querySelector(s).getBoundingClientRect().height); return JSON.stringify({ cfg: sz('.cfg'), page: sz('.probe-page') }); })() }));
-  check('B-overlay 原题/全部候选浮层仍可用且不改尺寸；「换一组提示词」仍整组替换三题并清空回待发送，无状态提示行', pop1.pop && pop1.geo === JSON.stringify({ cfg: 100, page: 522 }) && pop1.meta === 0 && pop2.pop && pop2.rows === 89 && pop2.geo === JSON.stringify({ cfg: 100, page: 522 }) && JSON.stringify(rBefore) !== JSON.stringify(rAfter) && new Set(rAfter).size === 3 && rState.scene === 'idle' && rState.meta === 0 && JSON.stringify(rState.badges) === JSON.stringify(['待发送', '待发送', '待发送']) && rState.geo === JSON.stringify({ cfg: 100, page: 522 }), JSON.stringify({ pop1, pop2, rState }));
+  check('B-overlay 原题浮层与历史记录浮层可用且不改尺寸；历史 8 条夹具锚定按钮附近并留在视口；「换一组提示词」仍整组替换三题并清空回待发送，无状态提示行', pop1.pop && pop1.geo === JSON.stringify({ cfg: 100, page: 522 }) && pop1.meta === 0 && pop2.pop && pop2.rows === 8 && pop2.near && pop2.inView && pop2.geo === JSON.stringify({ cfg: 100, page: 522 }) && JSON.stringify(rBefore) !== JSON.stringify(rAfter) && new Set(rAfter).size === 3 && rState.scene === 'idle' && rState.meta === 0 && JSON.stringify(rState.badges) === JSON.stringify(['待发送', '待发送', '待发送']) && rState.geo === JSON.stringify({ cfg: 100, page: 522 }), JSON.stringify({ pop1, pop2, rState }));
 
   // 检测页深色 + 390
   await entry('?design=probe-cr193&scene=one-failed&theme=dark', 390, 844);

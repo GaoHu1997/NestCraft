@@ -76,6 +76,8 @@ tokenizers = { version = "0.21", default-features = false, features = ["onig"] }
 ndarray = "0.17"
 # CR-150: built-in XLSX package metadata, windowed reads and minimal XML writes.
 knowledge_xlsx = { path = "src/commands/knowledge/native_office/xlsx" }
+# CR-224：模型检测三题整数指纹接入官方 lmfpd 引擎与参考数据（MIT）。
+lmfpd = "=0.4.0"
 
 # CR-184：数据库管理工作台直接移植自本机参考项目 NavKit（同一作者、同一技术栈）。
 # 以下依赖与参考项目 src-tauri/Cargo.toml 对齐；russh / quick-xml 因本项目已有旧版本而改名引入。

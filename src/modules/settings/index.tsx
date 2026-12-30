@@ -28,7 +28,7 @@ import "./cr164-abilities.css";
 import "./cr168-unified.css";
 
 const TABS = [
-  { id: "general", label: "通用", icon: "settings", sub: "用户信息、代码样式与服务器默认值。" },
+  { id: "general", label: "通用设置", icon: "settings", sub: "用户信息、代码样式与服务器默认值。" },
   // CR-196：归档会话（位于通用之后，可搜索查看/恢复/永久删除已归档会话）。
   { id: "archive", label: "归档会话", icon: "inbox", sub: "已归档的会话不会出现在项目与工作区的历史记录中；可在此按项目搜索、查看、恢复或永久删除。" },
   { id: "models", label: "模型管理", icon: "cpu", sub: "供应商、密钥、端点与模型配置。" },
@@ -38,7 +38,7 @@ const TABS = [
   // CR-099：Skill / MCP / Tools / 搜索 合并为「能力管理」内的四个页签。
   { id: "abilities", label: "能力管理", icon: "layers", sub: "统一管理智能体可用的技能、MCP 服务、内置工具与联网搜索" },
   // CR-157：应用级受管插件统一在设置中管理，知识库不再单独提供插件页。
-  { id: "plugins", label: "插件", icon: "puzzle", sub: "本机受管插件、下载进度与安装位置。" },
+  { id: "plugins", label: "插件管理", icon: "puzzle", sub: "本机受管插件、下载进度与安装位置。" },
 ];
 const ABILITY_TABS = [
   { id: "skill", label: "Skill", icon: "sparkles" },
@@ -237,7 +237,7 @@ export function SettingsCenter(props: { initialTab: string; initialPlugin?: Plug
       </section>
       {/* CR-068 S01/S02：右上角 X 关闭；左栏不再有「设置与账户」文案与关闭按钮。 */}
       <button type="button" className="set-icon-btn set-close" aria-label="关闭设置" title="关闭" onClick={requestClose}><SettingsIcon name="close" /></button>
-      {confirmClose && <SettingsConfirm title="放弃未保存的更改？" message={`通用页有 ${generalDirty.count} 项更改尚未保存，关闭后不会写入。`}
+      {confirmClose && <SettingsConfirm title="放弃未保存的更改？" message={`通用设置有 ${generalDirty.count} 项更改尚未保存，关闭后不会写入。`}
         onCancel={() => setConfirmClose(false)}
         onOk={() => { setConfirmClose(false); props.onClose(); }} />}
     </div>

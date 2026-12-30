@@ -106,7 +106,6 @@
 .cr193-res-title { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
 .cr193-res-title b { font-size: 13.5px; color: var(--ink); white-space: nowrap; }
 .cr193-res-title .set-caption { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.cr193-res-meta { font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .cr193-res-slot { height: 26px; display: flex; align-items: center; }
 .cr193-res-banner {
   width: 100%; height: 24px; display: flex; align-items: center; gap: 8px; padding: 0 8px;
@@ -156,25 +155,54 @@
 .cr193-cand-row .cr193-bar { height: 4px; }
 .cr193-pc { text-align: right; font-size: 11.5px; font-weight: 650; font-variant-numeric: tabular-nums; }
 .cr193-cand-rest { height: 18px; display: flex; align-items: center; font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.cr193-cand-toggle { font-size: 11.5px; height: 18px; }
-
-/* 全部候选浮层：JS 锚定在「查看全部」按钮附近（下方放不下翻到上方），不改卡片尺寸；
-   自身滚动由全局按需滚动条接管。 */
-.cr193-cand-pop {
-  position: fixed; left: 0; top: 0; z-index: 70; visibility: hidden;
-  width: min(430px, calc(100vw - 16px)); max-height: min(300px, calc(100vh - 24px)); overflow: auto;
-  background: var(--surface); border: 1px solid var(--line);
-  border-radius: 10px; box-shadow: var(--shadow-pop); padding: 8px 12px;
-}
 .cr193-pop-head {
   display: flex; align-items: center; justify-content: space-between; gap: 10px;
   margin-bottom: 5px; font-size: 11px; color: var(--muted);
 }
-.cr193-cand-pop .cr193-pop-head {
-  position: sticky; top: 0; z-index: 1; background: var(--surface);
-  padding: 2px 0 6px; margin-bottom: 0;
+
+/* CR-226：历史记录与重新匹配（原有效样本/用时位置）与浮层 */
+.cr193-res-tools { display: flex; align-items: center; gap: 6px; flex: none; }
+.cr193-match-btn {
+  height: 26px; padding: 0 8px; font-size: 11.5px; color: var(--ink-2);
+  display: inline-flex; align-items: center; gap: 4px; flex: none;
 }
-.cr193-cand-pop .cr193-cand-row { grid-template-columns: 22px minmax(0, 190px) minmax(0, 1fr) 90px 54px; height: 24px; }
+.cr193-match-btn[disabled] { opacity: .45; cursor: default; }
+.cr193-hist-btn {
+  height: 26px; padding: 0 8px; font-size: 11.5px; color: var(--ink-2);
+  display: inline-flex; align-items: center; gap: 4px; flex: none;
+}
+.cr193-hist-btn.active { color: var(--primary); border-color: var(--primary-line); background: var(--primary-soft); }
+.cr193-hist-btn[disabled] { opacity: .45; cursor: default; }
+.cr193-hist-pop {
+  position: fixed; left: 0; top: 0; z-index: 70; visibility: hidden;
+  width: min(392px, calc(100vw - 16px)); max-height: min(272px, calc(100vh - 24px)); overflow: auto;
+  background: var(--surface); border: 1px solid var(--line); border-radius: 10px;
+  box-shadow: var(--shadow-pop); padding: 8px 10px;
+}
+.cr193-hist-pop .cr193-pop-head {
+  position: sticky; top: 0; z-index: 1; background: var(--surface);
+  padding: 2px 2px 6px; margin-bottom: 2px;
+}
+.cr193-hist-list { display: flex; flex-direction: column; gap: 2px; }
+.cr193-hist-row {
+  display: block; width: 100%; border: 0; background: transparent; text-align: left;
+  padding: 6px 8px; border-radius: 8px; cursor: pointer; color: var(--ink); font: inherit;
+}
+.cr193-hist-row:hover { background: var(--surface-2); }
+.cr193-hist-row:focus-visible { outline: 2px solid var(--primary); outline-offset: -2px; }
+.cr193-hist-row.active { background: var(--primary-soft); }
+.cr193-hist-row:disabled { opacity: .6; cursor: default; }
+.cr193-hist-line { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; min-width: 0; }
+.cr193-hist-name { font-size: 12px; font-weight: 650; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.cr193-hist-conf { flex: none; font-size: 11px; font-weight: 650; font-variant-numeric: tabular-nums; color: var(--primary); }
+.cr193-hist-sub { margin-top: 2px; font-size: 11px; color: var(--muted); }
+.cr193-hist-target { font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.cr193-hist-meta { flex: none; font-size: 10.5px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.cr193-hist-state { margin: 0; padding: 14px 8px 12px; font-size: 11.5px; color: var(--muted); text-align: center; }
+.cr193-hist-state b { display: block; color: var(--ink); font-size: 12.5px; margin-bottom: 3px; }
+.cr193-hist-state .set-caption { margin: 0; }
+.cr193-hist-error { display: flex; align-items: center; justify-content: center; gap: 8px; color: var(--danger); }
+.cr193-hist-error .cr193-link { color: var(--danger); }
 
 /* ---------- 空态 / 运行中 / 不像语言模型 ---------- */
 .cr193-steps { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; padding-top: 6px; }
@@ -222,6 +250,8 @@
   .cr193-cfg-alert { height: auto; min-height: 18px; white-space: normal; }
   .cr193-chals { height: auto; }
   .cr193-sec-title .set-caption { display: none; }
+  .cr193-sec-head { height: auto; min-height: 26px; flex-wrap: wrap; row-gap: 4px; }
+  .cr193-sec-tools { width: 100%; justify-content: flex-end; }
   .cr193-chal-grid { grid-template-columns: 1fr; }
   .cr193-res { height: auto; min-height: 226px; }
   .cr193-res-banner { height: auto; min-height: 24px; }
@@ -230,7 +260,5 @@
   .cr193-cand { border-left: 0; padding-left: 0; border-top: 1px solid var(--line); padding-top: 10px; }
   .cr193-steps { grid-template-columns: 1fr; gap: 10px; }
   .cr193-state-block { flex-wrap: wrap; }
-  .cr193-hist-pop { width: min(372px, calc(100vw - 64px)); }
-  .cr193-cand-pop .cr193-cand-row { grid-template-columns: 22px minmax(0, 1.2fr) minmax(0, 1fr) 54px; }
-  .cr193-cand-pop .cr193-cand-row .cr193-bar { display: none; }
+  .cr193-hist-pop { width: min(392px, calc(100vw - 16px)); }
 }
