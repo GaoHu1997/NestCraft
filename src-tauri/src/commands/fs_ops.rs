@@ -140,6 +140,141 @@ pub async fn fs_path_exists(root_uri: String, rel_path: String) -> Result<bool, 
         .map_err(|e| e.to_string())?
 }
 
+/// 复制文件或目录到同根下的新路径；目标不得已存在，目标父目录必须存在。
+#[tauri::command]
+pub async fn fs_copy_path(root_uri: String, from_rel: String, to_rel: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || copy_path_sync(&root_uri, &from_rel, &to_rel))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+/// 在系统文件管理器中定位并选中指定路径（Windows 资源管理器 / macOS Finder / Linux 默认文件管理器）。
+#[tauri::command]
+pub async fn fs_reveal_path(root_uri: String, rel_path: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || reveal_path_sync(&root_uri, &rel_path))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+const COPY_MAX_ENTRIES: usize = 50_000;
+
+fn copy_path_sync(root_uri: &str, from_rel: &str, to_rel: &str) -> Result<(), String> {
+    let from = resolve(root_uri, from_rel)?;
+    let to = resolve(root_uri, to_rel)?;
+    if !from.exists() {
+        return Err("源路径不存在".into());
+    }
+    if to.exists() {
+        return Err("目标已存在同名文件或目录".into());
+    }
+    let meta = std::fs::symlink_metadata(&from).map_err(|e| format!("读取源路径失败：{}", e))?;
+    if meta.file_type().is_symlink() {
+        return Err("源路径为符号链接，已拒绝复制".into());
+    }
+    let to_parent = to.parent().ok_or("路径无效")?;
+    if !to_parent.is_dir() {
+        return Err("目标父目录不存在".into());
+    }
+    if meta.is_dir() {
+        let from_c = std::fs::canonicalize(&from).map_err(|e| format!("读取源路径失败：{}", e))?;
+        let parent_c = std::fs::canonicalize(to_parent).map_err(|e| format!("目标目录不可访问：{}", e))?;
+        if parent_c.starts_with(&from_c) {
+            return Err("不能将目录复制到其自身或子目录中".into());
+        }
+        if let Err(err) = copy_dir_tree(&from, &to) {
+            let _ = std::fs::remove_dir_all(&to);
+            return Err(err);
+        }
+        Ok(())
+    } else if meta.is_file() {
+        std::fs::copy(&from, &to).map_err(|e| format!("复制失败：{}", e))?;
+        Ok(())
+    } else {
+        Err("不支持复制该类型的路径".into())
+    }
+}
+
+/// 迭代式递归复制目录；拒绝符号链接，限制目录项总数，失败由调用方清理半成品。
+fn copy_dir_tree(src: &Path, dst: &Path) -> Result<(), String> {
+    use std::collections::VecDeque;
+    let mut queue: VecDeque<(PathBuf, PathBuf)> = VecDeque::new();
+    queue.push_back((src.to_path_buf(), dst.to_path_buf()));
+    let mut entries = 0usize;
+    while let Some((from_dir, to_dir)) = queue.pop_front() {
+        std::fs::create_dir(&to_dir).map_err(|e| format!("创建目录失败：{}", e))?;
+        let rd = std::fs::read_dir(&from_dir).map_err(|e| format!("读取目录失败：{}", e))?;
+        for ent in rd {
+            let ent = ent.map_err(|e| format!("读取目录项失败：{}", e))?;
+            let path = ent.path();
+            let meta = std::fs::symlink_metadata(&path).map_err(|e| format!("读取目录项失败：{}", e))?;
+            if meta.file_type().is_symlink() {
+                return Err("目录内含符号链接，已拒绝复制".into());
+            }
+            entries += 1;
+            if entries > COPY_MAX_ENTRIES {
+                return Err("目录项过多，已拒绝复制".into());
+            }
+            let target = to_dir.join(ent.file_name());
+            if meta.is_dir() {
+                queue.push_back((path, target));
+            } else if meta.is_file() {
+                std::fs::copy(&path, &target).map_err(|e| format!("复制失败：{}", e))?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn reveal_path_sync(root_uri: &str, rel_path: &str) -> Result<(), String> {
+    let target = resolve(root_uri, rel_path)?;
+    if !target.exists() {
+        return Err("路径不存在".into());
+    }
+    let clean = strip_windows_verbatim(&target);
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        // explorer 使用自有命令行解析，必须直接传 `/select,"路径"`，不能依赖标准参数加外层引号。
+        let arg = format!("/select,\"{}\"", clean.to_string_lossy());
+        std::process::Command::new("explorer.exe")
+            .raw_arg(arg)
+            .spawn()
+            .map_err(|e| format!("无法打开资源管理器：{}", e))?;
+        Ok(())
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .arg("-R")
+            .arg(&clean)
+            .spawn()
+            .map_err(|e| format!("无法打开访达：{}", e))?;
+        Ok(())
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let dir = if clean.is_dir() { clean } else { clean.parent().map(|p| p.to_path_buf()).unwrap_or(clean) };
+        std::process::Command::new("xdg-open")
+            .arg(&dir)
+            .spawn()
+            .map_err(|e| format!("无法打开文件管理器：{}", e))?;
+        Ok(())
+    }
+}
+
+fn strip_windows_verbatim(path: &Path) -> PathBuf {
+    let text = path.to_string_lossy();
+    if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+        return PathBuf::from(format!(r"\\{}", rest));
+    }
+    if let Some(rest) = text.strip_prefix(r"\\?\") {
+        if rest.len() >= 2 && rest.as_bytes()[1] == b':' {
+            return PathBuf::from(rest);
+        }
+    }
+    path.to_path_buf()
+}
+
 fn path_exists_sync(root_uri: String, rel_path: String) -> Result<bool, String> {
     let target = resolve(&root_uri, &rel_path)?;
     Ok(target.exists())
@@ -266,5 +401,43 @@ mod tests {
         assert!(create_file_sync(f.uri(), escape.clone()).is_err());
         assert!(create_dir_sync(f.uri(), escape.clone()).is_err());
         assert!(delete_path_sync(f.uri(), escape).is_err());
+    }
+
+    #[test]
+    fn copy_file_and_directory_tree_succeeds() {
+        let f = Fixture::new();
+        std::fs::write(f.join("a.txt"), "hello").unwrap();
+        copy_path_sync(&f.uri(), "a.txt", "b.txt").unwrap();
+        assert_eq!(std::fs::read_to_string(f.join("b.txt")).unwrap(), "hello");
+        assert_eq!(std::fs::read_to_string(f.join("a.txt")).unwrap(), "hello");
+
+        create_dir_sync(f.uri(), "src".into()).unwrap();
+        create_dir_sync(f.uri(), "src/nested".into()).unwrap();
+        std::fs::write(f.join("src/nested/x.txt"), "x").unwrap();
+        copy_path_sync(&f.uri(), "src", "src-copy").unwrap();
+        assert_eq!(std::fs::read_to_string(f.join("src-copy/nested/x.txt")).unwrap(), "x");
+        assert!(f.join("src/nested/x.txt").is_file());
+    }
+
+    #[test]
+    fn copy_path_rejects_existing_descendant_and_escape() {
+        let f = Fixture::new();
+        std::fs::write(f.join("a.txt"), "hello").unwrap();
+        std::fs::write(f.join("b.txt"), "other").unwrap();
+        let err = copy_path_sync(&f.uri(), "a.txt", "b.txt").unwrap_err();
+        assert!(err.contains("已存在"), "{}", err);
+        // 目标父目录不存在
+        assert!(copy_path_sync(&f.uri(), "a.txt", "no_dir/b.txt").is_err());
+        // 源不存在
+        assert!(copy_path_sync(&f.uri(), "ghost.txt", "g.txt").is_err());
+        // 目录不能复制进自身或子目录
+        create_dir_sync(f.uri(), "d".into()).unwrap();
+        let err = copy_path_sync(&f.uri(), "d", "d/inner").unwrap_err();
+        assert!(err.contains("自身") || err.contains("子目录"), "{}", err);
+        assert!(!f.join("d/inner").exists());
+        // 跨根越界
+        let escape = format!("../{}", crate::models::new_id("escape"));
+        assert!(copy_path_sync(&f.uri(), "a.txt", escape.clone()).is_err());
+        assert!(copy_path_sync(&f.uri(), escape, "x.txt".into()).is_err());
     }
 }

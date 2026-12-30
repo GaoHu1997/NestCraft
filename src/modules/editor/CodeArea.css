@@ -1,6 +1,27 @@
-/* 编码区：UI-CR125-v2，文件栏351px（180–480）＋保活编辑器/阅读区。 */
-
-.cda { position: relative; display: flex; height: 100%; min-height: 0; background: var(--paper); overflow: hidden; }
+/* 编码区：openidea / IntelliJ Islands 风格编码区配色；文件栏 351px（180–480）＋保活编辑器/阅读区。 */
+.cda {
+  --cda-editor-bg: #ffffff;
+  --cda-tab-selected: #e3ebfe;
+  --cda-tab-border: #a7c5ff;
+  --cda-tabs-border: #e9eaee;
+  --cda-tree-selected: #d0dffe;
+  --cda-tree-hover: rgba(0, 0, 0, .035);
+  --cda-find-mark: #fcd47e;
+  --cda-find-mark-ink: #080808;
+  --cda-find-count-bg: #e9eaee;
+  position: relative; display: flex; height: 100%; min-height: 0; background: var(--paper); overflow: hidden;
+}
+html[data-theme='dark'] .cda {
+  --cda-editor-bg: #191a1c;
+  --cda-tab-selected: #2e4d89;
+  --cda-tab-border: #4e6fbd;
+  --cda-tabs-border: #26282c;
+  --cda-tree-selected: #2a4371;
+  --cda-tree-hover: rgba(255, 255, 255, .045);
+  --cda-find-mark: #165e70;
+  --cda-find-mark-ink: #e3e4e8;
+  --cda-find-count-bg: #2e3238;
+}
 
 /* ---------- 左侧文件树 ---------- */
 
@@ -14,11 +35,11 @@
 .cda-tree-body { flex: 1 1 auto; min-height: 0; overflow: auto; padding: 2px 6px 12px; }
 
 .cda-tree-row { display: flex; align-items: center; gap: 5px; min-height: 26px; padding-right: 6px; border-radius: 5px; font-size: 13px; user-select: none; }
-.cda-tree-row:hover { background: var(--hover-bg); }
+.cda-tree-row:hover { background: var(--cda-tree-hover); }
 .cda-chevron { width: 12px; flex: 0 0 12px; color: var(--muted); font-size: 10px; text-align: center; user-select: none; }
 .cda-chevron.leaf { visibility: hidden; }
-.cda-tree-row svg { width: 14px; height: 14px; flex: 0 0 auto; color: var(--muted); }
-.cda-tree-row.dir svg { color: var(--accent); }
+.cda-chevron svg { width: 12px; height: 12px; flex: 0 0 auto; color: var(--muted); }
+.cda-tree-row .file-type-icon, .cda-tree-row > .oe-icon { width: 16px; height: 16px; flex: 0 0 16px; }
 .cda-tree-name { flex: 1 1 auto; min-width: 0; }
 .cda-loading { color: var(--muted); font-size: 12px; }
 
@@ -31,12 +52,33 @@
 .cda-hit-path { font-size: 12px; color: var(--blue-ink); }
 .cda-hit-text { font-size: 12px; color: var(--muted); }
 
+/* 项目内查找面板（openidea 式 Find in Files：按文件分组的命中列表） */
+.cda-find { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; background: var(--paper); }
+.cda-find-box { display: flex; align-items: center; gap: 6px; margin: 8px 8px 4px; padding: 0 8px; height: 32px; flex: 0 0 auto; border: 1px solid var(--input-line); border-radius: 6px; background: var(--paper); color: var(--muted); }
+.cda-find-box:focus-within { border-color: var(--accent); box-shadow: var(--ring); }
+.cda-find-input { flex: 1 1 auto; min-width: 0; height: 100%; border: none; outline: none; background: transparent; color: var(--ink); font: inherit; font-size: 12.5px; }
+.cda-find-clear { flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px; padding: 0; border: none; border-radius: 4px; background: transparent; color: var(--muted); cursor: pointer; }
+.cda-find-clear:hover { background: var(--hover-bg); color: var(--ink); }
+.cda-find-status { flex: 0 0 auto; padding: 2px 12px 6px; border-bottom: 1px solid var(--line-soft); color: var(--muted); font-size: 11px; line-height: 1.5; overflow-wrap: anywhere; }
+.cda-find-results { flex: 1 1 auto; min-height: 0; overflow: auto; padding: 4px 6px 14px; }
+.cda-find-empty { padding: 18px 10px; color: var(--muted); font-size: 12px; line-height: 1.6; text-align: center; }
+.cda-find-group { margin-top: 4px; }
+.cda-find-group-head { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; gap: 6px; padding: 4px 6px; background: var(--paper); color: var(--ink-2); font-size: 12px; font-weight: 600; }
+.cda-find-file { flex: 0 1 auto; min-width: 0; }
+.cda-find-dir { flex: 1 1 auto; min-width: 0; color: var(--muted); font-size: 11px; font-weight: 400; }
+.cda-find-count { flex: 0 0 auto; margin-left: auto; min-width: 18px; height: 16px; padding: 0 5px; border-radius: 8px; background: var(--cda-find-count-bg); color: var(--ink-2); font: 600 10px/16px var(--mono); text-align: center; }
+.cda-find-hit { display: flex; align-items: flex-start; gap: 8px; width: 100%; padding: 3px 8px 3px 6px; border: 0; border-radius: 4px; background: transparent; color: var(--ink); text-align: left; cursor: pointer; }
+.cda-find-hit:hover { background: var(--hover-bg); }
+.cda-find-line { flex: 0 0 auto; min-width: 26px; padding-top: 1px; color: var(--muted-2); font: 11px/1.5 var(--mono); text-align: right; font-variant-numeric: tabular-nums; }
+.cda-find-code { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink-2); font: 11.5px/1.55 var(--mono); }
+.cda-find-mark { padding: 0 1px; border-radius: 2px; background: var(--cda-find-mark); color: var(--cda-find-mark-ink); }
+
 /* ---------- 右侧编辑区 ---------- */
 
 .cda-main { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; min-height: 0; }
 
 /* CR-052：文件页签条不出现横向滚动条；溢出由共享 tab-overflow「更多」下拉承接。 */
-.cda-tabs-wrap { display: flex; align-items: stretch; height: 40px; flex: 0 0 40px; min-width: 0; border-bottom: 1px solid var(--line-soft); background: var(--panel-2); }
+.cda-tabs-wrap { display: flex; align-items: stretch; height: 40px; flex: 0 0 40px; min-width: 0; border-bottom: 1px solid var(--cda-tabs-border); background: var(--paper); }
 .cda-tabs { display: flex; align-items: center; gap: 2px; padding: 0 8px; height: 39px; flex: 1 1 0; min-width: 0; overflow: hidden; }
 .cda-tree-toggle { align-self: center; flex: none; margin-right: 8px; }
 .cda-send-ai-btn {
@@ -88,7 +130,7 @@
 .cda-tabs-empty { align-self: center; padding: 0 4px; }
 .cda-tab { display: inline-flex; align-items: center; gap: 6px; padding: 0 6px 0 10px; max-width: 200px; height: 28px; flex: 0 0 auto; border: 1px solid transparent; border-radius: 5px; font-size: 11.5px; user-select: none; }
 .cda-tab:hover { background: var(--hover-bg); }
-.cda-tab.active { background: var(--code-bg); border-color: var(--line-soft); font-weight: 500; }
+.cda-tab.active { background: var(--cda-tab-selected); border-color: var(--cda-tab-border); color: var(--ink); font-weight: 500; }
 .cda-tab-name { max-width: 150px; }
 .cda-dirty { width: 7px; height: 7px; border-radius: 50%; background: var(--blue-dot); flex: 0 0 auto; }
 .cda-tab-close { border: none; background: transparent; color: var(--muted); width: 18px; height: 18px; border-radius: 4px; font-size: 13px; line-height: 1; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; padding: 0; flex: 0 0 auto; }
@@ -100,9 +142,7 @@
 .cda-stage { position: relative; flex: 1 1 auto; min-height: 0; min-width: 0; overflow: hidden; }
 .cda-editor { position: absolute; inset: 0; }
 .cda-editor.hide { display: none; }
-.cda-editor .cm-editor { height: 100%; background: var(--code-bg); }
-.cda-editor .cm-gutters { background: var(--code-bg); color: var(--gutter-ink); border-right: 1px solid var(--line-soft); }
-.cda-editor .cm-scroller { font-family: Consolas, "Cascadia Mono", "JetBrains Mono", monospace; }
+.cda-editor .cm-editor { height: 100%; }
 
 .cda-empty-fill { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; background: var(--code-bg); }
 
@@ -133,7 +173,7 @@
 .cda-virtual-tree { padding-top: 0; padding-bottom: 0; }
 .cda-virtual-space { position: relative; min-width: 0; }
 .cda-virtual-row { position: absolute; left: 0; right: 0; width: 100%; height: 26px; min-height: 26px; border: 0; background: transparent; color: inherit; text-align: left; }
-.cda-virtual-row.active { background: var(--soft); color: var(--accent); }
+.cda-virtual-row.active { background: var(--cda-tree-selected); color: inherit; }
 .cda-virtual-tree:focus-visible .keyboard-lead { outline: 1px solid var(--accent); outline-offset: -1px; }
 .cda-more { color: var(--muted); font-size: 11px; }
 .cda-search-list .cda-hit { border: 0; background: transparent; color: inherit; text-align: left; width: 100%; }

@@ -11,3 +11,5 @@ export const createDir = (rootUri: string, relPath: string) => invoke<void>("fs_
 export const renamePath = (rootUri: string, fromRel: string, toRel: string) => invoke<void>("fs_rename", { rootUri, fromRel, toRel });
 export const deletePath = (rootUri: string, relPath: string) => invoke<void>("fs_delete_path", { rootUri, relPath });
 export const pathExists = (rootUri: string, relPath: string) => invoke<boolean>("fs_path_exists", { rootUri, relPath });
+export const copyPath = (rootUri: string, fromRel: string, toRel: string) => invoke<void>("fs_copy_path", { rootUri, fromRel, toRel });
+export const revealPath = (rootUri: string, relPath: string) => invoke<void>("fs_reveal_path", { rootUri, relPath });

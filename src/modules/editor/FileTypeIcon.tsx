@@ -1,9 +1,12 @@
-import type { CSSProperties } from "react";
-import { fileTypeFor } from "./file-types";
+import { Icon, fileIconName } from "./icons";
 import "./file-type-icon.css";
 
-export function FileTypeIcon({ path }: { path: string }) {
-  const type = fileTypeFor(path);
-  return <span className="file-type-icon" data-file-type={type.id} title={type.label} aria-hidden="true"
-    style={{ "--file-color": type.color } as CSSProperties}>{type.glyph}</span>;
+/** 文件类型图标：按 openidea 的文件名/扩展名映射渲染 SVG 图标（深/浅主题各有配色）。 */
+export function FileTypeIcon({ path, size = 16 }: { path: string; size?: number }) {
+  const name = path.replace(/\\/g, "/").split("/").pop() || path;
+  return (
+    <span className="file-type-icon" aria-hidden="true">
+      <Icon name={fileIconName(name)} size={size} />
+    </span>
+  );
 }

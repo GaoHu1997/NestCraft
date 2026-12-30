@@ -426,6 +426,8 @@ pub fn run() {
             commands::fs::ops::fs_rename,
             commands::fs::ops::fs_delete_path,
             commands::fs::ops::fs_path_exists,
+            commands::fs::ops::fs_copy_path,
+            commands::fs::ops::fs_reveal_path,
             commands::fs::fs_search,
             commands::fs::performance::fs_perf_dir_page,
             commands::fs::performance::fs_perf_search_start,

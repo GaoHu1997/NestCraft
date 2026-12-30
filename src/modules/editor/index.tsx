@@ -3,7 +3,7 @@
  * - 语言按文件名由 syntax.ts 选择；行号由 basicSetup 默认开启。
  * - 修改 mark dirty；Ctrl+S = fsWriteFile(rootUri, path, content)，成功清脏标记并 toast。
  * - 非文本扩展名（png/jpg/pdf/zip/exe…）显示只读提示 Empty。
- * - 主题跟随 html[data-theme]（MutationObserver）：深色 oneDark，浅色默认。
+ * - 主题跟随 html[data-theme]（MutationObserver）：浅/深两套 IntelliJ Islands 风格配色（editor-theme.ts）。
  * - 字号读取 setting editor.fontSize（默认 13）。
  * - 多页签：切换时保存各自 EditorState、模式与阅读/编辑滚动位置，切回恢复。
  * - UI-CR045-v1 / SC-045-04：Markdown 默认阅读，阅读只投影当前缓冲，CodeMirror 保活。
@@ -19,7 +19,8 @@ import { onLocate, takePendingLocate } from "@/modules/locate";
 import type { LocateDetail } from "@/modules/locate";
 import { undoDepth, redoDepth } from "@codemirror/commands";
 import { basicSetup } from "codemirror";
-import { oneDark } from "@codemirror/theme-one-dark";
+import { editorTheme } from "./editor-theme";
+import { indentGuides } from "./indent-guides";
 import * as api from "@/api";
 import { directoryPage } from "@/api/editor-performance";
 import { Icon } from "@/components/icons";
@@ -452,6 +453,7 @@ export function CodeArea({ rootUri, projectId, className, hideTree = false, visi
   const extensions = useMemo<Extension[]>(
     () => [
       basicSetup,
+      indentGuides,
       Prec.highest(keymap.of([
         { key: "Mod-s", run: () => { if (!visibleRef.current) return false; void saveActive(); return true; } },
         { key: "Mod-l", run: () => { if (!visibleRef.current) return false; return sendToAiRef.current(); } },
@@ -477,7 +479,7 @@ export function CodeArea({ rootUri, projectId, className, hideTree = false, visi
       view.dispatch({
         effects: [
           langComp.reconfigure(syncLang),
-          themeComp.reconfigure(themeRef.current === "dark" ? oneDark : []),
+          themeComp.reconfigure(editorTheme(themeRef.current)),
           fontComp.reconfigure(fontTheme(fontRef.current)),
         ],
       });
@@ -1049,6 +1051,7 @@ export function CodeArea({ rootUri, projectId, className, hideTree = false, visi
         <FileTree
           rootUri={rootUri}
           onOpenFile={(p, opts) => void openFile(p, opts)}
+          onLocateFile={(p, line) => void locateTargetRef.current(p, line)}
           onPathRemoved={handlePathsRemoved}
           onPathRenamed={handlePathRenamed}
           singleClickOpen={singleClickOpen}

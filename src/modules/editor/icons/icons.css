@@ -1,0 +1,21 @@
+/* 编码区图标（资产来自 openidea expui/openidea，许可见 THIRD_PARTY_LICENSES.md）。 */
+.oe-icon { flex: none; display: block; }
+.oe-mono { color: var(--icon-color, currentColor); }
+
+/* 彩色图标同时内联浅色与深色两套；默认浅色显示 light，html[data-theme="dark"] 显示 dark。 */
+.oe-icon .oe-light { display: inline; }
+.oe-icon .oe-dark { display: none; }
+html[data-theme="dark"] .oe-icon .oe-light { display: none; }
+html[data-theme="dark"] .oe-icon .oe-dark { display: inline; }
+
+.oe-symbol {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 12px;
+  font-family: var(--mono, ui-monospace, Consolas, monospace);
+  font-size: 12px;
+  line-height: 1;
+  color: var(--muted);
+}

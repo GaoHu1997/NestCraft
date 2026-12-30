@@ -33,6 +33,28 @@ registerSuffixes("powershell", "ps1 psm1 psd1");
 registerSuffixes("toml", "toml");
 registerSuffixes("properties", "properties ini cfg conf env");
 registerSuffixes("dockerfile", "dockerfile");
+registerSuffixes("ruby", "rb rake gemspec ru");
+registerSuffixes("lua", "lua luau");
+registerSuffixes("perl", "pl pm pod");
+registerSuffixes("r", "r");
+registerSuffixes("julia", "jl");
+registerSuffixes("haskell", "hs lhs");
+registerSuffixes("clojure", "clj cljs cljc edn");
+registerSuffixes("dart", "dart");
+registerSuffixes("objectivec", "m");
+registerSuffixes("objectivecpp", "mm");
+registerSuffixes("fsharp", "fs fsi fsx");
+registerSuffixes("ocaml", "ml mli");
+registerSuffixes("groovy", "groovy gvy gy gsh");
+registerSuffixes("protobuf", "proto");
+registerSuffixes("diff", "diff patch");
+registerSuffixes("http", "http rest");
+registerSuffixes("vb", "vb");
+registerSuffixes("swift", "swift");
+registerSuffixes("erlang", "erl hrl");
+registerSuffixes("sass", "sass");
+registerSuffixes("stylus", "styl");
+registerSuffixes("cmake", "cmake");
 
 const EMPTY_EXTENSION: Extension = [];
 const loadedModes = new Map<string, Extension>([["plain", EMPTY_EXTENSION]]);
@@ -57,8 +79,8 @@ const modeLoaders: Readonly<Record<string, () => Promise<Extension>>> = {
   go: () => import("@codemirror/legacy-modes/mode/go").then(m => streamExt(m.go)),
   yaml: () => import("@codemirror/legacy-modes/mode/yaml").then(m => streamExt(m.yaml)),
   xml: () => import("@codemirror/legacy-modes/mode/xml").then(m => streamExt(m.xml)),
-  html: () => import("@codemirror/legacy-modes/mode/xml").then(m => streamExt(m.html)),
-  css: () => import("@codemirror/legacy-modes/mode/css").then(m => streamExt(m.css)),
+  html: () => import("@codemirror/lang-html").then(m => m.html({ autoCloseTags: true })),
+  css: () => import("@codemirror/lang-css").then(m => m.css()),
   scss: () => import("@codemirror/legacy-modes/mode/css").then(m => streamExt(m.sCSS)),
   less: () => import("@codemirror/legacy-modes/mode/css").then(m => streamExt(m.less)),
   rust: () => import("@codemirror/legacy-modes/mode/rust").then(m => streamExt(m.rust)),
@@ -66,6 +88,28 @@ const modeLoaders: Readonly<Record<string, () => Promise<Extension>>> = {
   shell: () => import("@codemirror/legacy-modes/mode/shell").then(m => streamExt(m.shell)),
   powershell: () => import("@codemirror/legacy-modes/mode/powershell").then(m => streamExt(m.powerShell)),
   toml: () => import("@codemirror/legacy-modes/mode/toml").then(m => streamExt(m.toml)),
+  ruby: () => import("@codemirror/legacy-modes/mode/ruby").then(m => streamExt(m.ruby)),
+  lua: () => import("@codemirror/legacy-modes/mode/lua").then(m => streamExt(m.lua)),
+  perl: () => import("@codemirror/legacy-modes/mode/perl").then(m => streamExt(m.perl)),
+  r: () => import("@codemirror/legacy-modes/mode/r").then(m => streamExt(m.r)),
+  julia: () => import("@codemirror/legacy-modes/mode/julia").then(m => streamExt(m.julia)),
+  haskell: () => import("@codemirror/legacy-modes/mode/haskell").then(m => streamExt(m.haskell)),
+  clojure: () => import("@codemirror/legacy-modes/mode/clojure").then(m => streamExt(m.clojure)),
+  dart: () => import("@codemirror/legacy-modes/mode/clike").then(m => streamExt(m.dart)),
+  objectivec: () => import("@codemirror/legacy-modes/mode/clike").then(m => streamExt(m.objectiveC)),
+  objectivecpp: () => import("@codemirror/legacy-modes/mode/clike").then(m => streamExt(m.objectiveCpp)),
+  fsharp: () => import("@codemirror/legacy-modes/mode/mllike").then(m => streamExt(m.fSharp)),
+  ocaml: () => import("@codemirror/legacy-modes/mode/mllike").then(m => streamExt(m.oCaml)),
+  groovy: () => import("@codemirror/legacy-modes/mode/groovy").then(m => streamExt(m.groovy)),
+  protobuf: () => import("@codemirror/legacy-modes/mode/protobuf").then(m => streamExt(m.protobuf)),
+  diff: () => import("@codemirror/legacy-modes/mode/diff").then(m => streamExt(m.diff)),
+  http: () => import("@codemirror/legacy-modes/mode/http").then(m => streamExt(m.http)),
+  vb: () => import("@codemirror/legacy-modes/mode/vb").then(m => streamExt(m.vb)),
+  swift: () => import("@codemirror/legacy-modes/mode/swift").then(m => streamExt(m.swift)),
+  erlang: () => import("@codemirror/legacy-modes/mode/erlang").then(m => streamExt(m.erlang)),
+  sass: () => import("@codemirror/legacy-modes/mode/sass").then(m => streamExt(m.sass)),
+  stylus: () => import("@codemirror/legacy-modes/mode/stylus").then(m => streamExt(m.stylus)),
+  cmake: () => import("@codemirror/legacy-modes/mode/cmake").then(m => streamExt(m.cmake)),
   properties: () =>
     import("@codemirror/legacy-modes/mode/properties").then(m =>
       streamExt({

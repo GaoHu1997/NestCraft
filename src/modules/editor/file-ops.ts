@@ -24,3 +24,41 @@ export function invalidNameReason(name: string): string {
   if (name === "." || name === "..") return "名称不能为 . 或 ..";
   return "";
 }
+
+export interface FileClipboardEntry {
+  mode: "copy" | "cut";
+  path: string;
+  name: string;
+  isDir: boolean;
+}
+
+let fileClipboard: FileClipboardEntry | null = null;
+
+export function getFileClipboard(): FileClipboardEntry | null { return fileClipboard; }
+export function setFileClipboard(entry: FileClipboardEntry | null): void { fileClipboard = entry; }
+
+/** 复制/粘贴冲突时生成「名称 - 副本」「名称 - 副本 2」…候选名（由调用方检查磁盘是否存在）。 */
+export function copyNameCandidate(name: string, isDir: boolean, index: number): string {
+  if (index <= 0) return name;
+  const { base, ext } = isDir ? { base: name, ext: "" } : splitExtension(name);
+  return `${base} - 副本${index > 1 ? ` ${index}` : ""}${ext}`;
+}
+
+/** 复制路径到系统剪贴板；优先 Clipboard API，失败时回退到隐藏 textarea。 */
+export async function writeClipboardText(text: string): Promise<boolean> {
+  try {
+    if (navigator.clipboard?.writeText) { await navigator.clipboard.writeText(text); return true; }
+  } catch { /* 回退到 execCommand */ }
+  try {
+    const area = document.createElement("textarea");
+    area.value = text;
+    area.setAttribute("readonly", "");
+    area.style.position = "fixed";
+    area.style.left = "-9999px";
+    document.body.appendChild(area);
+    area.select();
+    const ok = document.execCommand("copy");
+    document.body.removeChild(area);
+    return ok;
+  } catch { return false; }
+}
