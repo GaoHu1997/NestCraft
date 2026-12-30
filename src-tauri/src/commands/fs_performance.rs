@@ -410,7 +410,7 @@ fn directory_page_with_missing_scoped(
             if reparse(&meta) {
                 continue;
             }
-            let path = item.path().to_string_lossy().into_owned();
+            let path = crate::commands::lsp::external::strip_windows_verbatim(&item.path()).to_string_lossy().into_owned();
             builder.push(Entry {
                 name,
                 path,
@@ -765,7 +765,7 @@ fn scan_file(path: &Path, query: &str, search: &Search, found: &mut usize) -> Re
             if newline {
                 if line_hit {
                     let hit = Hit {
-                        path: path.to_string_lossy().into_owned(),
+                        path: crate::commands::lsp::external::strip_windows_verbatim(path).to_string_lossy().into_owned(),
                         line_no: line,
                         line_text: prefix.clone(),
                     };
@@ -799,7 +799,7 @@ fn scan_file(path: &Path, query: &str, search: &Search, found: &mut usize) -> Re
     }
     if line_hit && *found < 100 {
         batch.push(Hit {
-            path: path.to_string_lossy().into_owned(),
+            path: crate::commands::lsp::external::strip_windows_verbatim(path).to_string_lossy().into_owned(),
             line_no: line,
             line_text: prefix,
         });

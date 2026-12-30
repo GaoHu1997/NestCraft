@@ -437,7 +437,7 @@ mod tests {
         assert!(!f.join("d/inner").exists());
         // 跨根越界
         let escape = format!("../{}", crate::models::new_id("escape"));
-        assert!(copy_path_sync(&f.uri(), "a.txt", escape.clone()).is_err());
-        assert!(copy_path_sync(&f.uri(), escape, "x.txt".into()).is_err());
+        assert!(copy_path_sync(&f.uri(), "a.txt", escape.as_str()).is_err());
+        assert!(copy_path_sync(&f.uri(), escape.as_str(), "x.txt").is_err());
     }
 }

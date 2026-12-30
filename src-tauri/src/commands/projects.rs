@@ -145,7 +145,7 @@ fn list_projects_inner(conn: &rusqlite::Connection) -> Result<Vec<Project>, Stri
                 id: r.get(0)?,
                 name: r.get(1)?,
                 kind: r.get(2)?,
-                root_uri: r.get(3)?,
+                root_uri: clean_stored_root_uri(&r.get::<_, String>(3)?),
                 icon: r.get(4)?,
                 icon_color: r.get(5)?,
                 created_at: r.get(6)?,
@@ -253,7 +253,7 @@ pub fn ensure_default_project(
     let dir = data_root.join(crate::storage_layout::DEFAULT_PROJECT_CATEGORY);
     std::fs::create_dir_all(&dir)
         .map_err(|e| format!("无法创建默认项目目录 {}：{e}", dir.display()))?;
-    let root_uri = dir.to_string_lossy().to_string();
+    let root_uri = clean_stored_root_uri(&dir.to_string_lossy());
     let existing = conn
         .query_row(
             "SELECT icon, iconColor, createdAt, updatedAt FROM project WHERE id=?1",
@@ -546,13 +546,21 @@ fn validated_project_name(name: &str) -> Result<&str, String> {
     Ok(name)
 }
 
+/// 清理 Windows canonicalize 产生的 `\\?\` / `\\?\UNC\` 前缀，保证项目根在前后端一致（也避免 LSP 把
+/// `\\?\D:\...` 中的 `?` 当作 URI 查询串）。
+fn clean_stored_root_uri(raw: &str) -> String {
+    crate::commands::lsp::external::strip_windows_verbatim(Path::new(raw))
+        .to_string_lossy()
+        .to_string()
+}
+
 fn accessible_project_directory(root_uri: &str) -> Result<PathBuf, String> {
     let canonical =
         std::fs::canonicalize(root_uri.trim()).map_err(|_| "项目目录不可访问".to_string())?;
     if !canonical.is_dir() || std::fs::read_dir(&canonical).is_err() {
         return Err("项目根必须是可访问的目录".into());
     }
-    Ok(canonical)
+    Ok(crate::commands::lsp::external::strip_windows_verbatim(&canonical))
 }
 
 /// CR-059：pub(crate) 供内置 AI 工具复用同一套更新校验（与 UI 命令语义一致）。
@@ -573,7 +581,7 @@ pub(crate) fn update_project_inner(
     let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
     let mut project = tx.query_row(
         "SELECT id, name, type, rootUri, icon, iconColor, createdAt, updatedAt FROM project WHERE id=?1", [id],
-        |r| Ok(Project { id: r.get(0)?, name: r.get(1)?, kind: r.get(2)?, root_uri: r.get(3)?, icon: r.get(4)?, icon_color: r.get(5)?, created_at: r.get(6)?, updated_at: r.get(7)?, owner: String::new(), description: String::new(), tags: Vec::new(), story_total: 0, story_done: 0, running_count: 0 }),
+        |r| Ok(Project { id: r.get(0)?, name: r.get(1)?, kind: r.get(2)?, root_uri: clean_stored_root_uri(&r.get::<_, String>(3)?), icon: r.get(4)?, icon_color: r.get(5)?, created_at: r.get(6)?, updated_at: r.get(7)?, owner: String::new(), description: String::new(), tags: Vec::new(), story_total: 0, story_done: 0, running_count: 0 }),
     ).map_err(|_| "项目不存在".to_string())?;
     let duplicate: i64 = tx
         .query_row(

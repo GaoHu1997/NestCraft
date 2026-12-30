@@ -235,13 +235,22 @@ function buildMissMessage(scope: string, lspRes: LspNavResult | null): string {
   if (lspRes?.status === "indexing") {
     return lspRes.message || "语言分析服务正在后台建立项目与依赖包索引，请稍候几秒再试";
   }
-  if (lspRes?.status === "degraded" && lspRes.message) {
-    return `未找到定义（${lspRes.message}）`;
+  if (lspRes?.status === "degraded") {
+    return lspRes.message ? `未找到定义（${lspRes.message}）` : "未找到定义（语言分析服务异常，请查看「设置 → 插件管理」中的插件状态）";
+  }
+  if (lspRes?.status === "uninstalled") {
+    return lspRes.message || "未找到定义：尚未安装对应语言分析插件，请在「设置 → 插件管理」安装";
+  }
+  if (lspRes?.status === "unsupported") {
+    return lspRes.message || "未找到定义：当前文件类型暂无可用语言分析插件";
   }
   if (lspRes?.engineReady) {
     return "未找到定义（项目源码与当前已配置的本地依赖仓库中均未定位到该符号，请确认对应依赖包已缓存在本地仓库）";
   }
-  return "未找到定义（若为外部包内注解或工具类，请在「设置 → 插件」安装并配置对应语言插件）";
+  if (!lspRes) {
+    return "未找到定义（语言分析服务调用失败，请稍后重试；如持续失败请检查「设置 → 插件管理」中的语言插件状态）";
+  }
+  return "未找到定义（语言分析服务尚未就绪，请稍候再试；如持续失败请检查「设置 → 插件管理」中的语言插件安装与配置）";
 }
 
 /* ---------------- 跳转编排 ---------------- */

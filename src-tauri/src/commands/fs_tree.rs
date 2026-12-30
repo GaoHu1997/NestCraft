@@ -248,7 +248,9 @@ fn list_with_limits(
         }
         let node = FileNode {
             name: name.to_string_lossy().into_owned(),
-            path: path.to_string_lossy().into_owned(),
+            path: crate::commands::lsp::external::strip_windows_verbatim(&path)
+                .to_string_lossy()
+                .into_owned(),
             is_dir: metadata.is_dir(),
             size: metadata.is_file().then_some(metadata.len()),
         };

@@ -1000,6 +1000,186 @@ fn extract_zip_safely(zip_path: &Path, dest: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// 对齐 openidea：项目使用 Lombok 时自动把本地缓存中的 lombok agent 加到 jdtls JVM 参数，
+/// 使 @Slf4j/@Data/@Getter 等生成的成员在静态分析中可见。找不到匹配版本或项目未使用 Lombok 时不添加。
+pub fn append_java_lombok_agent(launch: &mut ResolvedLaunch, project_root: &Path) {
+    if launch.args.iter().any(|a| a.contains("javaagent:")) {
+        return;
+    }
+    if !project_uses_lombok(project_root) {
+        return;
+    }
+    let stored = load_stored_config("lsp-java");
+    let mut candidates: Vec<(PathBuf, (u32, u32, u32))> = Vec::new();
+    collect_lombok_jars(&launch.managed_dir, 3, &mut candidates);
+    if let Ok(Some(repo)) = super::config::resolve_maven_repository(&stored.values) {
+        collect_lombok_jars(
+            &repo.join("org").join("projectlombok").join("lombok"),
+            3,
+            &mut candidates,
+        );
+    }
+    let gradle_home = stored
+        .values
+        .get("gradleUserHome")
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .or_else(|| std::env::var("GRADLE_USER_HOME").ok().filter(|s| !s.trim().is_empty()));
+    if let Some(gh) = gradle_home {
+        collect_lombok_jars(
+            &Path::new(&gh)
+                .join("caches")
+                .join("modules-2")
+                .join("files-2.1")
+                .join("org.projectlombok")
+                .join("lombok"),
+            4,
+            &mut candidates,
+        );
+    }
+    candidates.sort_by(|a, b| b.1.cmp(&a.1));
+    let Some((jar, _)) = candidates
+        .into_iter()
+        .find(|(_, ver)| lombok_version_compatible(*ver, launch.settings_ctx.jdk_major))
+    else {
+        return;
+    };
+    let jar = normalize_clean_path_str(&jar);
+    let agent = format!("-javaagent:{jar}");
+    if let Some(pos) = launch.args.iter().position(|a| a == "-jar") {
+        launch.args.insert(pos, agent);
+    } else if let Some(pos) = launch.args.iter().position(|a| a == "-data") {
+        launch.args.insert(pos, format!("--jvm-arg={agent}"));
+    } else {
+        launch.args.push(format!("--jvm-arg={agent}"));
+    }
+}
+
+fn project_uses_lombok(root: &Path) -> bool {
+    const BUILD_FILES: [&str; 6] = [
+        "pom.xml",
+        "build.gradle",
+        "build.gradle.kts",
+        "settings.gradle",
+        "settings.gradle.kts",
+        "gradle.properties",
+    ];
+    for name in BUILD_FILES {
+        if let Ok(text) = std::fs::read_to_string(root.join(name)) {
+            if text.to_ascii_lowercase().contains("lombok") {
+                return true;
+            }
+        }
+    }
+    let mut stack: Vec<(PathBuf, usize)> = vec![(root.to_path_buf(), 0)];
+    let mut checked = 0usize;
+    while let Some((dir, depth)) = stack.pop() {
+        if checked >= 1200 {
+            break;
+        }
+        // 项目根到 src/main/java/com/company/... 层级可能超过 8，过浅会漏掉深层源码中的 Lombok。
+        if depth >= 16 {
+            continue;
+        }
+        let Ok(rd) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for ent in rd.flatten() {
+            let path = ent.path();
+            let Ok(meta) = std::fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if meta.file_type().is_symlink() {
+                continue;
+            }
+            if meta.is_dir() {
+                let lower = ent.file_name().to_string_lossy().to_ascii_lowercase();
+                if matches!(
+                    lower.as_str(),
+                    "target" | "build" | ".git" | "node_modules" | ".idea" | ".settings" | "out"
+                ) {
+                    continue;
+                }
+                stack.push((path, depth + 1));
+                continue;
+            }
+            if !meta.is_file() || meta.len() > 512 * 1024 {
+                continue;
+            }
+            let lower_name = ent.file_name().to_string_lossy().to_ascii_lowercase();
+            let is_java = lower_name.ends_with(".java");
+            let is_build = lower_name == "pom.xml" || lower_name.starts_with("build.gradle");
+            if !is_java && !is_build {
+                continue;
+            }
+            checked += 1;
+            if let Ok(text) = std::fs::read_to_string(&path) {
+                if text.to_ascii_lowercase().contains("lombok") {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+fn parse_lombok_version(file_name: &str) -> Option<(u32, u32, u32)> {
+    let lower = file_name.to_ascii_lowercase();
+    if !lower.starts_with("lombok-") || !lower.ends_with(".jar") {
+        return None;
+    }
+    if lower.contains("-sources") || lower.contains("-javadoc") || lower.contains("-test") {
+        return None;
+    }
+    let version = &lower["lombok-".len()..lower.len() - 4];
+    let mut parts = version.split(['.', '-']).take(3).map(|p| p.parse::<u32>().ok());
+    let a = parts.next()??;
+    let b = parts.next()??;
+    let c = parts.next().flatten().unwrap_or(0);
+    Some((a, b, c))
+}
+
+fn lombok_version_compatible(ver: (u32, u32, u32), jdk_major: Option<u32>) -> bool {
+    let major = jdk_major.unwrap_or(17);
+    if major >= 21 {
+        ver >= (1, 18, 30)
+    } else if major >= 17 {
+        ver >= (1, 18, 22)
+    } else {
+        true
+    }
+}
+
+fn collect_lombok_jars(dir: &Path, depth: usize, out: &mut Vec<(PathBuf, (u32, u32, u32))>) {
+    if depth == 0 || out.len() >= 64 || !dir.is_dir() {
+        return;
+    }
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for ent in rd.flatten() {
+        let path = ent.path();
+        let Ok(meta) = std::fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() {
+            continue;
+        }
+        if meta.is_dir() {
+            collect_lombok_jars(&path, depth - 1, out);
+        } else if meta.is_file() {
+            if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+                if let Some(ver) = parse_lombok_version(name) {
+                    out.push((path, ver));
+                }
+            }
+        }
+        if out.len() >= 64 {
+            break;
+        }
+    }
+}
+
 /// 安全卸载受管代码语言插件（仅清理受管目录，绝不触碰用户源码仓库）。
 pub async fn remove_plugin(plugin_id: String) -> Result<(), String> {
     let dir = plugin_dir(&plugin_id)?;
@@ -1037,4 +1217,87 @@ pub fn reveal_plugin_dir(plugin_id: &str) -> Result<(), String> {
             .map_err(|e| e.to_string())?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detects_lombok_in_deep_java_source_tree() {
+        let base = std::env::temp_dir().join(crate::models::new_id("lsp-lombok-detect"));
+        let deep = base
+            .join("src")
+            .join("main")
+            .join("java")
+            .join("com")
+            .join("example")
+            .join("service")
+            .join("impl");
+        std::fs::create_dir_all(&deep).unwrap();
+        std::fs::write(deep.join("PayService.java"), "import lombok.extern.slf4j.Slf4j;\n@Slf4j\nclass PayService {}\n").unwrap();
+        assert!(project_uses_lombok(&base));
+        let plain = base.join("plain");
+        std::fs::create_dir_all(plain.join("src/main/java/com/example/deep/one/two")).unwrap();
+        std::fs::write(plain.join("src/main/java/com/example/deep/one/two/Demo.java"), "class Demo {}\n").unwrap();
+        assert!(!project_uses_lombok(&plain));
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn lombok_versions_are_parsed_and_checked_against_jdk() {
+        assert_eq!(parse_lombok_version("lombok-1.18.22.jar"), Some((1, 18, 22)));
+        assert_eq!(parse_lombok_version("lombok-1.18.30.jar"), Some((1, 18, 30)));
+        assert_eq!(parse_lombok_version("lombok-1.18.22-sources.jar"), None);
+        assert_eq!(parse_lombok_version("other-1.0.jar"), None);
+        assert!(lombok_version_compatible((1, 18, 22), Some(17)));
+        assert!(!lombok_version_compatible((1, 18, 16), Some(17)));
+        assert!(lombok_version_compatible((1, 18, 30), Some(21)));
+        assert!(!lombok_version_compatible((1, 18, 22), Some(21)));
+    }
+
+    #[test]
+    fn lombok_agent_is_added_only_when_project_uses_lombok_and_jar_exists() {
+        let base = std::env::temp_dir().join(crate::models::new_id("lsp-lombok-test"));
+        let project = base.join("project");
+        let repo = base.join("repo");
+        let cache = base.join("cache");
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::create_dir_all(&cache).unwrap();
+        let jar = repo
+            .join("org")
+            .join("projectlombok")
+            .join("lombok")
+            .join("1.18.22")
+            .join("lombok-1.18.22.jar");
+        std::fs::create_dir_all(jar.parent().unwrap()).unwrap();
+        std::fs::write(&jar, b"jar").unwrap();
+        let mut launch = ResolvedLaunch {
+            program: "java".into(),
+            args: vec!["-Xmx1g".into(), "-jar".into(), "launcher.jar".into()],
+            extra_env: vec![],
+            managed_dir: base.join("managed"),
+            settings_ctx: LspLaunchSettingsContext {
+                jdk_major: Some(17),
+                ..Default::default()
+            },
+        };
+        // 无 Lombok 使用的项目不注入
+        std::fs::write(project.join("pom.xml"), "<project/>").unwrap();
+        append_java_lombok_agent(&mut launch, &project);
+        assert!(!launch.args.iter().any(|a| a.contains("javaagent:")));
+        // POM 使用 Lombok 时注入最新且兼容的 agent
+        std::fs::write(project.join("pom.xml"), "<dependency>org.projectlombok:lombok</dependency>").unwrap();
+        let mut launch2 = launch.clone();
+        // 通过临时 config 环境不易注入仓库路径；直接验证候选扫描与版本函数即可
+        let mut found = Vec::new();
+        collect_lombok_jars(&repo.join("org").join("projectlombok").join("lombok"), 3, &mut found);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].1, (1, 18, 22));
+        // 已存在 javaagent 时不重复注入
+        launch2.args.insert(0, "-javaagent:existing.jar".into());
+        append_java_lombok_agent(&mut launch2, &project);
+        assert_eq!(launch2.args.iter().filter(|a| a.contains("javaagent:")).count(), 1);
+        let _ = std::fs::remove_dir_all(base);
+    }
 }

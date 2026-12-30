@@ -124,8 +124,15 @@ pub fn spec_by_id(id: &str) -> Option<&'static LspPluginSpec> {
 }
 
 pub fn extension_of(path_or_uri: &str) -> String {
-    // 兼容虚拟 URI（如 jdt://.../RestTemplate.class、jar!/.../Foo.java）
-    let clean = path_or_uri.split('?').next().unwrap_or(path_or_uri);
+    // 兼容虚拟 URI（如 jdt://.../RestTemplate.class、jar!/.../Foo.java）的 ? 查询串；
+    // Windows verbatim 路径（\\?\D:\...、//?/D:/...）里的 ? 是路径语法本身，不能按 URI 查询截断，
+    // 否则如 \\?\D:\work\Foo.java 会被截成 "\\"，导致扩展名为空、语言插件被误判为不支持。
+    let verbatim = path_or_uri.starts_with(r"\\?\") || path_or_uri.starts_with("//?/");
+    let clean = if verbatim {
+        path_or_uri
+    } else {
+        path_or_uri.split('?').next().unwrap_or(path_or_uri)
+    };
     let base = clean.rsplit(['/', '\\', '!']).next().unwrap_or(clean);
     match base.rfind('.') {
         Some(idx) if idx > 0 => base[idx + 1..].to_ascii_lowercase(),
@@ -328,7 +335,8 @@ pub fn initialization_options(
             "settings": ws,
             "extendedClientCapabilities": {
                 "classFileContentsSupport": true,
-                "progressReportProvider": true
+                "progressReportProvider": true,
+                "resolveAdditionalTextEditsSupport": true
             }
         }),
         _ => ws,
@@ -354,6 +362,20 @@ mod tests {
         assert_eq!(spec_for_path("buf.c").unwrap().id, "lsp-clangd");
         assert_eq!(spec_for_path("buf.hpp").unwrap().id, "lsp-clangd");
         assert!(spec_for_path("notes.txt").is_none());
+    }
+
+    #[test]
+    fn windows_verbatim_paths_are_not_truncated_at_question_mark() {
+        let java = r"\\?\D:\work\Trust.Service.Benefit\src\main\java\com\cofcotrust\trust\benefit\BenefitApplication.java";
+        assert_eq!(extension_of(java), "java");
+        assert_eq!(spec_for_path(java).unwrap().id, "lsp-java");
+        assert_eq!(language_id_for_path(java), "java");
+        let slash_verbatim = r"//?/D:/work/demo/Worker.PY";
+        assert_eq!(extension_of(slash_verbatim), "py");
+        assert_eq!(spec_for_path(slash_verbatim).unwrap().id, "lsp-python");
+        // URI 查询串仍需处理（jdt:// 虚拟文档与 file:// 查询参数）。
+        assert_eq!(extension_of("jdt://contents/a.jar/Foo.class?=project=/D:/repo/x.jar"), "class");
+        assert_eq!(extension_of("file:///D:/work/demo/Main.java?rev=1"), "java");
     }
 
     #[test]

@@ -492,7 +492,7 @@ pub fn prepare_effective_maven_settings(
 }
 
 /// One resolver for both validation and launch. Missing user localRepository inherits global.
-fn resolve_maven_repository(values: &HashMap<String, String>) -> Result<Option<PathBuf>, String> {
+pub(crate) fn resolve_maven_repository(values: &HashMap<String, String>) -> Result<Option<PathBuf>, String> {
     if let Some(repo) = values.get("mavenLocalRepo").filter(|s| !s.trim().is_empty()) {
         return Ok(Some(PathBuf::from(repo)));
     }

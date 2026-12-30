@@ -277,7 +277,10 @@ impl LspManager {
 
         let cache = lsp_cache_dir(&short_hash(&root_key), plugin_id)
             .map_err(|e| ("degraded".to_string(), e))?;
-        let launch = resolve_launch(plugin_id, &cache)?;
+        let mut launch = resolve_launch(plugin_id, &cache)?;
+        if plugin_id == "lsp-java" {
+            installer::append_java_lombok_agent(&mut launch, &root_path);
+        }
         let ws_settings = workspace_settings(plugin_id, &launch.managed_dir, &launch.settings_ctx);
         let init_opts = initialization_options(plugin_id, &launch.managed_dir, &launch.settings_ctx);
 
@@ -332,8 +335,15 @@ impl LspManager {
             }
         });
 
+        // openidea 对 jdtls 首次导入给予较长等待（其 READY_TIMEOUT 240s）；冷启动加载 OSGi 与 Maven
+        // 工程时 30s 容易超时误判失败，Java 使用 240s，其余语言维持 30s。
+        let init_timeout = if plugin_id == "lsp-java" {
+            Duration::from_secs(240)
+        } else {
+            Duration::from_secs(30)
+        };
         let init_res = transport
-            .request("initialize", init_params, Duration::from_secs(30))
+            .request("initialize", init_params, init_timeout)
             .await;
         let init_value = match init_res {
             Ok(v) => v,
@@ -922,7 +932,7 @@ fn nav_diag_file(root_path: &Path, doc_path: &str) -> String {
         })
 }
 
-const JAVA_IMPORT_WAIT: Duration = Duration::from_secs(10);
+const JAVA_IMPORT_WAIT: Duration = Duration::from_secs(30);
 
 #[tauri::command]
 pub async fn lsp_prewarm(root_uri: String) -> Result<bool, String> {
@@ -1067,30 +1077,45 @@ pub async fn lsp_navigate(
         }
     }
 
-    // 首次点击发生在项目导入完成前时，等待真实导入信号，再重绑已打开文档并重试。
-    if first_err.is_none()
-        && targets.is_empty()
+    // 首次点击发生在项目导入完成前时，JDT.LS 可能返回空或请求超时；等待真实导入信号，
+    // 再重绑已打开文档并重试，避免冷启动首点被误报为「未找到定义」或降级超时。
+    // 注意也覆盖「查询期间 ServiceReady 才到达」的情况：此时首查已超时/为空，但应立刻重试一次。
+    if targets.is_empty()
         && inst.needs_import_binding()
-        && !inst.service_ready.load(Ordering::Acquire)
         && inst.transport.is_alive()
+        && (!service_ready_before || !inst.service_ready.load(Ordering::Acquire))
     {
         let wait_start = Instant::now();
         let deadline = wait_start + JAVA_IMPORT_WAIT;
-        while Instant::now() < deadline {
-            if inst.service_ready.load(Ordering::Acquire) || !inst.transport.is_alive() {
-                break;
-            }
+        while !inst.service_ready.load(Ordering::Acquire)
+            && Instant::now() < deadline
+            && inst.transport.is_alive()
+        {
             tokio::time::sleep(Duration::from_millis(200)).await;
         }
         waited_ms = wait_start.elapsed().as_millis() as u64;
         if inst.service_ready.load(Ordering::Acquire) {
             rebound = inst.ensure_bound_after_import().await;
-            if let Ok(list) =
-                query_nav(&inst, &root_key, method, relation, &uri, line, character).await
-            {
-                targets = list;
+            first_err = None;
+            // ServiceReady 刚到达时 JDT 仍可能正在完成索引，单次 10s 查询可能再次超时；
+            // 有界重试最多 3 次，直到得到响应或服务退出。
+            for attempt in 0..3 {
+                match query_nav(&inst, &root_key, method, relation, &uri, line, character).await {
+                    Ok(list) => {
+                        targets = list;
+                        first_err = None;
+                        break;
+                    }
+                    Err(e) => {
+                        first_err = Some(e);
+                        if attempt == 2 || !inst.transport.is_alive() {
+                            break;
+                        }
+                        tokio::time::sleep(Duration::from_millis(500)).await;
+                    }
+                }
             }
-            if targets.is_empty() {
+            if targets.is_empty() && first_err.is_none() {
                 if let Some((alt_line, alt_char)) = alt {
                     if let Ok(list) =
                         query_nav(&inst, &root_key, method, relation, &uri, alt_line, alt_char).await
@@ -1147,20 +1172,28 @@ pub async fn lsp_navigate(
     }
 
     let service_ready_after = inst.service_ready.load(Ordering::Acquire);
-    let result = if let Some(err) = first_err {
+    let result = if !targets.is_empty() {
         LspNavResult {
-            engine_ready: false,
+            engine_ready: true,
             plugin_id: Some(spec.id.into()),
-            status: "degraded".into(),
-            message: Some(err),
-            targets: vec![],
+            status: "ready".into(),
+            message: None,
+            targets,
         }
-    } else if targets.is_empty() && inst.needs_import_binding() && !service_ready_after {
+    } else if inst.needs_import_binding() && !service_ready_after && inst.transport.is_alive() {
         LspNavResult {
             engine_ready: false,
             plugin_id: Some(spec.id.into()),
             status: "indexing".into(),
             message: Some("Java 语言服务正在后台建立 Maven 依赖与源码索引，请稍候几秒再试".into()),
+            targets: vec![],
+        }
+    } else if let Some(err) = first_err {
+        LspNavResult {
+            engine_ready: false,
+            plugin_id: Some(spec.id.into()),
+            status: "degraded".into(),
+            message: Some(err),
             targets: vec![],
         }
     } else {

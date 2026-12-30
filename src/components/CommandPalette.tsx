@@ -210,7 +210,7 @@ export function CommandPalette(props: {
         key: "cmd:settings-plugins",
         category: "command",
         icon: "code",
-        title: "打开设置 → 插件（多语言 LSP 与文档引擎）",
+        title: "打开设置 → 插件管理（多语言 LSP 与文档引擎）",
         subtitle: "管理 Java / Python / C# / TS 等代码语义分析插件",
         badge: "设置",
         run: () => { onClose(); onOpenSettings("plugins"); },

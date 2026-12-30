@@ -92,3 +92,15 @@ parent: FEAT-007
 - UI 准入：不涉及新布局、样式、文案或交互控件，沿用 UI-CR160-v2 现有索引状态与提示通道，无需新增 UI 设计稿；`UI-SCROLL-001` 不适用（未新增或调整滚动容器）。DB 不适用。
 - 实现位置：`src-tauri/src/commands/lsp/{mod.rs,diag.rs,registry.rs,transport.rs}`、`src-tauri/src/lib.rs`、`src/modules/editor/navigation/{lspClient.ts,goto.ts}`、`src/modules/editor/index.tsx`。
 - 验证结果：见 [REPORT-BUG072](../../Test/REPORT-BUG072-Java注解跳转修复验证.md)（技术验证、真实 jdtls 探测、未验证范围与用户验收状态以该报告为准）。
+
+## BUG-082：Java 注解/外部依赖类 Ctrl+点击未找到定义（verbatim 路径与 Java 插件能力修复，2026-12-30）
+
+- 来源：用户反馈「ctrl + 左键点击注解、SpringApplication 等，提示未找到定义（若为外部包内注解或工具类，请在「设置 → 插件」安装并配置对应语言插件）这里也需要参考 openidea 调整，插件系统不满足的也同步修改即可」。
+- 归属：FEAT-007 → 本 Story（唯一父项不变）；关联 [CR-170](../../PRD/CR-170-Java插件注解工具类跳转修复与语言插件显式参数配置.md)、[BUG-072](../../PRD/BUG-072-Java注解与依赖类跳转位置及导入绑定修复.md)、[BUG-082](../../PRD/BUG-082-Java注解跳转verbatim路径截断与插件能力修复.md)／[LLD-BUG082](../../LLD/LLD-BUG082-Java注解跳转verbatim路径与插件能力修复.md)。
+- 状态：**验证中/待验收**（代码修复完成；真实 jdtls 探测、隔离真实应用路径与导航验证、`tsc`/`cargo check --lib`/`--lib --tests` 通过；最终调试构建复核、释出包与用户验收待完成；未提交、未打包、未发布）。
+- 根因摘要：用户项目根与目录项为 Windows verbatim 路径（`\\?\D:\...`），`registry.rs::extension_of` 以 `split('?')` 去 URI 查询把 `\\?\` 的 `?` 截断，扩展名为空导致 `spec_for_path` 判为不支持，`lsp_status` 返回 `unsupported`、`lsp_navigate` 提前返回且无诊断日志；同时 Java 插件缺口：未按 openidea 在 Lombok 项目自动加载 lombok agent、jdtls `initialize` 30s 超时短于冷导入约 30.8s、首次导航超时未等待 `ServiceReady`、失败提示笼统。
+- 修复摘要：`extension_of` 保护 verbatim 路径；项目根（读/写）与目录分页/搜索/目录树输出统一剥离 `\\?\`；`append_java_lombok_agent` 在项目使用 Lombok 时从受管目录/Maven 仓库/Gradle 缓存选择 JDK 兼容的最新 `lombok-*.jar` 注入 `-javaagent`；Java `initialize` 超时 240s、首次未就绪等待 30s 并重绑重试、未就绪且存活返回 `indexing`；`buildMissMessage` 按状态输出真实原因；`resolveAdditionalTextEditsSupport=true`。
+- 验收标准：`AC-BUG082-01～06`，以 [BUG-082](../../PRD/BUG-082-Java注解跳转verbatim路径截断与插件能力修复.md) 为唯一验收正文。
+- UI 准入：无新增布局/控件/滚动容器，仅失败提示文案按状态准确化，沿用 UI-CR160-v2 提示通道，`UI-SCROLL-001` 不适用；DB 不适用。
+- 实现位置：`src-tauri/src/commands/lsp/{registry.rs,installer.rs,config.rs,mod.rs}`、`src-tauri/src/commands/{projects.rs,fs_performance.rs,fs.rs,fs_tree.rs,fs_ops.rs}`、`src/modules/editor/navigation/goto.ts`。
+- 验证结果：见 [REPORT-BUG082](../../Test/REPORT-BUG082-Java注解跳转verbatim路径与插件能力修复验证.md)。

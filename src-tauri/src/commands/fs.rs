@@ -81,7 +81,9 @@ fn fs_list_dir_sync(root_uri: &str, rel_path: &str) -> Result<Vec<FileNode>, Str
         }
         out.push(FileNode {
             name: ent.file_name().to_string_lossy().to_string(),
-            path: path.to_string_lossy().to_string(),
+            path: crate::commands::lsp::external::strip_windows_verbatim(&path)
+                .to_string_lossy()
+                .to_string(),
             is_dir: meta.is_dir(),
             size: if meta.is_file() {
                 Some(meta.len())
@@ -262,7 +264,9 @@ fn fs_search_sync(
             };
             if line.to_lowercase().contains(&q_lower) {
                 hits.push(SearchHit {
-                    path: path.to_string_lossy().to_string(),
+                    path: crate::commands::lsp::external::strip_windows_verbatim(&path)
+                        .to_string_lossy()
+                        .to_string(),
                     line_no: (i + 1) as i64,
                     line_text: line.chars().take(200).collect(),
                 });
