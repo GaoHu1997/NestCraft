@@ -133,7 +133,7 @@ fn verify_rerun_access(
     if run_id.trim().is_empty() || run_id.len() > 200 {
         return Err("RERUN_SOURCE_INVALID：请提供有效的失败运行标识".into());
     }
-    let original = run::get(conn, intent.project_id, run_id)?;
+    let original = run::get_light(conn, intent.project_id, run_id)?;
     if original.summary.flow_id != intent.flow_id
         || require_failed && original.summary.status != "failed"
     {
@@ -173,7 +173,7 @@ fn replay_start(
     if rerun_of.is_some() {
         store::run_access(conn, intent.project_id, &run_id)?;
     }
-    run::get(conn, intent.project_id, &run_id).map(Some)
+    run::get_light(conn, intent.project_id, &run_id).map(Some)
 }
 
 fn draft_for_action_with_origin(
@@ -400,6 +400,19 @@ pub(crate) fn capture_inputs(
     root: &str,
     definition: &FlowDefinition,
 ) -> Result<(Value, Option<SourceScope>, Option<scope::FrozenScope>), String> {
+    match capture_inputs_inner(root,definition) {
+        Err(reason) if super::refactor_report::applies(definition) => {
+            files::root(root)?;
+            Ok((json!({"__assessmentInputFailure":reason}),None,None))
+        },
+        result => result,
+    }
+}
+
+fn capture_inputs_inner(
+    root:&str,
+    definition:&FlowDefinition,
+) -> Result<(Value, Option<SourceScope>, Option<scope::FrozenScope>), String> {
     let mut snapshots = files::snapshots(root, definition)?;
     append_reverse_baseline(root, definition, &mut snapshots, None)?;
     append_forward_requirement_context(root, definition, &mut snapshots)?;
@@ -590,7 +603,7 @@ fn commit_start_with_origin(
         "current_draft_started",
         json!({"revision":intent.revision,"requestId":intent.request_id,"rerunOf":rerun_of}),
     )?;
-    let detail = run::get(&tx, pid, &run_id)?;
+    let detail = run::get_light(&tx, pid, &run_id)?;
     tx.commit().map_err(|error| error.to_string())?;
     Ok((detail, true))
 }

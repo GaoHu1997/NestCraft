@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { ModelCandidate, SdkState } from "@/api";
 import { CronEditor } from "./CronEditor";
+import { DeliverableEditor, DeliverableManifest } from "./Deliverables.tsx";
+import { isDeliverableResultNode } from "./deliverables.ts";
 import { NodeTerminalConfig } from "./NodeTerminalConfig";
 import { ReviewInspector } from "./ReviewInspector";
 import { projectFiles } from "./api";
@@ -124,10 +126,12 @@ interface Props {
   onChange: (node: FlowNode) => void; onEdgeChange: (edge: FlowEdge) => void;
   onDependenciesChange?: (nodeId: string, upstreamIds: string[]) => void;
   onDecisionPathsChange?: (nodeId: string, passTo: string, returnTo: string) => void;
+  onSelectNode?: (nodeId: string) => void;
+  templateMode?: boolean;
   disabled: boolean; models?: ModelCandidate[]; clis?: SdkState[]; executors?: import("./types").OrchestrationExecutor[]; capabilitiesLoading?: boolean; reviewClis?: string[]; issues: ValidationIssue[]; normalizeOnOpen?: boolean;
 }
 
-export function NodeInspector({ projectId, node, edge, definition, onChange, onEdgeChange, onDependenciesChange, onDecisionPathsChange, disabled, models = [], clis = [], executors = [], capabilitiesLoading = false, reviewClis = [], issues, normalizeOnOpen = false }: Props) {
+export function NodeInspector({ projectId, node, edge, definition, onChange, onEdgeChange, onDependenciesChange, onDecisionPathsChange, onSelectNode, templateMode = false, disabled, models = [], clis = [], executors = [], capabilitiesLoading = false, reviewClis = [], issues, normalizeOnOpen = false }: Props) {
   if (edge) return <div className="orch-inspector-body">
     <p className="orch-sub">{definition.nodes.find(item => item.id === edge.from)?.title} → {definition.nodes.find(item => item.id === edge.to)?.title}</p>
     <p className="orch-note">{edge.kind === "return" ? "评审不通过时沿此线退回，目标和次数在判断节点配置。" : edge.condition === "true" ? "判断通过时继续到后继节点。" : edge.condition === "false" ? "判断不通过时进入此路径。" : "上游完成后激活此连线，等待全部前置结果。"}</p>
@@ -136,6 +140,8 @@ export function NodeInspector({ projectId, node, edge, definition, onChange, onE
   if (!node) return <div className="orch-empty"><b>选择节点或连线</b><p>查看并编辑触发方式、任务配置和连接条件。</p></div>;
   const config = node.config;
   const readOnlyAnalysis = isRefactorAssessmentFlow(definition);
+  const assessmentV2 = readOnlyAnalysis && definition.nodes.find(item => item.type === "start")?.config.templateId === "refactor-assessment@2";
+  const supplementDecision = assessmentV2 && node.id === "decision";
   const patch = (changes: Record<string, unknown>) => onChange({ ...node, config: { ...config, ...changes } });
   const members = Array.isArray(config.members) ? config.members as ReviewMember[] : [];
   const primary = node.type === "review" ? members[0] : undefined;
@@ -187,7 +193,7 @@ export function NodeInspector({ projectId, node, edge, definition, onChange, onE
       <option value="">{invalidReverseMode ? "请选择有效逆向目标" : "请选择"}</option><option value="augment-existing">增补已有需求（默认）</option><option value="source-only">仅源码逆向</option>
     </select>{invalidReverseMode ? <span className="orch-error" role="alert">当前逆向目标缺失或不受支持；请选择后再运行。</span> : <><span className="orch-hint">{reverseMode === "source-only" ? "仅冻结源码作为输入；不读平台需求基线、不生成增补计划。" : "启动时冻结已有史诗／特性／用户故事／AC及资料基线；优先复用，确认遗漏才新增。"}</span>
       <p className="orch-note">保留用户原件与历史运行；更改仅影响新run。</p></>}</div>}
-    {node.type === "start" && <CronEditor value={config} onChange={value => onChange({ ...node, config: value })} disabled={disabled} />}
+    {node.type === "start" && (templateMode ? <p className="orch-note orch228-template-note">仅编辑模板草稿，不创建任务、不运行流程、不启用定时。</p> : <CronEditor value={config} onChange={value => onChange({ ...node, config: value })} disabled={disabled} />)}
     {node.type === "join" && <div className="orch-field"><label htmlFor="orch-join-mode">汇聚方式</label><select id="orch-join-mode" value={String(config.mode ?? "local")} onChange={event => patch({ mode: event.target.value })}><option value="local">等待全部上游完成</option><option value="model">模型汇总</option></select><span className="orch-hint">等待全部被激活的上游完成，再继续执行下游。</span></div>}
     {executionNode && <>
       <div className="orch-fields-row orch-executor-fields">
@@ -212,6 +218,7 @@ export function NodeInspector({ projectId, node, edge, definition, onChange, onE
       <div className="orch-field"><label htmlFor="orch-node-input">输入资料</label><textarea id="orch-node-input" rows={2} value={String(config.input ?? "")} onChange={event => patch({ input: event.target.value })} /></div>
       <div className="orch-field"><label htmlFor="orch-node-reference">参考信息</label><textarea id="orch-node-reference" rows={2} value={String(config.reference ?? "")} onChange={event => patch({ reference: event.target.value })} /></div>
       <div className="orch-field"><label htmlFor="orch-node-output">输出结果</label><input id="orch-node-output" aria-description="输出文件或结果名称" value={String(config.outputLabel ?? "")} onChange={event => patch({ outputLabel: event.target.value })} /></div>
+      <DeliverableEditor node={node} onChange={onChange} disabled={disabled} />
       <details className="orch-execution-advanced"><summary>执行范围与重试</summary>
         <InputFiles projectId={projectId} value={config.inputFiles} onChange={paths => patch({ inputFiles: paths })} disabled={disabled} />
         {usesExecutionCli(node) && <><div className="orch-field"><label htmlFor="orch-permission">文件权限</label>{readOnlyAnalysis ? <><input id="orch-permission" readOnly value="规划模式 · 只读" /><span className="orch-hint">此模板固定只读，只能读取冻结源码，不能写入项目或需求。</span></> : <><select id="orch-permission" disabled={selectorDisabled} value={permission} aria-invalid={selection.stalePermission} onChange={event => patchExecutor({ permission: event.target.value })}>
@@ -219,7 +226,8 @@ export function NodeInspector({ projectId, node, edge, definition, onChange, onE
           {permissions.map(option => <option key={option.id} value={option.id}>{option.name}</option>)}
         </select>{selection.stalePermission && <span className="orch-error">当前执行器不支持所选权限，请选择可用范围。</span>}</>}</div>
           {node.type === "exec" && !readOnlyAnalysis && <NodeTerminalConfig projectId={projectId} node={node} definition={definition} permission={permission} disabled={disabled} onPatch={patch} />}
-          <div className="orch-fields-row"><div className="orch-field"><label htmlFor="orch-timeout">超时（分钟）</label><input id="orch-timeout" type="number" min={1 / 60} max={1440} step="any" value={Number(config.timeoutSec ?? 1800) / 60} onChange={event => patch({ timeoutSec: Math.round(Number(event.target.value) * 60) })} /></div><div className="orch-field"><label htmlFor="orch-retries">失败重试次数</label><input id="orch-retries" type="number" min={0} max={3} value={Number(config.retries ?? 0)} onChange={event => patch({ retries: Number(event.target.value) })} /></div></div>
+          {/* CR-222：节点执行不设时长上限，不再提供「超时（分钟）」；保留失败重试次数。 */}
+          <div className="orch-fields-row"><div className="orch-field"><label htmlFor="orch-retries">失败重试次数</label><input id="orch-retries" type="number" min={0} max={3} value={Number(config.retries ?? 0)} onChange={event => patch({ retries: Number(event.target.value) })} /></div></div>
           {readOnlyAnalysis ? <p className="orch-note">分析结果只在本次运行中返回，不生成项目 Markdown 草稿，也不写入需求树。</p> : <><label className="orch-check"><input type="checkbox" checked={config.outputDraft === true} onChange={event => patch({ outputDraft: event.target.checked })} />输出存为新 Markdown 草稿</label>
           <p className="orch-hint">使用独立文件，不覆盖输入；未接纳的结果保持草稿状态。</p></>}
         </>}
@@ -227,7 +235,8 @@ export function NodeInspector({ projectId, node, edge, definition, onChange, onE
         <div className="orch-field"><label htmlFor="orch-node-rationale">选择理由</label><textarea id="orch-node-rationale" rows={2} value={String(config.rationale ?? "")} onChange={event => patch({ rationale: event.target.value })} /></div>
       </details>
     </>}
-    {node.type === "branch" && !isParallelBranch(node) && <>
+    {supplementDecision && <><div className="orch-field"><label htmlFor="orch-supplement-source">判断依据</label><input id="orch-supplement-source" readOnly value="宿主定向补充决策（非分数门槛）" /></div><p className="orch-note">无可补材料、无新进展或已达三版则结束；仅授权冻结路径内的具体缺口最多补充两次。低分与未评分均不阻断报告。</p></>}
+    {node.type === "branch" && !isParallelBranch(node) && !supplementDecision && <>
       <div className="orch-field"><label htmlFor="orch-source">判断依据</label>{singleReview ? <input id="orch-source" readOnly value="上游评审结论" /> : <select id="orch-source" value={String(config.source ?? "")} onChange={event => patch({ source: event.target.value })}><option value="">请选择上游评审结论</option>{conditionSources.map(item => <option key={item.id} value={item.id}>{item.title}</option>)}</select>}{returnTo && !conditionSources.some(item => item.id === config.source && item.type === "review") && <span className="orch-error">退回判断必须使用上游评审结论。</span>}</div>
       <div className="orch-field"><label htmlFor="orch-pass-to">{continueAfterLimit ? "通过或耗尽后继续" : "通过后"}</label><select id="orch-pass-to" value={passTo} aria-label="通过后前往" onChange={event => onDecisionPathsChange?.(node.id, event.target.value, returnTo)}><option value="" disabled>请选择后继节点</option>{definition.nodes.filter(item => item.id !== node.id && item.type !== "start" && !incoming.has(item.id)).map(item => <option key={item.id} value={item.id}>{item.title}</option>)}</select></div>
       <div className="orch-field"><label htmlFor="orch-return-to">{directedRework ? "无法定位责任时返回" : "不通过时返回"}</label><select id="orch-return-to" value={returnTo} onChange={event => onDecisionPathsChange?.(node.id, passTo, event.target.value)}><option value="" disabled>请选择退回节点</option>{definition.nodes.filter(item => incoming.has(item.id) && (!["start", "end", "branch", "review"].includes(item.type) || directedRework && isParallelBranch(item))).map(item => <option key={item.id} value={item.id}>{item.title}</option>)}</select></div>
@@ -238,7 +247,9 @@ export function NodeInspector({ projectId, node, edge, definition, onChange, onE
     </>}
     {node.type === "system" && <><div className="orch-field"><label htmlFor="orch-system-action">动作类型</label><select id="orch-system-action" value={String(config.action ?? "checkpoint")} onChange={event => patch({ action: event.target.value })}>{Object.entries(systemActions).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></div><div className="orch-field"><label htmlFor="orch-system-output">输出结果</label><input id="orch-system-output" value={String(config.outputLabel ?? "")} onChange={event => patch({ outputLabel: event.target.value })} /></div><InputFiles projectId={projectId} value={config.inputFiles} onChange={paths => patch({ inputFiles: paths })} disabled={disabled} /><p className="orch-note">本地动作使用本次运行固定的输入，不调用模型。</p></>}
     {node.type === "human" && <><div className="orch-field"><label>确认人</label><input value="本机用户" disabled /></div>{[["approvalScope", "核对范围"], ["passRule", "通过规则"], ["checklist", "人工核对清单"]].map(([key, label]) => <div className="orch-field" key={key}><label htmlFor={`orch-human-${key}`}>{label}</label><textarea id={`orch-human-${key}`} value={String(config[key] ?? "")} onChange={event => patch({ [key]: event.target.value })} rows={3} /></div>)}<p className="orch-note">等待本机用户填写理由并决定；运行总时限仍生效。</p></>}
-    {node.type === "end" && <><p className="orch-note">所有抵达此处的节点完成后，本次运行结束。业务结果是否接纳，在对应页面处理。</p><details><summary>结束方式</summary><div className="orch-field"><label htmlFor="orch-end">结束状态</label><select id="orch-end" value={String(config.status ?? "succeeded")} onChange={event => patch({ status: event.target.value })}><option value="succeeded">成功</option><option value="failed">失败</option><option value="waiting_human">待人工</option></select><span className="orch-hint">历史人工收尾可保留，新增模板默认自动结束。</span></div></details></>}
+    {node.type === "end" && (readOnlyAnalysis ? <p className="orch-note">交付分析报告和覆盖结论，不自动派发任务、执行重构或登记需求。流程结束不代表报告验收或重构设计已确认。</p> : <><p className="orch-note">所有抵达此处的节点完成后，本次运行结束。业务结果是否接纳，在对应页面处理。</p><details><summary>结束方式</summary><div className="orch-field"><label htmlFor="orch-end">结束状态</label><select id="orch-end" value={String(config.status ?? "succeeded")} onChange={event => patch({ status: event.target.value })}><option value="succeeded">成功</option><option value="failed">失败</option><option value="waiting_human">待人工</option></select><span className="orch-hint">历史人工收尾可保留，新增模板默认自动结束。</span></div></details></>)}
     <Dependencies node={node} definition={definition} disabled={disabled} onChange={onDependenciesChange} />
-  </fieldset></div>;
+  </fieldset>
+    {isDeliverableResultNode(node) && <DeliverableManifest definition={definition} onSelectNode={onSelectNode} />}
+  </div>;
 }

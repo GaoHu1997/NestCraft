@@ -641,7 +641,7 @@ pub fn build_definition(
         y: 20.,
         config: json!({
             "trigger":"manual","catchUp":"skip","overlap":"skip","queueLimit":1,
-            "maxRunMinutes":120,"parallelism":2,"templateRef":direction
+            "parallelism":2,"templateRef":direction
         }),
     }];
     let mut edges = vec![];

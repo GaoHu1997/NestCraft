@@ -314,9 +314,14 @@ pub(super) async fn execute(
         },
     };
 
-    // PreparedDriver 自身处理取消并保持固定 1200 秒 turn 上限；本层仅以原 deadline 再收紧。
-    let prompt_result =
-        match tokio::time::timeout_at(deadline, driver.prompt(prompt, cancel.clone())).await {
+    // CR-222：编排节点与运行均不设时长上限。本轮等待沿用节点截止（无上限时为远未来哨兵），
+    // 不再套用普通会话的固定 1200 秒 turn 上限；仍可被 abort / 手动停止取消。
+    let prompt_result = match tokio::time::timeout_at(
+        deadline,
+        driver.prompt_until(prompt, cancel.clone(), deadline),
+    )
+    .await
+    {
             Ok(Ok(result)) => Ok(result),
             Ok(Err(error)) => Err(error.message),
             Err(_) => Err("timeout：执行器请求超过编排节点截止时间".into()),

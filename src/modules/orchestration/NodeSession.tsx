@@ -125,9 +125,11 @@ function ArchivedToolRow({ row }: { row: ArchivedTool }) {
   </article>;
 }
 
-export function NodeSession({ projectId, runId, taskName, node, messages, error, approvals, active, readOnly, onRetry, onBack }: {
+export function NodeSession({ projectId, runId, taskName, node, messages, error, approvals, active, readOnly, onRetry, onBack, detailState = "ready", detailError = "", onRetryDetail }: {
   projectId: string; runId: string; taskName: string; node: NodeRun; messages: NodeMessage[] | null; error: string;
   approvals: NodeToolApprovalState; active: boolean; readOnly: boolean; onRetry: () => void; onBack: () => void;
+  /* CR-227：节点最终输出按需读取的状态；缺省 ready 表示节点已完整（旧调用方与夹具兼容）。 */
+  detailState?: "loading" | "error" | "ready"; detailError?: string; onRetryDetail?: () => void;
 }) {
   const backButton = useRef<HTMLButtonElement>(null), root = useRef<HTMLElement>(null);
   useStableOverflowGutter(root, ".cr143-archive-stream");
@@ -150,12 +152,14 @@ export function NodeSession({ projectId, runId, taskName, node, messages, error,
        <span className="cr143-readonly-badge">历史消息只读</span>
      </header>
      {error && <div className="cr143-run-alert error" role="alert">无法读取节点会话：{error}<button type="button" className="orch-btn" onClick={onRetry}>重试</button></div>}
+     {detailState === "error" && <div className="cr143-run-alert error" role="alert">无法读取节点输出：{detailError || "未知错误"}<button type="button" className="orch-btn" onClick={onRetryDetail}>重试</button></div>}
     <div className="cr143-session-body cr143-archive-stream" data-session-key={node.id}>
       <NodeToolApprovalPanel projectId={projectId} runId={runId} taskName={taskName} node={node} state={approvals} active={active} readOnly={readOnly} />
-      {messages === null ? !error && <div className="cr143-run-empty" role="status">正在读取本次尝试的会话…</div> : rows.length ? archive.map(row => row.kind === "text" ? <ArchivedText key={row.message.id} message={row.message} projectId={projectId} fallbackCli={executors} /> : <ArchivedToolRow key={row.id} row={row} />) : final ? <>
+      {detailState === "loading" ? <div className="cr143-run-empty" role="status">正在读取本次尝试的会话…</div>
+        : messages === null ? !error && <div className="cr143-run-empty" role="status">正在读取本次尝试的会话…</div> : rows.length ? archive.map(row => row.kind === "text" ? <ArchivedText key={row.message.id} message={row.message} projectId={projectId} fallbackCli={executors} /> : <ArchivedToolRow key={row.id} row={row} />) : final ? <>
         <p className="cr143-session-notice">该尝试未记录中间过程，仅显示已有最终结果。</p>
         <ArchivedText message={final} projectId={projectId} fallbackCli={executors} />
-      </> : <div className="cr143-run-empty"><h2>该尝试没有会话记录</h2><p>当前没有会话记录。</p></div>}
+      </> : detailState === "error" ? null : <div className="cr143-run-empty"><h2>该尝试没有会话记录</h2><p>当前没有会话记录。</p></div>}
     </div>
     <footer className="cr143-session-foot">节点会话由本次运行管理，可返回流程图继续查看。</footer>
   </section>;

@@ -24,6 +24,11 @@ pub fn validate(def: &FlowDefinition) -> Vec<ValidationIssue> {
     if def.schema_version != 1 {
         add("SCHEMA", "流程版本格式不受支持".into(), None);
     }
+    if def.reverse_template_version() == Some(9)
+        && (!def.uses_reverse_quality_contract() || start_config(def)["reverseTransport"] != "frozen-facts-v1")
+    {
+        add("REVERSE_QUALITY_CONTRACT", "reverse@9必须使用动作质量合同及冻结事实传输".into(), Some("start".into()));
+    }
     if !matches!(def.direction.as_str(), "forward" | "reverse") {
         add("DIRECTION", "编排方向必须是正向或逆向".into(), None);
     }
@@ -134,13 +139,13 @@ pub fn validate(def: &FlowDefinition) -> Vec<ValidationIssue> {
                 {
                     add("SCHEDULE", "补偿或重叠策略无效".into(), Some(n.id.clone()));
                 }
-                if !(1..=1440).contains(&cfg_u64(&n.config, "maxRunMinutes", 120))
-                    || !(1..=100).contains(&cfg_u64(&n.config, "queueLimit", 1))
+                // CR-222：运行与节点均不设时长上限；旧定义里的 maxRunMinutes 保留但不再校验、不再生效。
+                if !(1..=100).contains(&cfg_u64(&n.config, "queueLimit", 1))
                     || !(1..=8).contains(&cfg_u64(&n.config, "parallelism", 2))
                 {
                     add(
                         "LIMIT",
-                        "总时长1～1440分钟、队列1～100、项目并发1～8".into(),
+                        "队列1～100、项目并发1～8".into(),
                         Some(n.id.clone()),
                     );
                 }
@@ -399,7 +404,7 @@ pub fn validate(def: &FlowDefinition) -> Vec<ValidationIssue> {
                 }
                 if nodes
                     .get(source)
-                    .is_none_or(|source| source.kind != "review")
+                    .is_none_or(|source| source.kind != "review" && !super::refactor_report::supplement_branch(def,n,source,edge))
                 {
                     add(
                         "RETURN_REVIEW",
@@ -504,6 +509,12 @@ pub fn evaluate(text: &str, output: &Value) -> Result<bool, String> {
     }
     Ok((actual == &wanted) == eq)
 }
+/// BUG-079：活动任务名称唯一索引冲突（SQLite 原文含 UNIQUE / 索引名）统一映射为中文提示。
+fn is_duplicate_name(error: &rusqlite::Error) -> bool {
+    let text = error.to_string();
+    text.contains("UNIQUE") || text.contains("orchestration_flow_active_name")
+}
+
 pub fn save(conn: &Connection, input: &SaveFlowInput) -> Result<FlowDetail, String> {
     store::project(conn, &input.project_id, Some(&input.scope))?;
     if input.name.trim().is_empty() || input.name.chars().count() > 100 {
@@ -531,7 +542,7 @@ pub fn save(conn: &Connection, input: &SaveFlowInput) -> Result<FlowDetail, Stri
     let definition = serde_json::to_string(&input.definition).map_err(|e| e.to_string())?;
     let now = now_ms();
     let id = if let Some(id) = &input.id {
-        let changed=conn.execute("UPDATE orchestration_flow SET name=?1,description=?2,draftJson=?3,draftRevision=draftRevision+1,enabled=0,nextPlannedAt=NULL,updatedAt=?4 WHERE id=?5 AND projectId=?6 AND scope=?7 AND draftRevision=?8 AND deletedAt IS NULL",params![input.name.trim(),input.description,definition,now,id,input.project_id,input.scope,input.revision]).map_err(|e|e.to_string())?;
+        let changed=conn.execute("UPDATE orchestration_flow SET name=?1,description=?2,draftJson=?3,draftRevision=draftRevision+1,enabled=0,nextPlannedAt=NULL,updatedAt=?4 WHERE id=?5 AND projectId=?6 AND scope=?7 AND draftRevision=?8 AND deletedAt IS NULL",params![input.name.trim(),input.description,definition,now,id,input.project_id,input.scope,input.revision]).map_err(|e| if is_duplicate_name(&e) { "已有同名任务，请更换任务名称。".to_string() } else { e.to_string() })?;
         if changed != 1 {
             return Err("REVISION_CONFLICT：草稿已更新或不属于本项目，请重新载入".into());
         }
@@ -541,7 +552,7 @@ pub fn save(conn: &Connection, input: &SaveFlowInput) -> Result<FlowDetail, Stri
             return Err("新建流程revision必须为0".into());
         }
         let id = new_id("flow");
-        conn.execute("INSERT INTO orchestration_flow(id,projectId,scope,name,description,draftRevision,draftJson,createdAt,updatedAt) VALUES(?1,?2,?3,?4,?5,1,?6,?7,?7)",params![id,input.project_id,input.scope,input.name.trim(),input.description,definition,now]).map_err(|e|e.to_string())?;
+        conn.execute("INSERT INTO orchestration_flow(id,projectId,scope,name,description,draftRevision,draftJson,createdAt,updatedAt) VALUES(?1,?2,?3,?4,?5,1,?6,?7,?7)",params![id,input.project_id,input.scope,input.name.trim(),input.description,definition,now]).map_err(|e| if is_duplicate_name(&e) { "已有同名任务，请更换任务名称。".to_string() } else { e.to_string() })?;
         id
     };
     get(conn, &input.project_id, &id)
@@ -723,7 +734,8 @@ pub(super) fn unique_flow_name(
         let candidate = format!("{}{}", trimmed.trim_end(), suffix);
         let exists: bool = conn
             .query_row(
-                "SELECT EXISTS(SELECT 1 FROM orchestration_flow WHERE projectId=?1 AND scope=?2 AND name=?3)",
+                // BUG-079：已软删除任务不占用名称，复制命名只避开未删除任务。
+                "SELECT EXISTS(SELECT 1 FROM orchestration_flow WHERE projectId=?1 AND scope=?2 AND name=?3 AND deletedAt IS NULL)",
                 params![pid, scope, candidate],
                 |row| row.get(0),
             )
@@ -857,5 +869,35 @@ mod refactor_assessment_tests {
             .unwrap()
             .config["templateRef"] = json!("forward");
         assert!(read_only_issues(&def).is_empty());
+    }
+
+    #[test]
+    fn versioned_assessment_template_passes_full_validation() {
+        // CR-214 开始节点带 templateId=refactor-assessment@1；完整运行前校验不得把它
+        // 误判为默认逆向模板（REVERSE_TEMPLATE_CONTRACT）。
+        let mut def = assessment();
+        let start = def.nodes.iter_mut().find(|node| node.id == "start").unwrap();
+        start.config["templateRef"] = json!("refactor-assessment");
+        start.config["templateId"] = json!("refactor-assessment@1");
+        start.config["templateVersion"] = json!(1);
+        let baseline = def.nodes.iter_mut().find(|node| node.id == "baseline").unwrap();
+        baseline.config["permission"] = json!("plan");
+        baseline.config["sourceScope"] = json!("project-source");
+        baseline.config["outputDraft"] = json!(false);
+        baseline.config["trustedPrograms"] = json!([]);
+        let review = def.nodes.iter_mut().find(|node| node.id == "review").unwrap();
+        review.config["members"] = json!([
+            {"id":"r1","cli":"claude","providerId":"p","model":"m","role":"独立复核设计边界","permission":"plan"},
+            {"id":"r2","cli":"claude","providerId":"p","model":"m","role":"独立复核缺陷证据","permission":"plan"}
+        ]);
+        review.config["sourceScope"] = json!("project-source");
+        review.config["outputDraft"] = json!(false);
+        review.config["trustedPrograms"] = json!([]);
+        let issues = validate(&def);
+        assert!(
+            !issues.iter().any(|issue| issue.code == "REVERSE_TEMPLATE_CONTRACT"),
+            "{issues:?}"
+        );
+        assert!(issues.is_empty(), "{issues:?}");
     }
 }

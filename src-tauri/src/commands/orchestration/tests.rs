@@ -500,7 +500,7 @@ fn end_human_decision_rejects_invalid_authority_cancel_and_stale_attempt() {
         .any(|e| e["type"] == "end_human_decided"));
     run::cancel(&c, "p", rid).unwrap();
     assert!(run::decide_end(&c, "p", rid, nid, "succeeded", "取消后迟到").is_err());
-    run::retry(&c, "p", rid, "end", "retry").unwrap();
+    run::retry(&c, "p", rid, "end", "retry", &[]).unwrap();
     let retried = run::advance(&c, "p", rid).unwrap();
     assert_eq!(retried.summary.status, "waiting_human");
     assert_eq!(retried.nodes[1].attempt, 2);
@@ -946,13 +946,13 @@ fn fail_cancel_retry_history_and_late_result() {
         r.nodes.iter().find(|n| n.node_id == "b").unwrap().status,
         "blocked"
     );
-    run::retry(&c, "p", &id, "a", "retry").unwrap();
+    run::retry(&c, "p", &id, "a", "retry", &[]).unwrap();
     finish(&c, &id, "a", "succeeded", "新输出");
     let r = run::advance(&c, "p", &id).unwrap();
     assert_eq!(r.summary.status, "failed");
     assert_eq!(r.history.len(), 1);
     assert!(!run::update_node(&c, "p", &id, &old, "succeeded", None, None, Some("迟到")).unwrap());
-    run::retry(&c, "p", &id, "a", "resume").unwrap();
+    run::retry(&c, "p", &id, "a", "resume", &[]).unwrap();
     let r = run::advance(&c, "p", &id).unwrap();
     let b = r.nodes.iter().find(|n| n.node_id == "b").unwrap();
     assert_eq!(b.status, "ready");
@@ -977,7 +977,7 @@ fn retry_to_same_terminal_status_gets_one_new_notification() {
     assert_eq!(run::advance(&c, "p", &id).unwrap().summary.status, "failed");
     assert!(run::notification_available(&c, "p", &id, "failed").unwrap());
     assert!(!run::notification_available(&c, "p", &id, "failed").unwrap());
-    run::retry(&c, "p", &id, "a", "resume").unwrap();
+    run::retry(&c, "p", &id, "a", "resume", &[]).unwrap();
     run::advance(&c, "p", &id).unwrap();
     finish(&c, &id, "a", "failed", "第二次失败");
     assert_eq!(run::advance(&c, "p", &id).unwrap().summary.status, "failed");
@@ -1496,7 +1496,7 @@ fn continue_from_failure_reuses_succeeded_nodes_and_reruns_only_failed_and_block
     let before_b = failed.nodes.iter().find(|n| n.node_id == "b").unwrap();
     assert_eq!(before_b.status, "blocked");
     assert_eq!(before_b.attempt, 1);
-    let resumed = run::continue_run(&c, "p", &id).map(|_| run::get(&c, "p", &id).unwrap()).unwrap();
+    let resumed = run::continue_run(&c, "p", &id, &[]).map(|_| run::get(&c, "p", &id).unwrap()).unwrap();
     assert_eq!(resumed.summary.status, "running");
     let start = resumed.nodes.iter().find(|n| n.node_id == "start").unwrap();
     assert_eq!(start.id, before_start);
@@ -1529,13 +1529,167 @@ fn continue_from_failure_rejects_runs_without_failed_nodes_or_active_runs() {
     let f = publish(&c, chain(), "无可续跑节点");
     let id = run::create(&c, "p", &f.summary.id, "manual", None, json!({})).unwrap();
     run::advance(&c, "p", &id).unwrap();
-    assert!(run::continue_run(&c, "p", &id).unwrap_err().contains("请等运行停止后"));
+    assert!(run::continue_run(&c, "p", &id, &[]).unwrap_err().contains("请等运行停止后"));
     finish(&c, &id, "a", "succeeded", "成功");
     let r = run::advance(&c, "p", &id).unwrap();
     finish(&c, &id, "b", "succeeded", "成功");
     let r = run::advance(&c, "p", &id).unwrap();
     assert_eq!(r.summary.status, "succeeded");
-    assert!(run::continue_run(&c, "p", &id)
+    assert!(run::continue_run(&c, "p", &id, &[])
         .unwrap_err()
         .contains("只有失败或取消的运行"));
+}
+
+/* ---------- CR-227 / BUG-079：运行轻量详情、节点按需读取与任务名称复用 ---------- */
+
+fn save_named(c: &Connection, name: &str) -> Result<FlowDetail, String> {
+    flow::save(
+        c,
+        &SaveFlowInput {
+            project_id: "p".into(),
+            scope: "code".into(),
+            id: None,
+            name: name.into(),
+            description: String::new(),
+            revision: 0,
+            definition: simple(),
+        },
+    )
+}
+
+#[test]
+fn bug079_deleted_flow_frees_name_and_active_duplicates_stay_rejected() {
+    let c = setup();
+    let a = save_named(&c, "缺陷").unwrap();
+    assert!(save_named(&c, "缺陷").unwrap_err().contains("已有同名任务"));
+
+    flow::delete(&c, "p", &a.summary.id).unwrap();
+    let b = save_named(&c, "缺陷").unwrap();
+    assert_ne!(b.summary.id, a.summary.id);
+    assert_eq!(b.summary.name, "缺陷");
+    assert!(save_named(&c, "缺陷").unwrap_err().contains("已有同名任务"));
+
+    // 改名为活动任务名称仍拒绝；改名为仅被已删除任务占用的名称允许。
+    let other = save_named(&c, "另一个").unwrap();
+    let conflict = flow::save(
+        &c,
+        &SaveFlowInput {
+            project_id: "p".into(),
+            scope: "code".into(),
+            id: Some(other.summary.id.clone()),
+            name: "缺陷".into(),
+            description: String::new(),
+            revision: other.summary.revision,
+            definition: other.definition.clone(),
+        },
+    );
+    assert!(conflict.unwrap_err().contains("已有同名任务"));
+    let old = save_named(&c, "旧名称").unwrap();
+    flow::delete(&c, "p", &old.summary.id).unwrap();
+    let renamed = flow::save(
+        &c,
+        &SaveFlowInput {
+            project_id: "p".into(),
+            scope: "code".into(),
+            id: Some(other.summary.id.clone()),
+            name: "旧名称".into(),
+            description: String::new(),
+            revision: other.summary.revision,
+            definition: other.definition.clone(),
+        },
+    )
+    .unwrap();
+    assert_eq!(renamed.summary.name, "旧名称");
+
+    // 复制命名只避开未删除任务：仅被已删除任务占用的「副本」名称可直接复用。
+    let copy_name_holder = save_named(&c, "重名任务 副本").unwrap();
+    flow::delete(&c, "p", &copy_name_holder.summary.id).unwrap();
+    let holder = save_named(&c, "重名任务").unwrap();
+    let copied = flow::duplicate(&c, "p", &holder.summary.id).unwrap();
+    assert_eq!(copied.summary.name, "重名任务 副本");
+}
+
+#[test]
+fn bug079_deleted_flow_keeps_history_run_name() {
+    let c = setup();
+    let f = publish(&c, simple(), "历史任务");
+    let rid = run::create(&c, "p", &f.summary.id, "manual", None, json!({})).unwrap();
+    run::set_status(&c, "p", &rid, "failed", Some("隔离夹具")).unwrap();
+    flow::delete(&c, "p", &f.summary.id).unwrap();
+    let detail = run::get(&c, "p", &rid).unwrap();
+    assert_eq!(detail.summary.name, "历史任务");
+    assert!(run::get(&c, "p", &rid).is_ok());
+}
+
+#[test]
+fn cr227_light_run_detail_omits_heavy_fields_and_node_get_reads_one_attempt() {
+    let c = setup();
+    let mut definition = simple();
+    definition.nodes.insert(1, exec("work"));
+    definition.edges = vec![
+        edge("start-work", "start", "work", None),
+        edge("work-end", "work", "end", None),
+    ];
+    let f = publish(&c, definition, "轻量运行");
+    let rid = run::create(&c, "p", &f.summary.id, "manual", None, json!({})).unwrap();
+    let work = run::get(&c, "p", &rid)
+        .unwrap()
+        .nodes
+        .into_iter()
+        .find(|node| node.node_id == "work")
+        .unwrap();
+    run::update_node(
+        &c,
+        "p",
+        &rid,
+        &work.id,
+        "succeeded",
+        None,
+        None,
+        Some("完整输出正文"),
+    )
+    .unwrap();
+    c.execute(
+        "UPDATE orchestration_node_run SET inputText=?1, artifactJson=?2 WHERE id=?3",
+        rusqlite::params![
+            "输入正文",
+            json!({"kind":"draft","name":"结果.md","path":"results/结果.md"}).to_string(),
+            work.id
+        ],
+    )
+    .unwrap();
+    store::event(&c, "p", None, Some(&rid), None, "fixture_event", json!({"kind":"test"}))
+        .unwrap();
+
+    let full = run::get(&c, "p", &rid).unwrap();
+    let full_work = full.nodes.iter().find(|node| node.node_id == "work").unwrap();
+    assert_eq!(full_work.output.as_deref(), Some("完整输出正文"));
+    assert_eq!(full_work.input.as_deref(), Some("输入正文"));
+    assert!(full_work.artifact.is_some());
+    assert!(!full.events.is_empty());
+
+    let light = run::get_light(&c, "p", &rid).unwrap();
+    let light_work = light.nodes.iter().find(|node| node.node_id == "work").unwrap();
+    assert!(light_work.output.is_none());
+    assert!(light_work.input.is_none());
+    assert!(light_work.artifact.is_none());
+    assert!(light_work.review.is_none());
+    assert!(light.events.is_empty());
+    assert_eq!(light.nodes.len(), full.nodes.len());
+    assert_eq!(light.summary.status, full.summary.status);
+    assert_eq!(light.definition.nodes.len(), full.definition.nodes.len());
+    assert_eq!(light_work.config, full_work.config);
+
+    let only = run::node_get(&c, "p", &rid, &work.id).unwrap();
+    assert_eq!(only.output.as_deref(), Some("完整输出正文"));
+    assert_eq!(only.input.as_deref(), Some("输入正文"));
+    assert!(only.artifact.is_some());
+    assert!(run::node_get(&c, "p", "missing-run", &work.id).is_err());
+    assert!(run::node_get(&c, "p", &rid, "missing-node").is_err());
+
+    // 轻量投影函数与轻量读取字段一致。
+    let trimmed = run::lighten(full.clone());
+    assert!(trimmed.nodes.iter().all(|node| node.output.is_none() && node.artifact.is_none() && node.review.is_none()));
+    assert!(trimmed.events.is_empty());
+    assert_eq!(trimmed.summary.id, full.summary.id);
 }

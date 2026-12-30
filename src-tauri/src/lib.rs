@@ -321,6 +321,7 @@ pub fn run() {
             commands::orchestration::orchestration_flow_publish,
             commands::orchestration::orchestration_flow_schedule,
             // CR-213：任务模板管理、从模板创建任务与任务行操作
+            commands::orchestration::orchestration_template_seed_defaults,
             commands::orchestration::orchestration_template_list,
             commands::orchestration::orchestration_template_get,
             commands::orchestration::orchestration_template_save,
@@ -338,6 +339,8 @@ pub fn run() {
             commands::orchestration::orchestration_run_now,
             commands::orchestration::orchestration_run_list,
             commands::orchestration::orchestration_run_get,
+            commands::orchestration::orchestration_run_node_get,
+            commands::orchestration::orchestration_assessment_report,
             commands::orchestration::orchestration_node_messages,
             commands::orchestration::orchestration_run_cancel,
             commands::orchestration::orchestration_run_retry,

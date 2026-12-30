@@ -11,9 +11,11 @@ pub fn ensure_schema(conn: &Connection) -> Result<(), String> {
         draftJson TEXT NOT NULL CHECK(json_valid(draftJson)), publishedVersionId TEXT,
         lastPlannedAt INTEGER, nextPlannedAt INTEGER, createdAt INTEGER NOT NULL, updatedAt INTEGER NOT NULL,
         deletedAt INTEGER, templateId TEXT,
-        UNIQUE(id,projectId), UNIQUE(projectId,scope,name),
+        UNIQUE(id,projectId),
         FOREIGN KEY(publishedVersionId,projectId) REFERENCES orchestration_flow_version(id,projectId) ON DELETE RESTRICT
     );
+    -- BUG-079：名称唯一性只约束未删除任务；软删除任务不再占用名称（既有库由 db.rs 迁移重建表）。
+    CREATE UNIQUE INDEX IF NOT EXISTS orchestration_flow_active_name ON orchestration_flow(projectId,scope,name) WHERE deletedAt IS NULL;
     CREATE TABLE IF NOT EXISTS orchestration_flow_version (
         id TEXT PRIMARY KEY, projectId TEXT NOT NULL, flowId TEXT NOT NULL, versionNo INTEGER NOT NULL CHECK(versionNo>0),
         definitionJson TEXT NOT NULL CHECK(json_valid(definitionJson)), definitionHash TEXT NOT NULL,
@@ -210,6 +212,11 @@ pub fn ensure_schema(conn: &Connection) -> Result<(), String> {
     );
     CREATE UNIQUE INDEX IF NOT EXISTS orchestration_template_project_name ON orchestration_template(projectId,name) WHERE scope='project';
     CREATE UNIQUE INDEX IF NOT EXISTS orchestration_template_global_name ON orchestration_template(name) WHERE scope='global';
+    -- CR-220：模板只有项目/全局两类；默认全局模板初始化一次性标记，删除后不再重复写入。
+    CREATE TABLE IF NOT EXISTS orchestration_template_meta (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+    );
     "#).map_err(|e|e.to_string())?;
     let has_root = conn
         .prepare("PRAGMA table_info(orchestration_authorization)")
@@ -254,6 +261,20 @@ pub fn ensure_schema(conn: &Connection) -> Result<(), String> {
     conn.execute(
         "DELETE FROM orchestration_authorization WHERE enabled=0 AND rootUri=''",
         [],
+    )
+    .map_err(|e| e.to_string())?;
+    // CR-222：运行级节点执行器覆盖（失败重试/续跑改配 CLI、模型、思考等级）；仅追加表，不改发布版本。
+    conn.execute_batch(
+        r#"
+    CREATE TABLE IF NOT EXISTS orchestration_run_node_executor (
+        projectId TEXT NOT NULL, runId TEXT NOT NULL, nodeId TEXT NOT NULL, fromAttempt INTEGER NOT NULL CHECK(fromAttempt>0),
+        cli TEXT NOT NULL, providerId TEXT NOT NULL, model TEXT NOT NULL, effort TEXT NOT NULL DEFAULT '', permission TEXT,
+        createdAt INTEGER NOT NULL, updatedAt INTEGER NOT NULL,
+        PRIMARY KEY(projectId, runId, nodeId, fromAttempt),
+        FOREIGN KEY(runId, projectId) REFERENCES orchestration_run(id, projectId) ON DELETE RESTRICT
+    );
+    CREATE INDEX IF NOT EXISTS orchestration_run_node_executor_run ON orchestration_run_node_executor(projectId, runId);
+    "#,
     )
     .map_err(|e| e.to_string())?;
     super::review::ensure_schema(conn)

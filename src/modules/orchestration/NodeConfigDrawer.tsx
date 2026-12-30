@@ -22,6 +22,8 @@ interface Props {
   onClose: () => void;
   onDelete: (id: string) => void;
   normalizeOnOpen?: boolean;
+  templateMode?: boolean;
+  onSelectNode?: (nodeId: string) => void;
 }
 
 export function NodeConfigDrawer(props: Props) {
@@ -93,7 +95,7 @@ export function NodeConfigDrawer(props: Props) {
         onDependenciesChange={(nodeId, ids) => updateDefinition(() => setDependencies(props.definition, nodeId, ids))}
         onDecisionPathsChange={(nodeId, passTo, returnTo) => updateDefinition(() => setDecisionPaths(props.definition, nodeId, passTo, returnTo))}
         disabled={props.disabled} models={props.models} clis={props.clis} executors={props.executors} capabilitiesLoading={props.capabilitiesLoading} reviewClis={props.reviewClis} issues={[]}
-        normalizeOnOpen={props.normalizeOnOpen} />
+        normalizeOnOpen={props.normalizeOnOpen} templateMode={props.templateMode} onSelectNode={props.onSelectNode} />
       {node && isParallelBranch(node) && <section className="orch-branch-editor">
         <h3>并行分支</h3>
         <div className="orch-field"><label htmlFor="orch-branch-strategy">分流范围</label><input id="orch-branch-strategy" value={String(node.config.strategy ?? "")} disabled={props.disabled} onChange={event => updateNode({ ...node, config: { ...node.config, strategy: event.target.value } })} /></div>

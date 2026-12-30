@@ -97,6 +97,7 @@ fn require_source_binding(
 }
 
 pub fn start(app: tauri::AppHandle) {
+    super::refactor_report::initialize(app.clone());
     if STARTED
         .get_or_init(|| AtomicBool::new(false))
         .swap(true, Ordering::SeqCst)
@@ -202,6 +203,9 @@ pub fn recover(conn: &Connection) -> Result<(), String> {
             run::settle_stopping(conn, &pid, &id)?;
         } else {
             run::advance(conn, &pid, &id)?;
+        }
+        if super::refactor_report::applies(&detail.definition) {
+            super::refactor_report::schedule_settlement(&pid,&id);
         }
     }
     Ok(())
@@ -537,28 +541,8 @@ fn tick(app: &tauri::AppHandle, restarting: bool) -> Result<(), String> {
                     return Ok(detail);
                 }
             }
-            let max_ms =
-                cfg_u64(&start_config(&detail.definition), "maxRunMinutes", 120) as i64 * 60_000;
-            let default_reverse = super::reverse_default::is_default(&detail.definition);
-            let window_start = run::run_window_start(
-                conn,
-                &pid,
-                &id,
-                detail.summary.started_at,
-            )?;
-            if window_start.is_some_and(|at| now - at > max_ms)
-                && (detail.summary.status == "running"
-                    || (detail.summary.status == "waiting_human" && !default_reverse))
-            {
-                runtime::stop(&pid, Some(&id));
-                let cancelled = run::cancel(conn, &pid, &id)?;
-                if cancelled.summary.status == "cancelled" {
-                    run::set_status(conn, &pid, &id, "failed", Some("timeout：运行总时长超限"))?;
-                } else {
-                    conn.execute("UPDATE orchestration_run SET reason='timeout：运行总时长超限' WHERE projectId=?1 AND id=?2",params![pid,id]).map_err(|e|e.to_string())?;
-                }
-                detail = run::get(conn, &pid, &id)?;
-            }
+            // CR-222：运行不设总时长上限，不再按 maxRunMinutes / 重试时间窗自动取消或判失败；
+            // 只保留手动停止、授权失效与 stopping 结算。
             if detail.summary.status == "stopping" {
                 return run::settle_stopping(conn, &pid, &id);
             }

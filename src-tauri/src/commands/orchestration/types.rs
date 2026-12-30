@@ -78,6 +78,26 @@ impl FlowDefinition {
     pub fn is_reverse(&self) -> bool {
         self.direction() == "reverse"
     }
+    /// 六步逆向流程的显式版本；非逆向或缺标记时返回 None，避免误命中其它内置模板。
+    pub(crate) fn reverse_template_version(&self) -> Option<u64> {
+        if !self.is_reverse() {
+            return None;
+        }
+        let start = start_config(self);
+        if start["templateRef"] != "reverse" {
+            return None;
+        }
+        start["templateVersion"].as_u64()
+    }
+    /// reverse@8 仅扩展评分层级，扫描、冻结取证、读视图、自动登记与对账仍继承 v6 合同。
+    /// 新旧模板是否进入这些执行分支统一由此判定，新增继承版本时在此登记。
+    pub(crate) fn uses_reverse_v6_contract(&self) -> bool {
+        matches!(self.reverse_template_version(), Some(6 | 7 | 8 | 9))
+    }
+    pub(crate) fn uses_reverse_quality_contract(&self) -> bool {
+        self.reverse_template_version() == Some(9)
+            && start_config(self)["reverseQualityContract"] == "reverse-quality-v1"
+    }
     pub fn uses_project_source(&self) -> bool {
         self.nodes.iter().any(|node| {
             cfg_str(&node.config, "sourceScope", "") == "project-source"
@@ -310,6 +330,19 @@ pub struct RunDetail {
     /// CR-136：整轮验收轮次、报告与返工计划回执。v1/v2 或尚未开始时为 None。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub acceptance: Option<Value>,
+}
+/// CR-222：失败重试/续跑时对单个执行节点的运行级执行器覆盖（CLI、供应商、模型、思考等级、权限）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NodeExecutorOverride {
+    pub node_id: String,
+    pub cli: String,
+    pub provider_id: String,
+    pub model: String,
+    #[serde(default)]
+    pub effort: String,
+    #[serde(default)]
+    pub permission: Option<String>,
 }
 pub fn cfg_str<'a>(config: &'a Value, key: &str, fallback: &'a str) -> &'a str {
     config.get(key).and_then(Value::as_str).unwrap_or(fallback)

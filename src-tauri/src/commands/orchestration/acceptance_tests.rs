@@ -1012,7 +1012,7 @@ fn explicit_rework_reruns_successful_target_and_all_successors() {
         .unwrap()
         .clone();
     run::set_status(&conn, "p", &run_id, "failed", Some("等待显式 rework")).unwrap();
-    run::retry(&conn, "p", &run_id, "r04", "rework").unwrap();
+    run::retry(&conn, "p", &run_id, "r04", "rework", &[]).unwrap();
 
     let after = run::get(&conn, "p", &run_id).unwrap();
     for (node_id, attempt) in [
@@ -1090,7 +1090,7 @@ fn explicit_rework_rejects_active_run() {
             |row| row.get(0),
         )
         .unwrap();
-    let error = run::retry(&conn, "p", &run_id, "r04", "rework").unwrap_err();
+    let error = run::retry(&conn, "p", &run_id, "r04", "rework", &[]).unwrap_err();
     assert!(error.contains("请等运行停止"), "{error}");
     let after: i64 = conn
         .query_row(
@@ -1112,7 +1112,7 @@ fn explicit_rework_rejects_run_that_already_started_acceptance() {
     run::ensure_acceptance_launch(&conn, "p", &run_id, &node).unwrap();
     run::set_status(&conn, "p", &run_id, "failed", Some("验收已开始")).unwrap();
     let before = run::acceptance_report(&conn, "p", &run_id).unwrap();
-    let error = run::retry(&conn, "p", &run_id, "r04", "rework").unwrap_err();
+    let error = run::retry(&conn, "p", &run_id, "r04", "rework", &[]).unwrap_err();
     assert!(error.starts_with("ACCEPTANCE_CYCLE_ACTIVE"), "{error}");
     assert!(error.contains("新建运行周期"), "{error}");
     let after = run::acceptance_report(&conn, "p", &run_id).unwrap();
@@ -1312,30 +1312,5 @@ fn acceptance_rework_dispatches_all_issues_then_second_round_passes_with_new_can
         .any(|candidate| { candidate["requirements"]["kind"] == "requirements_candidate" }));
 }
 
-#[test]
-fn repair_budget_uses_original_run_window_and_retry_event_reset_only() {
-    let conn = setup_v3();
-    let run_id = v3_run(&conn);
-    let detail = run::get(&conn, "p", &run_id).unwrap();
-    assert!(!run::run_budget_exhausted(&conn, &detail).unwrap());
-    conn.execute(
-        "UPDATE orchestration_run SET startedAt=?1 WHERE projectId='p' AND id=?2",
-        params![crate::models::now_ms() - 121 * 60_000, &run_id],
-    )
-    .unwrap();
-    let detail = run::get(&conn, "p", &run_id).unwrap();
-    assert!(
-        run::run_budget_exhausted(&conn, &detail).unwrap(),
-        "超过原运行总预算后不得继续修正"
-    );
-    conn.execute(
-        "INSERT INTO orchestration_event(eventId,projectId,flowId,runId,nodeRunId,eventType,payloadJson,createdAt) VALUES('retry-event','p',NULL,?1,NULL,'run_retried','{}',?2)",
-        params![&run_id, crate::models::now_ms()],
-    )
-    .unwrap();
-    let detail = run::get(&conn, "p", &run_id).unwrap();
-    assert!(
-        !run::run_budget_exhausted(&conn, &detail).unwrap(),
-        "显式 run_retried 才重新计时，修补调用本身不清零"
-    );
-}
+// CR-222：运行不再设总时长预算，原「运行总窗口/显式 run_retried 重新计时」预算用例随功能移除；
+// 无时长上限的重试/续跑验证见 orchestration::tests::cr222_*。

@@ -164,3 +164,14 @@ html[data-theme=dark] .cr143-run-badge.succeeded{color:#62cba6}html[data-theme=d
     scrollbar-gutter: stable;
   }
 }
+
+/* CR-222：重试执行配置弹窗（失败续跑 / 节点重跑时逐节点改配 CLI、模型、思考等级）。 */
+.cr143-retry-dialog{display:flex;flex-direction:column;gap:12px;min-width:0}
+.cr143-retry-row{border:1px solid var(--line);border-radius:10px;background:var(--surface);padding:10px 12px;display:flex;flex-direction:column;gap:8px;min-width:0}
+.cr143-retry-row>header{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 10px;min-width:0}
+.cr143-retry-row>header strong{font-size:13px}
+.cr143-retry-row>header small{color:var(--muted);font-size:11px}
+.cr143-retry-fields{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;min-width:0}
+.cr143-retry-fields .orch-field{min-width:0;margin:0}
+.cr143-retry-fields select{width:100%;min-width:0}
+@media (max-width:560px){.cr143-retry-fields{grid-template-columns:1fr}}

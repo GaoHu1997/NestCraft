@@ -16,6 +16,10 @@ fn link(meta: &std::fs::Metadata) -> bool {
     }
 }
 
+/// CR-227：供同模块冻结目录校验复用的符号链接／目录联接判断。
+pub(super) fn is_link_metadata(meta: &std::fs::Metadata) -> bool {
+    link(meta)
+}
 pub fn root(path: &str) -> Result<PathBuf, String> {
     let path = Path::new(path);
     if !path.is_dir() {

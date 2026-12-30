@@ -71,8 +71,8 @@ export function CronEditor({ value, onChange, disabled }: { value: Record<string
       <div className="orch-field"><label htmlFor={`${prefix}-catchup`}>错过运行</label><select id={`${prefix}-catchup`} value={String(value.catchUp ?? "skip")} onChange={event => patch({ catchUp: event.target.value })}><option value="skip">跳过</option><option value="once">补跑一次</option></select></div>
       <div className="orch-field"><label htmlFor={`${prefix}-overlap`}>运行重叠</label><select id={`${prefix}-overlap`} value={String(value.overlap ?? "skip")} onChange={event => patch({ overlap: event.target.value })}><option value="skip">跳过本次</option><option value="queue">排队</option></select></div>
       {value.overlap === "queue" && <div className="orch-field"><label htmlFor={`${prefix}-queue`}>排队上限</label><input id={`${prefix}-queue`} type="number" min={1} max={100} value={Number(value.queueLimit ?? 1)} onChange={event => patch({ queueLimit: Number(event.target.value) })} /></div>}
-      <div className="orch-field"><label htmlFor={`${prefix}-timeout`}>最长运行（分钟）</label><input id={`${prefix}-timeout`} type="number" min={1} max={1440} value={Number(value.maxRunMinutes ?? 120)} onChange={event => patch({ maxRunMinutes: Number(event.target.value) })} /></div>
-      <div className="orch-field"><label htmlFor={`${prefix}-parallel`}>项目并发槽</label><input id={`${prefix}-parallel`} type="number" min={1} max={8} value={Number(value.parallelism ?? 2)} onChange={event => patch({ parallelism: Number(event.target.value) })} /><span className="orch-hint">超过槽数的就绪节点等待执行；单节点超时在执行节点设置。</span></div>
+      {/* CR-222：运行与节点均不设时长上限，不再提供「最长运行（分钟）」。 */}
+      <div className="orch-field"><label htmlFor={`${prefix}-parallel`}>项目并发槽</label><input id={`${prefix}-parallel`} type="number" min={1} max={8} value={Number(value.parallelism ?? 2)} onChange={event => patch({ parallelism: Number(event.target.value) })} /><span className="orch-hint">超过槽数的就绪节点等待执行；节点执行不设时长上限。</span></div>
     </details>}
   </fieldset>;
 }

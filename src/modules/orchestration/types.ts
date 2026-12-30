@@ -353,9 +353,18 @@ export interface Artifact { runId: string; nodeRunId: string; path: string; crea
 export const nodeLabels: Record<NodeKind, string> = { start: "开始", exec: "执行节点", review: "评审节点", branch: "判断", join: "汇聚", system: "系统步骤", human: "人工门", end: "结束" };
 export const insertableKinds = ["exec", "review", "branch", "join", "system", "human"] as const;
 export type InsertableKind = typeof insertableKinds[number];
+/** CR-222：失败重试/续跑时对单个执行节点的运行级执行器覆盖（仅该运行自新尝试起生效）。 */
+export interface NodeExecutorOverride {
+  nodeId: string;
+  cli: string;
+  providerId: string;
+  model: string;
+  effort: string;
+  permission?: string | null;
+}
 export const isParallelBranch = (node: FlowNode | undefined) => node?.type === "branch" && node.config.mode === "parallel";
 export const isSixStepReverse = (definition: FlowDefinition) => definition.direction === "reverse" && definition.nodes.some(node =>
-  node.type === "start" && node.config.templateRef === "reverse" && (node.config.templateVersion === 2 || node.config.templateVersion === 3 || node.config.templateVersion === 4 || node.config.templateVersion === 5 || node.config.templateVersion === 6 || node.config.templateVersion === 7));
+  node.type === "start" && node.config.templateRef === "reverse" && (node.config.templateVersion === 2 || node.config.templateVersion === 3 || node.config.templateVersion === 4 || node.config.templateVersion === 5 || node.config.templateVersion === 6 || node.config.templateVersion === 7 || node.config.templateVersion === 8 || node.config.templateVersion === 9));
 export const reworkTargetIds = (node?: FlowNode) => Array.isArray(node?.config.reworkTargets)
   ? node.config.reworkTargets.filter((id): id is string => typeof id === "string") : [];
 export const usesExecutionCli = (node: FlowNode) => node.type === "exec" || (node.type === "join" && node.config.mode === "model");
@@ -404,6 +413,13 @@ export interface SaveTemplateInput {
   name: string;
   description?: string;
   definition?: FlowDefinition;
+}
+/** CR-220：既有全局模板（正向开发/逆向整理/重构前重大问题分析）的一次性初始化输入。 */
+export interface DefaultTemplateInput {
+  key: string;
+  name: string;
+  description: string;
+  definition: FlowDefinition;
 }
 export interface CreateFlowFromTemplateInput {
   projectId: string;

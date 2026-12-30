@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ComponentType, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentType, type ReactNode } from "react";
 import { listen } from "@tauri-apps/api/event";
 import type { Project } from "@/api";
 import { Icon } from "@/components/icons";
@@ -12,14 +12,16 @@ import { applySavedDraft, changedDraft, draftSaveInput, savedDraft, type FlowDra
 import { RunView } from "./RunView";
 import { flowTemplate, newNode, refactorAssessmentExecutors, refactorAssessmentTemplateDescription, reverseTemplateDescription, type FlowTemplate } from "./templates";
 import { TemplateManager } from "./TemplateManager";
+import type { TemplateEditorState } from "./TemplateFlowEditor";
 import type { OrchestrationTemplateSummary, TemplateScope } from "./types";
 import { readRequirementSource } from "./requirement-source";
 import * as api from "./api";
-import type { Capabilities, FlowDetail, FlowDirection, FlowSummary, InsertableKind, RunDetail, ValidationIssue } from "./types";
+import type { Capabilities, DefaultTemplateInput, FlowDetail, FlowDirection, FlowSummary, InsertableKind, RunDetail, ValidationIssue } from "./types";
 import { flowDateTime, isActive, isRefactorAssessmentFlow, statusLabels } from "./types";
 import "./orchestration.css";
 import "./cr143.css";
 import "./cr213.css";
+import "./cr220.css";
 
 export interface RequirementScope { kind: "epic" | "feature" | "story"; id: string; version?: string }
 export interface RequirementPickerProps { projectId: string; value: RequirementScope | null; onChange: (value: RequirementScope | null) => void; disabled: boolean }
@@ -36,23 +38,61 @@ interface Props {
 }
 
 const errorText = (error: unknown) => typeof error === "string" ? error : error instanceof Error ? error.message : String(error);
-const templateOptions: Array<[FlowTemplate, string, string]> = [["forward", "正向", "从目标到结果"], ["reverse", "逆向", "从源码生成待审需求；逐项增补，不覆盖本地修改"], ["refactor-assessment", "重构前重大问题分析", "只读分析当前代码中的重大设计问题与重大缺陷，形成重构输入，不修改代码。"], ["blank", "空白", "自由搭建流程"]];
+const templateOptions: Array<[FlowTemplate, string, string]> = [["forward", "正向", "从目标到结果"], ["reverse", "逆向", "从源码生成待审需求；逐项增补，不覆盖本地修改"], ["refactor-assessment", "重构前重大问题分析", refactorAssessmentTemplateDescription], ["blank", "空白", "自由搭建流程"]];
+/* CR-220：这三个原本就以全局模板身份存在（之前没有模板管理入口才被单列为内置）；首次使用时写入全局模板行，之后与其它全局模板完全一样可查看/编辑/复制/删除。 */
+const defaultGlobalTemplates: Array<{ key: string; template: Exclude<FlowTemplate, "blank">; name: string; description: string }> = [
+  { key: "forward", template: "forward", name: "正向开发", description: "从目标到结果：理解需求、实现任务、验证结果与评审。" },
+  { key: "reverse", template: "reverse", name: "逆向整理", description: "从现有代码梳理业务需求与设计：六步取证、双向评审。" },
+  { key: "refactor-assessment", template: "refactor-assessment", name: "重构前重大问题分析", description: "分析业务流程与规则的重大问题，先交完整报告再非阻断评分，不修改代码。" },
+];
+function TemplateIcon({ size = 16 }: { size?: number }) {
+  return <svg className="cr220-tpl-icon" viewBox="0 0 24 24" width={size} height={size} fill="none" stroke="currentColor" strokeWidth={1.6} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <path d="M7.6 7.4 L10.2 3.2 L20.2 6.8 L17.4 14.5" />
+    <rect x="4.8" y="8.2" width="12.2" height="12.2" rx="0.6" />
+    <path d="M10.9 10.7 L14.3 14.3 L10.9 17.9 L7.5 14.3 Z" />
+  </svg>;
+}
 
-export function OrchestrationPanel({ project, active = true, runFocus, entry, requirementAdapter, legacyItems = [], legacyDetail, legacyFocus, legacyFocusNonce }: Props) {
+export function OrchestrationPanel({ project: requestedProject, active = true, runFocus, entry, requirementAdapter, legacyItems = [], legacyDetail, legacyFocus, legacyFocusNonce }: Props) {
   const toast = useToast(), { setSettingsOpen } = useApp();
+  const [heldProject, setHeldProject] = useState(requestedProject);
+  const requestedProjectRef = useRef(requestedProject); requestedProjectRef.current = requestedProject;
+  const project = heldProject.id === requestedProject.id ? requestedProject : heldProject;
+  const [templateNavigationVersion, setTemplateNavigationVersion] = useState(0);
   const [flows, setFlows] = useState<FlowSummary[]>([]), [drafts, setDrafts] = useState<Record<string, FlowDraft>>({});
   const draftsRef = useRef(drafts); draftsRef.current = drafts;
   const [selected, setSelected] = useState<string | null>(null), [legacySelected, setLegacySelected] = useState<string | null>(null);
   const [loading, setLoading] = useState(true), [detailLoading, setDetailLoading] = useState(false), [error, setError] = useState("");
   const [cap, setCap] = useState<Capabilities | null>(null), [capError, setCapError] = useState("");
-  const [view, setView] = useState<"edit" | "run">("edit"), [runId, setRunId] = useState<string | null>(null);
+  const [view, setView] = useState<"edit" | "run">("edit"), [runId, setRunId] = useState<string | null>(null), [runViewNonce, setRunViewNonce] = useState(0);
   const [currentRun, setCurrentRun] = useState<RunDetail | null>(null);
+  /* CR-227：启动/重试返回的轻量运行详情，直接交给运行详情首屏渲染，避免进入详情后重新拉取。 */
+  const [pendingRun, setPendingRun] = useState<RunDetail | null>(null);
   const [sessionOpen, setSessionOpen] = useState(false), [search, setSearch] = useState("");
   const [busy, setBusy] = useState(false), busyRef = useRef(false);
   const [nodeId, setNodeId] = useState<string | null>(null), [issues, setIssues] = useState<ValidationIssue[]>([]);
   const [addMenu, setAddMenu] = useState<{ nodeId: string; edgeId: string; x: number; y: number } | null>(null);
   const [createOpen, setCreateOpen] = useState(false), [newName, setNewName] = useState("新任务"), [template, setTemplate] = useState<string>("");
   const [section, setSection] = useState<"tasks" | "templates">("tasks");
+  const templateEditorState = useRef<TemplateEditorState | null>(null);
+  const updateTemplateEditorState = useCallback((state: TemplateEditorState | null) => {
+    const previous = templateEditorState.current;
+    templateEditorState.current = state;
+    if (!!previous !== !!state || previous?.busy !== state?.busy) setTemplateNavigationVersion(value => value + 1);
+  }, []);
+  useEffect(() => {
+    if (requestedProject.id === heldProject.id) return;
+    const editor = templateEditorState.current;
+    if (editor?.busy) return;
+    const apply = () => setHeldProject(requestedProjectRef.current);
+    if (editor) editor.requestLeave(apply);
+    else apply();
+  }, [requestedProject.id, heldProject.id, templateNavigationVersion]);
+  const changeSection = (next: "tasks" | "templates") => {
+    const editor = templateEditorState.current;
+    if (section === "templates" && editor) { editor.requestLeave(); return; }
+    setSection(next); setRowMenu(null);
+  };
   const [templates, setTemplates] = useState<OrchestrationTemplateSummary[]>([]), [templatesLoading, setTemplatesLoading] = useState(false), [templatesError, setTemplatesError] = useState("");
   const [rowMenu, setRowMenu] = useState<string | null>(null);
   const [deleteFlowTarget, setDeleteFlowTarget] = useState<FlowSummary | null>(null), [flowOpError, setFlowOpError] = useState("");
@@ -60,6 +100,8 @@ export function OrchestrationPanel({ project, active = true, runFocus, entry, re
   const [requirement, setRequirement] = useState<RequirementScope | null>(null), [createError, setCreateError] = useState("");
   const [recheckRequired, setRecheckRequired] = useState(false);
   const canvas = useRef<FlowCanvasHandle>(null), editorViewport = useRef<FlowViewport | null>(null);
+  const titleInputRef = useRef<HTMLInputElement>(null), templateSeedAttempted = useRef(false);
+  const [titleWidth, setTitleWidth] = useState<number | null>(null);
   const [zoom, setZoom] = useState(100);
   const projectRef = useRef(project.id); projectRef.current = project.id;
   const projectEpoch = useRef(0), selectionEpoch = useRef(0), focusedFlow = useRef<string | null>(null);
@@ -125,7 +167,7 @@ export function OrchestrationPanel({ project, active = true, runFocus, entry, re
   useEffect(() => {
     projectEpoch.current++; selectionEpoch.current++; focusedFlow.current = null; busyRef.current = false; setBusy(false);
     patchDrafts(() => ({})); setSelected(null); setLegacySelected(null); setNodeId(null); setView("edit"); setCap(null); setCapError(""); capabilityRequest.current++;
-    setRunId(null); setCurrentRun(null); setSessionOpen(false); setSearch(""); setIssues([]);
+    setRunId(null); setCurrentRun(null); setPendingRun(null); setSessionOpen(false); setSearch(""); setIssues([]);
     setSection("tasks"); setTemplates([]); setTemplatesError(""); setRowMenu(null); setDeleteFlowTarget(null); setFlowOpError(""); setTaskTemplate(null);
     pendingSaves.current.clear(); runRequests.current.clear(); editorViewport.current = null;
     /* CR-190：执行能力统一由 active effect 触发，避免挂载时重复请求。 */
@@ -139,6 +181,21 @@ export function OrchestrationPanel({ project, active = true, runFocus, entry, re
     const timer = window.setInterval(() => void load(true), 5000);
     return () => clearInterval(timer);
   }, [active, load, loadCapabilities, loadTemplates]);
+  useEffect(() => {
+    if (!active || templateSeedAttempted.current) return;
+    if (!cap && !capError) return;
+    templateSeedAttempted.current = true;
+    const requestProject = project.id;
+    const defaults: DefaultTemplateInput[] = defaultGlobalTemplates.map(item => ({
+      key: item.key, name: item.name, description: item.description,
+      definition: flowTemplate(item.template, [], [], cap?.reviewClis ?? [], cap?.executors ?? []),
+    }));
+    void api.templateSeedDefaults(defaults).then(seeded => {
+      if (projectRef.current === requestProject && seeded) void loadTemplates();
+    }).catch(cause => {
+      if (projectRef.current === requestProject) setTemplatesError(errorText(cause));
+    });
+  }, [active, cap, capError, loadTemplates, project.id]);
   useEffect(() => {
     if (!rowMenu) return;
     const close = (event: MouseEvent) => {
@@ -165,6 +222,7 @@ export function OrchestrationPanel({ project, active = true, runFocus, entry, re
     if (!runFocus) return;
     focusedFlow.current = runFocus.flowId; selectionEpoch.current++;
     setLegacySelected(null); setSelected(runFocus.flowId); setRunId(runFocus.runId ?? null);
+    setPendingRun(null);
     setView(runFocus.runId ? "run" : "edit"); setCurrentRun(null); setNodeId(null); setSessionOpen(false); setCreateOpen(false); setIssues([]); setError("");
   }, [project.id, runFocus?.flowId, runFocus?.runId, runFocus?.nonce]);
   useEffect(() => {
@@ -250,12 +308,14 @@ export function OrchestrationPanel({ project, active = true, runFocus, entry, re
     focusedFlow.current = null; selectionEpoch.current++;
     if (canvas.current) editorViewport.current = canvas.current.getViewport();
     setLegacySelected(legacy ? id : null); if (!legacy) setSelected(id);
-    setView("edit"); setRunId(null); setCurrentRun(null); setNodeId(null); setIssues([]); setError(""); setSessionOpen(false); editorViewport.current = null; setZoom(100);
+    setView("edit"); setRunId(null); setCurrentRun(null); setPendingRun(null); setNodeId(null); setIssues([]); setError(""); setSessionOpen(false); editorViewport.current = null; setZoom(100);
   };
-  const changeView = (next: "edit" | "run") => {
-    if (next === view) return;
+  const changeView = (next: "edit" | "run", targetRunId: string | null = null, targetRun: RunDetail | null = null) => {
+    if (next === "edit" && view === "edit") return;
     if (canvas.current) editorViewport.current = canvas.current.getViewport();
-    setView(next); setNodeId(null); setSessionOpen(false);
+    setView(next); setRunId(next === "run" ? targetRunId : null); setNodeId(null); setSessionOpen(false);
+    setPendingRun(next === "run" ? targetRun : null);
+    if (next === "run") setRunViewNonce(value => value + 1);
   };
   const executors = cap?.executors ?? [];
   const createNode = (kind: InsertableKind) => {
@@ -355,7 +415,7 @@ export function OrchestrationPanel({ project, active = true, runFocus, entry, re
       const result = await api.startCurrent(project.id, detail.id, detail.revision, requestId, rerunOf);
       runRequests.current.delete(key);
       if (!isCurrent()) return;
-      setRunId(result.id); changeView("run"); void load(true);
+      changeView("run", result.id, result); void load(true);
       return result;
     }
     runRequests.current.delete(key);
@@ -384,6 +444,33 @@ export function OrchestrationPanel({ project, active = true, runFocus, entry, re
   const visibleLegacy = legacyItems.filter(item => item.name.includes(search));
   const selectedLegacy = legacyItems.find(item => item.id === legacySelected);
   const latestStatus = list.find(flow => flow.id === selected)?.lastStatus;
+  const titleValue = view === "run" && currentRun ? currentRun.name : current?.detail.name ?? "";
+  const titleStatus = view === "run" && currentRun ? currentRun.status : latestStatus;
+  useLayoutEffect(() => {
+    const input = titleInputRef.current;
+    const row = input?.closest<HTMLElement>(".orch143-title-row");
+    if (!input || !row) { setTitleWidth(null); return; }
+    const fit = () => {
+      const style = getComputedStyle(input);
+      const canvas = document.createElement("canvas");
+      const context = canvas.getContext("2d");
+      if (!context) return;
+      context.font = `${style.fontStyle} ${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
+      (context as unknown as { letterSpacing?: string }).letterSpacing = style.letterSpacing;
+      const textWidth = context.measureText(input.value).width;
+      const badge = row.querySelector<HTMLElement>("[data-orch-status]");
+      const action = row.querySelector<HTMLElement>(".orch143-primary");
+      const reserved = (badge?.offsetWidth ?? 0) + (badge ? 8 : 0) + (action?.offsetWidth ?? 0) + (action ? 8 : 0) + 24;
+      const maxWidth = Math.max(60, Math.min(row.clientWidth - reserved, 640));
+      const next = Math.min(Math.max(24, Math.ceil(textWidth) + 6), maxWidth);
+      setTitleWidth(previous => previous === next ? previous : next);
+    };
+    fit();
+    window.addEventListener("resize", fit);
+    const observer = typeof ResizeObserver !== "undefined" ? new ResizeObserver(fit) : null;
+    observer?.observe(row);
+    return () => { window.removeEventListener("resize", fit); observer?.disconnect(); };
+  }, [titleValue, titleStatus, view, currentRun?.id, currentRun?.status, latestStatus, busy]);
   const saveStatus = current?.status === "error" ? "保存失败" : current?.dirty ? "保存中…" : "✓ 已自动保存";
   const duplicateFlow = async (flow: FlowSummary) => {
     if (busyRef.current) return;
@@ -428,7 +515,7 @@ export function OrchestrationPanel({ project, active = true, runFocus, entry, re
       await api.flowDelete(project.id, id);
       if (selected === id) {
         selectionEpoch.current++; focusedFlow.current = null;
-        setSelected(null); setLegacySelected(null); setNodeId(null); setView("edit"); setCurrentRun(null); setRunId(null);
+        setSelected(null); setLegacySelected(null); setNodeId(null); setView("edit"); setCurrentRun(null); setRunId(null); setPendingRun(null);
       }
       patchDrafts(existing => { const next = { ...existing }; delete next[id]; return next; });
       setFlows(existing => existing.filter(item => item.id !== id));
@@ -446,10 +533,10 @@ export function OrchestrationPanel({ project, active = true, runFocus, entry, re
 
   return <div className={`orch-panel orch-cr143 orch213${sessionOpen ? " session-open" : ""}${section === "templates" ? " orch213-templates-mode" : ""}`}>
     {!sessionOpen && <nav className="orch213-rail" aria-label="任务区菜单">
-      <button type="button" className={section === "tasks" ? "on" : ""} aria-current={section === "tasks" ? "page" : undefined} onClick={() => { setSection("tasks"); setRowMenu(null); }}><span aria-hidden="true">⑂</span><b>编排</b></button>
-      <button type="button" className={section === "templates" ? "on" : ""} aria-current={section === "templates" ? "page" : undefined} onClick={() => { setSection("templates"); setRowMenu(null); }}><span aria-hidden="true">▤</span><b>模板</b></button>
+      <button type="button" className={section === "tasks" ? "on" : ""} aria-current={section === "tasks" ? "page" : undefined} onClick={() => changeSection("tasks")}><span aria-hidden="true">⑂</span><b>编排</b></button>
+      <button type="button" className={section === "templates" ? "on" : ""} aria-current={section === "templates" ? "page" : undefined} onClick={() => changeSection("templates")}><span aria-hidden="true"><TemplateIcon /></span><b>模板</b></button>
     </nav>}
-    {section === "templates" ? <TemplateManager project={project} templates={templates} loading={templatesLoading} error={templatesError} onReload={loadTemplates} executors={executors} reviewClis={cap?.reviewClis ?? []} /> : <>
+    {section === "templates" ? <TemplateManager project={project} templates={templates} loading={templatesLoading} error={templatesError} onReload={loadTemplates} executors={executors} reviewClis={cap?.reviewClis ?? []} onEditorStateChange={updateTemplateEditorState} /> : <>
     <aside className="orch143-sidebar" aria-label="编排任务列表">
       <div className="orch143-sidebar-head"><h2>编排</h2><button className="orch-btn primary" onClick={openNew} disabled={busy}>＋ 新建</button></div>
       <div className="orch143-search"><input aria-label="搜索任务" placeholder="搜索任务" value={search} onChange={event => setSearch(event.target.value)} /></div>
@@ -461,7 +548,7 @@ export function OrchestrationPanel({ project, active = true, runFocus, entry, re
           {rowMenu === flow.id && <div className="orch213-row-menu" role="menu" aria-label="任务操作">
             <button type="button" role="menuitem" onClick={() => { setRowMenu(null); void navigator.clipboard.writeText(flow.id).then(() => toast("已复制任务 ID。")).catch(() => toast("复制失败，请检查剪贴板权限。", "warn")); }}><span aria-hidden="true">#</span>复制任务 ID</button>
             <button type="button" role="menuitem" disabled={busy} onClick={() => { setRowMenu(null); void duplicateFlow(flow); }}><span aria-hidden="true">⧉</span>复制任务</button>
-            <button type="button" role="menuitem" disabled={busy} onClick={() => { setRowMenu(null); void startTemplateFromFlow(flow); }}><span aria-hidden="true">▤</span>创建为模板</button>
+            <button type="button" role="menuitem" disabled={busy} onClick={() => { setRowMenu(null); void startTemplateFromFlow(flow); }}><span aria-hidden="true"><TemplateIcon size={14} /></span>创建为模板</button>
             <hr />
             <button type="button" role="menuitem" className="danger" disabled={busy} onClick={() => { setRowMenu(null); setFlowOpError(""); setDeleteFlowTarget(flow); }}><span aria-hidden="true">✕</span>删除任务</button>
           </div>}
@@ -474,13 +561,13 @@ export function OrchestrationPanel({ project, active = true, runFocus, entry, re
     <main className="orch143-main">
       {legacySelected ? <><header className="orch143-header"><div className="orch143-title-row"><h1>{selectedLegacy?.name ?? "历史记录暂未读取"}</h1><span className="orch-status">历史任务</span></div><p className="orch143-description">保留原始执行记录与来源。</p></header><div className="orch143-legacy">{legacyDetail?.(legacySelected) ?? <div className="orch-empty"><p>{selectedLegacy ? "请从任务来源打开该历史记录。" : "历史记录暂未读取，请在任务来源重新读取。"}</p></div>}</div></> : <>
         {current && <header className="orch143-header">
-          <div className="orch143-title-row"><input className="orch143-title" aria-label="任务名称" style={{ width: `${Math.min(32, Math.max(10, (currentRun && view === "run" ? currentRun.name : current.detail.name).length + 1))}em` }} value={currentRun && view === "run" ? currentRun.name : current.detail.name} disabled={busy || view === "run"} maxLength={100} onChange={event => edit({ name: event.target.value })} />{view === "run" && currentRun && <span className={`orch-status ${currentRun.status}`}>{statusLabels[currentRun.status] ?? currentRun.status}</span>}<span className="orch-spacer" />{view === "run" && currentRun && isActive(currentRun.status) ? <button className="orch-btn orch143-primary" disabled={busy || currentRun.status === "stopping"} onClick={stop}>{busy || currentRun.status === "stopping" ? "停止中…" : "停止"}</button> : <button className="orch-btn primary orch143-primary" aria-describedby={hasRequirementBlockers ? "orch143-requirement-blocked" : undefined} disabled={busy || current.status === "error" || !!capError || !cap || hasRequirementBlockers && !current.detail.enabled} onClick={run}>{busy ? "处理中…" : scheduled ? current.detail.enabled ? "暂停定时" : "启用定时" : <>▶ 运行</>}</button>}</div>
-          <div className="orch143-description">{view === "run" && currentRun ? <><span>开始于 {flowDateTime(currentRun.startedAt)}</span><span>· {currentRun.trigger === "cron" ? "定时触发" : "手动执行"}</span><span>· 运行版本 v{currentRun.versionNo}</span></> : <><input aria-label="任务说明" style={{ width: `${Math.min(46, Math.max(12, current.detail.description.length + 1))}em` }} value={current.detail.description} disabled={busy} onChange={event => edit({ description: event.target.value })} /><span>· {scheduled ? `定时${current.detail.enabled ? "已启用" : "未启用"}${current.detail.nextRuns[0] ? ` · 下次 ${flowDateTime(current.detail.nextRuns[0])}` : ""}` : "手动执行"}</span>{latestStatus && <span className={`orch-status ${latestStatus}`}>{statusLabels[latestStatus] ?? latestStatus}</span>}</>}</div>
+          <div className="orch143-title-row"><input ref={titleInputRef} className="orch143-title" aria-label="任务名称" style={titleWidth != null ? { width: `${titleWidth}px` } : undefined} value={titleValue} disabled={busy || (view === "run" && !!currentRun)} maxLength={100} onChange={event => edit({ name: event.target.value })} />{titleStatus && <span className={`orch-status ${titleStatus}`} data-orch-status>{statusLabels[titleStatus] ?? titleStatus}</span>}<span className="orch-spacer" />{view === "run" && currentRun && isActive(currentRun.status) ? <button className="orch-btn orch143-primary" disabled={busy || currentRun.status === "stopping"} onClick={stop}>{busy || currentRun.status === "stopping" ? "停止中…" : "停止"}</button> : <button className="orch-btn primary orch143-primary" aria-describedby={hasRequirementBlockers ? "orch143-requirement-blocked" : undefined} disabled={busy || current.status === "error" || !!capError || !cap || hasRequirementBlockers && !current.detail.enabled} onClick={run}>{busy ? "处理中…" : scheduled ? current.detail.enabled ? "暂停定时" : "启用定时" : <>▶ 运行</>}</button>}</div>
+          <div className="orch143-description">{view === "run" && currentRun ? <><span>开始于 {flowDateTime(currentRun.startedAt)}</span><span>· {currentRun.trigger === "cron" ? "定时触发" : "手动执行"}</span><span>· 运行版本 v{currentRun.versionNo}</span></> : <><input aria-label="任务说明" style={{ width: `${Math.min(46, Math.max(12, (current?.detail.description ?? "").length + 1))}em` }} value={current?.detail.description ?? ""} disabled={busy} onChange={event => edit({ description: event.target.value })} /><span>· {scheduled ? `定时${current.detail.enabled ? "已启用" : "未启用"}${current.detail.nextRuns[0] ? ` · 下次 ${flowDateTime(current.detail.nextRuns[0])}` : ""}` : "手动执行"}</span></>}</div>
           <div className="orch143-views"><button className={view === "edit" ? "on" : ""} onClick={() => changeView("edit")}>流程</button><button className={view === "run" ? "on" : ""} onClick={() => changeView("run")}>运行记录</button><span className={`orch143-save${current.status === "error" ? " error" : ""}`} role="status" title={current.error}>{saveStatus}{current.status === "error" && <button onClick={() => void persist(current.detail.id).catch(() => undefined)}>重试</button>}</span></div>
         </header>}
         {error && <div className="orch143-alert error" role="alert"><span>{error}</span><button className="orch143-icon" aria-label="关闭错误提示" onClick={() => setError("")}><Icon name="x" size={14} /></button></div>}
         {current?.status === "error" && <div className="orch143-alert error" role="alert">{current.error}。当前输入已保留，保存成功后才能执行。</div>}
-        {loading || detailLoading ? (showDetailLoading ? <OrchDetailSkeleton /> : null) : !current ? <div className="orch-empty">{error ? <><b>暂时无法读取任务</b><p>已有草稿已保留，请重试。</p><button className="orch-btn" onClick={() => { setDetailRetry(value => value + 1); void load(); }}>重试</button></> : <><span className="orch143-empty-mark"><Icon name="workflow" size={26} /></span><h2>把目标变成一条流程</h2><p>点击左上方「新建」，从正向、逆向、重构前分析或空白模板开始。</p></>}</div> : view === "run" ? <RunView projectId={project.id} flows={list} initialFlowId={current.detail.id} initialRunId={runId} authorized active={active} onSessionChange={setSessionOpen} onRunChange={setCurrentRun} onRerun={rerun} /> : definition && <section className="orch143-canvas-shell">
+        {loading || detailLoading ? (showDetailLoading ? <OrchDetailSkeleton /> : null) : !current ? <div className="orch-empty">{error ? <><b>暂时无法读取任务</b><p>已有草稿已保留，请重试。</p><button className="orch-btn" onClick={() => { setDetailRetry(value => value + 1); void load(); }}>重试</button></> : <><span className="orch143-empty-mark"><Icon name="workflow" size={26} /></span><h2>把目标变成一条流程</h2><p>点击左上方「新建」，从正向、逆向、重构前分析或空白模板开始。</p></>}</div> : view === "run" ? <RunView key={`${current.detail.id}:${runViewNonce}`} projectId={project.id} flows={list} initialFlowId={current.detail.id} initialRunId={runId} initialRun={pendingRun} initialRunNonce={runViewNonce} authorized active={active} executors={executors} onSessionChange={setSessionOpen} onRunChange={setCurrentRun} onRerun={rerun} /> : definition && <section className="orch143-canvas-shell">
           {(!!capError || !!cap?.reasons.length) && <div className="orch143-alert"><span>{capError || cap?.reasons.join("；")}</span><button className="orch-btn" onClick={() => setSettingsOpen(true)}>设置</button><button className="orch143-icon" title="重新读取执行能力" aria-label="重新读取执行能力" onClick={() => void loadCapabilities()}><Icon name="refresh" size={14} /></button></div>}
           {hasRequirementBlockers && <div className="orch143-alert error" id="orch143-requirement-blocked" role="alert"><span>关联需求暂未满足执行条件，草稿可继续修改。</span><button className="orch-btn" onClick={() => setNodeId(start?.id ?? null)}>查看开始节点</button></div>}
           {!!issues.length && <div className="orch-validation" role="alert">{issues.map((issue, index) => <button key={`${issue.code}:${index}`} onClick={() => { if (issue.focus) { setNodeId(issue.focus); canvas.current?.focus(issue.focus); } }}>{issue.message}</button>)}</div>}
@@ -491,12 +578,11 @@ export function OrchestrationPanel({ project, active = true, runFocus, entry, re
       </>}
     </main>
     </>}
-    {definition && nodeId && view === "edit" && <NodeConfigDrawer key={`${selected}:${nodeId}`} projectId={project.id} scope={project.kind} definition={definition} node={definition.nodes.find(node => node.id === nodeId) ?? null} edge={definition.edges.find(edge => edge.id === nodeId) ?? null} disabled={busy} models={[]} clis={[]} executors={executors} capabilitiesLoading={!cap && !capError} reviewClis={cap?.reviewClis ?? []} createNode={createNode} onChange={next => edit({ definition: next })} onClose={() => setNodeId(null)} onDelete={removeNode} />}
+    {definition && nodeId && view === "edit" && <NodeConfigDrawer key={`${selected}:${nodeId}`} projectId={project.id} scope={project.kind} definition={definition} node={definition.nodes.find(node => node.id === nodeId) ?? null} edge={definition.edges.find(edge => edge.id === nodeId) ?? null} disabled={busy} models={[]} clis={[]} executors={executors} capabilitiesLoading={!cap && !capError} reviewClis={cap?.reviewClis ?? []} createNode={createNode} onSelectNode={setNodeId} onChange={next => edit({ definition: next })} onClose={() => setNodeId(null)} onDelete={removeNode} />}
     {definition && addMenu && <NodeTypeMenu anchor={addMenu} title={definition.nodes.find(node => node.id === addMenu.nodeId)?.title ?? "节点"} disabled={{}} onChoose={insert} onClose={() => setAddMenu(null)} />}
     {createOpen && <Modal title="新建编排" width={560} onClose={() => { if (!busy) setCreateOpen(false); }} footer={<><button className="orch-btn" disabled={busy} onClick={() => setCreateOpen(false)}>取消</button><button className="orch-btn primary" disabled={busy} onClick={() => create(recheckRequired)}>{busy ? requirement && template === "forward" ? "正在生成流程…" : "正在创建…" : recheckRequired ? "重新核对并生成" : "创建流程"}</button></>}>
       <div className="orch-dialog-content orch143-create"><div className="orch-field"><label htmlFor="orch143-new-name">任务名称</label><input id="orch143-new-name" aria-label="新任务名称" autoFocus disabled={busy} value={newName} maxLength={100} onChange={event => { setNewName(event.target.value); createRequest.current = null; setRecheckRequired(false); setCreateError(""); }} /></div><div className="orch-field"><label htmlFor="orch143-template">流程模板</label><select id="orch143-template" aria-label="流程模板" disabled={busy} value={template} onChange={event => { setTemplate(event.target.value); setCreateError(""); setRecheckRequired(false); createRequest.current = null; }}>
           <option value="">无模板</option>
-          <optgroup label="内置起点">{templateOptions.filter(([id]) => id !== "blank").map(([id, title]) => <option key={id} value={id}>{title}</option>)}</optgroup>
           {templates.some(item => item.scope === "project") && <optgroup label={`项目模板 · ${project.name}`}>{templates.filter(item => item.scope === "project").map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</optgroup>}
           {templates.some(item => item.scope === "global") && <optgroup label="全局模板">{templates.filter(item => item.scope === "global").map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</optgroup>}
         </select><small id="orch143-template-desc">{templateDescription}</small></div>

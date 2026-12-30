@@ -78,7 +78,8 @@ pub fn begin(
         return Err(format!("执行计划阻塞：{}", checked.blockers.join("、")));
     }
     ex::ensure_approvals_cleared(conn, pid, &plan.plan_hash, now_ms())?;
-    let lease = (cfg_u64(config, "timeoutSec", 1800).min(86400) as i64) * 1000 + 60_000;
+    // CR-222：节点执行不设时长上限，执行账本租约给足（约 10 年），不按 timeoutSec 到期。
+    let lease = 10 * 365 * 24 * 3600 * 1000_i64;
     let claim = ex::claim_task(
         conn,
         pid,

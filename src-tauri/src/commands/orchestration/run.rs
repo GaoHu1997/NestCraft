@@ -352,8 +352,7 @@ fn project_automatic_reconcile(
 }
 
 fn reconcile_automatic_candidate(conn: &Connection, detail: &RunDetail) -> Result<bool, String> {
-    let start = start_config(&detail.definition);
-    if start["templateRef"] != "reverse" || !matches!(start["templateVersion"].as_u64(), Some(6 | 7)) {
+    if !detail.definition.uses_reverse_v6_contract() {
         return Ok(false);
     }
     let Some((node, candidate_hash)) = detail.nodes.iter().find_map(|node| {
@@ -410,6 +409,7 @@ fn reconcile_automatic_candidate(conn: &Connection, detail: &RunDetail) -> Resul
             "noVerifiedFacts":true,
             "coverage":summary["coverage"],
             "registration":summary["registration"],
+            "actionCoverage":summary["actionCoverage"],
             "plans":[],
             "targets":[],
             "automatic":{"created":0,"updated":0,"reused":0,"needsReview":[],
@@ -439,9 +439,25 @@ fn reconcile_automatic_candidate(conn: &Connection, detail: &RunDetail) -> Resul
             "gaps":gaps,
             "metrics":validation["metrics"]
         });
+        if detail.definition.uses_reverse_quality_contract() {
+            receipt["actionCoverage"] = candidate["actionCoverage"].clone();
+            receipt["aggregation"] = candidate["aggregation"].clone();
+        }
         if status != "valid" || !gaps.is_empty() {
             receipt["state"] = json!("partial");
             receipt["automatic"]["partial"] = json!(true);
+        }
+    }
+    if detail.definition.uses_reverse_quality_contract() {
+        let persisted = persist_requirement_summary(&files::root(&store::project(conn, pid, None)?)?, run_id, node.attempt, &receipt);
+        match persisted {
+            Ok(Some(reference)) => receipt["requirementSummaryArtifact"] = reference,
+            Ok(None) => {},
+            Err(error) => {
+                receipt["state"] = json!("partial");
+                receipt["automatic"]["partial"] = json!(true);
+                receipt["requirementSummaryError"] = json!(error);
+            }
         }
     }
     store::event(
@@ -456,8 +472,96 @@ fn reconcile_automatic_candidate(conn: &Connection, detail: &RunDetail) -> Resul
     Ok(true)
 }
 
+fn persist_requirement_summary(root: &std::path::Path, run_id: &str, attempt: i64, receipt: &Value) -> Result<Option<Value>, String> {
+    let Some(summary) = receipt["requirementSummary"].as_str() else { return Ok(None); };
+    let relative = std::path::PathBuf::from(".nestcraft/orchestration-runs").join(run_id).join("summaries");
+    files::ensure_directory(root, &relative)?;
+    let path = relative.join(format!("requirements-{attempt}.md"));
+    let path_text = path.to_str().ok_or("逆向汇总路径不是UTF-8")?.replace('\\', "/");
+    let target = files::checked_path(root, &path_text)?;
+    super::run_memory::write_atomic(&target, summary)?;
+    let read_back = std::fs::read_to_string(&target).map_err(|error| error.to_string())?;
+    if read_back != summary { return Err("逆向汇总落盘回读不一致".into()); }
+    Ok(Some(json!({"kind":"requirement_summary","path":path_text,"hash":store::hash(read_back),"readBack":true})))
+}
+
+/// CR-227：运行详情的读取视图。`Full` 保持既有完整返回；`Light` 只返回状态、配置与摘要，
+/// 节点输出正文、输入正文、产物与评审会话按节点尝试由 `node_get` 按需读取，事件列表不随首屏返回。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RunView {
+    Full,
+    Light,
+}
+
+impl RunView {
+    pub fn parse(value: Option<&str>) -> Self {
+        match value.map(str::trim) {
+            Some("light") => RunView::Light,
+            _ => RunView::Full,
+        }
+    }
+    fn light(self) -> bool {
+        self == RunView::Light
+    }
+}
+
 pub fn get(conn: &Connection, pid: &str, id: &str) -> Result<RunDetail, String> {
+    get_view(conn, pid, id, RunView::Full)
+}
+
+/// CR-227：轻量运行详情（首屏）；与完整详情结构一致，节点大字段为 null、events 为空。
+pub fn get_light(conn: &Connection, pid: &str, id: &str) -> Result<RunDetail, String> {
+    get_view(conn, pid, id, RunView::Light)
+}
+
+fn run_executor_overrides(
+    conn: &Connection,
+    pid: &str,
+    id: &str,
+) -> Result<Vec<(String, i64, NodeExecutorOverride)>, String> {
+    let mut query = conn
+        .prepare("SELECT nodeId,fromAttempt,cli,providerId,model,effort,permission FROM orchestration_run_node_executor WHERE projectId=?1 AND runId=?2 ORDER BY fromAttempt")
+        .map_err(|e| e.to_string())?;
+    let items = query
+        .query_map(params![pid, id], |r| {
+            let node_id: String = r.get(0)?;
+            Ok((
+                node_id.clone(),
+                r.get::<_, i64>(1)?,
+                NodeExecutorOverride {
+                    node_id,
+                    cli: r.get(2)?,
+                    provider_id: r.get(3)?,
+                    model: r.get(4)?,
+                    effort: r.get(5)?,
+                    permission: r.get(6)?,
+                },
+            ))
+        })
+        .map_err(|e| e.to_string())?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| e.to_string())?;
+    Ok(items)
+}
+
+/// CR-222：合并运行级执行器覆盖；只作用于 attempt >= fromAttempt 的尝试，历史尝试保持原配置，
+/// 发布版本 definitionJson 不变。
+fn apply_run_executor_overrides(
+    node: &mut NodeRun,
+    executor_overrides: &[(String, i64, NodeExecutorOverride)],
+) {
+    if let Some((_, _, entry)) = executor_overrides
+        .iter()
+        .filter(|(node_id, from_attempt, _)| node_id == &node.node_id && *from_attempt <= node.attempt)
+        .max_by_key(|(_, from_attempt, _)| *from_attempt)
+    {
+        apply_executor_override(&mut node.config, entry);
+    }
+}
+
+pub fn get_view(conn: &Connection, pid: &str, id: &str, view: RunView) -> Result<RunDetail, String> {
     store::project(conn, pid, None)?;
+    let light = view.light();
     let (summary, definition, edges): (RunSummary, String, String) = conn
         .query_row(
             "SELECT r.id,r.projectId,r.flowId,f.name,r.versionId,v.versionNo,r.trigger,r.status,r.completionLevel,r.plannedAt,r.startedAt,r.endedAt,r.createdAt,r.reason,v.definitionJson,r.edgesJson FROM orchestration_run r JOIN orchestration_flow f ON f.id=r.flowId AND f.projectId=r.projectId JOIN orchestration_flow_version v ON v.id=r.versionId AND v.projectId=r.projectId WHERE r.projectId=?1 AND r.id=?2",
@@ -499,7 +603,13 @@ pub fn get(conn: &Connection, pid: &str, id: &str) -> Result<RunDetail, String> 
         .map_err(|_| "运行不存在或不属于本项目".to_string())?;
     let definition: FlowDefinition =
         serde_json::from_str(&definition).map_err(|e| e.to_string())?;
-    let mut q=conn.prepare("SELECT id,nodeId,type,status,attempt,reason,failureClass,startedAt,endedAt,executionTaskId,executionAttemptId,outputText,inputText,consumedJson,usageJson,artifactJson FROM orchestration_node_run WHERE projectId=?1 AND runId=?2 ORDER BY attempt,nodeId").map_err(|e|e.to_string())?;
+    // CR-227：轻量视图不在首屏读取 outputText／inputText／artifactJson 三个大字段。
+    let sql = if light {
+        "SELECT id,nodeId,type,status,attempt,reason,failureClass,startedAt,endedAt,executionTaskId,executionAttemptId,NULL,NULL,consumedJson,usageJson,NULL FROM orchestration_node_run WHERE projectId=?1 AND runId=?2 ORDER BY attempt,nodeId"
+    } else {
+        "SELECT id,nodeId,type,status,attempt,reason,failureClass,startedAt,endedAt,executionTaskId,executionAttemptId,outputText,inputText,consumedJson,usageJson,artifactJson FROM orchestration_node_run WHERE projectId=?1 AND runId=?2 ORDER BY attempt,nodeId"
+    };
+    let mut q = conn.prepare(sql).map_err(|e| e.to_string())?;
     let rows = q
         .query_map(params![pid, id], |r| {
             let nid: String = r.get(1)?;
@@ -534,10 +644,16 @@ pub fn get(conn: &Connection, pid: &str, id: &str) -> Result<RunDetail, String> 
         .map_err(|e| e.to_string())?;
     drop(q);
     // v3 分区评审的内部尝试不进入运行投影，避免被调度器当作独立节点或污染节点历史。
-    let rows: Vec<NodeRun> = rows
+    let mut rows: Vec<NodeRun> = rows
         .into_iter()
         .filter(|node| !node.node_id.starts_with(REVIEW_PARTITION_NODE_PREFIX))
         .collect();
+    let executor_overrides = run_executor_overrides(conn, pid, id)?;
+    if !executor_overrides.is_empty() {
+        for node in &mut rows {
+            apply_run_executor_overrides(node, &executor_overrides);
+        }
+    }
     let mut latest = std::collections::BTreeMap::new();
     for n in &rows {
         latest.insert(n.node_id.clone(), n.id.clone());
@@ -545,10 +661,12 @@ pub fn get(conn: &Connection, pid: &str, id: &str) -> Result<RunDetail, String> 
     let mut nodes = vec![];
     let mut history = vec![];
     for mut n in rows {
-        project_automatic_reconcile(conn, pid, id, &mut n)?;
-        if n.kind == "review" {
-            n.review = super::review::get(conn, pid, &n.id)?
-                .map(|r| serde_json::to_value(r).unwrap_or(Value::Null));
+        if !light {
+            project_automatic_reconcile(conn, pid, id, &mut n)?;
+            if n.kind == "review" {
+                n.review = super::review::get(conn, pid, &n.id)?
+                    .map(|r| serde_json::to_value(r).unwrap_or(Value::Null));
+            }
         }
         if latest.get(&n.node_id) == Some(&n.id) {
             nodes.push(n);
@@ -573,9 +691,12 @@ pub fn get(conn: &Connection, pid: &str, id: &str) -> Result<RunDetail, String> 
         tokens.and_then(|n| u64::try_from(n).ok())
     };
     summary.cost = if cost_unknown > 0 { None } else { cost };
-    let mut events_q=conn.prepare("SELECT seq,eventType,payloadJson,createdAt FROM orchestration_event WHERE projectId=?1 AND runId=?2 AND eventType<>'reverse_fact_group_checkpoint' AND (nodeRunId IS NULL OR nodeRunId NOT LIKE '__r11_partition_%') ORDER BY seq DESC LIMIT 300").map_err(|e|e.to_string())?;
-    let mut events=events_q.query_map(params![pid,id],|r|{let p:String=r.get(2)?;Ok(json!({"seq":r.get::<_,i64>(0)?,"type":r.get::<_,String>(1)?,"payload":serde_json::from_str::<Value>(&p).unwrap_or(Value::Null),"createdAt":r.get::<_,i64>(3)?}))}).map_err(|e|e.to_string())?.collect::<Result<Vec<_>,_>>().map_err(|e|e.to_string())?;
-    events.reverse();
+    let mut events = Vec::new();
+    if !light {
+        let mut events_q=conn.prepare("SELECT seq,eventType,payloadJson,createdAt FROM orchestration_event WHERE projectId=?1 AND runId=?2 AND eventType<>'reverse_fact_group_checkpoint' AND (nodeRunId IS NULL OR nodeRunId NOT LIKE '__r11_partition_%') ORDER BY seq DESC LIMIT 300").map_err(|e|e.to_string())?;
+        events=events_q.query_map(params![pid,id],|r|{let p:String=r.get(2)?;Ok(json!({"seq":r.get::<_,i64>(0)?,"type":r.get::<_,String>(1)?,"payload":serde_json::from_str::<Value>(&p).unwrap_or(Value::Null),"createdAt":r.get::<_,i64>(3)?}))}).map_err(|e|e.to_string())?.collect::<Result<Vec<_>,_>>().map_err(|e|e.to_string())?;
+        events.reverse();
+    }
     let acceptance = acceptance_state(conn, pid, id)?;
     Ok(RunDetail {
         summary,
@@ -587,6 +708,89 @@ pub fn get(conn: &Connection, pid: &str, id: &str) -> Result<RunDetail, String> 
         acceptance,
     })
 }
+
+/// CR-227：按节点尝试读取完整详情（输出正文、输入正文、产物与评审会话），供节点浮层与会话按需加载。
+/// 归属校验失败返回明确错误；标题与配置来自该运行版本定义并合并运行级执行器覆盖，与 `get_view` 一致。
+pub fn node_get(
+    conn: &Connection,
+    pid: &str,
+    run_id: &str,
+    node_run_id: &str,
+) -> Result<NodeRun, String> {
+    store::project(conn, pid, None)?;
+    let definition_json: String = conn
+        .query_row(
+            "SELECT v.definitionJson FROM orchestration_run r JOIN orchestration_flow_version v ON v.id=r.versionId AND v.projectId=r.projectId WHERE r.projectId=?1 AND r.id=?2",
+            params![pid, run_id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|e| e.to_string())?
+        .ok_or("节点尝试不存在或不属于当前运行")?;
+    let definition: FlowDefinition =
+        serde_json::from_str(&definition_json).map_err(|e| e.to_string())?;
+    let mut node = conn
+        .query_row(
+            "SELECT id,nodeId,type,status,attempt,reason,failureClass,startedAt,endedAt,executionTaskId,executionAttemptId,outputText,inputText,consumedJson,usageJson,artifactJson FROM orchestration_node_run WHERE projectId=?1 AND runId=?2 AND id=?3",
+            params![pid, run_id, node_run_id],
+            |r| {
+                let nid: String = r.get(1)?;
+                let spec = definition.nodes.iter().find(|n| n.id == nid);
+                let consumed: String = r.get(13)?;
+                let usage: String = r.get(14)?;
+                let artifact: Option<String> = r.get(15)?;
+                Ok(NodeRun {
+                    id: r.get(0)?,
+                    node_id: nid.clone(),
+                    title: spec.map(|n| n.title.clone()).unwrap_or(nid),
+                    kind: r.get(2)?,
+                    status: r.get(3)?,
+                    attempt: r.get(4)?,
+                    reason: r.get(5)?,
+                    failure_class: r.get(6)?,
+                    started_at: r.get(7)?,
+                    ended_at: r.get(8)?,
+                    execution_task_id: r.get(9)?,
+                    execution_attempt_id: r.get(10)?,
+                    output: r.get(11)?,
+                    input: r.get(12)?,
+                    consumed: serde_json::from_str(&consumed).unwrap_or(json!([])),
+                    usage: serde_json::from_str(&usage).unwrap_or_default(),
+                    config: spec.map(|n| n.config.clone()).unwrap_or(json!({})),
+                    artifact: artifact.and_then(|s| serde_json::from_str(&s).ok()),
+                    review: None,
+                })
+            },
+        )
+        .optional()
+        .map_err(|e| e.to_string())?
+        .filter(|node: &NodeRun| !node.node_id.starts_with(REVIEW_PARTITION_NODE_PREFIX))
+        .ok_or("节点尝试不存在或不属于当前运行")?;
+    let executor_overrides = run_executor_overrides(conn, pid, run_id)?;
+    if !executor_overrides.is_empty() {
+        apply_run_executor_overrides(&mut node, &executor_overrides);
+    }
+    project_automatic_reconcile(conn, pid, run_id, &mut node)?;
+    if node.kind == "review" {
+        node.review = super::review::get(conn, pid, &node.id)?
+            .map(|r| serde_json::to_value(r).unwrap_or(Value::Null));
+    }
+    Ok(node)
+}
+
+/// CR-227：把完整运行详情裁剪为轻量首屏结构（节点输出/输入/产物/评审为 null、事件为空），
+/// 供命令层在保持内部完整计算的前提下返回轻量结果。
+pub fn lighten(mut detail: RunDetail) -> RunDetail {
+    for node in detail.nodes.iter_mut().chain(detail.history.iter_mut()) {
+        node.output = None;
+        node.input = None;
+        node.artifact = None;
+        node.review = None;
+    }
+    detail.events = Vec::new();
+    detail
+}
+
 pub fn list(
     conn: &Connection,
     pid: &str,
@@ -889,7 +1093,11 @@ pub fn advance(conn: &Connection, pid: &str, id: &str) -> Result<RunDetail, Stri
             .iter()
             .filter_map(|node| node.reason.as_deref())
             .find(|reason| reason.starts_with("RETURN_LIMIT_REACHED"));
-        set_status(conn, pid, id, status, reason)?;
+        let report_incomplete = super::refactor_report::applies(&detail.definition) && detail.nodes.iter().any(|node|super::refactor_report::stage(node,"report") && node.artifact.as_ref().is_none_or(|artifact|artifact["report"]["coverage"]!="complete"));
+        set_status(conn, pid, id, if status=="succeeded" && report_incomplete {"partial"}else{status}, reason)?;
+        if super::refactor_report::applies(&detail.definition) {
+            super::refactor_report::schedule_settlement(pid,id);
+        }
     }
     get(conn, pid, id)
 }
@@ -966,7 +1174,7 @@ fn continue_after_return_limit(
             run_id,
             branch_id,
             "succeeded",
-            Some("评审未通过，返工次数已耗尽，携带未解决问题继续"),
+            Some(if super::refactor_report::applies(&detail.definition) {"定向补充次数已耗尽，保留完整报告与待核事项结束"}else{"评审未通过，返工次数已耗尽，携带未解决问题继续"}),
             None,
             Some(&value.to_string()),
         )?;
@@ -1125,6 +1333,7 @@ pub fn settle_stopping(conn: &Connection, pid: &str, id: &str) -> Result<RunDeta
         },
         final_reason,
     )?;
+    if super::refactor_report::applies(&detail.definition) { super::refactor_report::schedule_settlement(pid,id); }
     get(conn, pid, id)
 }
 
@@ -1436,6 +1645,9 @@ pub fn cancel(conn: &Connection, pid: &str, id: &str) -> Result<RunDetail, Strin
     if !detail.nodes.iter().any(|n| n.status == "running") {
         set_status(conn, pid, id, "cancelled", Some("已停止"))?;
     }
+    if super::refactor_report::applies(&detail.definition) {
+        super::refactor_report::schedule_settlement(pid,id);
+    }
     get(conn, pid, id)
 }
 /// 结束节点的人工确认与评审终裁分开，首个决定、投影和审计在同一事务落库。
@@ -1526,21 +1738,109 @@ pub fn decide_end(
     tx.commit().map_err(|e| e.to_string())?;
     Ok(result)
 }
-pub fn retry(
+/// CR-222：把重试/续跑请求中的执行器覆盖写入节点生效配置；未提供权限时移除旧权限键，
+/// 让运行期按新 CLI 的原生默认权限执行，避免沿用另一执行器的旧权限值。
+pub(super) fn apply_executor_override(config: &mut Value, entry: &NodeExecutorOverride) {
+    let Some(map) = config.as_object_mut() else {
+        *config = json!({});
+        return apply_executor_override(config, entry);
+    };
+    map.insert("cli".into(), json!(entry.cli));
+    map.insert("providerId".into(), json!(entry.provider_id));
+    map.insert("model".into(), json!(entry.model));
+    map.insert("effort".into(), json!(entry.effort));
+    match &entry.permission {
+        Some(permission) => {
+            map.insert("permission".into(), json!(permission));
+        }
+        None => {
+            map.remove("permission");
+        }
+    }
+}
+
+fn write_executor_override(
+    conn: &Connection,
+    pid: &str,
+    run_id: &str,
+    entry: &NodeExecutorOverride,
+    from_attempt: i64,
+) -> Result<(), String> {
+    if from_attempt <= 0 {
+        return Err("覆盖尝试号无效".into());
+    }
+    conn.execute(
+        "INSERT INTO orchestration_run_node_executor(projectId,runId,nodeId,fromAttempt,cli,providerId,model,effort,permission,createdAt,updatedAt) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?10) ON CONFLICT(projectId,runId,nodeId,fromAttempt) DO UPDATE SET cli=excluded.cli,providerId=excluded.providerId,model=excluded.model,effort=excluded.effort,permission=excluded.permission,updatedAt=excluded.updatedAt",
+        params![
+            pid,
+            run_id,
+            entry.node_id,
+            from_attempt,
+            entry.cli,
+            entry.provider_id,
+            entry.model,
+            entry.effort,
+            entry.permission,
+            now_ms()
+        ],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// CR-222：校验本次重试/续跑的逐节点执行器覆盖——只能覆盖本次将重新执行的执行型节点，
+/// 且改配后的 CLI、模型、思考等级、权限必须通过现行执行器资格校验；重复节点直接拒绝。
+pub(crate) fn validate_retry_overrides(
+    conn: &Connection,
+    detail: &RunDetail,
+    reset: &std::collections::BTreeSet<String>,
+    overrides: &[NodeExecutorOverride],
+) -> Result<(), String> {
+    let mut seen = std::collections::BTreeSet::new();
+    for entry in overrides {
+        if !seen.insert(entry.node_id.as_str()) {
+            return Err(format!("节点 {} 的执行配置覆盖重复", entry.node_id));
+        }
+        if !reset.contains(&entry.node_id) {
+            return Err("只能为本次将重新执行的节点修改 CLI 与模型".into());
+        }
+        let spec = detail
+            .definition
+            .nodes
+            .iter()
+            .find(|n| n.id == entry.node_id)
+            .ok_or("覆盖的节点不在流程定义中")?;
+        if !spec.uses_execution_cli() {
+            return Err(format!(
+                "节点「{}」不使用执行 CLI，不能改配模型",
+                spec.title
+            ));
+        }
+        let previous = detail
+            .nodes
+            .iter()
+            .find(|n| n.node_id == entry.node_id)
+            .ok_or("覆盖节点缺少上次尝试记录")?;
+        let mut candidate = previous.config.clone();
+        if !candidate.is_object() {
+            candidate = spec.config.clone();
+        }
+        apply_executor_override(&mut candidate, entry);
+        super::executors::validate_selection(conn, &candidate)
+            .map_err(|error| format!("节点「{}」：{error}", spec.title))?;
+    }
+    Ok(())
+}
+
+/// CR-222：计算重跑/继续/返工要重置为新尝试的节点集合；只读、不写库。
+pub(crate) fn retry_plan(
     conn: &Connection,
     pid: &str,
     id: &str,
+    detail: &RunDetail,
     node_id: &str,
     mode: &str,
-) -> Result<String, String> {
-    store::run_access(conn, pid, id)?;
-    let detail = get(conn, pid, id)?;
-    if matches!(
-        detail.summary.status.as_str(),
-        "running" | "stopping" | "queued"
-    ) {
-        return Err("请等运行停止后再重跑".into());
-    }
+) -> Result<std::collections::BTreeSet<String>, String> {
     if mode == "rerun" {
         return Err("整体重跑必须在锁外重新固定当前发布版本的全部文件，请使用运行重跑命令".into());
     }
@@ -1598,6 +1898,27 @@ pub fn retry(
     if mode == "resume" && target.status == "succeeded" {
         reset.remove(node_id);
     }
+    Ok(reset)
+}
+
+pub fn retry(
+    conn: &Connection,
+    pid: &str,
+    id: &str,
+    node_id: &str,
+    mode: &str,
+    overrides: &[NodeExecutorOverride],
+) -> Result<String, String> {
+    store::run_access(conn, pid, id)?;
+    let detail = get(conn, pid, id)?;
+    if matches!(
+        detail.summary.status.as_str(),
+        "running" | "stopping" | "queued"
+    ) {
+        return Err("请等运行停止后再重跑".into());
+    }
+    let reset = retry_plan(conn, pid, id, &detail, node_id, mode)?;
+    validate_retry_overrides(conn, &detail, &reset, overrides)?;
     let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
     for n in detail
         .definition
@@ -1607,6 +1928,15 @@ pub fn retry(
     {
         let previous = detail.nodes.iter().find(|r| r.node_id == n.id).unwrap();
         insert_node(&tx, pid, id, n, previous.attempt + 1)?;
+    }
+    // CR-222：覆盖与新尝试同事务写入，自新尝试起生效。
+    for entry in overrides {
+        let previous = detail
+            .nodes
+            .iter()
+            .find(|r| r.node_id == entry.node_id)
+            .ok_or("覆盖节点缺少上次尝试记录")?;
+        write_executor_override(&tx, pid, id, entry, previous.attempt + 1)?;
     }
     tx.execute("UPDATE orchestration_run SET status='running',completionLevel='complete',reason=NULL,endedAt=NULL,updatedAt=?1 WHERE projectId=?2 AND id=?3",params![now_ms(),pid,id]).map_err(|e|e.to_string())?;
     store::event(
@@ -1621,17 +1951,16 @@ pub fn retry(
         } else {
             "run_retried"
         },
-        json!({"nodeId":node_id,"mode":mode,"invalidatedDescendants":reset}),
+        json!({"nodeId":node_id,"mode":mode,"invalidatedDescendants":reset,"executorOverrides":overrides.iter().map(|entry|entry.node_id.clone()).collect::<Vec<_>>()}),
     )?;
     tx.commit().map_err(|e| e.to_string())?;
     Ok(id.into())
 }
 
-/// 从失败节点续跑：只重置失败、阻塞和取消的节点，保留成功与跳过的节点及其产物。
-/// 与 retry 的单节点重跑和 resume 的目标及下游重置不同，一次操作即可让整条运行继续。
-pub fn continue_run(conn: &Connection, pid: &str, id: &str) -> Result<String, String> {
-    store::run_access(conn, pid, id)?;
-    let detail = get(conn, pid, id)?;
+/// CR-222：续跑要重置的节点集合（失败、阻塞、取消的最新尝试）；只读、不写库。
+pub(crate) fn continue_reset_set(
+    detail: &RunDetail,
+) -> Result<std::collections::BTreeSet<String>, String> {
     if matches!(
         detail.summary.status.as_str(),
         "running" | "stopping" | "queued"
@@ -1650,6 +1979,22 @@ pub fn continue_run(conn: &Connection, pid: &str, id: &str) -> Result<String, St
     if reset.is_empty() {
         return Err("当前运行没有可续跑的失败或阻塞节点".into());
     }
+    Ok(reset)
+}
+
+/// 从失败节点续跑：只重置失败、阻塞和取消的节点，保留成功与跳过的节点及其产物。
+/// 与 retry 的单节点重跑和 resume 的目标及下游重置不同，一次操作即可让整条运行继续。
+/// CR-222：可同时为本次续跑的节点写入执行器覆盖（CLI、模型、思考等级）。
+pub fn continue_run(
+    conn: &Connection,
+    pid: &str,
+    id: &str,
+    overrides: &[NodeExecutorOverride],
+) -> Result<String, String> {
+    store::run_access(conn, pid, id)?;
+    let detail = get(conn, pid, id)?;
+    let reset = continue_reset_set(&detail)?;
+    validate_retry_overrides(conn, &detail, &reset, overrides)?;
     let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
     for n in detail
         .definition
@@ -1664,6 +2009,15 @@ pub fn continue_run(conn: &Connection, pid: &str, id: &str) -> Result<String, St
             .ok_or("续跑节点缺少上次尝试记录")?;
         insert_node(&tx, pid, id, n, previous.attempt + 1)?;
     }
+    // CR-222：覆盖与新尝试同事务写入，自新尝试起生效。
+    for entry in overrides {
+        let previous = detail
+            .nodes
+            .iter()
+            .find(|r| r.node_id == entry.node_id)
+            .ok_or("覆盖节点缺少上次尝试记录")?;
+        write_executor_override(&tx, pid, id, entry, previous.attempt + 1)?;
+    }
     tx.execute("UPDATE orchestration_run SET status='running',completionLevel='complete',reason=NULL,endedAt=NULL,updatedAt=?1 WHERE projectId=?2 AND id=?3",params![now_ms(),pid,id]).map_err(|e|e.to_string())?;
     store::event(
         &tx,
@@ -1672,7 +2026,7 @@ pub fn continue_run(conn: &Connection, pid: &str, id: &str) -> Result<String, St
         Some(id),
         None,
         "run_retried",
-        json!({"nodeId":null,"mode":"continue","invalidatedDescendants":reset}),
+        json!({"nodeId":null,"mode":"continue","invalidatedDescendants":reset,"executorOverrides":overrides.iter().map(|entry|entry.node_id.clone()).collect::<Vec<_>>()}),
     )?;
     tx.commit().map_err(|e| e.to_string())?;
     Ok(id.into())
@@ -2084,41 +2438,6 @@ fn max_acceptance_rounds(detail: &RunDetail) -> u64 {
         DEFAULT_MAX_ACCEPTANCE_ROUNDS
     };
     configured.clamp(1, 20)
-}
-
-/// 运行总时长窗口起点：最近一次显式重跑事件（run_retried）重新计时，没有显式重跑时
-/// 从首次启动时刻算。所有流程类型统一使用，避免非默认模板续跑后立刻被判超时。
-pub fn run_window_start(
-    conn: &Connection,
-    project_id: &str,
-    run_id: &str,
-    started_at: Option<i64>,
-) -> Result<Option<i64>, String> {
-    let retried: Option<i64> = conn
-        .query_row(
-            "SELECT MAX(createdAt) FROM orchestration_event WHERE projectId=?1 AND runId=?2 AND eventType='run_retried'",
-            params![project_id, run_id],
-            |row| row.get(0),
-        )
-        .map_err(|error| error.to_string())?;
-    Ok(match (retried, started_at) {
-        (Some(retried), Some(started)) => Some(retried.max(started)),
-        (Some(retried), None) => Some(retried),
-        (None, started) => started,
-    })
-}
-
-/// 产物修正与调度器使用同一个运行总预算窗口；显式 run_retried 重新计时，
-/// 但修正调用本身不会刷新窗口。预算耗尽时不再开始新的修正调用。
-pub(super) fn run_budget_exhausted(conn: &Connection, detail: &RunDetail) -> Result<bool, String> {
-    let max_ms = cfg_u64(&start_config(&detail.definition), "maxRunMinutes", 120) as i64 * 60_000;
-    let window_start = run_window_start(
-        conn,
-        &detail.summary.project_id,
-        &detail.summary.id,
-        detail.summary.started_at,
-    )?;
-    Ok(window_start.is_some_and(|start| now_ms() - start > max_ms))
 }
 
 pub(super) fn next_round_no(
@@ -5918,3 +6237,22 @@ mod restricted_candidate_tests {
 #[cfg(test)]
 #[path = "return_cr143_tests.rs"]
 mod return_cr143_tests;
+
+#[cfg(test)]
+mod cr229_summary_tests {
+    use super::*;
+
+    #[test]
+    fn cr229_summary_is_persisted_with_readback_and_rejects_escape() {
+        let root = std::env::temp_dir().join(format!("cr229-summary-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let receipt = json!({"requirementSummary":"# 1 史诗 EPIC-001：订单履约\n"});
+        let reference = persist_requirement_summary(&root, "fixture-run", 1, &receipt).unwrap().unwrap();
+        assert_eq!(reference["path"], ".nestcraft/orchestration-runs/fixture-run/summaries/requirements-1.md");
+        assert_eq!(reference["readBack"], true);
+        assert_eq!(std::fs::read_to_string(root.join(reference["path"].as_str().unwrap())).unwrap(), receipt["requirementSummary"].as_str().unwrap());
+        assert!(persist_requirement_summary(&root, "../../escape", 1, &receipt).is_err());
+        assert!(persist_requirement_summary(&root, "fixture-run", 1, &json!({})).unwrap().is_none());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+}

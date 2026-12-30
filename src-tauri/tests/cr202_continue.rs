@@ -97,7 +97,7 @@ fn continue_from_failure_reuses_succeeded_nodes_and_reruns_only_failed_and_block
     assert_eq!(before_b.status, "blocked");
     assert_eq!(before_b.attempt, 1);
 
-    let resumed = run::continue_run(&c, "p", &id)
+    let resumed = run::continue_run(&c, "p", &id, &[])
         .map(|_| run::get(&c, "p", &id).unwrap())
         .unwrap();
     assert_eq!(resumed.summary.status, "running");
@@ -159,7 +159,7 @@ fn continue_from_failure_rejects_runs_without_failed_nodes_or_active_runs() {
     let f = publish(&c);
     let id = run::create(&c, "p", &f.summary.id, "manual", None, json!({})).unwrap();
     run::advance(&c, "p", &id).unwrap();
-    assert!(run::continue_run(&c, "p", &id)
+    assert!(run::continue_run(&c, "p", &id, &[])
         .unwrap_err()
         .contains("请等运行停止后"));
     finish(&c, &id, "a", "succeeded", "成功");
@@ -167,7 +167,7 @@ fn continue_from_failure_rejects_runs_without_failed_nodes_or_active_runs() {
     finish(&c, &id, "b", "succeeded", "成功");
     let r = run::advance(&c, "p", &id).unwrap();
     assert_eq!(r.summary.status, "succeeded");
-    assert!(run::continue_run(&c, "p", &id)
+    assert!(run::continue_run(&c, "p", &id, &[])
         .unwrap_err()
         .contains("只有失败或取消的运行"));
 }

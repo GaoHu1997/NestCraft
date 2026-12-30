@@ -238,15 +238,7 @@ pub(crate) fn automatic_reconcile(
 ) -> Result<Value, String> {
     ensure_schema(conn)?;
     let detail = run::get(conn, project_id, run_id)?;
-    let start = detail
-        .definition
-        .nodes
-        .iter()
-        .find(|node| node.id == "start")
-        .ok_or("REVERSE_RECONCILE_TEMPLATE_MISSING")?;
-    if start.config["templateRef"] != "reverse"
-        || !matches!(start.config["templateVersion"].as_u64(), Some(6 | 7))
-    {
+    if !detail.definition.uses_reverse_v6_contract() {
         return Err("REVERSE_RECONCILE_AUTOMATIC_REQUIRES_REVERSE_V6".into());
     }
 
@@ -339,8 +331,8 @@ pub(crate) fn automatic_reconcile(
                     Some("confirm") => reused += 1,
                     _ => {}
                 }
-                // CR-208：逆向自动对账成功 create/update 的 Feature 写入来源台账（人工编辑/删除不经过此处）。
-                if target["kind"] == "feature" {
+                // CR-221：逆向自动对账成功 create/update 的 Epic／Feature／Story 写入来源台账（人工编辑/删除不经过此处）。
+                if matches!(target["kind"].as_str(), Some("epic" | "feature" | "story")) {
                     if let (Some(action), Some(entity_id)) =
                         (target["action"].as_str(), target["entityId"].as_str())
                     {
@@ -428,7 +420,29 @@ pub(crate) fn automatic_reconcile(
     } else {
         "partial"
     };
-    Ok(json!({
+    let requirement_summary = (|| -> Result<Option<String>, String> { if detail.definition.uses_reverse_quality_contract() {
+        let local = engine::local_requirements(&root)?;
+        let local_by_id = local.iter().map(|row| (row.entity_id.as_str(), row)).collect::<BTreeMap<_, _>>();
+        let mut selected = targets.iter().filter(|target| target["state"] == "applied").filter_map(|target| target["entityId"].as_str().map(str::to_owned)).collect::<BTreeSet<_>>();
+        let mut pending = selected.iter().cloned().collect::<Vec<_>>();
+        while let Some(entity_id) = pending.pop() {
+            if let Some(parent) = local_by_id.get(entity_id.as_str()).and_then(|row| row.parent_id.as_ref()) {
+                if selected.insert(parent.clone()) { pending.push(parent.clone()); }
+            }
+        }
+        let mut summary_rows = Vec::new();
+        for entity_id in selected {
+            let row = local_by_id.get(entity_id.as_str()).ok_or("REVERSE_SUMMARY_REGISTERED_ENTITY_MISSING")?;
+            let mut content = row.fields.content.clone();
+            if !row.fields.acceptance_criteria.is_empty() {
+                content.push_str("\n\n## 验收标准\n\n");
+                for criterion in &row.fields.acceptance_criteria { content.push_str(&format!("- {criterion}\n")); }
+            }
+            summary_rows.push(json!({"id":row.entity_id,"kind":row.kind,"parentId":row.parent_id,"title":row.fields.title,"content":content}));
+        }
+        Ok(Some(super::reverse_synthesis::render_registered_summary(&summary_rows)?))
+    } else { Ok(None) } })();
+    let mut result = json!({
         "projectId":project_id,
         "runId":run_id,
         "state":status,
@@ -445,7 +459,17 @@ pub(crate) fn automatic_reconcile(
             "parentAssociations":parent_associations,
             "partial":status=="partial"
         }
-    }))
+    });
+    match requirement_summary {
+        Ok(Some(summary)) => result["requirementSummary"] = json!(summary),
+        Ok(None) => {},
+        Err(error) => {
+            result["state"] = json!("partial");
+            result["automatic"]["partial"] = json!(true);
+            result["requirementSummaryError"] = json!(error);
+        }
+    }
+    Ok(result)
 }
 
 fn visible_child_links(section: &str) -> BTreeSet<String> {
@@ -1164,7 +1188,7 @@ fn verify_reverse_v5(detail: &RunDetail) -> Result<(), String> {
         .find(|node| node.id == "start")
         .ok_or("REVERSE_RECONCILE_TEMPLATE_MISSING")?;
     if start.config["templateRef"] != "reverse"
-        || !matches!(start.config["templateVersion"].as_u64(), Some(5 | 6 | 7))
+        || !matches!(start.config["templateVersion"].as_u64(), Some(5 | 6 | 7 | 8))
         || !supports_reverse_mode(&start.config["reverseMode"])
     {
         return Err("REVERSE_RECONCILE_REQUIRES_REVERSE_V5_OR_V6".into());

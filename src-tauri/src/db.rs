@@ -28,8 +28,11 @@ pub const BUSY_TIMEOUT_MS: u64 = 5000;
 /// compile_host}::migrate` 的 DDL 或一次性回填后，必须递增 `SCHEMA_VERSION`**，否则已升级
 /// 的库会跳过新迁移，导致运行期缺表/缺列。
 ///
-/// CR-226：6 → 7，为既有 v6 库补建模型检测历史表 `model_detect_history`（复用 CR-193 v1 结构）。
-pub const SCHEMA_VERSION: i64 = 7;
+/// BUG-078：6 → 7，让既有 v6 库创建 `orchestration_template_meta`（CR-220 默认全局模板标记）
+/// 与 `orchestration_run_node_executor`（CR-222 运行节点执行器覆盖）。
+/// CR-226：7 → 8，为既有 v7 库补建模型检测历史表 `model_detect_history`（复用 CR-193 v1 结构）。
+/// BUG-079：8 → 9，把 `orchestration_flow` 的任务名称唯一约束改为只约束未删除任务的部分唯一索引。
+pub const SCHEMA_VERSION: i64 = 9;
 
 /// BUG-046：是否可识别的并发写冲突。SQLite 的 busy/snapshot 两类扩展码都归到这里，
 /// 供上层给出「可直接重试」的提示，而不是伪装成配置损坏。
@@ -507,6 +510,8 @@ fn migrate(conn: &Connection) -> Result<(), String> {
     // CR-047 / FEAT-019 基线：任务执行账本、工作包义务与检查点（DB-FEAT-019 / DB-CR047 的 M0 子集）。
     crate::commands::execution::ensure_schema(conn)?;
     crate::commands::orchestration::store::ensure_schema(conn)?;
+    // BUG-079：既有库把 orchestration_flow 表级名称唯一约束迁移为仅约束未删除任务的部分唯一索引。
+    migrate_orchestration_flow_active_name(conn)?;
     crate::commands::requirement_orchestration::ensure_schema(conn)?;
     // CR-032 / FEAT-004/005 基线：双向同步共同基线、批次与目标写入日志（DB-CR032 的 M0 子集）。
     crate::commands::sync::ensure_schema(conn)?;
@@ -767,7 +772,7 @@ fn migrate_cr058_model_probe(conn: &Connection) -> Result<(), String> {
 
 /// CR-226：模型检测历史记录表（DB-CR226）。
 /// 结构与 CR-193 v1 一致；既有数据库若已存在同名表（v1 创建、v4 起未使用）则幂等保留，
-/// 不删旧数据、不改列。SCHEMA_VERSION 6 → 7 让既有 v6 库也能补建。
+/// 不删旧数据、不改列。SCHEMA_VERSION 7 → 8 让既有 v7 库也能补建。
 pub(crate) fn migrate_cr226_model_detect_history(conn: &Connection) -> Result<(), String> {
     conn.execute_batch(
         r#"
@@ -791,6 +796,76 @@ pub(crate) fn migrate_cr226_model_detect_history(conn: &Connection) -> Result<()
     ).map_err(|e| e.to_string())?;
     Ok(())
 }
+/// `orchestration_flow_active_name`；保留全部列、`UNIQUE(id,projectId)`、外键、触发器与既有行。
+/// 幂等：仅当 `sqlite_master` 仍登记表级唯一约束 `sqlite_autoindex_orchestration_flow_3` 时执行一次。
+pub(crate) fn migrate_orchestration_flow_active_name(conn: &Connection) -> Result<(), String> {
+    let legacy_unique: bool = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='index' AND tbl_name='orchestration_flow' AND name='sqlite_autoindex_orchestration_flow_3')",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(|e| e.to_string())?;
+    if !legacy_unique {
+        return Ok(());
+    }
+    let foreign_keys: i64 = conn
+        .query_row("PRAGMA foreign_keys", [], |row| row.get(0))
+        .map_err(|e| e.to_string())?;
+    // 重建表期间必须关闭外键，避免 DROP TABLE 触发子表约束或级联；结束后恢复原设置。
+    conn.execute_batch("PRAGMA foreign_keys=OFF;")
+        .map_err(|e| e.to_string())?;
+    let result = (|| -> Result<(), String> {
+        conn.execute_batch(
+            r#"
+            BEGIN IMMEDIATE;
+            CREATE TABLE orchestration_flow__v9 (
+                id TEXT PRIMARY KEY, projectId TEXT NOT NULL REFERENCES project(id) ON DELETE RESTRICT,
+                scope TEXT NOT NULL CHECK(scope IN ('code','work')), name TEXT NOT NULL, description TEXT NOT NULL DEFAULT '',
+                enabled INTEGER NOT NULL DEFAULT 0 CHECK(enabled IN (0,1)), draftRevision INTEGER NOT NULL CHECK(draftRevision>=1),
+                draftJson TEXT NOT NULL CHECK(json_valid(draftJson)), publishedVersionId TEXT,
+                lastPlannedAt INTEGER, nextPlannedAt INTEGER, createdAt INTEGER NOT NULL, updatedAt INTEGER NOT NULL,
+                deletedAt INTEGER, templateId TEXT,
+                UNIQUE(id,projectId),
+                FOREIGN KEY(publishedVersionId,projectId) REFERENCES orchestration_flow_version(id,projectId) ON DELETE RESTRICT
+            );
+            INSERT INTO orchestration_flow__v9(id,projectId,scope,name,description,enabled,draftRevision,draftJson,publishedVersionId,lastPlannedAt,nextPlannedAt,createdAt,updatedAt,deletedAt,templateId)
+                SELECT id,projectId,scope,name,description,enabled,draftRevision,draftJson,publishedVersionId,lastPlannedAt,nextPlannedAt,createdAt,updatedAt,deletedAt,templateId FROM orchestration_flow;
+            DROP TABLE orchestration_flow;
+            ALTER TABLE orchestration_flow__v9 RENAME TO orchestration_flow;
+            CREATE TRIGGER IF NOT EXISTS orchestration_published_owner BEFORE UPDATE OF publishedVersionId ON orchestration_flow
+              WHEN NEW.publishedVersionId IS NOT NULL AND NOT EXISTS(SELECT 1 FROM orchestration_flow_version v WHERE v.id=NEW.publishedVersionId AND v.projectId=NEW.projectId AND v.flowId=NEW.id)
+              BEGIN SELECT RAISE(ABORT,'发布版本不属于该流程'); END;
+            CREATE UNIQUE INDEX IF NOT EXISTS orchestration_flow_active_name ON orchestration_flow(projectId,scope,name) WHERE deletedAt IS NULL;
+            "#,
+        )
+        .map_err(|e| e.to_string())?;
+        let violations: i64 = conn
+            .query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |row| {
+                row.get(0)
+            })
+            .map_err(|e| e.to_string())?;
+        if violations > 0 {
+            return Err(format!(
+                "BUG-079 迁移中止：orchestration_flow 重建后外键检查发现 {violations} 条违规，已回滚"
+            ));
+        }
+        conn.execute_batch("COMMIT;").map_err(|e| e.to_string())?;
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = conn.execute_batch("ROLLBACK;");
+    }
+    let restored = if foreign_keys != 0 {
+        conn.execute_batch("PRAGMA foreign_keys=ON;")
+    } else {
+        Ok(())
+    };
+    result?;
+    restored.map_err(|e| e.to_string())?;
+    Ok(())
+}
+
 
 fn migrate_cr085_provider_metadata(conn: &Connection) -> Result<(), String> {
     let cols: Vec<String> = conn
@@ -1666,5 +1741,270 @@ mod tests {
             );
         }
         let _ = std::fs::remove_file(&path);
+    }
+
+    /// BUG-078：既有 v6 库必须因 SCHEMA_VERSION 递增而执行一次结构迁移，补齐编排内部表。
+    #[test]
+    fn bug078_schema_version_bump_creates_missing_orchestration_tables() {
+        let path = std::env::temp_dir().join(format!(
+            "nestcraft-bug078-{}.db",
+            uuid::Uuid::new_v4()
+        ));
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(
+                "PRAGMA journal_mode = WAL;
+                 PRAGMA synchronous = NORMAL;
+                 PRAGMA foreign_keys = ON;
+                 PRAGMA user_version = 6;",
+            )
+            .unwrap();
+            let applied: i64 = conn
+                .query_row("PRAGMA user_version", [], |row| row.get(0))
+                .unwrap();
+            assert_eq!(applied, 6);
+            assert!(
+                applied < SCHEMA_VERSION,
+                "BUG-078：既有 v6 库必须触发结构迁移，SCHEMA_VERSION 需大于 6"
+            );
+            migrate(&conn).expect("v6 旧库结构迁移应成功");
+            conn.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"))
+                .unwrap();
+            for table in [
+                "orchestration_template_meta",
+                "orchestration_run_node_executor",
+            ] {
+                let found: i64 = conn
+                    .query_row(
+                        "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?1",
+                        [table],
+                        |row| row.get(0),
+                    )
+                    .unwrap();
+                assert_eq!(found, 1, "旧库迁移后缺少表 {table}");
+            }
+            migrate(&conn).expect("重复结构迁移应幂等");
+        }
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// BUG-079：v8 旧库表级名称唯一约束迁移为仅约束未删除任务的部分唯一索引，保留行、外键与触发器。
+    #[test]
+    fn bug079_legacy_flow_name_unique_is_rebuilt_as_active_only_index() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "PRAGMA foreign_keys = ON;
+             CREATE TABLE project(id TEXT PRIMARY KEY, type TEXT NOT NULL, rootUri TEXT NOT NULL);
+             INSERT INTO project VALUES('p','code','.');
+             CREATE TABLE orchestration_flow (
+                 id TEXT PRIMARY KEY, projectId TEXT NOT NULL REFERENCES project(id) ON DELETE RESTRICT,
+                 scope TEXT NOT NULL CHECK(scope IN ('code','work')), name TEXT NOT NULL, description TEXT NOT NULL DEFAULT '',
+                 enabled INTEGER NOT NULL DEFAULT 0 CHECK(enabled IN (0,1)), draftRevision INTEGER NOT NULL CHECK(draftRevision>=1),
+                 draftJson TEXT NOT NULL CHECK(json_valid(draftJson)), publishedVersionId TEXT,
+                 lastPlannedAt INTEGER, nextPlannedAt INTEGER, createdAt INTEGER NOT NULL, updatedAt INTEGER NOT NULL,
+                 deletedAt INTEGER, templateId TEXT,
+                 UNIQUE(id,projectId), UNIQUE(projectId,scope,name),
+                 FOREIGN KEY(publishedVersionId,projectId) REFERENCES orchestration_flow_version(id,projectId) ON DELETE RESTRICT
+             );
+             INSERT INTO orchestration_flow(id,projectId,scope,name,description,draftRevision,draftJson,createdAt,updatedAt)
+                 VALUES('f-active','p','code','活动任务','',1,'{}',1,1),
+                       ('f-deleted','p','code','已删除任务','',1,'{}',1,1);",
+        )
+        .unwrap();
+        crate::commands::orchestration::store::ensure_schema(&conn).unwrap();
+        conn.execute(
+            "UPDATE orchestration_flow SET deletedAt=2 WHERE id='f-deleted'",
+            [],
+        )
+        .unwrap();
+        // 旧约束仍把已删除任务的名称算作占用。
+        assert!(conn
+            .execute(
+                "INSERT INTO orchestration_flow(id,projectId,scope,name,description,draftRevision,draftJson,createdAt,updatedAt) VALUES('f-new','p','code','已删除任务','',1,'{}',1,1)",
+                [],
+            )
+            .is_err());
+        migrate_orchestration_flow_active_name(&conn).expect("BUG-079 迁移应成功");
+        let legacy: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name='sqlite_autoindex_orchestration_flow_3'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(legacy, 0, "旧表级名称唯一约束应随重建移除");
+        let partial: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name='orchestration_flow_active_name'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(partial, 1, "部分唯一索引必须存在");
+        let rows: i64 = conn
+            .query_row("SELECT COUNT(*) FROM orchestration_flow", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(rows, 2, "迁移不得丢行");
+        // 已删除任务的名称可复用；活动重名仍被拒绝。
+        conn.execute(
+            "INSERT INTO orchestration_flow(id,projectId,scope,name,description,draftRevision,draftJson,createdAt,updatedAt) VALUES('f-new','p','code','已删除任务','',1,'{}',1,1)",
+            [],
+        )
+        .unwrap();
+        assert!(conn
+            .execute(
+                "INSERT INTO orchestration_flow(id,projectId,scope,name,description,draftRevision,draftJson,createdAt,updatedAt) VALUES('f-dup','p','code','活动任务','',1,'{}',1,1)",
+                [],
+            )
+            .is_err());
+        let trigger: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type='trigger' AND name='orchestration_published_owner'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(trigger, 1, "发布版本触发器必须重建");
+        let violations: i64 = conn
+            .query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(violations, 0, "迁移后不应有外键违规");
+        migrate_orchestration_flow_active_name(&conn).expect("BUG-079 重复迁移应幂等");
+
+    /// BUG-078：既有 v6 库必须因 SCHEMA_VERSION 递增而执行一次结构迁移，补齐编排内部表。
+    #[test]
+    fn bug078_schema_version_bump_creates_missing_orchestration_tables() {
+        let path = std::env::temp_dir().join(format!(
+            "nestcraft-bug078-{}.db",
+            uuid::Uuid::new_v4()
+        ));
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(
+                "PRAGMA journal_mode = WAL;
+                 PRAGMA synchronous = NORMAL;
+                 PRAGMA foreign_keys = ON;
+                 PRAGMA user_version = 6;",
+            )
+            .unwrap();
+            let applied: i64 = conn
+                .query_row("PRAGMA user_version", [], |row| row.get(0))
+                .unwrap();
+            assert_eq!(applied, 6);
+            assert!(
+                applied < SCHEMA_VERSION,
+                "BUG-078：既有 v6 库必须触发结构迁移，SCHEMA_VERSION 需大于 6"
+            );
+            migrate(&conn).expect("v6 旧库结构迁移应成功");
+            conn.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"))
+                .unwrap();
+            for table in [
+                "orchestration_template_meta",
+                "orchestration_run_node_executor",
+            ] {
+                let found: i64 = conn
+                    .query_row(
+                        "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?1",
+                        [table],
+                        |row| row.get(0),
+                    )
+                    .unwrap();
+                assert_eq!(found, 1, "旧库迁移后缺少表 {table}");
+            }
+            migrate(&conn).expect("重复结构迁移应幂等");
+        }
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// BUG-079：v8 旧库表级名称唯一约束迁移为仅约束未删除任务的部分唯一索引，保留行、外键与触发器。
+    #[test]
+    fn bug079_legacy_flow_name_unique_is_rebuilt_as_active_only_index() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "PRAGMA foreign_keys = ON;
+             CREATE TABLE project(id TEXT PRIMARY KEY, type TEXT NOT NULL, rootUri TEXT NOT NULL);
+             INSERT INTO project VALUES('p','code','.');
+             CREATE TABLE orchestration_flow (
+                 id TEXT PRIMARY KEY, projectId TEXT NOT NULL REFERENCES project(id) ON DELETE RESTRICT,
+                 scope TEXT NOT NULL CHECK(scope IN ('code','work')), name TEXT NOT NULL, description TEXT NOT NULL DEFAULT '',
+                 enabled INTEGER NOT NULL DEFAULT 0 CHECK(enabled IN (0,1)), draftRevision INTEGER NOT NULL CHECK(draftRevision>=1),
+                 draftJson TEXT NOT NULL CHECK(json_valid(draftJson)), publishedVersionId TEXT,
+                 lastPlannedAt INTEGER, nextPlannedAt INTEGER, createdAt INTEGER NOT NULL, updatedAt INTEGER NOT NULL,
+                 deletedAt INTEGER, templateId TEXT,
+                 UNIQUE(id,projectId), UNIQUE(projectId,scope,name),
+                 FOREIGN KEY(publishedVersionId,projectId) REFERENCES orchestration_flow_version(id,projectId) ON DELETE RESTRICT
+             );
+             INSERT INTO orchestration_flow(id,projectId,scope,name,description,draftRevision,draftJson,createdAt,updatedAt)
+                 VALUES('f-active','p','code','活动任务','',1,'{}',1,1),
+                       ('f-deleted','p','code','已删除任务','',1,'{}',1,1);",
+        )
+        .unwrap();
+        crate::commands::orchestration::store::ensure_schema(&conn).unwrap();
+        conn.execute(
+            "UPDATE orchestration_flow SET deletedAt=2 WHERE id='f-deleted'",
+            [],
+        )
+        .unwrap();
+        // 旧约束仍把已删除任务的名称算作占用。
+        assert!(conn
+            .execute(
+                "INSERT INTO orchestration_flow(id,projectId,scope,name,description,draftRevision,draftJson,createdAt,updatedAt) VALUES('f-new','p','code','已删除任务','',1,'{}',1,1)",
+                [],
+            )
+            .is_err());
+        migrate_orchestration_flow_active_name(&conn).expect("BUG-079 迁移应成功");
+        let legacy: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name='sqlite_autoindex_orchestration_flow_3'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(legacy, 0, "旧表级名称唯一约束应随重建移除");
+        let partial: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name='orchestration_flow_active_name'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(partial, 1, "部分唯一索引必须存在");
+        let rows: i64 = conn
+            .query_row("SELECT COUNT(*) FROM orchestration_flow", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(rows, 2, "迁移不得丢行");
+        // 已删除任务的名称可复用；活动重名仍被拒绝。
+        conn.execute(
+            "INSERT INTO orchestration_flow(id,projectId,scope,name,description,draftRevision,draftJson,createdAt,updatedAt) VALUES('f-new','p','code','已删除任务','',1,'{}',1,1)",
+            [],
+        )
+        .unwrap();
+        assert!(conn
+            .execute(
+                "INSERT INTO orchestration_flow(id,projectId,scope,name,description,draftRevision,draftJson,createdAt,updatedAt) VALUES('f-dup','p','code','活动任务','',1,'{}',1,1)",
+                [],
+            )
+            .is_err());
+        let trigger: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type='trigger' AND name='orchestration_published_owner'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(trigger, 1, "发布版本触发器必须重建");
+        let violations: i64 = conn
+            .query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(violations, 0, "迁移后不应有外键违规");
+        migrate_orchestration_flow_active_name(&conn).expect("BUG-079 重复迁移应幂等");
     }
 }

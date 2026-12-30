@@ -11,6 +11,7 @@ pub mod cron;
 pub mod engine;
 mod executors;
 mod execution_tools;
+pub(crate) mod model_output_json;
 mod external_executor;
 mod tool_policy_gateway;
 mod tool_approvals;
@@ -23,6 +24,7 @@ pub mod ledger;
 pub mod planner;
 pub mod repomap;
 mod reverse_augmentation;
+mod refactor_report;
 mod reverse_coverage;
 mod reverse_default;
 mod reverse_facts;
@@ -87,9 +89,18 @@ pub async fn orchestration_capabilities(project_id: String) -> Result<Value, Str
 }
 
 #[tauri::command]
-pub fn orchestration_tool_approvals(project_id: String, run_id: String) -> Result<Value, String> {
-    with_conn(|conn| serde_json::to_value(tool_approvals::list(conn, &project_id, &run_id)?)
-        .map_err(|_| "节点审批记录无法编码".into()))
+pub async fn orchestration_tool_approvals(
+    project_id: String,
+    run_id: String,
+) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::db::with_read_conn(|conn| {
+            serde_json::to_value(tool_approvals::list(conn, &project_id, &run_id)?)
+                .map_err(|_| "节点审批记录无法编码".into())
+        })
+    })
+    .await
+    .map_err(|error| format!("ORCHESTRATION_TOOL_APPROVALS_WORKER_FAILED: {error}"))?
 }
 
 #[tauri::command]
@@ -202,6 +213,13 @@ pub fn orchestration_flow_schedule(
         scheduler::notify();
     }
     Ok(detail)
+}
+/// CR-220：一次性初始化既有全局模板（正向开发/逆向整理/重构前重大问题分析）。
+#[tauri::command]
+pub fn orchestration_template_seed_defaults(
+    defaults: Vec<template::DefaultTemplateInput>,
+) -> Result<bool, String> {
+    with_conn(|c| template::seed_defaults(c, &defaults))
 }
 /// CR-213：模板列表（当前项目可见的项目模板 + 全局模板）。
 #[tauri::command]
@@ -347,7 +365,7 @@ pub async fn orchestration_reverse_default(
         let definition = if legacy {
             reverse_default::template(&source.paths, &execution, &review)
         } else {
-            reverse_default::six_step_template(&execution, &review)
+            reverse_default::quality_template(&execution, &review)
         };
         let profile = start_config(&definition)["initialProfile"].clone();
         Ok(json!({
@@ -355,7 +373,7 @@ pub async fn orchestration_reverse_default(
             "profile":if profile.is_null() { json!({}) } else { profile },
             "sourceFileCount":source.file_count,
             "truncated":source.truncated,
-            "templateVersion":if legacy { json!(3) } else { json!(4) }
+            "templateVersion":if legacy { json!(3) } else { json!(9) }
         }))
     })
     .await
@@ -539,6 +557,7 @@ pub async fn orchestration_start(
             &request_id,
             rerun_of.as_deref(),
         )
+        .map(run::lighten)
     })
     .await
     .map_err(|_| "运行创建任务中断")?
@@ -610,7 +629,7 @@ pub fn manual(
         return Err("requestId须为1～200字节幂等标识".into());
     }
     if let Some(run_id) = with_conn(|c| actions::legacy_run_receipt(c, pid, flow_id, request_id))? {
-        return with_conn(|c| run::get(c, pid, &run_id));
+        return with_conn(|c| run::get_light(c, pid, &run_id));
     }
     let (root, detail, confirmed_scope) = with_conn(|c| {
         let flow = flow::get(c, pid, flow_id)?;
@@ -667,7 +686,7 @@ pub fn manual(
     let detail = with_conn(|c| {
         let tx = c.unchecked_transaction().map_err(|e| e.to_string())?;
         if let Some(existing) = actions::legacy_run_receipt(&tx, pid, flow_id, request_id)? {
-            return run::get(&tx, pid, &existing);
+            return run::get_light(&tx, pid, &existing);
         }
         let current = flow::get(&tx, pid, flow_id)?;
         if current.summary.published_version_id != detail.summary.published_version_id
@@ -727,7 +746,7 @@ pub fn manual(
         if let Some(frozen) = frozen {
             frozen.retain();
         }
-        run::get(c, pid, &run_id)
+        run::get_light(c, pid, &run_id)
     })?;
     let _ = actions::materialize_requirement_context_file(
         &root,
@@ -760,25 +779,65 @@ pub async fn orchestration_run_now(
     .map_err(|_| "运行创建任务中断")?
 }
 #[tauri::command]
-pub fn orchestration_run_list(
+pub async fn orchestration_run_list(
     project_id: String,
     flow_id: Option<String>,
     status: Option<String>,
     limit: Option<usize>,
 ) -> Result<Vec<RunSummary>, String> {
-    with_conn(|c| {
-        run::list(
-            c,
-            &project_id,
-            flow_id.as_deref(),
-            status.as_deref(),
-            limit.unwrap_or(50),
-        )
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::db::with_read_conn(|c| {
+            run::list(
+                c,
+                &project_id,
+                flow_id.as_deref(),
+                status.as_deref(),
+                limit.unwrap_or(50),
+            )
+        })
     })
+    .await
+    .map_err(|error| format!("ORCHESTRATION_RUN_LIST_WORKER_FAILED: {error}"))?
 }
+/// CR-227：只读查询改到后台线程并走只读连接池；`view="light"` 返回轻量首屏详情（缺省保持完整返回）。
 #[tauri::command]
-pub fn orchestration_run_get(project_id: String, run_id: String) -> Result<RunDetail, String> {
-    with_conn(|c| run::get(c, &project_id, &run_id))
+pub async fn orchestration_run_get(
+    project_id: String,
+    run_id: String,
+    view: Option<String>,
+) -> Result<RunDetail, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let view = run::RunView::parse(view.as_deref());
+        crate::db::with_read_conn(|c| run::get_view(c, &project_id, &run_id, view))
+    })
+    .await
+    .map_err(|error| format!("ORCHESTRATION_RUN_GET_WORKER_FAILED: {error}"))?
+}
+/// CR-227：节点输出正文、产物与评审会话按节点尝试按需读取（轻量首屏不携带大字段）。
+#[tauri::command]
+pub async fn orchestration_run_node_get(
+    project_id: String,
+    run_id: String,
+    node_run_id: String,
+) -> Result<NodeRun, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::db::with_read_conn(|c| run::node_get(c, &project_id, &run_id, &node_run_id))
+    })
+    .await
+    .map_err(|error| format!("ORCHESTRATION_RUN_NODE_GET_WORKER_FAILED: {error}"))?
+}
+
+#[tauri::command]
+pub async fn orchestration_assessment_report(
+    project_id:String,
+    run_id:String,
+    node_run_id:String,
+    save:bool,
+) -> Result<NodeRun,String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        if save { refactor_report::publish(&project_id,&run_id,Some(&node_run_id),true) }
+        else { refactor_report::load(&project_id,&run_id,&node_run_id) }
+    }).await.map_err(|error|error.to_string())?
 }
 #[tauri::command]
 pub fn orchestration_reverse_candidates(
@@ -882,19 +941,23 @@ pub fn orchestration_reverse_acceptance(
     with_conn(|c| run::acceptance_report(c, &project_id, &run_id))
 }
 #[tauri::command]
-pub fn orchestration_node_messages(
+pub async fn orchestration_node_messages(
     project_id: String,
     run_id: String,
     node_run_id: String,
 ) -> Result<Vec<NodeMessage>, String> {
-    with_conn(|c| run::messages(c, &project_id, &run_id, &node_run_id))
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::db::with_read_conn(|c| run::messages(c, &project_id, &run_id, &node_run_id))
+    })
+    .await
+    .map_err(|error| format!("ORCHESTRATION_NODE_MESSAGES_WORKER_FAILED: {error}"))?
 }
 #[tauri::command]
 pub fn orchestration_run_cancel(project_id: String, run_id: String) -> Result<RunDetail, String> {
     let result = with_conn(|c| run::cancel(c, &project_id, &run_id))?;
     runtime::stop(&project_id, Some(&run_id));
     scheduler::notify();
-    Ok(result)
+    Ok(run::lighten(result))
 }
 #[tauri::command]
 pub async fn orchestration_run_retry(
@@ -902,10 +965,11 @@ pub async fn orchestration_run_retry(
     run_id: String,
     node_id: String,
     mode: String,
+    overrides: Option<Vec<NodeExecutorOverride>>,
 ) -> Result<RunDetail, String> {
     tauri::async_runtime::spawn_blocking(move || {
         if mode == "rerun" {
-            let original = with_conn(|c| run::get(c, &project_id, &run_id))?;
+            let original = with_conn(|c| run::get_light(c, &project_id, &run_id))?;
             verify_rerun_allowed(&original)?;
             let plan_hash = with_conn(|c| {
                 flow::get(c, &project_id, &original.summary.flow_id)?
@@ -924,12 +988,16 @@ pub async fn orchestration_run_retry(
         if !matches!(mode.as_str(), "retry" | "resume" | "rework") {
             return Err("重跑模式无效".into());
         }
+        let overrides = overrides.unwrap_or_default();
         let detail = with_conn(|c| {
             let original = run::get(c, &project_id, &run_id)?;
             store::run_access(c, &project_id, &run_id)?;
-            runtime::preflight_current(c, &project_id, &original.definition)?;
-            let id = run::retry(c, &project_id, &run_id, &node_id, &mode)?;
-            run::get(c, &project_id, &id)
+            // CR-222：只校验本次将重新执行的节点（应用已有覆盖与本次改配），不再校验不参与重跑的旧配置。
+            let reset = run::retry_plan(c, &project_id, &run_id, &original, &node_id, &mode)?;
+            run::validate_retry_overrides(c, &original, &reset, &overrides)?;
+            runtime::preflight_retry(c, &project_id, &original, &reset, &overrides)?;
+            let id = run::retry(c, &project_id, &run_id, &node_id, &mode, &overrides)?;
+            run::get_light(c, &project_id, &id)
         })?;
         scheduler::notify();
         Ok(detail)
@@ -941,14 +1009,19 @@ pub async fn orchestration_run_retry(
 pub async fn orchestration_run_continue(
     project_id: String,
     run_id: String,
+    overrides: Option<Vec<NodeExecutorOverride>>,
 ) -> Result<RunDetail, String> {
     tauri::async_runtime::spawn_blocking(move || {
+        let overrides = overrides.unwrap_or_default();
         let detail = with_conn(|c| {
             let original = run::get(c, &project_id, &run_id)?;
             store::run_access(c, &project_id, &run_id)?;
-            runtime::preflight_current(c, &project_id, &original.definition)?;
-            let id = run::continue_run(c, &project_id, &run_id)?;
-            run::get(c, &project_id, &id)
+            // CR-222：只校验本次续跑将重新执行的节点（应用已有覆盖与本次改配）。
+            let reset = run::continue_reset_set(&original)?;
+            run::validate_retry_overrides(c, &original, &reset, &overrides)?;
+            runtime::preflight_retry(c, &project_id, &original, &reset, &overrides)?;
+            let id = run::continue_run(c, &project_id, &run_id, &overrides)?;
+            run::get_light(c, &project_id, &id)
         })?;
         scheduler::notify();
         Ok(detail)
@@ -969,7 +1042,7 @@ pub fn orchestration_review_decide(
         with_conn(|c| decide_review(c, &project_id, &run_id, &node_run_id, &verdict, &reason))?;
     emit_decision_update(&app, &result);
     scheduler::notify();
-    Ok(result)
+    Ok(run::lighten(result))
 }
 fn decide_review(
     conn: &Connection,
@@ -1052,7 +1125,7 @@ pub fn orchestration_end_decide(
         with_conn(|c| run::decide_end(c, &project_id, &run_id, &node_run_id, &status, &reason))?;
     emit_decision_update(&app, &result);
     scheduler::notify();
-    Ok(result)
+    Ok(run::lighten(result))
 }
 #[tauri::command]
 pub async fn orchestration_files(project_id: String) -> Result<Value, String> {

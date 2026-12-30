@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
-import type { NodeCommandCapabilities, NodeToolApproval } from "./types";
-import type { AiDraftInput, AiDraftResult, Artifact, Capabilities, ConfirmTemplatePreviewInput, CreateFlowFromTemplateInput, FlowDefinition, FlowDetail, FlowSummary, NodeMessage, OrchestrationTemplateDetail, OrchestrationTemplateSummary, PlanPrepare, ProjectFile, ReviewedFieldPlanInput, ReviewedFieldPlanView, ReverseDefaultDraft, ReverseReconcileDecision, ReverseReconcilePlan, ReverseReconcileReceipt, ReverseReconcileSnapshot, RunDetail, RunSummary, SaveFlowInput, SaveTemplateInput, SourceScope, ValidationIssue } from "./types";
+import type { NodeCommandCapabilities, NodeExecutorOverride, NodeToolApproval } from "./types";
+import type { AiDraftInput, AiDraftResult, Artifact, Capabilities, ConfirmTemplatePreviewInput, CreateFlowFromTemplateInput, DefaultTemplateInput, FlowDefinition, FlowDetail, FlowSummary, NodeMessage, NodeRun, OrchestrationTemplateDetail, OrchestrationTemplateSummary, PlanPrepare, ProjectFile, ReviewedFieldPlanInput, ReviewedFieldPlanView, ReverseDefaultDraft, ReverseReconcileDecision, ReverseReconcilePlan, ReverseReconcileReceipt, ReverseReconcileSnapshot, RunDetail, RunSummary, SaveFlowInput, SaveTemplateInput, SourceScope, ValidationIssue } from "./types";
 
 export const capabilities = (projectId: string) => invoke<Capabilities>("orchestration_capabilities", { projectId });
 export const nodeCommandCapabilities = (projectId: string) => invoke<NodeCommandCapabilities>("orchestration_node_command_capabilities", { projectId });
@@ -25,11 +25,15 @@ export const cronPreview = (expression: string, timezone?: string, after?: numbe
 export const runNow = (projectId: string, flowId: string, requestId: string, planHash: string, sourceScopeHash?: string | null, sourceConsent = false) =>
   invoke<RunDetail>("orchestration_run_now", { projectId, flowId, requestId, planHash, sourceScopeHash: sourceScopeHash ?? null, sourceConsent });
 export const runList = (projectId: string, flowId?: string, status?: string) => invoke<RunSummary[]>("orchestration_run_list", { projectId, flowId: flowId ?? null, status: status || null, limit: 100 });
-export const runGet = (projectId: string, runId: string) => invoke<RunDetail>("orchestration_run_get", { projectId, runId });
+/* CR-227：`view="light"` 返回轻量运行详情（节点输出/产物/评审为 null、events 为空），缺省保持完整返回。 */
+export const runGet = (projectId: string, runId: string, view?: "light") => invoke<RunDetail>("orchestration_run_get", { projectId, runId, view: view ?? null });
+/* CR-227：按节点尝试读取完整详情（输出正文、产物与评审会话），供节点浮层与会话按需加载。 */
+export const runNodeGet = (projectId: string, runId: string, nodeRunId: string) => invoke<NodeRun>("orchestration_run_node_get", { projectId, runId, nodeRunId });
+export const assessmentReport = (projectId: string, runId: string, nodeRunId: string, save = false) => invoke<NodeRun>("orchestration_assessment_report", { projectId, runId, nodeRunId, save });
 export const nodeMessages = (projectId: string, runId: string, nodeRunId: string) => invoke<NodeMessage[]>("orchestration_node_messages", { projectId, runId, nodeRunId });
 export const runCancel = (projectId: string, runId: string) => invoke<RunDetail>("orchestration_run_cancel", { projectId, runId });
-export const runRetry = (projectId: string, runId: string, nodeId: string, mode: "retry" | "resume" | "rerun") => invoke<RunDetail>("orchestration_run_retry", { projectId, runId, nodeId, mode });
-export const runContinue = (projectId: string, runId: string) => invoke<RunDetail>("orchestration_run_continue", { projectId, runId });
+export const runRetry = (projectId: string, runId: string, nodeId: string, mode: "retry" | "resume" | "rerun", overrides: NodeExecutorOverride[] = []) => invoke<RunDetail>("orchestration_run_retry", { projectId, runId, nodeId, mode, overrides });
+export const runContinue = (projectId: string, runId: string, overrides: NodeExecutorOverride[] = []) => invoke<RunDetail>("orchestration_run_continue", { projectId, runId, overrides });
 export const reviewDecide = (projectId: string, runId: string, nodeRunId: string, verdict: "pass" | "fail", reason: string) => invoke<RunDetail>("orchestration_review_decide", { projectId, runId, nodeRunId, verdict, reason });
 export const endDecide = (projectId: string, runId: string, nodeRunId: string, status: "succeeded" | "failed", reason: string) => invoke<RunDetail>("orchestration_end_decide", { projectId, runId, nodeRunId, status, reason });
 export const reverseFieldWritePrepare = (input: ReviewedFieldPlanInput) => invoke<ReviewedFieldPlanView>("reverse_field_write_prepare", { input });
@@ -52,6 +56,7 @@ export const decideNodeToolApproval = (projectId: string, runId: string, approva
   invoke<NodeToolApproval>("orchestration_tool_approval_decide", { projectId, runId, approvalId, expectedArgsHash, decision });
 
 /* CR-213：模板管理与任务行操作。 */
+export const templateSeedDefaults = (defaults: DefaultTemplateInput[]) => invoke<boolean>("orchestration_template_seed_defaults", { defaults });
 export const templateList = (projectId: string) => invoke<OrchestrationTemplateSummary[]>("orchestration_template_list", { projectId });
 export const templateGet = (projectId: string, templateId: string) => invoke<OrchestrationTemplateDetail>("orchestration_template_get", { projectId, templateId });
 export const templateSave = (input: SaveTemplateInput) => invoke<OrchestrationTemplateDetail>("orchestration_template_save", { input });

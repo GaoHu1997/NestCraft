@@ -584,10 +584,21 @@ impl PreparedDriver {
     }
 
     /// 调用前用户消息和 DSH pending 必须已由同一宿主事务保存；任何错误都不重发。
+    /// 普通会话保持既有 1200 秒轮次上限；编排节点改用 `prompt_until` 传入自己的截止时刻（CR-222）。
     pub(crate) async fn prompt(
         &mut self,
         text: &str,
+        abort: watch::Receiver<bool>,
+    ) -> Result<DriverResult, DriverFailure> {
+        self.prompt_until(text, abort, Instant::now() + TURN_WAIT).await
+    }
+
+    /// CR-222：编排节点不设时长上限时传入远未来截止时刻；仍可被 abort 取消。
+    pub(crate) async fn prompt_until(
+        &mut self,
+        text: &str,
         mut abort: watch::Receiver<bool>,
+        turn_deadline: Instant,
     ) -> Result<DriverResult, DriverFailure> {
         if self.written {
             return Err(DriverFailure::new("本轮输入已发送，禁止重复提交", true));
@@ -604,7 +615,7 @@ impl PreparedDriver {
             .await
             .map_err(|e| DriverFailure::new(e.to_string(), e.may_have_written()))?;
         let result = self
-            .response(id, &mut abort, Instant::now() + TURN_WAIT, true, "session/prompt")
+            .response(id, &mut abort, turn_deadline, true, "session/prompt")
             .await;
         let stopped = *abort.borrow();
         let result = if stopped {
