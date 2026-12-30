@@ -1,0 +1,34 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import vm from 'node:vm';
+import path from 'node:path';
+import { createRequire } from 'node:module';
+import { pathToFileURL } from 'node:url';
+const sandbox={window:{}};
+vm.createContext(sandbox);
+for(const file of ['refactor-assessment.js','cr230.js'])vm.runInContext(fs.readFileSync('docs/UI/orchestration-cr143/'+file,'utf8'),sandbox);
+const flow=sandbox.window.RefactorAssessment.create({id:'demo'},(id,kind,title)=>({id,kind,title,reviewers:[{},{}]}));
+assert.equal(flow.templateVersion,2);
+assert.equal(flow.nodes.length,9);
+assert.equal(flow.nodes.some(spec=>spec.kind==='review'),false);
+assert.ok(flow.edges.some(edge=>edge.from==='report'&&edge.to==='score'));
+assert.ok(flow.edges.some(edge=>edge.from==='score'&&edge.to==='decision'));
+assert.equal(flow.nodes.find(spec=>spec.id==='report').deliverables[0].storage,'managed');
+assert.equal(flow.nodes.find(spec=>spec.id==='decision').maxReturns,2);
+const require=createRequire(import.meta.url);
+const {chromium}=require('C:/Users/gaohu/AppData/Local/npm-cache/_npx/e41f203b7505f1fb/node_modules/playwright');
+const browser=await chromium.launch({channel:'msedge',headless:true,ignoreDefaultArgs:['--hide-scrollbars']});
+try{
+ const page=await browser.newPage({viewport:{width:1440,height:900}});
+ const errors=[];page.on('pageerror',error=>errors.push(error.message));
+ const target=pathToFileURL(path.resolve('docs/UI/仿真原型UI.html'));target.search='design=orchestration&scene=refactor-edit&fresh=1';
+ await page.goto(target.href);await page.waitForFunction(()=>window.CR143);
+ const directory='docs/Test/screenshots/cr230-flow-design';fs.mkdirSync(directory,{recursive:true});
+ assert.equal(await page.locator('[data-node]').count(),9);
+ await page.screenshot({path:directory+'/flow.png'});
+ await page.locator('[data-node="report"]').scrollIntoViewIfNeeded();await page.locator('[data-node="report"]').click();
+ assert.ok((await page.locator('.drawer-body').innerText()).includes('只读'));
+ await page.screenshot({path:directory+'/report-config.png'});
+ assert.deepEqual(errors,[]);
+ console.log('CR230新版流程设计：7项合同及画布／报告配置／页面异常检查通过');
+}finally{await browser.close();}

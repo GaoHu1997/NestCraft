@@ -1,0 +1,7 @@
+/* CR-227 / UI-CR227-v1：模板管理操作按钮固定显示；运行详情节点输出按需读取的加载／失败态。 */
+/* 1. 模板管理列表操作列 ⋯ 固定显示（覆盖 CR-220 的悬浮显隐；位置、尺寸、行高、列宽与菜单行为不变） */
+.tpl-line[data-tpl] .tpl-more{opacity:1}
+.tpl-line[data-tpl] .tpl-more:focus-visible{outline:2px solid color-mix(in srgb,var(--primary) 45%,transparent);outline-offset:1px}
+/* 2. 节点输出按需读取：加载提示与失败重试沿用既有 muted／inline-error 排版，不新增滚动容器 */
+.popover-body .inline-error .text-button,.popover-foot .text-button{margin-left:8px}
+.popover-foot .text-button{font-size:12px;color:var(--primary)}

@@ -32,11 +32,11 @@ check("stale selections are preserved", () => {
   const state = api.selectionState(executors, { cli: "missing", providerId: "p", model: "old", effort: "xhigh", permission: "full" });
   assert.equal(state.staleCli, true); assert.equal(state.staleModel, true); assert.equal(state.staleEffort, true); assert.equal(state.stalePermission, true);
 });
-check("reverse@7 auto-registers requirements, generates four design documents and appends non-blocking score", () => {
+check("reverse@8 auto-registers requirements, generates four design documents and appends non-blocking score", () => {
   const flow = api.flowTemplate("reverse", [], [], [], executors);
   assert.equal(flow.direction, "reverse");
   assert.equal(flow.nodes.length, 14);
-  assert.equal(flow.nodes.find(node => node.id === "start").config.templateVersion, 7);
+  assert.equal(flow.nodes.find(node => node.id === "start").config.templateVersion, 8);
   assert.equal(flow.nodes.find(node => node.id === "extract").config.resultAction, "register-requirements");
   assert.deepEqual(flow.nodes.filter(node => node.config.documentKind).map(node => node.config.documentKind), ["prd", "lld", "db", "ui"]);
   assert.equal(flow.nodes.filter(node => node.type === "review").length, 0);
@@ -61,8 +61,9 @@ check("new review template uses same executor source", () => {
   assert.equal(review.config.members[1].cli, "claude");
   assert.equal(new Set(review.config.members.map(member => member.id)).size, 2);
 });
-check("isSixStepReverse recognizes reverse@6 and reverse@7", () => {
+check("isSixStepReverse recognizes reverse@6, reverse@7 and reverse@8", () => {
   assert.equal(api.isSixStepReverse(api.flowTemplate("reverse", [], [], [], executors)), true);
+  assert.equal(api.isSixStepReverse(api.reverseTemplate([], [], [], 7, executors)), true);
   assert.equal(api.isSixStepReverse(api.reverseTemplate([], [], [], 6, executors)), true);
 });
 console.log(`CR155 executors ${checks.length}/${checks.length} passed`);

@@ -145,7 +145,7 @@ check("更改定时草稿暂停未来执行且保存输入保留revision", () =>
   assert.equal(payload.dirty, undefined); assert.equal(payload.status, undefined);
 });
 
-// 默认模板已升级为 reverse@7；此段保留 reverse@6 显式版本的原契约回归。
+// 默认模板已升级为 reverse@8（CR-221）；此段保留 reverse@6 显式版本的原契约回归。
 const reverse = methods.reverseTemplate([], [], [], 6, exact);
 const reverseNode = id => reverse.nodes.find(node => node.id === id);
 const evidenceIds = ["evidence-interaction", "evidence-service", "evidence-integration"];

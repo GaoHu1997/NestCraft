@@ -203,3 +203,15 @@ parent: FEAT-013
   - **AC-CR170-05**（需要配置的插件提供显式「配置」操作）：在设置「插件」页中，凡存在外部工具链或依赖缓存路径参数的语言分析插件（`lsp-java`、`lsp-dotnet`、`lsp-python`、`lsp-clangd`），卡片底栏与详情抽屉均提供明确的「配置 / 配置参数」入口；「插件参数配置」面板须逐字段展示用途说明、必填标记、原生「选择目录 / 选择文件」入口，字段级校验错误精准标红展示，保存成功后即时反馈并自动清理旧索引缓存使新配置生效；无需外部路径的插件不得渲染冗余配置入口。
   - **AC-CR170-06**（拒绝静默默认与版本校验）：`lsp-java` 安装完成后若尚未保存配置，须明确标记为「待配置」（`needs_config`）并明示「不使用默认 `.m2`」，配置表单初始为空，绝不暗中填充 `~/.m2` 或未知默认 JDK；「扫描本机候选填入草稿」仅在用户主动点击时填入表单供核对修改，未点击保存不生效；填入 JDK 8/11 等低于 17 的主目录须被拦截并说明 JDT.LS 1.43 需 JDK 17+ 驱动（可用 JDK 17+ 静态分析 Java 8/11 项目）。
   - **AC-CR170-07**（视觉一致性与滚动条义务）：插件配置面板内嵌于既有抽屉层级，继承 UI-CR157 卡片与抽屉视觉令牌，浅/深主题与 390px 窄屏无横向溢出；继承 **UI-SCROLL-001 / UI-CR049-v1**（抽屉静止隐藏滚动条、实际滚动显示、停止 700ms 隐藏、悬停不唤醒、不改变宽度与输入焦点选区）。
+
+<a id="cr226"></a>
+
+## CR-226：设置左栏名称「通用设置」「插件管理」（2026-12-30，已授权编码并实现 · 待验收）
+
+- 来源与授权：用户 2026-12-30「设置需要做以下调整 1. 名称调整：通用改为通用设置，插件改为插件管理 …」；问答确认「同时授权按设计修改正式软件」。复用 FEAT-013／STORY-023，不新建业务层级。
+- 本次包含：左栏一级分类标签「通用」→「通用设置」、「插件」→「插件管理」，对应页头标题随标签同步；tab id（general/plugins）、顺序、图标、宽度不变；关闭确认文案同步「通用设置」；引导文案统一「设置 → 插件管理」（知识库 ONLYOFFICE 缺失态、命令面板、编辑器跳转提示）。不包含：其它分类改名、插件页内容或权限改动。
+- 设计：[UI-CR226-v1 §1](../../UI/文档/UI-CR226-设置导航名称与模型检测结果及历史记录设计.md)；原型 `docs/UI/probe-cr193/index.html`、`docs/UI/settings-cr168/index.html`、`docs/UI/settings-plugins-cr157/index.html`、`docs/UI/model-routing-cr174/index.html`、`docs/UI/abilities-cr164/index.html`、`docs/UI/settings-search-cr138/index.html` 同批更新。方案：[LLD-CR226 §2.1](../../LLD/LLD-CR226-设置导航名称与模型检测结果及历史记录调整实现方案.md)。
+- 验收标准（单源）：[AC-CR226-01／02／14](../../PRD/CR-226-设置导航名称与模型检测结果及历史记录调整.md)。
+- 实现位置：`src/modules/settings/index.tsx`（`TABS` 标签与关闭确认文案）；`src/modules/knowledge/OnlyOfficeDocument.tsx`、`src/components/CommandPalette.tsx`、`src/modules/editor/navigation/goto.ts`（引导文案）。
+- 验证结果：设计验证 `node scripts/verify-cr226-design.mjs` **68/68、0 页面异常、23 图**（含 probe-cr193 七项导航与 settings-cr168 / plugins-cr157 / routing-cr174 / abilities-cr164 / search-cr138 左栏标签；[REPORT-CR226-设计验证](../../Test/REPORT-CR226-设计验证.md)）；软件隔离验证 `node scripts/verify-cr226-software.mjs` **42/42、0 页面异常、17 图**（真实 `SettingsCenter` 左栏标签、tab id、点击「通用设置」页头标题同步）；`node node_modules/typescript/bin/tsc --noEmit` exit 0、`npm run build` 成功；`cargo check --lib --offline` 在首轮通过，追加重新匹配改动后被并行未提交 `scope.rs:413` 类型错误阻断（非本次名称改动）。真实 Tauri/WebView2 桌面与用户验收未执行。
+- 状态：已授权编码并实现 · 待验收（未发布、未替换便携版）。

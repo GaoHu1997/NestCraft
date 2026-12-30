@@ -5,7 +5,7 @@ import { ToastProvider } from "@/components/ui";
 import { installScrollbarReveal } from "@/components/scrollbar";
 import { OrchestrationPanel } from "@/modules/orchestration/OrchestrationPanel";
 import { TemplateDraftCard } from "@/modules/chat/TemplateDraftCard";
-import type { FlowDefinition, FlowDetail, SaveFlowInput } from "@/modules/orchestration/types";
+import type { FlowDefinition, FlowDetail, RunDetail, SaveFlowInput } from "@/modules/orchestration/types";
 import type { ModelCandidate, Project, SdkState } from "@/api";
 import "@/theme/tokens.css";
 import "@/theme/base.css";
@@ -30,6 +30,9 @@ const calls: Array<{ command: string; args: any }> = [];
 let flows: FlowDetail[] = [];
 let failSave = scene === "save-error", failStart = false, saveDelay = 0, listDelay = scene === "focus-race" ? 650 : 0;
 let startDelay = 0, generationFailure = scene === "generation-error", detailFailures = 0;
+/* CR-227：节点输出按需读取的隔离替身控制（延迟/失败次数）。 */
+let nodeDetailDelay = Number(query.get("nodeDetailDelay") ?? 0), nodeDetailFail = Number(query.get("nodeDetailFail") ?? 0);
+let runGetDelay = Number(query.get("runGetDelay") ?? 0), runGetFail = Number(query.get("runGetFail") ?? 0);
 let generationError = "隔离夹具：规划能力暂不可用";
 const wait = (milliseconds: number) => new Promise(resolve => setTimeout(resolve, milliseconds));
 
@@ -51,6 +54,7 @@ function fromDesign(task: any, index: number): FlowDetail {
 flows = (fixtureWindow.__CR143_DESIGN_TASKS__ ?? []).map(fromDesign);
 type FixtureTemplate = { id: string; scope: "project" | "global"; projectId: string | null; name: string; description: string; direction: string; nodeCount: number; steps: string[]; createdAt: number; updatedAt: number; definition: FlowDefinition };
 let templates: FixtureTemplate[] = [];
+let runFixtures: RunDetail[] = [];
 const templateSummary = (item: FixtureTemplate) => { const { definition: _definition, ...summary } = item; return summary; };
 let draftPreview: any = null;
 if (cr213Fixture && flows[0]) {
@@ -78,6 +82,31 @@ if (scene.startsWith("requirement-")) {
 if (scene === "empty") flows = [];
 const detached = flows[1] ? { ...structuredClone(flows[1]), id: "panel-generated", name: "刚生成的流程" } : undefined;
 if (scene === "focus-race" && detached) flows.push(detached);
+if (query.get("runs") === "1" && flows[0]) {
+  const baseFlow = flows[0], baseDefinition = structuredClone(baseFlow.definition);
+  const makeRun = (id: string, status: string, startedAt: number, endedAt: number | null, versionNo: number, trigger: string, completed: number, total: number, failedNodeId?: string) => {
+    const failing = failedNodeId ? baseDefinition.nodes.findIndex(node => node.id === failedNodeId) : -1;
+    const nodes = baseDefinition.nodes.map((node: any, index: number) => {
+      let nodeStatus = "succeeded";
+      if (status === "running") nodeStatus = index < 2 ? "succeeded" : index === 2 ? "running" : "pending";
+      else if (status === "failed" && failedNodeId) nodeStatus = node.id === failedNodeId ? "failed" : index < failing ? "succeeded" : "skipped";
+      else if (status === "cancelled") nodeStatus = index < 2 ? "succeeded" : "cancelled";
+      return { id: `${id}-${node.id}`, nodeId: node.id, title: node.title, type: node.type, status: nodeStatus, attempt: 1, reason: nodeStatus === "failed" ? "隔离夹具：CLI 连接中断" : null, failureClass: nodeStatus === "failed" ? "exec_failed" : null, startedAt, endedAt: nodeStatus === "pending" || nodeStatus === "running" ? null : endedAt, executionTaskId: null, executionAttemptId: null, output: nodeStatus === "succeeded" ? `隔离夹具：${node.title} 输出正文` : nodeStatus === "failed" ? "隔离夹具：失败节点输出" : null, input: nodeStatus === "succeeded" ? `隔离夹具：${node.title} 输入正文` : null, consumed: nodeStatus === "succeeded" ? [{ nodeId: node.id, attempt: 1, path: `docs/${node.title}.md` }] : [], usage: {}, config: structuredClone(node.config), artifact: nodeStatus === "succeeded" ? { kind: "draft", name: `${node.title}.md`, path: `docs/${node.title}.md`, createdAt: startedAt } : null, review: null };
+    });
+    return { id, projectId, flowId: baseFlow.id, name: baseFlow.name, versionId: `ver-${id}`, versionNo, trigger, status, completionLevel: "complete", plannedAt: null, startedAt, endedAt, createdAt: startedAt, reason: status === "failed" ? "节点执行失败，下游已停止。点击失败节点查看原因。" : null, completed, total, tokens: null, cost: null, definition: structuredClone(baseDefinition), nodes, history: [], events: [], edges: {} } as unknown as RunDetail;
+  };
+  const failedNodeId = baseFlow.definition.nodes.find(node => node.type === "exec")?.id;
+  const total = baseDefinition.nodes.length;
+  runFixtures = [
+    makeRun("run-latest", "running", time - 60000, null, 2, "manual", 2, total),
+    makeRun("run-failed", "failed", time - 3600000, time - 3540000, 2, "manual", 1, total, failedNodeId),
+    makeRun("run-success", "succeeded", time - 7200000, time - 7100000, 2, "cron", total, total),
+    makeRun("run-cancelled", "cancelled", time - 10800000, time - 10770000, 1, "manual", 2, total),
+    makeRun("run-success-older", "succeeded", time - 14400000, time - 14300000, 1, "manual", total, total),
+    makeRun("run-failed-older", "failed", time - 18000000, time - 17970000, 1, "manual", 1, total, failedNodeId),
+  ];
+  baseFlow.lastStatus = "running"; baseFlow.lastStartedAt = time - 60000;
+}
 const invoke = async (command: string, args: any = {}) => {
   calls.push({ command, args: structuredClone(args) });
   if (command.startsWith("plugin:event|")) return 1;
@@ -85,7 +114,18 @@ const invoke = async (command: string, args: any = {}) => {
   if (command === "model_candidates") return models;
   if (command === "sdk_cli_candidates") return clis;
   if (command === "orchestration_capabilities") return { authorized: true, root: "D:/isolated/cr143", scope: "code", reasons: [], reviewClis: ["claude", "codex"], note: "", ...(refactorFixture ? { executors: cr214Executors } : {}) };
-  if (command === "orchestration_template_list") return cr213Fixture ? structuredClone(templates.map(templateSummary)) : [];
+  if (command === "orchestration_template_seed_defaults") {
+    if (fixtureWindow.__CR220_TEMPLATE_SEEDED__) return false;
+    for (const item of (args.defaults ?? []) as any[]) {
+      if (templates.some(template => template.id === item.key || (template.scope === "global" && template.name === item.name))) continue;
+      const definition = structuredClone(item.definition) as FlowDefinition;
+      const steps = definition.nodes.filter(node => !["start", "end"].includes(node.type)).map(node => node.title);
+      templates.push({ id: item.key, scope: "global", projectId: null, name: item.name, description: item.description ?? "", direction: definition.direction ?? "forward", nodeCount: definition.nodes.length, steps, createdAt: time, updatedAt: time, definition });
+    }
+    fixtureWindow.__CR220_TEMPLATE_SEEDED__ = true;
+    return true;
+  }
+  if (command === "orchestration_template_list") return cr213Fixture || fixtureWindow.__CR220_TEMPLATE_SEEDED__ ? structuredClone(templates.map(templateSummary)) : [];
   if (command === "orchestration_template_get") {
     const found = templates.find(item => item.id === args.templateId && (item.scope === "global" || item.projectId === args.projectId));
     if (!found) throw new Error("隔离夹具：模板不存在或不属于当前项目");
@@ -124,7 +164,7 @@ const invoke = async (command: string, args: any = {}) => {
     const tpl = templates.find(item => item.id === input.templateId && (item.scope === "global" || item.projectId === input.projectId));
     if (!tpl) throw new Error("模板不存在或不属于当前项目");
     if (flows.some(flow => flow.name === input.name.trim())) throw new Error("已有同名任务，请更换任务名称。");
-    const created: FlowDetail = { ...structuredClone(flows[0]), id: `flow-from-template-${flows.length + 1}`, projectId: input.projectId, scope: input.scope, name: input.name.trim(), description: tpl.description, definition: structuredClone(tpl.definition), direction: "forward", enabled: false, revision: 1, publishedVersionId: null, publishedDefinition: null, versionNo: null, lastStatus: null, lastStartedAt: null, updatedAt: time, ...( { templateId: tpl.id } as any) };
+    const created: FlowDetail = { ...structuredClone(flows[0]), id: `flow-from-template-${flows.length + 1}`, projectId: input.projectId, scope: input.scope, name: input.name.trim(), description: tpl.description, definition: structuredClone(tpl.definition), direction: tpl.direction ?? "forward", enabled: false, revision: 1, publishedVersionId: null, publishedDefinition: null, versionNo: null, lastStatus: null, lastStartedAt: null, updatedAt: time, ...( { templateId: tpl.id } as any) };
     flows = [created, ...flows];
     return structuredClone(created);
   }
@@ -176,6 +216,15 @@ const invoke = async (command: string, args: any = {}) => {
     if (startDelay) await wait(startDelay);
     if (failStart) throw new Error("隔离夹具：启动响应中断，可重试相同请求");
     const flow = flows.find(item => item.id === args.flowId && item.projectId === args.projectId)!;
+    if (query.get("runs") === "1") {
+      const id = `fixture-run-${runFixtures.length + 1}`, startedAt = time + runFixtures.length * 1000 + 1000;
+      const definition = structuredClone(flow.definition);
+      const nodes = definition.nodes.map((node: any, index: number) => ({ id: `${id}-${node.id}`, nodeId: node.id, title: node.title, type: node.type, status: index < 2 ? "succeeded" : index === 2 ? "running" : "pending", attempt: 1, reason: null, failureClass: null, startedAt: index < 3 ? startedAt : null, endedAt: index < 2 ? startedAt : null, executionTaskId: null, executionAttemptId: null, output: null, input: null, consumed: [], usage: {}, config: structuredClone(node.config), artifact: null, review: null }));
+      const created: any = { id, projectId: args.projectId, flowId: flow.id, name: flow.name, versionId: `ver-${id}`, versionNo: 1, trigger: "manual", status: "running", completionLevel: "complete", plannedAt: null, startedAt, endedAt: null, createdAt: startedAt, reason: null, completed: 2, total: definition.nodes.length, tokens: null, cost: null, definition, nodes, history: [], events: [], edges: {} };
+      runFixtures.unshift(created);
+      flow.lastStatus = "running"; flow.lastStartedAt = startedAt;
+      return structuredClone(created);
+    }
     return { id: "fixture-run-1", projectId: args.projectId, flowId: flow.id, name: flow.name, definition: structuredClone(flow.definition), versionNo: 1, status: "running", nodes: [], history: [], events: [], edges: {}, trigger: "manual", startedAt: time, createdAt: time };
   }
   if (command === "orchestration_schedule_current") {
@@ -185,8 +234,37 @@ const invoke = async (command: string, args: any = {}) => {
   }
   if (command === "orchestration_files") return Array.from({ length: 50 }, (_, index) => ({ name: `资料-${index + 1}.md`, path: `docs/资料-${index + 1}.md` }));
   if (command === "orchestration_cron_preview") return { times: fixtureWindow.__CR143_PREVIEW_TIMES__ ?? [0, 1, 2, 3, 4].map(offset => time + (offset + 1) * 86400000), timezone: args.timezone ?? "Asia/Shanghai", note: "隔离合成预览" };
-  if (command === "orchestration_run_list") return [];
-  if (command === "orchestration_run_get") throw new Error("隔离夹具未创建实际执行记录");
+  if (command === "orchestration_run_list") {
+    if (query.get("runs") !== "1") return [];
+    return structuredClone(runFixtures.filter(run => !args.flowId || run.flowId === args.flowId).map(run => { const { definition: _definition, nodes: _nodes, history: _history, events: _events, edges: _edges, ...summary } = run as any; return summary; }));
+  }
+  if (command === "orchestration_run_get") {
+    if (query.get("runs") !== "1") throw new Error("隔离夹具未创建实际执行记录");
+    const found = runFixtures.find(run => run.id === args.runId && run.projectId === args.projectId);
+    if (!found) throw new Error("隔离夹具：运行不存在或不属于当前项目");
+    if (runGetDelay) await wait(runGetDelay);
+    if (runGetFail > 0) { runGetFail--; throw new Error("隔离夹具：运行详情读取失败"); }
+    const detail: any = structuredClone(found);
+    if (args.view === "light") {
+      const strip = (node: any) => ({ ...node, output: null, input: null, artifact: null, review: null });
+      detail.nodes = detail.nodes.map(strip);
+      detail.history = detail.history.map(strip);
+      detail.events = [];
+    }
+    return detail;
+  }
+  if (command === "orchestration_run_node_get") {
+    if (query.get("runs") !== "1") throw new Error("隔离夹具未创建实际执行记录");
+    const found = runFixtures.find(run => run.id === args.runId && run.projectId === args.projectId);
+    if (!found) throw new Error("隔离夹具：运行不存在或不属于当前项目");
+    if (nodeDetailDelay) await wait(nodeDetailDelay);
+    if (nodeDetailFail > 0) { nodeDetailFail--; throw new Error("隔离夹具：节点输出读取失败"); }
+    const node = [...found.nodes, ...found.history].find(item => item.id === args.nodeRunId);
+    if (!node) throw new Error("节点尝试不存在或不属于当前运行");
+    return structuredClone(node);
+  }
+  if (command === "orchestration_node_messages") return [];
+  if (command === "orchestration_tool_approvals") return [];
   throw new Error(`隔离夹具未开放命令：${command}`);
 };
 fixtureWindow.__TAURI_INTERNALS__ = { invoke, transformCallback: () => 1, unregisterCallback: () => undefined, convertFileSrc: (path: string) => path };
@@ -205,7 +283,7 @@ function Fixture() {
   const [legacyFocusNonce, setLegacyFocusNonce] = useState(0);
   const [currentProject, setProject] = useState(project);
   const [revision, setRevision] = useState(0);
-  fixtureWindow.CR143Panel = { calls, flows: () => structuredClone(flows), status: (id: string, status: string) => { const flow = flows.find(item => item.id === id); if (flow) flow.lastStatus = status; }, focus: setRunFocus, legacyFocus: (id: string, repeat = false) => { setLegacyFocus(id); if (repeat) setLegacyFocusNonce(value => value + 1); }, rerender: () => { setRunFocus((focus: any) => focus ? { ...focus } : null); setRevision(value => value + 1); }, switchProject: (id: string) => setProject({ ...project, id }), options: (value: any) => { if (value.failSave !== undefined) failSave = value.failSave; if (value.saveDelay !== undefined) saveDelay = value.saveDelay; if (value.failStart !== undefined) failStart = value.failStart; if (value.startDelay !== undefined) startDelay = value.startDelay; if (value.listDelay !== undefined) listDelay = value.listDelay; if (value.detailFailures !== undefined) detailFailures = value.detailFailures; generationFailure = value.generationFailure ?? generationFailure; generationError = value.generationError ?? generationError; }, add: (count: number) => { flows.push(...Array.from({ length: count }, (_, index) => ({ ...structuredClone(flows[0]), id: `extra-${revision}-${index}`, name: `合成任务 ${index + 1}` }))); } };
+  fixtureWindow.CR143Panel = { calls, flows: () => structuredClone(flows), status: (id: string, status: string) => { const flow = flows.find(item => item.id === id); if (flow) flow.lastStatus = status; }, focus: setRunFocus, legacyFocus: (id: string, repeat = false) => { setLegacyFocus(id); if (repeat) setLegacyFocusNonce(value => value + 1); }, rerender: () => { setRunFocus((focus: any) => focus ? { ...focus } : null); setRevision(value => value + 1); }, switchProject: (id: string) => setProject({ ...project, id }), options: (value: any) => { if (value.failSave !== undefined) failSave = value.failSave; if (value.saveDelay !== undefined) saveDelay = value.saveDelay; if (value.failStart !== undefined) failStart = value.failStart; if (value.startDelay !== undefined) startDelay = value.startDelay; if (value.listDelay !== undefined) listDelay = value.listDelay; if (value.detailFailures !== undefined) detailFailures = value.detailFailures; if (value.nodeDetailDelay !== undefined) nodeDetailDelay = value.nodeDetailDelay; if (value.nodeDetailFail !== undefined) nodeDetailFail = value.nodeDetailFail; if (value.runGetDelay !== undefined) runGetDelay = value.runGetDelay; if (value.runGetFail !== undefined) runGetFail = value.runGetFail; generationFailure = value.generationFailure ?? generationFailure; generationError = value.generationError ?? generationError; }, add: (count: number) => { flows.push(...Array.from({ length: count }, (_, index) => ({ ...structuredClone(flows[0]), id: `extra-${revision}-${index}`, name: `合成任务 ${index + 1}` }))); } };
   fixtureWindow.CR213Panel = { templates: () => structuredClone(templates), setFlowEnabled: (id: string, enabled: boolean) => { const flow = flows.find(item => item.id === id); if (flow) flow.enabled = enabled; }, setFlowStatus: (id: string, status: string) => { const flow = flows.find(item => item.id === id); if (flow) flow.lastStatus = status; } };
   if (query.get("draft") === "1" && draftPreview) return <><header className="fixture-appbar"><span className="fixture-brand"><b>栖造</b></span><span className="fixture-project">预约服务</span></header><div className="fixture-body" style={{ padding: 24, overflow: "auto" }}><TemplateDraftCard preview={draftPreview} projectId={projectId} /></div></>;
   return <><header className="fixture-appbar"><span className="fixture-brand"><img src="/docs/UI/brand-assets-v2/favicon.png" alt="" /><b>栖造</b></span><span className="fixture-project">预约服务</span><nav><button>需求</button><button className="on">任务</button></nav><span style={{ flex: 1 }} /><small>组件验证 · 合成样例</small><button className="fixture-theme" aria-label="主题">◐</button></header><div className="fixture-body"><OrchestrationPanel project={currentProject} runFocus={runFocus} legacyFocus={legacyFocus} legacyFocusNonce={legacyFocusNonce} requirementAdapter={{ Picker, generate: async input => { calls.push({ command: "fixture_requirement_generate", args: structuredClone(input) }); if (generationFailure) throw new Error(generationError); if (!detached) throw new Error("隔离夹具无设计任务"); flows.push(detached); return { flowId: detached.id }; } }} legacyItems={scene === "legacy" ? [{ id: "legacy-1", name: "历史派发记录", status: "succeeded" }] : []} legacyDetail={id => id === "legacy-1" ? <article data-legacy={id}>历史记录只读内容，保留原始尝试与来源。</article> : null} /></div></>;

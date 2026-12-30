@@ -15,7 +15,7 @@ const executors = [
   { id: "writable", displayName: "Writable", available: true, reason: null, models: [model("write-model")], permissions: [permission("default", "默认"), permission("agent", "代理")], defaultPermission: "agent" },
   { id: "reader", displayName: "Reader", available: true, reason: null, models: [model("read-model")], permissions: [permission("default", "默认"), permission("plan", "规划模式")], defaultPermission: "agent" },
 ];
-const definition = api.flowTemplate("refactor-assessment", [], [], [], executors);
+const definition = api.refactorAssessmentLegacyTemplate([], [], [], executors);
 const nodes = new Map(definition.nodes.map(node => [node.id, node]));
 const normal = definition.edges.filter(edge => edge.kind !== "return"), returns = definition.edges.filter(edge => edge.kind === "return");
 
@@ -23,6 +23,8 @@ check("template ref and manual default", () => {
   assert.equal(definition.direction, "forward");
   assert.equal(definition.origin, "manual");
   assert.equal(nodes.get("start").config.templateRef, "refactor-assessment");
+  // BUG-074：内置模板标识不得被默认逆向模板校验误判；该值须保持 refactor-assessment 前缀。
+  assert.equal(nodes.get("start").config.templateId, "refactor-assessment@1");
   assert.equal(nodes.get("start").config.templateVersion, 1);
   assert.equal(nodes.get("start").config.trigger, "manual");
 });
