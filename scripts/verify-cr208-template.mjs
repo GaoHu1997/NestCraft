@@ -14,7 +14,7 @@ const model = { providerId: "provider-a", providerName: "Fixture", protocol: "op
 const permissions = [{ id: "plan", name: "只读", description: "只读" }, { id: "default", name: "默认", description: "原生默认" }, { id: "agent", name: "代理", description: "工作区写入" }];
 const executors = ["codex", "claude", "grok"].map(id => ({ id, displayName: id, available: true, reason: null, models: [{ ...model, modelRowId: `${id}-row` }], permissions, defaultPermission: "plan" }));
 
-const v7 = api.flowTemplate("reverse", [], [], [], executors);
+const v7 = api.reverseTemplate([], [], [], 7, executors);
 const v6 = api.reverseTemplate([], [], [], 6, executors);
 const v5 = api.reverseTemplate([], [], [], 5, executors);
 const score = v7.nodes.find(node => node.id === "score");
@@ -23,7 +23,7 @@ const scoreIndex = v7.nodes.findIndex(node => node.id === "score");
 const endIndex = v7.nodes.findIndex(node => node.id === "end");
 const v6Ids = ["start", "scan", "evidence-interaction", "evidence-service", "evidence-integration", "extract", "documents-fork", "prd", "lld", "db", "ui", "documents-merge", "end"];
 
-check("默认逆向模板为 reverse@7 且 14 节点", () => {
+check("显式 reverse@7 保留 14 节点（CR-221 起默认新建版本为 reverse@8，v7 合同不变）", () => {
   assert.equal(v7.direction, "reverse");
   assert.equal(v7.nodes.length, 14);
   assert.equal(v7.nodes.find(node => node.id === "start").config.templateRef, "reverse");

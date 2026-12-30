@@ -1,24 +1,27 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { Project } from "@/api";
 import { Modal, useToast } from "@/components/ui";
 import * as api from "./api";
 import { flowTemplate, type FlowTemplate } from "./templates";
-import type { OrchestrationExecutor, OrchestrationTemplateSummary, TemplateScope } from "./types";
+import { refactorAssessmentTemplateRef } from "./types";
+import { TemplateFlowEditor, type TemplateEditorState } from "./TemplateFlowEditor";
+import type { OrchestrationExecutor, OrchestrationTemplateDetail, OrchestrationTemplateSummary, TemplateScope } from "./types";
 
-const builtins: Array<{ id: FlowTemplate; name: string; description: string }> = [
-  { id: "forward", name: "正向开发", description: "从目标到结果：理解需求、实现任务、验证结果与评审。" },
-  { id: "reverse", name: "逆向整理", description: "从现有代码梳理业务需求与设计：六步取证、双向评审。" },
-  { id: "refactor-assessment", name: "重构前重大问题分析", description: "只读分析当前代码中的重大设计问题与重大缺陷，形成重构输入。" },
-];
-const directionLabel = (value: string) => value === "reverse" ? "逆向" : "正向";
 const scopeLabel = (scope: TemplateScope) => scope === "global" ? "全局模板" : "项目模板";
+const originLabel = (detail: OrchestrationTemplateDetail) => {
+  const start = detail.definition.nodes.find(node => node.type === "start");
+  const ref = start?.config.templateRef;
+  if (ref === "reverse") return "逆向";
+  if (ref === refactorAssessmentTemplateRef) return "重构前分析";
+  return detail.direction === "reverse" ? "逆向" : "正向";
+};
+const errorText = (cause: unknown) => typeof cause === "string" ? cause : cause instanceof Error ? cause.message : String(cause);
 
 type DialogState =
   | { mode: "new" }
-  | { mode: "edit"; template: OrchestrationTemplateSummary }
-  | { mode: "copy-builtin"; builtinId: FlowTemplate; name: string; description: string };
+  | { mode: "view"; detail: OrchestrationTemplateDetail };
 
-export function TemplateManager({ project, templates, loading, error, onReload, executors, reviewClis }: {
+export function TemplateManager({ project, templates, loading, error, onReload, executors, reviewClis, onEditorStateChange }: {
   project: Project;
   templates: OrchestrationTemplateSummary[];
   loading: boolean;
@@ -26,9 +29,13 @@ export function TemplateManager({ project, templates, loading, error, onReload, 
   onReload: () => void | Promise<void>;
   executors: OrchestrationExecutor[];
   reviewClis: string[];
+  onEditorStateChange?: (state: TemplateEditorState | null) => void;
 }) {
   const toast = useToast();
   const [dialog, setDialog] = useState<DialogState | null>(null);
+  const [editor, setEditor] = useState<{ projectId: string; mode: "edit" | "copy"; template: OrchestrationTemplateSummary } | null>(null);
+  const projectRef = useRef(project.id); projectRef.current = project.id;
+  const detailRequest = useRef(0), busyRef = useRef(false);
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
   const [scope, setScope] = useState<TemplateScope>("project");
@@ -37,101 +44,138 @@ export function TemplateManager({ project, templates, loading, error, onReload, 
   const [busy, setBusy] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<OrchestrationTemplateSummary | null>(null);
   const [deleteError, setDeleteError] = useState("");
+  const [menu, setMenu] = useState<string | null>(null);
 
-  const projectTemplates = templates.filter(item => item.scope === "project");
-  const globalTemplates = templates.filter(item => item.scope === "global");
+  useEffect(() => {
+    detailRequest.current++; busyRef.current = false;
+    setDialog(null); setEditor(null); setBusy(false); setMenu(null); setDeleteTarget(null);
+    setFormError(""); setDeleteError("");
+    return () => { detailRequest.current++; };
+  }, [project.id]);
+
+  useEffect(() => {
+    if (!menu) return;
+    const close = (event: MouseEvent) => {
+      const target = event.target as HTMLElement | null;
+      if (!target?.closest(".orch220-tpl-menu") && !target?.closest(".orch220-tpl-more")) setMenu(null);
+    };
+    const key = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      const current = menu;
+      setMenu(null);
+      rootFocus(current);
+    };
+    document.addEventListener("mousedown", close);
+    document.addEventListener("keydown", key);
+    return () => { document.removeEventListener("mousedown", close); document.removeEventListener("keydown", key); };
+  }, [menu]);
+  const rootFocus = (id: string) => document.querySelector<HTMLElement>(`[data-template-menu="${CSS.escape(id)}"]`)?.focus({ preventScroll: true });
 
   const openNew = () => { setDialog({ mode: "new" }); setName(""); setDescription(""); setScope("project"); setTrack("forward"); setFormError(""); };
-  const openEdit = (template: OrchestrationTemplateSummary) => { setDialog({ mode: "edit", template }); setName(template.name); setDescription(template.description); setScope(template.scope); setFormError(""); };
-  const openCopyBuiltin = (builtin: typeof builtins[number]) => { setDialog({ mode: "copy-builtin", builtinId: builtin.id, name: `${builtin.name} · 我的模板`, description: builtin.description }); setName(`${builtin.name} · 我的模板`); setDescription(builtin.description); setScope("project"); setFormError(""); };
+  const openEditor = (template: OrchestrationTemplateSummary, mode: "edit" | "copy") => {
+    if (busyRef.current) return;
+    setMenu(null); setDialog(null);
+    setEditor({ projectId: project.id, mode, template });
+  };
+  const openView = async (template: OrchestrationTemplateSummary) => {
+    if (busyRef.current) return;
+    const token = ++detailRequest.current, requestProject = project.id;
+    setMenu(null); busyRef.current = true; setBusy(true);
+    try {
+      const detail = await api.templateGet(requestProject, template.id);
+      if (token !== detailRequest.current || projectRef.current !== requestProject) return;
+      if (detail.id !== template.id || (detail.scope !== "global" && detail.projectId !== requestProject)) throw new Error("模板不存在或不属于当前项目。");
+      setDialog({ mode: "view", detail });
+    } catch (cause) { if (token === detailRequest.current && projectRef.current === requestProject) toast(errorText(cause), "warn"); }
+    finally { if (token === detailRequest.current && projectRef.current === requestProject) { busyRef.current = false; setBusy(false); } }
+  };
 
   const save = async () => {
-    if (!dialog || busy) return;
+    if (!dialog || busyRef.current || dialog.mode !== "new") return;
     const trimmed = name.trim();
     if (!trimmed) { setFormError("请填写模板名称。"); return; }
-    setBusy(true); setFormError("");
+    const token = detailRequest.current, requestProject = project.id;
+    busyRef.current = true; setBusy(true); setFormError("");
     try {
-      if (dialog.mode === "edit") {
-        await api.templateSave({ projectId: project.id, scope: dialog.template.scope, id: dialog.template.id, name: trimmed, description: description.trim() });
-      } else {
-        const definition = dialog.mode === "copy-builtin"
-          ? flowTemplate(dialog.builtinId, [], [], reviewClis, executors)
-          : flowTemplate(track, [], [], reviewClis, executors);
-        await api.templateSave({ projectId: project.id, scope, name: trimmed, description: description.trim(), definition });
-      }
-      setDialog(null); await onReload();
-      toast(dialog.mode === "edit" ? `已更新${scopeLabel(dialog.template.scope)}「${trimmed}」。` : `已保存${scopeLabel(scope)}「${trimmed}」。`);
+      const definition = flowTemplate(track, [], [], reviewClis, executors);
+      await api.templateSave({ projectId: project.id, scope, name: trimmed, description: description.trim(), definition });
+      if (token !== detailRequest.current || projectRef.current !== requestProject) return;
+      setDialog(null); await onReload(); toast(`已保存${scopeLabel(scope)}「${trimmed}」。`);
     } catch (cause) {
-      setFormError(typeof cause === "string" ? cause : cause instanceof Error ? cause.message : String(cause));
-    } finally { setBusy(false); }
+      if (token === detailRequest.current && projectRef.current === requestProject) setFormError(errorText(cause));
+    } finally { if (token === detailRequest.current && projectRef.current === requestProject) { busyRef.current = false; setBusy(false); } }
   };
 
   const remove = async () => {
-    if (!deleteTarget || busy) return;
-    setBusy(true); setDeleteError("");
+    if (!deleteTarget || busyRef.current) return;
+    const token = detailRequest.current, requestProject = project.id;
+    busyRef.current = true; setBusy(true); setDeleteError("");
     try {
       await api.templateDelete(project.id, deleteTarget.id);
+      if (token !== detailRequest.current || projectRef.current !== requestProject) return;
       const label = deleteTarget.name;
       setDeleteTarget(null); await onReload(); toast(`模板「${label}」已删除，已有任务不受影响。`);
     } catch (cause) {
-      setDeleteError(typeof cause === "string" ? cause : cause instanceof Error ? cause.message : String(cause));
-    } finally { setBusy(false); }
+      if (token === detailRequest.current && projectRef.current === requestProject) setDeleteError(errorText(cause));
+    } finally { if (token === detailRequest.current && projectRef.current === requestProject) { busyRef.current = false; setBusy(false); } }
   };
 
-  const row = (template: OrchestrationTemplateSummary) => <div className="orch213-tpl-line" key={template.id} data-template-id={template.id}>
-    <div className="orch213-tpl-name"><b>{template.name}</b><span className={`orch213-scope-tag ${template.scope}`}>{template.scope === "global" ? "全局" : "项目"}</span><small>{template.description || "暂无说明"}</small></div>
-    <span>{directionLabel(template.direction)}</span>
-    <span>{template.scope === "global" ? "所有项目共享" : `仅 ${project.name}`}</span>
-    <div className="orch213-tpl-actions"><button type="button" className="orch-btn" disabled={busy} onClick={() => openEdit(template)}>编辑</button><button type="button" className="orch-btn danger" disabled={busy} onClick={() => { setDeleteError(""); setDeleteTarget(template); }}>删除</button></div>
+  const row = (template: OrchestrationTemplateSummary) => <div className="orch213-tpl-line orch220-tpl-line" role="row" key={template.id} data-template-id={template.id} data-template-scope={template.scope}>
+    <div className="orch220-tpl-name" role="cell"><b title={template.name}>{template.name}</b></div>
+    <span className="orch220-tpl-type" role="cell"><span className={`orch213-scope-tag ${template.scope}`}>{template.scope === "global" ? "全局" : "项目"}</span></span>
+    <div className="orch220-tpl-desc" role="cell" title={template.description || ""}>{template.description || "暂无说明"}</div>
+    <div className="orch220-tpl-actions" role="cell">
+      <button type="button" className="orch220-tpl-more" data-template-menu={template.id} aria-label={`模板操作：${template.name}`} aria-haspopup="menu" aria-expanded={menu === template.id} disabled={busy} onClick={event => { event.stopPropagation(); setMenu(menu === template.id ? null : template.id); }}><span aria-hidden="true">⋯</span></button>
+      {menu === template.id && <div className="orch213-row-menu orch220-tpl-menu" role="menu" aria-label="模板操作">
+        <button type="button" role="menuitem" onClick={() => void openView(template)}><span aria-hidden="true">◉</span>查看模板</button>
+        <button type="button" role="menuitem" onClick={() => openEditor(template, "edit")}><span aria-hidden="true">✎</span>编辑模板</button>
+        <button type="button" role="menuitem" onClick={() => openEditor(template, "copy")}><span aria-hidden="true">⧉</span>复制模板</button>
+        <hr />
+        <button type="button" role="menuitem" className="danger" onClick={() => { setMenu(null); setDeleteError(""); setDeleteTarget(template); }}><span aria-hidden="true">✕</span>删除模板</button>
+      </div>}
+    </div>
   </div>;
+
+  if (editor && editor.projectId === project.id) return <TemplateFlowEditor key={`${editor.projectId}:${editor.template.id}:${editor.mode}`} project={project} template={editor.template} mode={editor.mode} executors={executors} reviewClis={reviewClis} onEditorStateChange={onEditorStateChange} onClose={() => setEditor(null)} onSaved={detail => {
+    toast(editor.mode === "copy" ? `副本已保存为${scopeLabel(detail.scope)}「${detail.name}」，原模板保持不变。` : `模板已保存「${detail.name}」。`);
+    void Promise.resolve().then(onReload).catch(cause => toast(`模板已保存，但列表刷新失败：${errorText(cause)}`, "warn"));
+  }} />;
 
   return <section className="orch213-templates" aria-label="模板管理">
     <header className="orch213-templates-head">
-      <div><h1>模板管理</h1><p>项目模板只在本项目可见可用；全局模板可在任一项目的模板管理中管理，修改影响后续选择，不回写已创建的任务。</p></div>
+      <div><h1>模板管理</h1><p>项目模板只在本项目可见、可用、可管理；全局模板所有项目共享，任一项目可管理同一份，修改影响后续选择，不回写已创建的任务。</p></div>
       <span className="orch-spacer" />
       <button type="button" className="orch-btn primary" onClick={openNew} disabled={busy}>＋ 新建模板</button>
     </header>
     {error && <div className="orch213-alert error" role="alert"><span>{error}</span><button type="button" className="orch-btn" onClick={() => void onReload()}>重试</button></div>}
     {loading && !templates.length && <p className="orch213-tpl-empty">正在读取模板…</p>}
-    <section className="orch213-tpl-group" data-scope-group="project">
-      <div className="orch213-tpl-group-head"><h2>项目模板</h2><small>仅 {project.name} 可见、可用、可管理</small></div>
-      <div className="orch213-tpl-table">
-        <div className="orch213-tpl-line head"><span>模板</span><span>起点</span><span>可见范围</span><span>操作</span></div>
-        {projectTemplates.length ? projectTemplates.map(row) : <div className="orch213-tpl-empty">还没有项目模板。可以新建，或在任务行菜单选择「创建为模板」。</div>}
+    {(!loading || templates.length > 0) && <div className="orch213-tpl-table orch220-tpl-table" role="table" aria-label="模板列表">
+      <div className="orch213-tpl-line orch220-tpl-line head" role="row"><span role="columnheader">模板名称</span><span role="columnheader">模板类型</span><span role="columnheader">模板描述</span><span role="columnheader" className="orch220-tpl-ops-head">操作</span></div>
+      {templates.length ? templates.map(row) : <div className="orch213-tpl-empty">还没有模板。可以新建、从任务「创建为模板」，或让 AI 起草。</div>}
+    </div>}
+    {dialog && dialog.mode === "view" && <Modal title="查看模板" width={560} onClose={() => setDialog(null)} footer={<button type="button" className="orch-btn" onClick={() => setDialog(null)}>关闭</button>}>
+      <div className="orch-dialog-content orch143-create orch213-template-dialog orch220-tpl-view">
+        <dl className="orch220-tpl-kv">
+          <dt>模板名称</dt><dd>{dialog.detail.name}</dd>
+          <dt>模板类型</dt><dd>{dialog.detail.scope === "global" ? "全局模板 · 所有项目共享，有权限者可管理" : `项目模板 · 仅 ${project.name} 可见、可用`}</dd>
+          <dt>起点类型</dt><dd>{originLabel(dialog.detail)}</dd>
+          <dt>模板描述</dt><dd>{dialog.detail.description || "暂无说明"}</dd>
+        </dl>
+        <h3 className="orch220-tpl-steps-title">流程步骤（只读）</h3>
+        <ol className="orch220-tpl-steps">{dialog.detail.definition.nodes.map(node => <li key={node.id}>{node.title}</li>)}</ol>
+        <p className="orch-note">只读查看，不创建或运行任务，也不改写模板。</p>
       </div>
-    </section>
-    <section className="orch213-tpl-group" data-scope-group="global">
-      <div className="orch213-tpl-group-head"><h2>全局模板</h2><small>任一项目可管理同一份，变更对其他项目的后续选择生效</small></div>
-      <div className="orch213-tpl-table">
-        <div className="orch213-tpl-line head"><span>模板</span><span>起点</span><span>可见范围</span><span>操作</span></div>
-        {globalTemplates.length ? globalTemplates.map(row) : <div className="orch213-tpl-empty">还没有全局模板。新建时把范围选为「全局模板」即可共享。</div>}
-      </div>
-    </section>
-    <section className="orch213-tpl-group" data-scope-group="builtin">
-      <div className="orch213-tpl-group-head"><h2>内置起点</h2><small>只读预设，保留为可选起点；不可直接改写</small></div>
-      <div className="orch213-tpl-table">
-        <div className="orch213-tpl-line head"><span>模板</span><span>起点</span><span>可见范围</span><span>操作</span></div>
-        {builtins.map(builtin => <div className="orch213-tpl-line" key={builtin.id}>
-          <div className="orch213-tpl-name"><b>{builtin.name}</b><span className="orch213-scope-tag">内置</span><small>{builtin.description}</small></div>
-          <span>{builtin.id === "reverse" ? "逆向" : builtin.id === "refactor-assessment" ? "重构前分析" : "正向"}</span>
-          <span>只读预设</span>
-          <div className="orch213-tpl-actions"><button type="button" className="orch-btn" disabled={busy} onClick={() => openCopyBuiltin(builtin)}>另存为模板</button></div>
-        </div>)}
-      </div>
-    </section>
-    {dialog && <Modal title={dialog.mode === "edit" ? "编辑模板" : "新建模板"} width={560} onClose={() => { if (!busy) setDialog(null); }} footer={<><button type="button" className="orch-btn" disabled={busy} onClick={() => setDialog(null)}>取消</button><button type="button" className="orch-btn primary" disabled={busy} onClick={() => void save()}>{busy ? "正在保存…" : "保存模板"}</button></>}>
-      <div className="orch-dialog-content orch143-create orch213-template-dialog">
+    </Modal>}
+    {dialog && dialog.mode === "new" && <Modal title="新建模板" width={560} onClose={() => { if (!busyRef.current) setDialog(null); }} footer={<><button type="button" className="orch-btn" disabled={busy} onClick={() => setDialog(null)}>取消</button><button type="button" className="orch-btn primary" disabled={busy} onClick={() => void save()}>{busy ? "正在保存…" : "保存模板"}</button></>}>
+      <div className="orch-dialog-content orch143-create orch213-template-dialog" data-dialog-mode={dialog.mode}>
         <div className="orch-field"><label htmlFor="orch213-tpl-name">模板名称</label><input id="orch213-tpl-name" aria-label="模板名称" autoFocus maxLength={100} disabled={busy} value={name} onChange={event => { setName(event.target.value); setFormError(""); }} /></div>
         <div className="orch-field"><label htmlFor="orch213-tpl-desc">说明（可选）</label><textarea id="orch213-tpl-desc" aria-label="模板说明" rows={3} maxLength={2000} disabled={busy} value={description} onChange={event => setDescription(event.target.value)} /></div>
-        {dialog.mode === "edit" ? <p className="orch-note">适用范围：{scopeLabel(dialog.template.scope)}。{dialog.template.scope === "global" ? "任一项目都管理同一份，修改名称或说明后其他项目看到同一份更新。" : "仅当前项目可见、可用。"}</p> : <>
-          <div className="orch-field"><label>适用范围</label><div className="orch213-scope-choice" role="radiogroup" aria-label="模板范围">
-            {(["project", "global"] as TemplateScope[]).map(value => <label key={value} className={scope === value ? "on" : ""}><input type="radio" name="orch213-tpl-scope" value={value} checked={scope === value} disabled={busy} onChange={() => setScope(value)} />{value === "global" ? "全局模板" : "项目模板"}</label>)}
-          </div><small>{scope === "global" ? "全局模板：所有项目可见、可用，有权限者可管理。" : "项目模板仅当前项目可见、可用。"}</small></div>
-          {dialog.mode === "new" && <div className="orch-field"><label htmlFor="orch213-tpl-track">起点</label><select id="orch213-tpl-track" aria-label="模板起点" disabled={busy} value={track} onChange={event => setTrack(event.target.value as FlowTemplate)}>
-            <option value="forward">正向开发</option><option value="reverse">逆向整理</option><option value="refactor-assessment">重构前重大问题分析</option>
-          </select></div>}
-          {dialog.mode === "copy-builtin" && <p className="orch-note">将以内置起点「{builtins.find(item => item.id === dialog.builtinId)?.name}」创建可编辑模板；内置预设本身保持不变。</p>}
-        </>}
+        <div className="orch-field"><label>适用范围</label><div className="orch213-scope-choice" role="radiogroup" aria-label="模板范围">
+          {(["project", "global"] as TemplateScope[]).map(value => <label key={value} className={scope === value ? "on" : ""}><input type="radio" name="orch213-tpl-scope" value={value} checked={scope === value} disabled={busy} onChange={() => setScope(value)} />{value === "global" ? "全局模板" : "项目模板"}</label>)}
+        </div><small>{scope === "global" ? "全局模板：所有项目可见、可用，有权限者可管理。" : "项目模板仅当前项目可见、可用。"}</small></div>
+        <div className="orch-field"><label htmlFor="orch213-tpl-track">起点</label><select id="orch213-tpl-track" aria-label="模板起点" disabled={busy} value={track} onChange={event => setTrack(event.target.value as FlowTemplate)}>
+          <option value="forward">正向开发</option><option value="reverse">逆向整理</option><option value="refactor-assessment">重构前重大问题分析</option>
+        </select></div>
         {formError && <p className="orch-error" role="alert">{formError}</p>}
       </div>
     </Modal>}

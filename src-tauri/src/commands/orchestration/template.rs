@@ -30,6 +30,84 @@ pub struct TemplateDetail {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct DefaultTemplateInput {
+    pub key: String,
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    pub definition: FlowDefinition,
+}
+
+const DEFAULTS_SEEDED_KEY: &str = "defaults.cr220.v1";
+
+/// CR-220：一次性写入既有全局模板（正向开发/逆向整理/重构前重大问题分析）。
+/// 它们与其它全局模板完全同类；只初始化一次，之后编辑或删除不会被重新写回。
+pub fn seed_defaults(
+    conn: &Connection,
+    defaults: &[DefaultTemplateInput],
+) -> Result<bool, String> {
+    if defaults.is_empty() {
+        return Ok(false);
+    }
+    let seeded: Option<String> = conn
+        .query_row(
+            "SELECT value FROM orchestration_template_meta WHERE key=?1",
+            [DEFAULTS_SEEDED_KEY],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|error| error.to_string())?;
+    if seeded.is_some() {
+        return Ok(false);
+    }
+    let mut seen_keys = std::collections::HashSet::new();
+    for item in defaults {
+        let key = item.key.trim();
+        if key.is_empty() || key.chars().count() > 100 || !seen_keys.insert(key.to_string()) {
+            return Err("默认模板标识为空、重复或过长".into());
+        }
+        let name = item.name.trim();
+        if name.is_empty() || name.chars().count() > 100 {
+            return Err("模板名称需1～100字".into());
+        }
+        if item.description.chars().count() > 2000 {
+            return Err("模板说明不能超过2000字".into());
+        }
+        let existing: Option<String> = conn
+            .query_row(
+                "SELECT id FROM orchestration_template WHERE id=?1 OR (scope='global' AND name=?2) LIMIT 1",
+                params![key, name],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|error| error.to_string())?;
+        if existing.is_some() {
+            continue;
+        }
+        validate_deliverables(&item.definition)?;
+        let definition = sanitize_definition(&item.definition);
+        validate_definition(&definition)?;
+        let data = serde_json::to_string(&definition).map_err(|error| error.to_string())?;
+        if data.len() > 2 * 1024 * 1024 {
+            return Err("模板定义过大，请精简节点或提示词。".into());
+        }
+        let now = now_ms();
+        conn.execute(
+            "INSERT INTO orchestration_template(id,scope,projectId,name,description,definitionJson,createdAt,updatedAt) VALUES(?1,'global',NULL,?2,?3,?4,?5,?5)",
+            params![key, name, item.description.trim(), data, now],
+        )
+        .map_err(|error| error.to_string())?;
+    }
+    conn.execute(
+        "INSERT INTO orchestration_template_meta(key,value) VALUES(?1,'1') ON CONFLICT(key) DO UPDATE SET value='1'",
+        [DEFAULTS_SEEDED_KEY],
+    )
+    .map_err(|error| error.to_string())?;
+    Ok(true)
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SaveTemplateInput {
     #[serde(default)]
     pub project_id: Option<String>,
@@ -173,6 +251,99 @@ fn validate_definition(definition: &FlowDefinition) -> Result<(), String> {
         return Ok(());
     }
     Err(serde_json::to_string(&issues).unwrap_or_else(|_| "模板定义无效".into()))
+}
+
+fn prepare_editable_definition(definition: &FlowDefinition) -> Result<FlowDefinition, String> {
+    validate_deliverables(definition)?;
+    let clean = sanitize_definition(definition);
+    let issues: Vec<_> = flow::validate(&clean)
+        .into_iter()
+        .filter(|issue| {
+            matches!(
+                issue.code.as_str(),
+                "START" | "START_EDGE" | "END_EDGE" | "UNREACHABLE" | "CYCLE" | "SOURCE"
+            ) || issue.code.starts_with("RETURN_")
+        })
+        .collect();
+    if !issues.is_empty() {
+        return Err(serde_json::to_string(&issues).unwrap_or_else(|_| "模板结构无效".into()));
+    }
+    validate_definition(&clean)?;
+    Ok(clean)
+}
+
+fn declaration_has_local_path(location: &str) -> bool {
+    let lower = location.to_ascii_lowercase();
+    (lower.contains("file:/") || lower.contains("file:\\"))
+        || location.contains("\\\\")
+        || location.as_bytes().windows(3).any(|part| {
+            part[0].is_ascii_alphabetic() && part[1] == b':' && matches!(part[2], b'/' | b'\\')
+        })
+        || location.char_indices().any(|(index, ch)| {
+            if !matches!(ch, '/' | '\\' | '~') {
+                return false;
+            }
+            let prefix = &lower[..index];
+            if ch == '/' && (prefix.ends_with("http:") || prefix.ends_with("https:")) {
+                return false;
+            }
+            index == 0 || location[..index].chars().next_back().is_some_and(|previous| {
+                previous.is_whitespace() || matches!(previous,
+                    ':' | '：' | '\"' | '\'' | '`' | '“' | '”' | '‘' | '’'
+                    | '(' | ')' | '（' | '）' | '[' | ']' | '【' | '】' | '{' | '}'
+                    | '<' | '>' | '《' | '》' | ',' | '，' | ';' | '；' | '=' | '→')
+            })
+        })
+}
+
+fn validate_deliverables(definition: &FlowDefinition) -> Result<(), String> {
+    for node in &definition.nodes {
+        let Some(value) = node.config.get("deliverables") else {
+            continue;
+        };
+        let items = value.as_array().ok_or("交付物声明必须是列表")?;
+        if items.len() > 100 {
+            return Err("单个节点交付物声明不能超过100项".into());
+        }
+        let mut locations = std::collections::HashSet::new();
+        for (index, item) in items.iter().enumerate() {
+            let error = |reason: &str| format!("节点「{}」交付物{}：{reason}", node.id, index + 1);
+            let mut location = "";
+            for (key, limit) in [("name", 100), ("type", 100), ("location", 2000)] {
+                let raw = item.get(key).and_then(Value::as_str).unwrap_or("");
+                let text = raw.trim();
+                if text.is_empty() || raw.chars().count() > limit {
+                    return Err(error(&format!("{key}需1～{limit}字")));
+                }
+                if key == "location" {
+                    location = text;
+                }
+            }
+            let storage = item.get("storage").and_then(Value::as_str);
+            if !matches!(storage, Some("session" | "file" | "managed" | "database")) {
+                return Err(error("storage无效"));
+            }
+            if !matches!(item.get("purpose").and_then(Value::as_str), Some("final" | "internal")) {
+                return Err(error("purpose无效"));
+            }
+            if item.get("required").and_then(Value::as_bool).is_none() {
+                return Err(error("required必须为布尔值"));
+            }
+            if location.chars().any(char::is_control) || declaration_has_local_path(location) {
+                return Err(error("位置不能包含本机绝对路径或控制字符"));
+            }
+            if matches!(storage, Some("file" | "managed"))
+                && (location.split(['/', '\\']).any(|part| part == "..")
+                    || location.split(['/', '\\']).next().is_some_and(|part| part.contains(':')))
+            {
+                return Err(error("文件位置必须为安全相对路径，不能包含向上越界或URI"));
+            }
+            if storage != Some("session") && !locations.insert((storage, location.replace('\\', "/"))) {
+                return Err(error("同一存放方式的交付位置不能重复"));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// 模板定义安全裁剪：复制任务、从任务制模、AI 预览保存共用。
@@ -380,7 +551,7 @@ pub fn save(conn: &Connection, input: &SaveTemplateInput) -> Result<TemplateDeta
             store::project(conn, pid, None)?;
         }
         let definition = match &input.definition {
-            Some(definition) => sanitize_definition(definition),
+            Some(definition) => prepare_editable_definition(definition)?,
             None => existing.definition.clone(),
         };
         validate_definition(&definition)?;
@@ -412,7 +583,7 @@ pub fn save(conn: &Connection, input: &SaveTemplateInput) -> Result<TemplateDeta
             None
         };
         let definition = input.definition.as_ref().ok_or("新建模板缺少流程定义")?;
-        let definition = sanitize_definition(definition);
+        let definition = prepare_editable_definition(definition)?;
         validate_definition(&definition)?;
         let data = serde_json::to_string(&definition).map_err(|error| error.to_string())?;
         if data.len() > 2 * 1024 * 1024 {
@@ -618,7 +789,6 @@ fn build_forward_definition(conn: &Connection, steps: &[String]) -> Result<FlowD
             "catchUp": "skip",
             "overlap": "skip",
             "queueLimit": 1,
-            "maxRunMinutes": 120,
             "parallelism": 2
         }),
     }];

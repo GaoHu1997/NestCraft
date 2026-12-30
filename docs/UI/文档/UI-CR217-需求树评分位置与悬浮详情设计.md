@@ -2,6 +2,7 @@
 
 - 归属：[FEAT-003](../../Plan/Feature/FEAT-003-需求维护与交付验收.md)／[STORY-010 AC-STORY-010-CR217-01～05](../../Plan/Story/STORY-010-需求树与详细文档预览.md#cr217)；[CR-217](../../PRD/CR-217-需求树评分位置调整与点击悬浮详情.md)。本次为 [CR-208](../仿真原型UI.html?design=requirement-score-cr208) 已实现展示的增量修订；评分状态、配色、文案、只读声明、评分节点与台账沿用 CR-208。
 - 当前状态：**已授权编码并实现 · 设计验证 45/45、0 页面错误、15 图 · 软件隔离验证 59/59、0 页面错误、21 图 · 待验收**（2026-12-29 用户回复「授权编码」后按本稿落地 FEAT-003；资源 `docs/UI/requirement-score-cr217/index.html` 未因编码改动）。实现与差异见 [REPORT-CR217-软件实现验证](../../Test/REPORT-CR217-软件实现验证.md)；真实 Tauri/WebView2、真实台账、完整视觉验收与用户验收未执行。
+- 2026-12-29 尺寸修订（仅需求与设计，未授权编码）：[UI-CR218-v1](UI-CR218-评分标记胶囊缩小设计.md)／[CR-218](../../PRD/CR-218-评分标记胶囊尺寸缩小.md) 将评分标记胶囊缩小——需求树 22px/12px → 18px/10px（内边距 0 6px、圆点 5px、间距 3px、第二行 min-height 18px），导图节点 18px/9.5px → 16px/9px（内边距 0 5px、圆点 4px、间距 2px）；本稿位置/点击悬浮/文档去评分/浮层内容与其余规则仍有效，当前正式软件仍为本稿已实现尺寸。
 - 唯一入口：[仿真原型UI.html?design=requirement-score-cr217](../仿真原型UI.html?design=requirement-score-cr217)（`scene=all|none|detail-low|stale`、`theme=dark`；公开入口转发参数）。内部资源：`docs/UI/requirement-score-cr217/index.html`（单文件，无外部依赖，SHA-256 见 [REPORT-CR217-设计验证](../../Test/REPORT-CR217-设计验证.md)）。
 - 设计数据全部为**合成业务情景夹具**（资金收益核算：利息计算／结算／利率分段等），不代表真实项目需求、真实评分或用户验收；评分分项数值与公式对应 [LLD-CR208 §2.2](../../LLD/LLD-CR208-逆向特性评分节点与需求树评分标记实现方案.md)。
 - 历史基线：[UI-CR208-v1](UI-CR208-需求树逆向特性评分标记设计.md)／`docs/UI/requirement-score-cr208/index.html` 保留为历史资源（旧稿 hash 不随本稿改动）。本稿局部替代其评分标记位置（原 Feature 行尾）、文档内评分块（原文档顶部 `ReverseScoreDetail`）与详情展示方式（原点击标记打开文档/右侧面板评分块）；其余规则保留。

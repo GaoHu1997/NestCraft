@@ -109,3 +109,19 @@
 - 实际落盘：`ReverseScoreView.tsx` 新增 `REVERSE_SCORE_POPOVER_ID`／`ReverseScorePopover`（`createPortal(document.body)`、`role=dialog`、`aria-label=评分详情`、`aria-modal=false`、内部 `.req-score-popover-scroll`、`placeScorePopover` 定位、resize/捕获 scroll 重定位、外部 mousedown 关闭、Escape 回焦触发标记）；`ReverseScoreMark` 增加 `expanded`/`controlsId`/`aria-haspopup`/`aria-controls` 并回传锚点；删除未再使用的 `ReverseScoreLocalNote`。`RequirementsReading.tsx` 树行改为 `.req-tree-main`(`.req-tree-open` 标题行 + `.req-tree-sub` 的 `.req-tree-code` 与 `ReverseScoreMark`)；文档模式删除 `ReverseScoreDetail` 分支；新增浮层状态 `scorePopover`／`scorePopoverRef`／`closeScorePopover`／`toggleScorePopover`，项目/修订/模式/加载变化关闭浮层，`open()` 关闭浮层；移除 `reverseScoreState` 状态与传参。`RequirementMindmapPane.tsx` 节点标记改为 `ReverseScorePopover`（不调用 `onSelect`），右栏删除评分块/本地说明，移除 `reverseScoreState` 属性；`repositionKey={zoom}` 使缩放后重定位；选中/折叠/创建/编辑变化关闭浮层。`projects.css` 对应两行布局、浮层与标记展开环样式。
 - 验证：`node scripts/verify-cr217-software.mjs`（新增脚本，真实组件＋真实 CSS＋合成 IPC）**59/59、0 页面错误、21 图**（结果 `docs/Test/screenshots/cr217-software/results.json`，报告 [REPORT-CR217-软件实现验证](../Test/REPORT-CR217-软件实现验证.md)）；`npx tsc --noEmit` exit 0；`npm run build` exit 0；`node scripts/verify-cr189-software.mjs` 36/36；设计稿同条件结构对照 12/12。`verify-cr066-software.mjs` 未执行（缺远程调试浏览器，ECONNREFUSED 9334）。设计稿 `verify-cr217-design.mjs` 45/45 保持；真实 Tauri/WebView2、真实 SQLite 台账、真实模型评分、完整成对视觉评审与用户验收未执行。旧 `verify-cr208-software.mjs` 的旧展示断言由新脚本替代，保留为历史。
 - `UI-SCROLL-001` 实际结果：新增浮层内部滚动（`overflow-y:auto`、`scrollHeight>clientHeight`、`scrollTop` 增长）静止隐藏→滚动显示→连续保持→停止 700ms 隐藏通过；树与文档滚动既有行为分别通过且嵌套不互唤醒；隔离验证采用浏览器真实 scroll 事件与 `scrollTop` 动态断言＋滚动中截图（`06/07`），真实桌面滚轮/触控与动态视觉验收未由合格视觉验证者执行，保持待验收。
+
+<a id="cr-218-评分标记胶囊尺寸缩小2026-12-29仅设计"></a>
+## 7.7 CR-218 增量：评分标记胶囊尺寸缩小（2026-12-29，仅设计）
+
+- 关联：[CR-218](../PRD/CR-218-评分标记胶囊尺寸缩小.md)／[STORY-010 AC-STORY-010-CR218-01～03](../Plan/Story/STORY-010-需求树与详细文档预览.md#cr218)／[UI-CR218-v1](../UI/文档/UI-CR218-评分标记胶囊缩小设计.md)。状态：**仅需求与可操作设计，未授权编码；正式软件仍为 CR-217 已实现尺寸，未按本节修改**。DB 不适用（复用 DB-CR208，无迁移/接口变更）。
+- 依据：用户 2026-12-29 反馈「评分太大了看起来不协调，需要缩小一点」，问答确认缩小对象为「评分标记胶囊」：需求树与导图节点上的「AI逆向 · 分值」胶囊高度、字号、内边距，文案/分档色/aria 不变；浮层总分大数字 32px 不缩小。
+- 影响文件（编码授权后）：仅 `src/modules/projects/projects.css`（尺寸样式）与对应软件验证脚本/夹具；不改组件逻辑、Rust、DB、API、评分模板/提示词、依赖配置、需求 Markdown。
+- 精确改动（仅 `projects.css`）：
+  - `.req-tree-sub { min-height: 22px → 18px; }`（行高随内容自然收敛）。
+  - `.req-score-mark`（需求树基础）：`height: 22px → 18px; font-size: 12px → 10px; padding: 0 8px → 0 6px; gap: 5px → 3px;` 圆角 `999px` 不变；`border: 1px`、`line-height: 1` 不变。
+  - `.req-score-mark .req-score-dot`：`width/height: 7px → 5px`。
+  - `.req-map-node > .req-score-mark`：`height: 18px → 16px; font-size: 9.5px → 9px; padding: 0 6px → 0 5px; gap: 3px → 2px; margin-right: 2px` 保持；`.req-map-node > .req-score-mark .req-score-dot`：`width/height: 5px → 4px`。
+  - 不改：`.req-tree-open/.req-tree-code` 第一行/第二行结构、标记位置/左右间距、`.req-score-mark[aria-expanded="true"]` 环、`.req-score-popover*` 全部尺寸（含 `.req-score-total .num` 32px）、滚动条规则。
+- 影响与兼容：需求树行高略降、导图节点内标记更紧凑；文字/aria/点击目标仍满足原交互规则；1440/1100/390 无溢出、浅深主题、CR-217 浮层定位与 UI-SCROLL-001 机制不变。设计验证 `node scripts/verify-cr218-design.mjs` **46/46、0 页面错误、15 图**（[REPORT-CR218-设计验证](../Test/REPORT-CR218-设计验证.md)）。
+- `UI-SCROLL-001`：不新增/不修改滚动容器与共享 `installScrollbarReveal()` 机制；尺寸变化不改变树/文档/浮层滚动条按需显隐（700ms），设计验证回归通过；编码后软件验证沿用 `verify-cr217-software.mjs` 更新尺寸断言并回归 UI-SCROLL-001。
+- 编码后验证计划：更新或新增软件隔离验证中树胶囊 18px/10px/内边距 0 6px/间距 3px/圆点 5px、导图紧凑胶囊 16px/9px/内边距 0 5px/间距 2px/圆点 4px 断言；其余 CR-217 交互/滚动/主题/视口/CR-189 回归保持；同条件设计/软件视觉对照。当前未授权，均未执行。

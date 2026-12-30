@@ -1,0 +1,575 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>UI-CR221-v1 史诗/特性/用户故事全层评分（设计稿）</title>
+<style>
+/* UI-SCROLL-001（UI-CR049-v1，700ms）：滚动条默认透明，仅实际滚动时显示，停止后隐藏。 */
+*{scrollbar-width:thin;scrollbar-color:transparent transparent}
+.scrollbar-active{scrollbar-color:#a4abb5 transparent}
+::-webkit-scrollbar{width:10px;height:10px}
+::-webkit-scrollbar-thumb{background:transparent;border:3px solid transparent;background-clip:content-box;border-radius:8px}
+.scrollbar-active::-webkit-scrollbar-thumb{background:#a4abb5;background-clip:content-box}
+::-webkit-scrollbar-track,::-webkit-scrollbar-corner{background:transparent}
+
+:root{
+  --bg:#f6f7f9;--paper:#ffffff;--ink:#262c35;--muted:#697384;--line:#dfe3e8;--line-soft:#eef1f4;
+  --accent:#36658c;--soft:#eaf1f7;--hover-bg:#f2f5f8;--panel-2:#f3f5f7;
+  --ok:#2e8a4f;--ok-bg:#e7f3ec;--warn:#9a6a12;--warn-bg:#fbf3df;
+  --bad:#b3403a;--bad-bg:#fbeae9;--grey-bg:#eef0f3;--purple:#6b4fa3;--good-dot:#2e8a4f;
+  --focus:#36658c;--shadow:0 12px 32px rgb(22 32 45 / 18%),0 2px 6px rgb(22 32 45 / 10%);
+  --mono:ui-monospace,SFMono-Regular,Consolas,"Liberation Mono",monospace;
+}
+body.dark{
+  --bg:#15191f;--paper:#20252e;--ink:#d9e0e8;--muted:#98a3b3;--line:#333b47;--line-soft:#2a313b;
+  --accent:#7fb2d8;--soft:#253243;--hover-bg:#262d38;--panel-2:#2a3140;
+  --ok:#6cc08a;--ok-bg:#213227;--warn:#d8a94e;--warn-bg:#332a18;
+  --bad:#e08a84;--bad-bg:#372120;--grey-bg:#2a3140;--purple:#b19be0;--good-dot:#6cc08a;
+  --focus:#7fb2d8;--shadow:0 14px 36px rgb(0 0 0 / 48%),0 2px 6px rgb(0 0 0 / 32%);
+}
+*{box-sizing:border-box}
+body{margin:0;font:14px/1.7 system-ui,-apple-system,"Segoe UI","Microsoft YaHei",sans-serif;color:var(--ink);background:var(--bg)}
+button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:pointer}
+button:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
+h1,h2,h3,h4,p{margin:0}
+
+.design-head{padding:14px 24px 12px;background:var(--paper);border-bottom:1px solid var(--line);position:sticky;top:0;z-index:20}
+.design-head h1{font-size:18px;line-height:1.4;display:flex;align-items:baseline;gap:10px;flex-wrap:wrap}
+.design-head h1 span{font-size:12px;font-weight:500;color:var(--muted)}
+.design-head .notice{margin:4px 0 0;color:var(--muted);font-size:12px;line-height:1.6}
+.design-head nav{margin-top:9px;display:flex;gap:7px;flex-wrap:wrap;align-items:center}
+.design-head nav button{padding:5px 11px;border-radius:8px;border:1px solid var(--line);background:var(--paper);font-size:12px}
+.design-head nav button.active{background:var(--accent);border-color:var(--accent);color:var(--paper)}
+
+.stage{max-width:1400px;margin:14px auto 0;padding:0 18px}
+.app-shell{display:grid;grid-template-columns:56px 320px minmax(0,1fr);height:clamp(520px,calc(100vh - 190px),740px);background:var(--paper);border:1px solid var(--line);border-radius:10px;overflow:hidden;box-shadow:0 2px 10px rgb(0 0 0 / 4%)}
+
+/* 左侧轨道（沿用现有需求工作区） */
+.rail{background:var(--panel-2);border-right:1px solid var(--line-soft);display:flex;flex-direction:column;align-items:center;gap:6px;padding:8px 8px}
+.rail-btn{width:40px;height:46px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;border-radius:6px;color:var(--muted);font-size:10px;line-height:1.1}
+.rail-btn .ico{font-size:16px;line-height:1}
+.rail-btn.on{background:var(--soft);color:var(--accent)}
+
+/* 需求树 */
+.tree-pane{min-width:0;min-height:0;display:flex;flex-direction:column;border-right:1px solid var(--line-soft);background:var(--paper)}
+.tree-head{height:40px;flex:0 0 40px;display:flex;align-items:center;gap:7px;padding:0 12px;border-bottom:1px solid var(--line-soft);font-size:12px}
+.tree-head b{margin-right:auto;font-weight:650}
+.tree-head .head-ico{width:22px;height:22px;display:grid;place-items:center;color:var(--muted);font-size:13px}
+.tree-search{margin:8px;height:30px;display:flex;align-items:center;gap:6px;padding:0 9px;border:1px solid var(--line);border-radius:6px;color:var(--muted);font-size:11px;background:var(--paper)}
+.tree-scroll{flex:1;min-height:0;overflow:auto;padding:6px 0}
+.tree-row{display:flex;align-items:flex-start;gap:3px;padding:5px 6px 5px calc(4px + var(--depth,0) * 10px);min-height:44px;border-left:2px solid transparent}
+.tree-row:hover{background:var(--hover-bg)}
+.tree-row.selected{background:var(--soft);border-left-color:var(--accent)}
+.caret{flex:0 0 16px;width:16px;height:24px;display:grid;place-items:center;color:var(--muted);font-size:10px}
+.tree-main{flex:1;min-width:0;display:flex;flex-direction:column;gap:3px}
+.tree-open{display:grid;grid-template-columns:auto minmax(0,1fr);gap:6px;align-items:center;min-width:0;text-align:left;font-size:11.5px;line-height:1.35;padding:0}
+.tree-code{display:inline-flex;align-items:center;min-width:0;padding:0;text-align:left}
+.tree-code small{font:10px/1.3 var(--mono);color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tree-sub{display:flex;align-items:center;gap:6px;min-width:0;min-height:18px}
+.tree-open .title{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.kind{font-size:9px;line-height:1.4;color:var(--good-dot);flex:0 0 auto}
+.kind.epic,.kind.vision{color:var(--purple)}
+.kind.feature{color:var(--accent)}
+.row-more{width:22px;flex:0 0 22px;height:24px;display:grid;place-items:center;color:var(--muted);opacity:.55;font-size:13px}
+.row-more:hover{opacity:1;color:var(--accent)}
+
+/* CR-208 评分胶囊（形态/配色/文案保持）；CR-217 改所在行位置；CR-218 缩小胶囊尺寸 */
+.mark{flex:0 0 auto;display:inline-flex;align-items:center;gap:3px;height:18px;padding:0 6px;border-radius:999px;border:1px solid var(--line);background:var(--grey-bg);color:var(--muted);font-size:10px;line-height:1;white-space:nowrap}
+.mark .dot{width:5px;height:5px;border-radius:50%;flex:0 0 auto;background:currentColor}
+.mark .src{font-weight:600}
+.mark.score-high{background:var(--ok-bg);border-color:transparent;color:var(--ok)}
+.mark.score-mid{background:var(--warn-bg);border-color:transparent;color:var(--warn)}
+.mark.score-low{background:var(--bad-bg);border-color:transparent;color:var(--bad)}
+.mark.score-none{background:var(--grey-bg);border-color:var(--line);color:var(--muted)}
+.mark[aria-expanded="true"]{box-shadow:0 0 0 2px var(--soft),0 0 0 3px var(--accent)}
+/* CR-218：导图节点内紧凑评分胶囊同步缩小（16px / 9px）。 */
+.map-mark{height:16px;padding:0 5px;gap:2px;font-size:9px;margin-right:2px}
+.map-mark .dot{width:4px;height:4px}
+
+/* 文档阅读区：正文与标题均不含评分内容 */
+.doc-pane{min-width:0;min-height:0;display:flex;flex-direction:column;background:var(--paper)}
+.doc-top{height:34px;flex:0 0 34px;display:flex;align-items:center;gap:10px;padding:0 12px;border-bottom:1px solid var(--line-soft);background:var(--panel-2);font-size:11px;color:var(--muted)}
+.doc-tab{display:inline-flex;align-items:center;gap:5px;height:26px;padding:0 9px;border-top:2px solid var(--accent);background:var(--paper);color:var(--accent);border-right:1px solid var(--line-soft);max-width:60%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.doc-tab em{font-style:normal;font:10px var(--mono);color:var(--muted)}
+.doc-tools{margin-left:auto;white-space:nowrap;color:var(--muted)}
+.doc-scroll{flex:1;min-height:0;overflow:auto;padding:26px clamp(16px,3vw,44px) 48px;font-size:13px;line-height:1.8}
+.doc-meta{display:flex;flex-wrap:wrap;align-items:center;gap:10px;color:var(--muted);font:11px var(--mono)}
+.doc-scroll h1{font-size:22px;line-height:1.5;margin:8px 0 14px}
+.doc-source{color:var(--muted);font-size:11px;padding:5px 0 5px 10px;border-left:2px solid var(--line);margin:0 0 18px}
+.doc-scroll h2{font-size:15px;margin:22px 0 8px;color:var(--ink)}
+.doc-scroll p{margin:0 0 10px;overflow-wrap:anywhere}
+.doc-scroll ul{margin:0 0 10px;padding-left:20px}
+.doc-scroll li{margin:4px 0;overflow-wrap:anywhere}
+
+/* 评分详情浮层（点击评分标记后显示；不进入文档内容区） */
+.score-popover{position:fixed;left:0;top:0;z-index:1000;width:min(360px,calc(100vw - 16px));max-height:min(560px,calc(100vh - 24px));display:flex;flex-direction:column;background:var(--paper);border:1px solid var(--line);border-radius:12px;box-shadow:var(--shadow);overflow:hidden}
+.score-popover[hidden]{display:none}
+.score-popover-scroll{flex:1;min-height:0;overflow:auto;padding:14px 16px 14px}
+.req-score-detail{margin:0}
+.req-score-detail-title{font-size:12px;color:var(--ink);margin:0 0 3px}
+.req-score-sub{color:var(--muted);font-size:11px;line-height:1.6;margin:0 0 8px;overflow-wrap:anywhere}
+.req-score-total{display:flex;align-items:baseline;gap:10px;margin:8px 0 4px}
+.req-score-total .num{font-size:32px;font-weight:700;line-height:1.1;font-variant-numeric:tabular-nums;color:var(--ink)}
+.req-score-total .num.is-muted{color:var(--muted)}
+.req-score-band{font-size:11px;padding:2px 9px;border-radius:999px;background:var(--panel-2);color:var(--muted);white-space:nowrap}
+.req-score-band.high{background:var(--ok-bg);color:var(--ok)}
+.req-score-band.mid{background:var(--warn-bg);color:var(--warn)}
+.req-score-band.low{background:var(--bad-bg);color:var(--bad)}
+.req-score-band.none{background:var(--grey-bg);color:var(--muted)}
+.req-score-dims{margin:10px 0;border:1px solid var(--line);border-radius:10px;overflow:hidden}
+.req-score-dim{display:grid;grid-template-columns:74px minmax(0,1fr) 32px;gap:8px;align-items:center;padding:7px 10px;border-bottom:1px solid var(--line-soft)}
+.req-score-dim:last-child{border-bottom:0}
+.req-score-dim .name{font-size:11px}
+.req-score-dim .bar{height:6px;border-radius:4px;background:var(--grey-bg);overflow:hidden}
+.req-score-dim .bar i{display:block;height:100%;border-radius:4px;background:var(--accent)}
+.req-score-dim .val{text-align:right;font-variant-numeric:tabular-nums;font-weight:600;font-size:11px}
+.req-score-dim .src{grid-column:1 / -1;font-size:10px;line-height:1.5;color:var(--muted);margin-top:-2px}
+.req-score-meta{margin:10px 0;font-size:11px;color:var(--muted)}
+.req-score-meta table{border-collapse:collapse;width:100%}
+.req-score-meta td{padding:3px 8px 3px 0;vertical-align:top;overflow-wrap:anywhere}
+.req-score-meta td:first-child{color:var(--ink);white-space:nowrap;padding-right:12px}
+.req-score-meta code{font-size:10px;overflow-wrap:anywhere}
+.req-score-hist-title{font-size:11px;color:var(--muted);margin:12px 0 6px}
+.req-score-hist{margin:0;padding:0;list-style:none;font-size:11px}
+.req-score-hist li{display:flex;gap:8px;justify-content:space-between;padding:6px 10px;border:1px solid var(--line-soft);border-radius:8px;margin-bottom:5px}
+.req-score-hist .t{color:var(--muted);white-space:nowrap}
+.req-score-empty-note{color:var(--muted);font-size:11px;line-height:1.6;margin:4px 0 8px;overflow-wrap:anywhere}
+.req-score-policy{margin-top:10px;padding:8px 10px;border:1px dashed var(--line);border-radius:10px;font-size:10.5px;line-height:1.6;color:var(--muted);overflow-wrap:anywhere}
+
+.sample-row{display:flex;flex-wrap:wrap;gap:10px 14px;align-items:center;margin:0 0 12px;padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:var(--bg);font-size:11px;color:var(--muted)}
+.sample-row .label{font-weight:600;color:var(--ink)}
+.map-node-sample{display:inline-flex;align-items:center;gap:8px;width:200px;height:46px;padding:0 8px 0 10px;border:1px solid var(--line);border-radius:7px;background:var(--paper);box-shadow:0 1px 2px rgb(0 0 0 / 4%);overflow:hidden}
+.map-node-sample .text{flex:1;min-width:0;display:grid;gap:2px}
+.map-node-sample small{font-size:9px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.map-node-sample b{font-size:11.5px;font-weight:500;color:var(--ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.coverage{max-width:1400px;margin:16px auto 48px;padding:0 18px}
+.coverage .card{background:var(--paper);border:1px solid var(--line);border-radius:12px;padding:14px 16px}
+.coverage h2{font-size:14px;margin:0 0 10px}
+.coverage table{border-collapse:collapse;width:100%;font-size:12.5px}
+.coverage td,.coverage th{border:1px solid var(--line);padding:7px 10px;text-align:left;vertical-align:top;overflow-wrap:anywhere}
+.coverage th{background:var(--panel-2);font-weight:600}
+.coverage .note{color:var(--muted);font-size:12px;margin:10px 0 0}
+
+@media(max-width:1100px){.app-shell{grid-template-columns:56px 284px minmax(0,1fr)}}
+@media(max-width:900px){
+  .app-shell{grid-template-columns:46px minmax(0,1fr);grid-template-rows:minmax(0,310px) minmax(0,1fr);height:760px}
+  .rail{grid-column:1;grid-row:1 / span 2}
+  .tree-pane{grid-column:2;grid-row:1;border-right:0;border-bottom:1px solid var(--line)}
+  .doc-pane{grid-column:2;grid-row:2}
+}
+@media(max-width:600px){
+  .design-head{padding:12px 14px 10px}
+  .stage,.coverage{padding:0 10px}
+  .app-shell{height:780px;grid-template-rows:minmax(0,320px) minmax(0,1fr)}
+  .tree-scroll{padding-top:4px}
+  .tree-row{padding-left:calc(2px + var(--depth,0) * 7px)}
+  .doc-scroll{padding:18px 14px 36px}
+  .doc-scroll h1{font-size:19px}
+  .score-popover-scroll{padding:12px 13px}
+}
+</style>
+</head>
+<body>
+<header class="design-head">
+  <h1>需求树 · 史诗／特性／用户故事全层评分 <span>UI-CR221-v1 设计稿</span></h1>
+  <p class="notice">合成业务情景夹具（资金收益核算），不代表真实项目需求或评分结果；设计基线 UI-CR221-v1（评分扩展至史诗／特性／用户故事，并包含 UI-CR218-v1 胶囊缩小尺寸）；正式实现状态与验证证据见 UI 文档与 CR-221。评分仅为观测参考，不提供按分覆盖／采纳／删除／验收操作。</p>
+  <nav aria-label="设计场景">
+    <button type="button" data-scene="all" class="active">全部状态总览</button>
+    <button type="button" data-scene="none">未评分与过期</button>
+    <button type="button" data-scene="detail-low">低分悬浮详情</button>
+    <button type="button" data-scene="stale">评分已过期悬浮</button>
+    <button type="button" id="theme">浅／深色</button>
+  </nav>
+</header>
+
+<div class="stage">
+  <div class="app-shell" data-mode="document" aria-label="需求工作区设计示意（文档模式）">
+    <nav class="rail" aria-label="需求工作区视图">
+      <button type="button" class="rail-btn on" aria-label="需求文档"><span class="ico" aria-hidden="true">▤</span><span>文档</span></button>
+      <button type="button" class="rail-btn" aria-label="全文预览"><span class="ico" aria-hidden="true">◉</span><span>全文</span></button>
+      <button type="button" class="rail-btn" aria-label="思维导图"><span class="ico" aria-hidden="true">♧</span><span>导图</span></button>
+    </nav>
+    <aside class="tree-pane" aria-label="需求树">
+      <div class="tree-head"><b>需求文档</b><span class="head-ico" aria-hidden="true">↻</span><span class="head-ico" aria-hidden="true">＋</span><span class="head-ico" aria-hidden="true">◧</span></div>
+      <div class="tree-search" aria-hidden="true"><span>⌕</span><span>搜索编号、标题</span></div>
+      <div class="tree-scroll" id="tree" role="tree" aria-label="需求树"></div>
+    </aside>
+    <section class="doc-pane" aria-label="需求文档阅读区">
+      <div class="doc-top"><span class="doc-tab" id="docTab"></span><span class="doc-tools" aria-hidden="true">发送到 AI　编辑　派发</span></div>
+      <article class="doc-scroll" id="doc" aria-label="当前需求详情"></article>
+    </section>
+  </div>
+</div>
+
+<div class="score-popover" id="scorePop" role="dialog" aria-label="评分详情" aria-modal="false" hidden>
+  <div class="score-popover-scroll" id="scorePopScroll"></div>
+</div>
+
+<section class="coverage" aria-label="状态与场景覆盖">
+  <div class="card">
+    <div class="sample-row" aria-label="全层级评分标记与尺寸对照">
+      <span class="label">评分扩展至史诗／特性／用户故事 · 需求树 18px/10px · 导图 16px/9px</span>
+      <button type="button" class="mark score-high" aria-label="AI逆向来源 · 评分 86（高）"><span class="dot" aria-hidden="true"></span><span class="src">AI逆向</span> · 86</button>
+      <span class="map-node-sample"><span class="text"><small>Epic · EPIC-001</small><b>资金收益核算</b></span><button type="button" class="mark map-mark score-high" aria-label="AI逆向来源 · 评分 81（高）"><span class="dot" aria-hidden="true"></span><span class="src">AI逆向</span> · 81</button></span>
+      <span class="map-node-sample"><span class="text"><small>Feature · FEAT-101</small><b>利息计算</b></span><button type="button" class="mark map-mark score-high" aria-label="AI逆向来源 · 评分 86（高）"><span class="dot" aria-hidden="true"></span><span class="src">AI逆向</span> · 86</button></span>
+      <span class="map-node-sample"><span class="text"><small>Story · STORY-101</small><b>利息计算验收</b></span><button type="button" class="mark map-mark score-high" aria-label="AI逆向来源 · 评分 88（高）"><span class="dot" aria-hidden="true"></span><span class="src">AI逆向</span> · 88</button></span>
+    </div>
+    <h2>状态与场景覆盖（CR-221 / UI-CR221-v1）</h2>
+    <table>
+      <tr><th>场景</th><th>期望</th><th>夹具 / 验证</th></tr>
+      <tr><td>SC-CR221-01 需求树位置</td><td>史诗／特性／用户故事行第一行仅类型标签＋标题；评分胶囊在第二行实体编码（如 EPIC-001／FEAT-101／STORY-101）右侧紧邻、同一行；标题行与行尾不再承载评分标记；Vision 不评分且无标记</td><td>FEAT-101（86）等全部 AI 逆向特性</td></tr>
+      <tr><td>SC-CR221-02 标记状态与颜色</td><td>高 80–100 绿、中 60–79 琥珀、低 0–59 红，未评分/评分已过期中性灰；胶囊高 18px、圆角 999、10px 字号、内边距 0 6px、圆点 5px、间距 3px，文本与 aria 可读；本地人工条目不渲染标记</td><td>FEAT-101/102/103/104/106/010</td></tr>
+      <tr><td>SC-CR221-03 导图紧凑胶囊</td><td>导图节点内评分标记高 16px、9px 字号、内边距 0 5px、圆点 4px、间距 2px、右边距 2px；节点几何、文案、分档色与 aria 不变，无节点重叠</td><td>导图节点示例（覆盖区顶部对照）／软件回归见后续实现</td></tr>
+      <tr><td>SC-CR221-03 文档无评分内容</td><td>右侧文档阅读区的标题、元信息、正文均不出现评分块、评分数字或「评分详情」；评分不写入 Markdown；正文内容与阅读滚动保持</td><td>默认总览右侧文档</td></tr>
+      <tr><td>SC-CR221-04 点击悬浮详情</td><td>点击或键盘激活评分标记，仅在标记旁弹出只读评分详情浮层；不跳转/不切换文档；同一时间仅一个浮层；再点同标记、点外部或 Esc 关闭，Esc 回焦</td><td>FEAT-101（高）、FEAT-103（低）、FEAT-102（中）</td></tr>
+      <tr><td>SC-CR221-05 未评分／已过期／不可核验</td><td>未评分（节点超时）显示原因且不伪造分数；已过期保留旧分并标注「不代表当前文档」；版本核验不可用不把旧分当当前分；均保留固定声明、无写操作</td><td>FEAT-104／FEAT-106／FEAT-110 场景</td></tr>
+      <tr><td>SC-CR221-06 定位与窄屏</td><td>浮层优先在标记下方左对齐，下方放不下且上方更宽裕时翻到上方；最大高度取所选方向可用高度并封顶 560px（内部滚动）；左右/上下夹取在视口内（≥8px），宽 min(360px, 100vw−16px)；1440/1100/390 无横向溢出</td><td>视口矩阵（1440×900 / 1100×700 / 390×844）</td></tr>
+      <tr><td>SC-CR221-07 滚动条</td><td>浮层内部超高时内部滚动，遵循 UI-SCROLL-001（UI-CR049-v1，700ms）：默认隐藏、实际滚动时显示、停止 700ms 后隐藏；不禁止文档/树滚动</td><td>FEAT-101 悬浮内容高度溢出场景</td></tr>
+      <tr><td>SC-CR221-08 主题</td><td>浅／深主题令牌下标记、浮层、树与文档均正常；无样式丢失</td><td>theme=dark</td></tr>
+    </table>
+    <p class="note">本稿在 UI-CR217-v1／UI-CR218-v1 基础上，将评分扩展至 AI 逆向产出的史诗（Epic）、特性（Feature）、用户故事（Story）：需求树第二行编码右侧与导图节点均显示评分胶囊，尺寸沿用 UI-CR218-v1（需求树 18px/10px、导图节点 16px/9px）；仅本次及后续逆向自动登记/更新的 E/F/S 评分展示，历史遗留不回溯；点击悬浮详情（浮层总分数字保持 32px）、文档去评分、文案、分档色、aria、只读声明与 DB 台账均沿用 CR-217／CR-208；Vision 不评分、本地人工创建无标记。D-208-02「已确认」附加标无数据字段仍为历史遗留，不在本稿范围。</p>
+  </div>
+</section>
+
+<script>
+/* CR-221 合成业务情景夹具：资金收益核算，史诗／特性／用户故事均带评分，不代表真实需求或评分结果。 */
+const FEATURES = [
+  { id:'FEAT-101', title:'利息计算', score:86, evidence:90, coverage:86, semantics:80,
+    model:'mimo-v2.5-pro', provider:'MiMo', prompt:'reverse-score-v1', scoredAt:'2026-12-28 09:31', run:'flowrun-a41c-0001',
+    docHash:'sha256:5c1d9f3a', current:true,
+    history:[{score:86,at:'2026-12-28 09:31',current:true},{score:74,at:'2026-12-21 15:02',current:false}] },
+  { id:'FEAT-102', title:'利息结算', score:72, evidence:80, coverage:70, semantics:62,
+    model:'mimo-v2.5-pro', provider:'MiMo', prompt:'reverse-score-v1', scoredAt:'2026-12-28 09:31', run:'flowrun-a41c-0001',
+    docHash:'sha256:2b8e04d1', current:true, history:[{score:72,at:'2026-12-28 09:31',current:true}] },
+  { id:'FEAT-103', title:'利率分段', score:47, evidence:38, coverage:48, semantics:58,
+    model:'mimo-v2.5-pro', provider:'MiMo', prompt:'reverse-score-v1', scoredAt:'2026-12-28 09:31', run:'flowrun-a41c-0001',
+    docHash:'sha256:77aab2c0', current:true, history:[{score:47,at:'2026-12-28 09:31',current:true}] },
+  { id:'FEAT-104', title:'对账导出', score:null, failedReason:'评分节点超时（预算耗尽），本次未评分',
+    failureCategory:'timeout', run:'flowrun-a41c-0001', docHash:'sha256:9e3f7712',
+    history:[{status:'failed',failureCategory:'timeout',at:'2026-12-28 09:31'}] },
+  { id:'FEAT-105', title:'收益日报', score:64, evidence:62, coverage:62, semantics:70,
+    model:'mimo-v2.5-pro', provider:'MiMo', prompt:'reverse-score-v1', scoredAt:'2026-12-27 18:44', run:'flowrun-9d0e0001',
+    docHash:'sha256:31bb8a54', current:true, history:[{score:64,at:'2026-12-27 18:44',current:true}] },
+  { id:'FEAT-106', title:'报表导出', score:73, evidence:78, coverage:70, semantics:70, stale:true,
+    model:'mimo-v2.5-pro', provider:'MiMo', prompt:'reverse-score-v1', scoredAt:'2026-12-22 11:09', run:'flowrun-5f770001',
+    docHash:'sha256:0cc45e19', current:false,
+    history:[{score:73,at:'2026-12-22 11:09',current:false,staleNote:'评分后文档被人工修改'}] },
+  { id:'FEAT-010', title:'手工台账导入', origin:'local' },
+  { id:'FEAT-107', title:'额度调整', score:79, evidence:86, coverage:74, semantics:73,
+    model:'mimo-v2.5-pro', provider:'MiMo', prompt:'reverse-score-v1', scoredAt:'2026-12-28 09:31', run:'flowrun-a41c-0001',
+    docHash:'sha256:8d41c7e5', current:true, history:[{score:79,at:'2026-12-28 09:31',current:true}] },
+  { id:'FEAT-108', title:'通知提醒', score:55, evidence:46, coverage:52, semantics:64,
+    model:'mimo-v2.5-pro', provider:'MiMo', prompt:'reverse-score-v1', scoredAt:'2026-12-28 09:31', run:'flowrun-a41c-0001',
+    docHash:'sha256:1f9c6a2d', current:true, history:[{score:55,at:'2026-12-28 09:31',current:true}] },
+  { id:'FEAT-109', title:'渠道对账', score:91, evidence:95, coverage:90, semantics:88,
+    model:'mimo-v2.5-pro', provider:'MiMo', prompt:'reverse-score-v1', scoredAt:'2026-12-28 09:31', run:'flowrun-a41c-0001',
+    docHash:'sha256:4a2e0b8f', current:true,
+    history:[{score:91,at:'2026-12-28 09:31',current:true},{score:84,at:'2026-12-21 15:02',current:false},{score:81,at:'2026-12-14 10:20',current:false}] },
+  { id:'FEAT-110', title:'手续费减免', score:68, evidence:74, coverage:64, semantics:64, unverifiable:true, currentReason:'scan_failed',
+    model:'mimo-v2.5-pro', provider:'MiMo', prompt:'reverse-score-v1', scoredAt:'2026-12-20 16:05', run:'flowrun-b73e0002',
+    docHash:'sha256:6e2a91c4', current:false,
+    history:[{score:68,at:'2026-12-20 16:05',current:false}] },
+  { id:'FEAT-200', title:'批量夹具特性 1', score:83, evidence:88, coverage:80, semantics:80,
+    model:'mimo-v2.5-pro', provider:'MiMo', prompt:'reverse-score-v1', scoredAt:'2026-12-28 09:31', run:'flowrun-a41c-0001',
+    docHash:'sha256:aa01bb02', current:true, history:[{score:83,at:'2026-12-28 09:31',current:true}] },
+  { id:'FEAT-201', title:'批量夹具特性 2', score:61, evidence:58, coverage:62, semantics:64,
+    model:'mimo-v2.5-pro', provider:'MiMo', prompt:'reverse-score-v1', scoredAt:'2026-12-28 09:31', run:'flowrun-a41c-0001',
+    docHash:'sha256:aa01bb03', current:true, history:[{score:61,at:'2026-12-28 09:31',current:true}] },
+  { id:'FEAT-202', title:'批量夹具特性 3', score:42, evidence:36, coverage:44, semantics:48,
+    model:'mimo-v2.5-pro', provider:'MiMo', prompt:'reverse-score-v1', scoredAt:'2026-12-28 09:31', run:'flowrun-a41c-0001',
+    docHash:'sha256:aa01bb04', current:true, history:[{score:42,at:'2026-12-28 09:31',current:true}] },
+];
+/* CR-221 合成夹具：史诗与用户故事同样由 AI 逆向产出并带评分（仅设计示意）。 */
+const EXTRA_RECORDS = [
+  { id:'EPIC-001', kind:'epic', title:'资金收益核算', origin:'ai-reverse', score:81, evidence:84, coverage:78, semantics:80,
+    model:'mimo-v2.5-pro', provider:'MiMo', prompt:'reverse-score-v2', scoredAt:'2026-12-28 09:31', run:'flowrun-a41c-0001',
+    docHash:'sha256:e1a4c7d2', current:true,
+    history:[{score:81,at:'2026-12-28 09:31',current:true},{score:75,at:'2026-12-21 15:02',current:false}] },
+  { id:'STORY-101', kind:'story', title:'利息计算验收', origin:'ai-reverse', score:88, evidence:92, coverage:85, semantics:86,
+    model:'mimo-v2.5-pro', provider:'MiMo', prompt:'reverse-score-v2', scoredAt:'2026-12-28 09:31', run:'flowrun-a41c-0001',
+    docHash:'sha256:s7b2e9c1', current:true, history:[{score:88,at:'2026-12-28 09:31',current:true}] },
+];
+const scoreRecords = [...FEATURES, ...EXTRA_RECORDS];
+const record = id => scoreRecords.find(f => f.id === id) || null;
+const NODES = [
+  { kind:'vision', id:'VISION-001', title:'资金收益核算愿景', depth:0 },
+  { kind:'epic', id:'EPIC-001', title:'资金收益核算', depth:1 },
+  { kind:'feature', id:'FEAT-101', title:'利息计算', depth:2 },
+  { kind:'story', id:'STORY-101', title:'利息计算验收', depth:4 },
+  { kind:'feature', id:'FEAT-102', title:'利息结算', depth:2 },
+  { kind:'feature', id:'FEAT-103', title:'利率分段', depth:2 },
+  { kind:'feature', id:'FEAT-104', title:'对账导出', depth:2 },
+  { kind:'feature', id:'FEAT-105', title:'收益日报', depth:2 },
+  { kind:'feature', id:'FEAT-106', title:'报表导出', depth:2 },
+  { kind:'feature', id:'FEAT-010', title:'手工台账导入', depth:2 },
+  { kind:'feature', id:'FEAT-107', title:'额度调整', depth:2 },
+  { kind:'feature', id:'FEAT-108', title:'通知提醒', depth:2 },
+  { kind:'feature', id:'FEAT-109', title:'渠道对账', depth:2 },
+  { kind:'feature', id:'FEAT-110', title:'手续费减免', depth:2 },
+  { kind:'feature', id:'FEAT-200', title:'批量夹具特性 1', depth:2 },
+  { kind:'feature', id:'FEAT-201', title:'批量夹具特性 2', depth:2 },
+  { kind:'feature', id:'FEAT-202', title:'批量夹具特性 3', depth:2 },
+];
+const kindNames = { vision:'Vision', epic:'Epic', feature:'Feature', story:'Story' };
+const band = s => s >= 80 ? 'high' : s >= 60 ? 'mid' : 'low';
+const bandText = { high:'高', mid:'中', low:'低' };
+const POLICY = '评分仅为观测参考：不提供按分覆盖／采纳／删除／验收操作；来源与评分存平台台账，需求文档不含机器字段。';
+const currentReasonLabel = r => r === 'source_missing' ? '未找到当前需求源文档' : r === 'project_unavailable' ? '项目暂不可用' : r === 'scan_failed' ? '需求源扫描失败' : '当前文档版本无法核验';
+const failureReasonLabel = c => c === 'timeout' ? '评分节点超时' : c === 'invalid_output' ? '评分输出无效' : c === 'model_error' ? '评分模型调用失败' : c === 'budget' ? '运行预算耗尽' : c ? `评分失败（${c}）` : '本次未产出评分';
+const feature = id => record(id) || FEATURES[0];
+
+/* 仅 AI 逆向来源产生标记；本地人工 Feature 无标记。 */
+function markModel(f) {
+  if (f.origin === 'local') return null;
+  if (f.score == null) return { state:'none', score:null, band:null, text:'AI逆向 · 未评分', aria:'AI逆向来源 · 未评分' };
+  if (f.stale) return { state:'none', score:null, band:null, text:'AI逆向 · 评分已过期', aria:'AI逆向来源 · 评分已过期（文档已修改）' };
+  if (f.unverifiable) return { state:'none', score:null, band:null, text:'AI逆向 · 未评分', aria:'AI逆向来源 · 未评分' };
+  const b = band(f.score);
+  return { state:b, score:f.score, band:b, text:`AI逆向 · ${f.score}`, aria:`AI逆向来源 · 评分 ${f.score}（${bandText[b]}）` };
+}
+function markHTML(f) {
+  const m = markModel(f);
+  if (!m) return '';
+  const cls = m.state === 'none' ? 'score-none' : `score-${m.state}`;
+  const dot = m.score == null ? '' : '<span class="dot" aria-hidden="true"></span>';
+  const src = f.score == null || f.stale || f.unverifiable ? '' : '<span class="src">AI逆向</span>';
+  const text = f.score == null || f.stale || f.unverifiable ? '<span class="src">AI逆向</span>' + m.text.slice('AI逆向'.length) : `${src}${m.text.slice('AI逆向'.length)}`;
+  return `<button type="button" class="mark ${cls}" data-id="${f.id}" data-score-state="${m.state}" aria-label="${m.aria}" aria-haspopup="dialog" aria-expanded="false" aria-controls="scorePop">${dot}${text}</button>`;
+}
+function rowHTML(node) {
+  const f = (node.kind === 'epic' || node.kind === 'feature' || node.kind === 'story') ? record(node.id) : null;
+  const mark = f ? markHTML(f) : '';
+  const selected = Boolean(f) && selectedId === node.id;
+  return `<div class="tree-row ${node.kind}${selected ? ' selected' : ''}" data-kind="${node.kind}" data-id="${node.id}" data-origin="${f && f.origin === 'local' ? 'local' : 'ai'}" style="--depth:${node.depth}" role="treeitem" aria-selected="${selected}">
+    <span class="caret" aria-hidden="true">▾</span>
+    <div class="tree-main">
+      <button type="button" class="tree-open" data-open="${node.id}" title="${node.id} ${node.title}"><span class="kind ${node.kind}">${kindNames[node.kind]}</span><span class="title">${node.title}</span></button>
+      <div class="tree-sub">
+        <button type="button" class="tree-code" data-open="${node.id}" title="${node.id} ${node.title}"><small>${node.id}</small></button>
+        ${mark}
+      </div>
+    </div>
+    <button type="button" class="row-more" aria-label="更多操作 ${node.id}" aria-haspopup="menu" aria-expanded="false">⋯</button>
+  </div>`;
+}
+function docHTML(f) {
+  const kindLabel = f.kind === 'epic' ? 'Epic' : f.kind === 'story' ? 'Story' : 'Feature';
+  const folder = kindLabel;
+  return `<div class="doc-meta"><span>${kindLabel}</span><span>${f.id}</span><span>已确认</span></div>
+    <h1>${f.title}</h1>
+    <p class="doc-source">项目源文件：docs/Plan/${folder}/${f.id}-${f.title}.md</p>
+    <h2>业务目标</h2>
+    <p>支持资金收益核算场景中的「${f.title}」能力，按业务规则给出可核对的计算结果与过程记录，供业务人员复核与验收。</p>
+    <h2>能力描述</h2>
+    <p>接收业务输入并校验边界与异常分支，按照既定规则完成处理，输出结果、处理明细与失败原因；正常路径与异常路径均可追溯。</p>
+    <ul>
+      <li>输入校验：缺失或越界输入时给出明确失败信息，不产生半成品结果。</li>
+      <li>处理过程：规则与精度边界固定，中间结果可复核。</li>
+      <li>输出结果：结果与处理记录同时保存，供后续对账与查询。</li>
+    </ul>
+    <h2>范围边界</h2>
+    <p>本能力只处理「${f.title}」自身的业务规则，不修改其他特性的职责范围，也不改变既有数据的归属与权限边界。</p>
+    <h2>验收标准</h2>
+    <p>给定合法业务输入，当执行本能力，则输出符合规则且处理记录完整；给定非法输入或异常条件，则返回可读失败原因且不写入错误结果。</p>`;
+}
+function dimRow(name, val, src) {
+  const v = val == null ? '—' : Math.max(0, Math.min(100, Math.round(val)));
+  return `<div class="req-score-dim"><span class="name">${name}</span><span class="bar" aria-hidden="true"><i style="width:${val == null ? 0 : v}%"></i></span><span class="val">${val == null ? '—' : v}</span><span class="src">${src}</span></div>`;
+}
+function historyText(h, f) {
+  if (h.status === 'failed') return `未评分 · ${failureReasonLabel(h.failureCategory)}`;
+  if (h.current) return `总分 ${h.score} · 当前`;
+  return `总分 ${h.score} · ${h.staleNote ? h.staleNote : '非当前版本'}`;
+}
+function detailHTML(f) {
+  if (!f || f.origin === 'local') return '';
+  const m = markModel(f);
+  const scored = m.state !== 'none';
+  const hasLatest = typeof f.score === 'number';
+  let numText, bandLabel, bandCls, subText;
+  if (scored) {
+    numText = String(f.score); bandLabel = `${bandText[m.band]} · 0–100`; bandCls = m.band;
+    subText = '观测参考，不作为覆盖／采纳／验收依据';
+  } else if (f.stale) {
+    numText = String(f.score); bandLabel = '评分已过期'; bandCls = 'none';
+    subText = '评分后该条目文档被人工修改；以下为旧版本评分，不代表当前文档。';
+  } else if (f.unverifiable) {
+    numText = '—'; bandLabel = '未评分'; bandCls = 'none';
+    subText = `当前文档版本核验不可用（${currentReasonLabel(f.currentReason)}）；以下为最后一次记录的评分，不代表当前文档。`;
+  } else if (f.failedReason) {
+    numText = '—'; bandLabel = '未评分'; bandCls = 'none';
+    subText = f.failedReason;
+  } else {
+    numText = '—'; bandLabel = '未评分'; bandCls = 'none';
+    subText = '本次运行未产出评分';
+  }
+  const dims = hasLatest ? `<div class="req-score-dims">
+    ${dimRow('可证性', f.evidence, '确定性 · 宿主：证据引用可解析且指向本次冻结快照的比例')}
+    ${dimRow('覆盖', f.coverage, '确定性 · 宿主：关联 surface 在覆盖账本中 covered 的比例')}
+    ${dimRow('语义质量', f.semantics, '模型评估 · 参考：业务目标、内容完整性、边界清晰度')}
+    ${dimRow('总分（合成）', f.score, '宿主计算：round(0.4×可证性 + 0.3×覆盖 + 0.3×语义)')}
+  </div>` : '';
+  const meta = hasLatest ? `<div class="req-score-meta"><table><tbody>
+    <tr><td>评分模型</td><td>${f.model ?? '未记录'}（${f.provider ?? '未记录'}）</td></tr>
+    <tr><td>提示词版本</td><td>${f.prompt ?? '未记录'}</td></tr>
+    <tr><td>评分时间</td><td>${f.scoredAt ?? '未记录'}</td></tr>
+    <tr><td>运行</td><td><code>${f.run ?? '未记录'}</code></td></tr>
+    <tr><td>对应文档版本</td><td><code>${f.docHash ?? '未记录'}</code></td></tr>
+  </tbody></table></div>` : '';
+  const hist = f.history && f.history.length ? `<p class="req-score-hist-title">历史评分</p><ul class="req-score-hist">${f.history.map(h => `<li><span>${historyText(h, f)}</span><span class="t">${h.at}</span></li>`).join('')}</ul>` : '';
+  const note = f.unverifiable ? '<p class="req-score-empty-note">评分台账可读，但当前文档版本核验不可用；不把旧分当作当前版本分数。</p>' : '';
+  const originRun = f.run ?? (f.history && f.history[0] && f.history[0].at ? '未记录' : '未记录');
+  return `<section class="req-score-detail" aria-label="评分详情">
+    <h4 class="req-score-detail-title">评分详情</h4>
+    <p class="req-score-sub">来源：AI 逆向（${originRun} 自动写入）</p>
+    <div class="req-score-total"><span class="num${scored ? '' : ' is-muted'}">${numText}</span><span class="req-score-band ${bandCls}">${bandLabel}</span></div>
+    <p class="req-score-sub">${subText}</p>
+    ${dims}${meta}${hist}${note}
+    <p class="req-score-policy">${POLICY}</p>
+  </section>`;
+}
+
+const treeEl = document.getElementById('tree');
+const docEl = document.getElementById('doc');
+const docTab = document.getElementById('docTab');
+const pop = document.getElementById('scorePop');
+const popScroll = document.getElementById('scorePopScroll');
+let selectedId = 'FEAT-101';
+let openId = null;
+let openMark = null;
+let currentScene = 'all';
+
+function renderTree() {
+  treeEl.innerHTML = NODES.map(rowHTML).join('');
+}
+function selectFeature(id) {
+  const f = record(id);
+  if (!f) return;
+  selectedId = id;
+  treeEl.querySelectorAll('.tree-row').forEach(el => {
+    const on = el.dataset.id === id;
+    el.classList.toggle('selected', on);
+    el.setAttribute('aria-selected', String(on));
+  });
+  docTab.innerHTML = `<em>${f.id}</em> <span>${f.title}</span>`;
+  docEl.innerHTML = docHTML(f);
+  docEl.scrollTop = 0;
+}
+function positionPopover(mark) {
+  const rect = mark.getBoundingClientRect();
+  const vw = document.documentElement.clientWidth;
+  const vh = window.innerHeight;
+  const margin = 8, gap = 6, maxWanted = 560;
+  pop.style.left = '0px';
+  pop.style.top = '0px';
+  pop.style.maxHeight = `${Math.min(maxWanted, vh - margin * 2)}px`;
+  const pw = pop.offsetWidth;
+  const below = vh - rect.bottom - gap - margin;
+  const above = rect.top - gap - margin;
+  const wanted = pop.offsetHeight;
+  let placement;
+  if (wanted <= below) placement = 'below';
+  else if (wanted <= above) placement = 'above';
+  else placement = below >= above ? 'below' : 'above';
+  const available = placement === 'below' ? below : above;
+  pop.style.maxHeight = `${Math.max(120, Math.min(maxWanted, Math.floor(available)))}px`;
+  const ph = pop.offsetHeight;
+  let left = Math.max(margin, Math.min(rect.left, vw - pw - margin));
+  let top = placement === 'below' ? rect.bottom + gap : rect.top - gap - ph;
+  top = Math.max(margin, Math.min(top, vh - margin - ph));
+  pop.style.left = `${Math.round(left)}px`;
+  pop.style.top = `${Math.round(top)}px`;
+  pop.dataset.anchor = mark.dataset.id || '';
+}
+function openPopover(id, mark) {
+  const f = record(id);
+  if (!mark || !f || !markModel(f)) return;
+  if (openMark && openMark !== mark) openMark.setAttribute('aria-expanded', 'false');
+  popScroll.innerHTML = detailHTML(f);
+  popScroll.scrollTop = 0;
+  pop.hidden = false;
+  openId = id;
+  openMark = mark;
+  mark.setAttribute('aria-expanded', 'true');
+  positionPopover(mark);
+}
+function closePopover(returnFocus) {
+  const mark = openMark;
+  if (!mark) return;
+  mark.setAttribute('aria-expanded', 'false');
+  pop.hidden = true;
+  popScroll.innerHTML = '';
+  openId = null;
+  openMark = null;
+  if (returnFocus) mark.focus();
+}
+
+treeEl.addEventListener('click', event => {
+  const mark = event.target.closest('.mark');
+  if (mark) {
+    event.stopPropagation();
+    const id = mark.dataset.id;
+    if (openId === id) closePopover(false);
+    else openPopover(id, mark);
+    return;
+  }
+  const opener = event.target.closest('[data-open]');
+  if (!opener) return;
+  closePopover(false);
+  selectFeature(opener.dataset.open);
+});
+document.addEventListener('mousedown', event => {
+  if (pop.hidden) return;
+  if (pop.contains(event.target) || event.target.closest('.mark')) return;
+  closePopover(false);
+});
+document.addEventListener('keydown', event => {
+  if (event.key === 'Escape' && !pop.hidden) {
+    event.preventDefault();
+    closePopover(true);
+  }
+});
+window.addEventListener('resize', () => { if (openMark) positionPopover(openMark); });
+document.addEventListener('scroll', event => {
+  const el = event.target === document ? document.documentElement : event.target;
+  el.classList.add('scrollbar-active');
+  clearTimeout(scrollTimers.get(el));
+  scrollTimers.set(el, setTimeout(() => el.classList.remove('scrollbar-active'), 700));
+  if (openMark && !pop.contains(el)) positionPopover(openMark);
+}, true);
+const scrollTimers = new WeakMap();
+
+function applyScene(scene) {
+  currentScene = scene || 'all';
+  document.querySelectorAll('.design-head nav button[data-scene]').forEach(b => b.classList.toggle('active', b.dataset.scene === currentScene));
+  const filterNone = currentScene === 'none';
+  const noneIds = new Set(FEATURES.filter(f => markModel(f) && (f.score == null || f.stale || f.unverifiable)).map(f => f.id));
+  treeEl.querySelectorAll('.tree-row').forEach(el => {
+    const kind = el.dataset.kind;
+    if (!filterNone) { el.style.display = ''; return; }
+    if (kind === 'feature') el.style.display = noneIds.has(el.dataset.id) ? '' : 'none';
+    else if (kind === 'story') el.style.display = 'none';
+    else el.style.display = '';
+  });
+  if (currentScene === 'detail-low') { closePopover(false); selectFeature('FEAT-103'); openPopover('FEAT-103', treeEl.querySelector('.tree-row[data-id="FEAT-103"] .mark')); }
+  else if (currentScene === 'stale') { closePopover(false); selectFeature('FEAT-106'); openPopover('FEAT-106', treeEl.querySelector('.tree-row[data-id="FEAT-106"] .mark')); }
+  else if (currentScene === 'none') { closePopover(false); selectFeature('FEAT-104'); openPopover('FEAT-104', treeEl.querySelector('.tree-row[data-id="FEAT-104"] .mark')); }
+  else { closePopover(false); selectFeature(record(selectedId) ? selectedId : 'FEAT-101'); }
+}
+document.querySelectorAll('.design-head nav button[data-scene]').forEach(btn => {
+  btn.addEventListener('click', () => {
+    const url = new URL(location.href);
+    url.searchParams.set('scene', btn.dataset.scene);
+    history.replaceState(null, '', url);
+    applyScene(btn.dataset.scene);
+  });
+});
+document.getElementById('theme').addEventListener('click', () => document.body.classList.toggle('dark'));
+const params = new URLSearchParams(location.search);
+if (params.get('theme') === 'dark') document.body.classList.add('dark');
+renderTree();
+selectFeature('FEAT-101');
+applyScene(params.get('scene') || 'all');
+</script>
+</body>
+</html>

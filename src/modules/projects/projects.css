@@ -625,7 +625,7 @@ button.project-name-tile:focus-visible { outline: none; box-shadow: var(--ring);
 /* CR-217：第一行类型＋标题，第二行实体编码＋评分标记（评分只在编码旁，不在标题行）。 */
 .req-tree-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
 .req-tree-open { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 6px; min-width: 0; text-align: left; font-size: 11.5px; line-height: 1.35; }
-.req-tree-sub { display: flex; align-items: center; gap: 6px; min-width: 0; min-height: 22px; }
+.req-tree-sub { display: flex; align-items: center; gap: 6px; min-width: 0; min-height: 18px; }
 .req-tree-code { display: inline-flex; align-items: center; min-width: 0; padding: 0; text-align: left; }
 .req-tree-code small { font: 10px/1.3 var(--mono); color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .req-kind { font-size: 9px; color: var(--good-dot); }
@@ -812,9 +812,9 @@ button.project-name-tile:focus-visible { outline: none; box-shadow: var(--ring);
 
 /* ===== CR-208 / UI-CR208-v1：逆向特性评分标记与详情（只读展示，无按分写操作） =====
    标记胶囊：高 22px、圆角 999、12px 字号；高/中/低用主题语义色 + 文本，未评分/已过期中性灰。 */
-.req-score-mark { flex: 0 0 auto; display: inline-flex; align-items: center; gap: 5px; height: 22px; padding: 0 8px; border-radius: 999px; border: 1px solid var(--line); background: var(--panel-2); color: var(--muted); font-size: 12px; line-height: 1; white-space: nowrap; cursor: pointer; }
+.req-score-mark { flex: 0 0 auto; display: inline-flex; align-items: center; gap: 3px; height: 18px; padding: 0 6px; border-radius: 999px; border: 1px solid var(--line); background: var(--panel-2); color: var(--muted); font-size: 10px; line-height: 1; white-space: nowrap; cursor: pointer; }
 .req-score-mark:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-.req-score-mark .req-score-dot { width: 7px; height: 7px; border-radius: 50%; flex: 0 0 auto; background: currentColor; }
+.req-score-mark .req-score-dot { width: 5px; height: 5px; border-radius: 50%; flex: 0 0 auto; background: currentColor; }
 .req-score-mark .req-score-src { font-weight: 600; }
 .req-score-mark.score-high { background: var(--success-soft); border-color: transparent; color: var(--success); }
 .req-score-mark.score-mid { background: var(--warning-soft); border-color: transparent; color: var(--warning); }
@@ -822,8 +822,8 @@ button.project-name-tile:focus-visible { outline: none; box-shadow: var(--ring);
 .req-score-mark.score-none { background: var(--panel-2); border-color: var(--line); color: var(--muted); }
 .req-score-mark[aria-expanded="true"] { box-shadow: 0 0 0 2px var(--soft), 0 0 0 3px var(--accent); }
 /* 导图节点内部空间紧凑：沿用同一胶囊形态，按节点字号等比缩小。 */
-.req-map-node > .req-score-mark { height: 18px; padding: 0 6px; gap: 3px; font-size: 9.5px; margin-right: 2px; }
-.req-map-node > .req-score-mark .req-score-dot { width: 5px; height: 5px; }
+.req-map-node > .req-score-mark { height: 16px; padding: 0 5px; gap: 2px; font-size: 9px; margin-right: 2px; }
+.req-map-node > .req-score-mark .req-score-dot { width: 4px; height: 4px; }
 
 /* CR-217 / UI-CR217-v1：评分详情只在点击评分标记后悬浮显示（顶层 portal），不进入文档内容区。 */
 .req-score-popover { position: fixed; left: 0; top: 0; z-index: 1000; width: min(360px, calc(100vw - 16px)); max-height: min(560px, calc(100vh - 24px)); display: flex; flex-direction: column; background: var(--paper); border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 12px 32px rgb(0 0 0 / 22%), 0 2px 6px rgb(0 0 0 / 12%); overflow: hidden; }

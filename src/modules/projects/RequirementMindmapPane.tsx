@@ -498,8 +498,8 @@ export function RequirementMindmapPane(props: MindmapPaneProps) {
                 const on = selectedId === node.id;
                 const labelKind = relation ? "模型关联" : mindmapKindLabel(node.kind);
                 const displayId = relation ? node.modelId ?? "" : node.kind !== "project" && node.id ? node.id : "";
-                /* CR-208：仅 AI 逆向来源的 Feature 显示评分标记；Epic／Story／模型不显示。 */
-                const scoreView = node.kind === "feature" ? deriveFeatureScoreView(props.reverseScores?.[node.id]) : null;
+                /* CR-221：AI 逆向来源的 Epic／Feature／Story 均显示评分标记；模型、Vision、本地人工条目不显示。 */
+                const scoreView = ["epic", "feature", "story"].includes(node.kind) ? deriveFeatureScoreView(props.reverseScores?.[node.id]) : null;
                 return <div key={node.id} className={`req-map-node ${node.kind}${relation ? " relation" : ""}${node.lantern ? " lantern" : ""}${node.missingModel ? " missing" : ""}${on ? " on" : ""}${node.broken ? " broken" : ""}`}
                   data-node-id={node.id}
                   style={{ left: node.x, top: node.y, width: node.width, height: node.height }}

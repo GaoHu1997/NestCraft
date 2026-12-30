@@ -3,7 +3,7 @@
 //! 设计单源：docs/DB/DB-CR208-逆向特性评分台账数据设计.md、
 //! docs/LLD/LLD-CR208-逆向特性评分节点与需求树评分标记实现方案.md §2.2。
 //! 台账是逆向运行事实，独立于需求 Markdown 与 `requirement_index`，不从需求文档重建；
-//! 仅 Feature 层级（`FEAT-…`）写入与展示，Epic／Story 不评分不打标。
+//! CR-221：来源与评分台账支持史诗／特性／用户故事（`EPIC-…`／`FEAT-…`／`STORY-…`）；历史遗留不回溯。
 use super::{store, with_conn};
 use rusqlite::{params, Connection, OptionalExtension, Row};
 use serde_json::{json, Value};
@@ -74,8 +74,10 @@ fn iso_now() -> String {
     chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
 }
 
-fn valid_feature_id(entity_id: &str) -> bool {
-    entity_id.starts_with("FEAT-")
+fn valid_requirement_id(entity_id: &str) -> bool {
+    (entity_id.starts_with("EPIC-")
+        || entity_id.starts_with("FEAT-")
+        || entity_id.starts_with("STORY-"))
         && entity_id.len() <= 120
         && entity_id
             .bytes()
@@ -227,7 +229,7 @@ pub(crate) struct ScoreInput {
 /// 校验并写入一条评分台账；写入后按主键回读逐字段校验。
 ///
 /// 规则（LLD-CR208 §2.2 / DB-CR208 §2）：
-/// - `status` 仅 `scored` / `failed`；`entityId` 仅 Feature（`FEAT-…`）。
+/// - `status` 仅 `scored` / `failed`；`entityId` 支持 `EPIC-…`／`FEAT-…`／`STORY-…`。
 /// - `scored` 要求三项分项齐全且均在 0–100；总分只由服务端按 [`compose_total`] 合成，
 ///   若调用方同时传入 `score` 且与服务端合成值不一致则拒绝（确定行为：以服务端公式为准，不静默改分）。
 /// - 同一 `(projectId, runId, entityId)` 只保留一条 `scored` 有效行：重试就地更新该行（保留 id），
@@ -238,8 +240,8 @@ pub(crate) fn upsert_score(conn: &Connection, input: &ScoreInput) -> Result<Valu
     ensure_schema(conn)?;
     let project_id = clean_required("projectId", &input.project_id, 200)?;
     let entity_id = clean_required("entityId", &input.entity_id, 120)?;
-    if !valid_feature_id(&entity_id) {
-        return Err("reverse_score_invalid：仅 Feature（FEAT-…）可写入评分台账".into());
+    if !valid_requirement_id(&entity_id) {
+        return Err("reverse_score_invalid：仅史诗／特性／用户故事（EPIC-／FEAT-／STORY-）可写入评分台账".into());
     }
     let run_id = clean_required("runId", &input.run_id, 200)?;
     let node_run_id = clean_required("nodeRunId", &input.node_run_id, 200)?;
@@ -469,8 +471,8 @@ pub(crate) fn record_reverse_origin(
     ensure_schema(conn)?;
     let project_id = clean_required("projectId", project_id, 200)?;
     let entity_id = clean_required("entityId", entity_id, 120)?;
-    if !valid_feature_id(&entity_id) {
-        return Err("reverse_origin_invalid：仅 Feature（FEAT-…）记录来源台账".into());
+    if !valid_requirement_id(&entity_id) {
+        return Err("reverse_origin_invalid：仅史诗／特性／用户故事（EPIC-／FEAT-／STORY-）记录来源台账".into());
     }
     let run_id = clean_required("runId", run_id, 200)?;
     let document_hash = clean_required("documentHash", document_hash, 256)?;
@@ -537,8 +539,8 @@ pub(crate) fn record_reverse_origin(
     }
 }
 
-/// 从登记回执（`materialize_checked` 返回的 JSON 字符串）中提取应写入来源台账的 Feature 记录。
-/// 只认逆向宿主写入回执：`kind="feature"` 且 `mode` 为 created/reconciled（→create）或 updated（→update）；
+/// 从登记回执（`materialize_checked` 返回的 JSON 字符串）中提取应写入来源台账的 Epic／Feature／Story 记录。
+/// 只认逆向宿主写入回执：`kind ∈ epic/feature/story` 且 `mode` 为 created/reconciled（→create）或 updated（→update）；
 /// reused/reuse/needs_review 不触碰台账。
 pub(crate) fn origin_records_from_receipt(receipt: &Value) -> Vec<(String, &'static str, String)> {
     let Some(rows) = receipt["requirements"].as_array() else {
@@ -546,7 +548,7 @@ pub(crate) fn origin_records_from_receipt(receipt: &Value) -> Vec<(String, &'sta
     };
     rows.iter()
         .filter_map(|row| {
-            if row["kind"].as_str() != Some("feature") {
+            if !matches!(row["kind"].as_str(), Some("epic" | "feature" | "story")) {
                 return None;
             }
             let action = match row["mode"].as_str()? {
@@ -615,7 +617,7 @@ fn score_row_json(row: &StoredScore, current_hash: Option<&str>, with_current: b
 
 /// 只读汇总（供前端与单测复用）。
 ///
-/// - `current_hashes`：`entityId → 当前 Feature 文档哈希`（`projects::document_hash`，`sha256:…`）。
+/// - `current_hashes`：`entityId → 当前 Epic／Feature／Story 文档哈希`（`projects::document_hash`，`sha256:…`）。
 /// - `hash_scan_state`：`"ok"` / `"project_unavailable"` / `"scan_failed"`；哈希缺失时 `current=false`
 ///   并通过 `currentReason` 如实说明（`source_missing` / `project_unavailable` / `scan_failed`）。
 pub(crate) fn list_scores_with_hashes(
@@ -655,7 +657,7 @@ pub(crate) fn list_scores_with_hashes(
             .map_err(|e| e.to_string())?;
         for row in rows {
             let (entity_id, value) = row.map_err(|e| e.to_string())?;
-            if entity_id.starts_with("FEAT-") {
+            if valid_requirement_id(&entity_id) {
                 origins.insert(entity_id, value);
             }
         }
@@ -671,7 +673,7 @@ pub(crate) fn list_scores_with_hashes(
             .map_err(|e| e.to_string())?;
         for row in rows {
             let entity_id = row.map_err(|e| e.to_string())?;
-            if entity_id.starts_with("FEAT-") {
+            if valid_requirement_id(&entity_id) {
                 entities.insert(entity_id);
             }
         }
@@ -767,8 +769,8 @@ pub(crate) fn list_scores_with_hashes(
     }))
 }
 
-/// 本次运行经逆向自动登记（create/update）的 Feature 来源记录：`(entityId, docHashAtWrite)`。
-/// 评分节点以宿主来源台账为权威目标清单，不因自动对账回执后续失真而丢失已登记 Feature。
+/// 本次运行经逆向自动登记（create/update）的 Epic／Feature／Story 来源记录：`(entityId, docHashAtWrite)`。
+/// 评分节点以宿主来源台账为权威目标清单，不因自动对账回执后续失真而丢失已登记目标。
 pub(crate) fn list_origins_for_run(
     conn: &Connection,
     project_id: &str,
@@ -791,7 +793,7 @@ pub(crate) fn list_origins_for_run(
         .map_err(|error| error.to_string())
 }
 
-/// 命令实现：读取项目根并扫描当前 Feature 文档哈希后查询台账。
+/// 命令实现：读取项目根并扫描当前 Epic／Feature／Story 文档哈希后查询台账。
 /// 不修改任何需求文档与索引；台账查询失败时由调用方决定降级，不阻塞需求树。
 fn list_for_project(project_id: &str) -> Result<Value, String> {
     if project_id.trim().is_empty() {
@@ -807,7 +809,7 @@ fn list_for_project(project_id: &str) -> Result<Value, String> {
             Ok(sources) => {
                 for source in &sources.sources {
                     if let Some(node) = &source.node {
-                        if node.kind == "feature" {
+                        if matches!(node.kind.as_str(), "epic" | "feature" | "story") {
                             if let Some(hash) = &source.document_hash {
                                 current_hashes.insert(node.entity_id.clone(), hash.clone());
                             }
@@ -874,7 +876,7 @@ pub fn reverse_requirement_score_upsert(
 /// {
 ///   "projectId": "p1",
 ///   "hashScanState": "ok",              // ok | project_unavailable | scan_failed
-///   "items": [                          // 仅 Feature（FEAT-…），有来源或评分记录者；按 entityId 升序
+///   "items": [                          // Epic／Feature／Story（EPIC-/FEAT-/STORY-），有来源或评分记录者；按 entityId 升序
 ///     {
 ///       "entityId": "FEAT-005",
 ///       "origin": {                     // 无来源台账时为 null（如仅评分记录或人工创建）
@@ -1039,10 +1041,10 @@ mod tests {
         failed.coverage_score = None;
         failed.semantics_score = None;
         assert!(upsert_score(&conn, &failed).is_err());
-        // 非 Feature 层级。
-        let mut epic = scored_input("r1", 90, 80, 85);
-        epic.entity_id = "EPIC-001".into();
-        assert!(upsert_score(&conn, &epic).is_err());
+        // 非史诗／特性／用户故事前缀。
+        let mut bug = scored_input("r1", 90, 80, 85);
+        bug.entity_id = "BUG-001".into();
+        assert!(upsert_score(&conn, &bug).is_err());
         // scored 带 failureCategory。
         let mut scored_failure = scored_input("r1", 90, 80, 85);
         scored_failure.failure_category = Some("timeout".into());
@@ -1162,14 +1164,14 @@ mod tests {
             ("r3".into(), "r3".into(), "create".into())
         );
 
-        // 非 Feature 或非法动作被拒绝。
-        assert!(record_reverse_origin(&conn, "p1", "EPIC-001", "r3", "create", "sha256:c").is_err());
+        // 非法前缀或非法动作被拒绝。
+        assert!(record_reverse_origin(&conn, "p1", "BUG-001", "r3", "create", "sha256:c").is_err());
         assert!(record_reverse_origin(&conn, "p1", "FEAT-001", "r3", "delete", "sha256:c").is_err());
         assert!(record_reverse_origin(&conn, "p1", "FEAT-001", "r3", "update", "").is_err());
     }
 
     #[test]
-    fn cr208_origin_records_from_receipt_only_features_created_or_updated() {
+    fn origin_records_from_receipt_three_layers_created_or_updated() {
         let receipt = json!({
             "requirements": [
                 {"key":"E1","entityId":"EPIC-001","kind":"epic","mode":"created","documentHash":"sha256:e"},
@@ -1185,9 +1187,11 @@ mod tests {
         assert_eq!(
             records,
             vec![
+                ("EPIC-001".to_string(), "create", "sha256:e".to_string()),
                 ("FEAT-001".to_string(), "create", "sha256:f1".to_string()),
                 ("FEAT-002".to_string(), "update", "sha256:f2".to_string()),
                 ("FEAT-004".to_string(), "create", "sha256:f4".to_string()),
+                ("STORY-001".to_string(), "create", "sha256:s".to_string()),
             ]
         );
     }

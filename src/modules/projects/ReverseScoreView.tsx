@@ -6,7 +6,7 @@ import {
   scoreBandLabel, scoreMarkClass, type ScoreMark,
 } from "./reverseScore";
 
-/** CR-208 / UI-CR208-v1：需求树与导图节点共用的评分只读展示组件。
+/** CR-208 / UI-CR208-v1（CR-221 扩展至 Epic／Feature／Story）：需求树与导图节点共用的评分只读展示组件。
  *  CR-217 / UI-CR217-v1：评分详情只在点击评分标记后由 ReverseScorePopover 悬浮展示；不进入文档内容区。
  *  不包含任何写操作入口：标记按钮只做选中/查看，详情面板不提供按分覆盖、采纳、删除、验收操作。 */
 
@@ -67,7 +67,7 @@ export function ReverseScoreDetail({ item }: { item: ReverseRequirementScoreItem
   const sub = scored
     ? "观测参考，不作为覆盖／采纳／验收依据"
     : stale
-      ? "评分后该特性文档被人工修改；以下为旧版本评分，不代表当前文档。"
+      ? "评分后该条目文档被人工修改；以下为旧版本评分，不代表当前文档。"
       : latest
         ? `当前文档版本核验不可用（${currentReasonLabel(view.currentReason)}）；以下为最后一次记录的评分，不代表当前文档。`
         : latestFailed
@@ -85,7 +85,7 @@ export function ReverseScoreDetail({ item }: { item: ReverseRequirementScoreItem
     {latest && <div className="req-score-dims">
       {dimRow("可证性", latest.evidenceScore, "确定性 · 宿主：证据引用可解析且指向本次冻结快照的比例")}
       {dimRow("覆盖", latest.coverageScore, "确定性 · 宿主：关联 surface 在覆盖账本中 covered 的比例")}
-      {dimRow("语义质量", latest.semanticsScore, "模型评估 · 参考：业务目标、能力完整性、边界清晰度")}
+      {dimRow("语义质量", latest.semanticsScore, "模型评估 · 参考：业务目标、内容完整性、边界清晰度")}
       {dimRow("总分（合成）", latest.score, "宿主计算：round(0.4×可证性 + 0.3×覆盖 + 0.3×语义)")}
     </div>}
     {latest && <div className="req-score-meta">

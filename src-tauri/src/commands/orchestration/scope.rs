@@ -275,6 +275,40 @@ fn sha256_file(path: &Path) -> Result<String, String> {
     Ok(format!("{:x}", hasher.finalize()))
 }
 
+/// CR-227：有界并发映射，保持输入顺序返回结果；线程数不超过 `max_workers`，空输入或单元素直接串行。
+fn bounded_map<T: Sync, R: Send>(items: &[T], max_workers: usize, work: impl Fn(&T) -> R + Sync) -> Vec<R> {
+    if items.len() < 2 || max_workers < 2 {
+        return items.iter().map(work).collect();
+    }
+    let workers = max_workers
+        .min(std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1))
+        .min(items.len())
+        .max(1);
+    if workers < 2 {
+        return items.iter().map(work).collect();
+    }
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let slots: Vec<std::sync::Mutex<Option<R>>> = (0..items.len()).map(|_| std::sync::Mutex::new(None)).collect();
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(|| loop {
+                let index = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                if index >= items.len() {
+                    break;
+                }
+                let value = work(&items[index]);
+                if let Ok(mut slot) = slots[index].lock() {
+                    *slot = Some(value);
+                }
+            });
+        }
+    });
+    slots
+        .into_iter()
+        .map(|slot| slot.into_inner().ok().flatten().expect("有界并发任务应写入结果"))
+        .collect()
+}
+
 /// 盘点项目源码。`hash_content` 为 true 时流式计算文件内容哈希，供运行前复核。
 pub fn inventory(
     root_path: &str,
@@ -373,19 +407,23 @@ pub fn inventory(
             .cmp(&source_dir_priority(&right.0))
             .then_with(|| left.0.cmp(&right.0))
     });
-    for (relative, entry_path, meta) in candidates {
+    // CR-227：需要内容哈希时按候选顺序做有界并发（最多 8 线程）；结果按原候选顺序收集，
+    // 截断判定、binary 跳过、错误返回与串行实现逐字一致。
+    let hashes: Vec<Option<Result<String, String>>> = if hash_content {
+        bounded_map(&candidates, 8, |(_, entry_path, _)| Some(sha256_file(entry_path)))
+    } else {
+        vec![None; candidates.len()]
+    };
+    for ((relative, _entry_path, meta), hash) in candidates.into_iter().zip(hashes) {
         if rows.len() >= MAX_FILES || total_bytes.saturating_add(meta.len()) > MAX_BYTES {
             truncated = true;
             break;
         }
-        let content_hash = if hash_content {
-            match sha256_file(&entry_path) {
-                Ok(value) => Some(value),
-                Err(error) if error == "binary" => continue,
-                Err(error) => return Err(error),
-            }
-        } else {
-            None
+        let content_hash = match hash {
+            Some(Ok(value)) => Some(value),
+            Some(Err(error)) if error == "binary" => continue,
+            Some(Err(error)) => return Err(error),
+            None => None,
         };
         total_bytes = total_bytes.saturating_add(meta.len());
         rows.push((
@@ -475,11 +513,44 @@ fn snapshot_path(id: &str) -> Result<PathBuf, String> {
     Ok(parent.join(id))
 }
 
+/// CR-227：在已规范化根 `canonical_root` 下逐级创建并校验目录；已校验目录记入 `verified`，后续跳过。
+fn ensure_checked_directory(
+    canonical_root: &Path,
+    relative: &Path,
+    verified: &mut std::collections::BTreeSet<PathBuf>,
+) -> Result<(), String> {
+    let mut current = canonical_root.to_path_buf();
+    for part in relative.components() {
+        current.push(part);
+        if verified.contains(&current) {
+            continue;
+        }
+        match std::fs::create_dir(&current) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(_) => return Err("permission_denied：无法创建编排产物目录".into()),
+        }
+        let metadata = std::fs::symlink_metadata(&current).map_err(|_| "编排产物目录不可读")?;
+        if !metadata.is_dir() || files::is_link_metadata(&metadata) {
+            return Err("permission_denied：编排产物目录不能为符号链接或目录联接".into());
+        }
+        let canonical = std::fs::canonicalize(&current).map_err(|_| "编排产物目录无法解析")?;
+        if !canonical.starts_with(canonical_root) {
+            return Err("permission_denied：编排产物目录越界".into());
+        }
+        verified.insert(canonical);
+    }
+    Ok(())
+}
+
+/// 读取并复制一个已盘点文件到冻结目录：校验路径、按预期大小读取、计算哈希与 facets、写入快照。
+/// 父目录创建策略由 `ensure_parent` 决定（冻结用已校验目录缓存；每次执行复制沿用 `files::ensure_directory`）。
 fn copy_checked(
     root: &Path,
     target: &Path,
     relative: &str,
     expected_size: u64,
+    ensure_parent: &(dyn Fn(&Path) -> Result<(), String> + Sync),
 ) -> Result<(String, usize, serde_json::Value), String> {
     let source = files::checked_path(root, relative)?;
     let file = std::fs::File::open(source).map_err(|_| "permission_denied：读取快照文件失败")?;
@@ -496,7 +567,9 @@ fn copy_checked(
     let facets = super::reverse_default::source_facets(relative, &text);
     let path = target.join(relative);
     if let Some(parent) = Path::new(relative).parent() {
-        files::ensure_directory(target, parent)?;
+        if !parent.as_os_str().is_empty() {
+            ensure_parent(parent)?;
+        }
     }
     use std::io::Write;
     std::fs::OpenOptions::new()
@@ -509,6 +582,18 @@ fn copy_checked(
 }
 
 pub fn freeze(root: &str, scope: &SourceScope) -> Result<FrozenScope, String> {
+    let workers = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1).min(8);
+    freeze_with_workers(root, scope, workers)
+}
+
+/// CR-227：冻结复制按文件有界并发（`workers` 上限，性能上限 8）；目录预先一次性创建并校验，
+/// 结果按 `scope.files` 原顺序汇总，`evidence_files` 与 `manifest` 哈希与串行完全一致。
+pub(crate) fn freeze_with_workers(
+    root: &str,
+    scope: &SourceScope,
+    workers: usize,
+) -> Result<FrozenScope, String> {
+    const MAX_FREEZE_WORKERS: usize = 8;
     let root = files::root(root)?;
     let id = uuid::Uuid::new_v4().to_string();
     let directory = snapshot_path(&id)?;
@@ -518,9 +603,62 @@ pub fn freeze(root: &str, scope: &SourceScope) -> Result<FrozenScope, String> {
         id,
         evidence_files: serde_json::json!({}),
     };
-    let mut manifest = Vec::with_capacity(scope.files.len());
+    let canonical_target = files::root(&directory.to_string_lossy())?;
+    let mut verified = std::collections::BTreeSet::new();
+    verified.insert(canonical_target.clone());
     for file in &scope.files {
-        let (sha, line_count, mut proof) = copy_checked(&root, &directory, &file.path, file.size)?;
+        if let Some(parent) = Path::new(&file.path).parent() {
+            if parent.as_os_str().is_empty() {
+                continue;
+            }
+            ensure_checked_directory(&canonical_target, parent, &mut verified)?;
+        }
+    }
+    let verified_shared = std::sync::Mutex::new(verified);
+    let ensure_parent = |parent: &Path| -> Result<(), String> {
+        let mut set = verified_shared
+            .lock()
+            .map_err(|_| "permission_denied：保存冻结快照失败".to_string())?;
+        ensure_checked_directory(&canonical_target, parent, &mut set)
+    };
+    let workers = workers.min(MAX_FREEZE_WORKERS);
+    let run_one = |file: &SourceFile| copy_checked(&root, &directory, &file.path, file.size, &ensure_parent);
+    let results: Vec<Result<(String, usize, serde_json::Value), String>> =
+        if scope.files.len() < 2 || workers < 2 {
+            scope.files.iter().map(run_one).collect()
+        } else {
+            let next = std::sync::atomic::AtomicUsize::new(0);
+            let slots: Vec<std::sync::Mutex<Option<Result<(String, usize, serde_json::Value), String>>>> =
+                (0..scope.files.len())
+                    .map(|_| std::sync::Mutex::new(None))
+                    .collect();
+            std::thread::scope(|spawner| {
+                for _ in 0..workers.min(scope.files.len()) {
+                    spawner.spawn(|| loop {
+                        let index = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        if index >= scope.files.len() {
+                            break;
+                        }
+                        let outcome = run_one(&scope.files[index]);
+                        if let Ok(mut slot) = slots[index].lock() {
+                            *slot = Some(outcome);
+                        }
+                    });
+                }
+            });
+            slots
+                .into_iter()
+                .map(|slot| {
+                    slot.into_inner()
+                        .ok()
+                        .flatten()
+                        .unwrap_or_else(|| Err("permission_denied：保存冻结快照失败".into()))
+                })
+                .collect()
+        };
+    let mut manifest = Vec::with_capacity(scope.files.len());
+    for (file, outcome) in scope.files.iter().zip(results) {
+        let (sha, line_count, mut proof) = outcome?;
         proof["totalLines"] = serde_json::json!(line_count);
         proof["hash"] = serde_json::json!(sha);
         proof["size"] = serde_json::json!(file.size);
@@ -558,7 +696,8 @@ pub fn project_snapshot(
         let size = proof["size"]
             .as_u64()
             .ok_or("config_missing：源码大小缺失")?;
-        let (sha, lines, _) = copy_checked(&directory, target, relative, size)?;
+        let ensure_parent = |parent: &Path| files::ensure_directory(target, parent).map(|_| ());
+        let (sha, lines, _) = copy_checked(&directory, target, relative, size, &ensure_parent)?;
         if proof["hash"].as_str() != Some(sha.as_str())
             || proof["totalLines"].as_u64() != Some(lines as u64)
         {
@@ -713,5 +852,89 @@ mod tests {
                 "{path}"
             );
         }
+    }
+
+    /// CR-227：冻结的串行与有界并发结果必须逐字一致（evidence_files、manifest 哈希、文件内容）。
+    #[test]
+    fn freeze_with_workers_matches_serial_evidence_and_manifest() {
+        let dir = std::env::temp_dir().join(format!("cr227-freeze-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(dir.join("src/deep")).unwrap();
+        std::fs::create_dir_all(dir.join("lib")).unwrap();
+        for index in 0..24 {
+            std::fs::write(
+                dir.join(format!("src/deep/module-{index}.rs")),
+                format!("pub fn f{index}() -> u32 {{ {index} }}\n"),
+            )
+            .unwrap();
+        }
+        std::fs::write(dir.join("lib/util.ts"), "export const value = 1;\n").unwrap();
+        let scope = inventory(dir.to_str().unwrap(), "reverse", true).unwrap();
+        let serial = freeze_with_workers(dir.to_str().unwrap(), &scope, 1).unwrap();
+        let parallel = freeze_with_workers(dir.to_str().unwrap(), &scope, 8).unwrap();
+        assert_eq!(
+            serial.evidence_files, parallel.evidence_files,
+            "并发冻结的证据索引必须与串行一致"
+        );
+        let manifest = |frozen: &FrozenScope| {
+            frozen
+                .evidence_files
+                .as_object()
+                .unwrap()
+                .iter()
+                .map(|(path, proof)| {
+                    serde_json::json!({
+                        "path":path,
+                        "size":proof["size"],
+                        "identity":proof["hash"].as_str().unwrap().trim_start_matches("sha256:")
+                    })
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(manifest(&serial), manifest(&parallel));
+        let mut expected = manifest(&serial);
+        expected.sort_by_key(|item| item["path"].as_str().unwrap().to_string());
+        let manifest_text = serde_json::to_string(
+            &scope
+                .files
+                .iter()
+                .map(|file| {
+                    serde_json::json!({
+                        "path":file.path,"size":file.size,
+                        "identity":serial.evidence_files[&file.path]["hash"].as_str().unwrap().trim_start_matches("sha256:")
+                    })
+                })
+                .collect::<Vec<_>>(),
+        )
+        .unwrap();
+        assert_eq!(store::hash(manifest_text), scope.manifest_hash);
+        serial.retain();
+        parallel.retain();
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// CR-227：内容哈希的并发盘点与串行盘点得到同一清单与顺序。
+    #[test]
+    fn inventory_bounded_hashing_matches_serial_result() {
+        let dir = std::env::temp_dir().join(format!("cr227-inventory-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        for index in 0..18 {
+            std::fs::write(
+                dir.join(format!("src/file-{index}.ts")),
+                format!("export const item{index} = {index};\n"),
+            )
+            .unwrap();
+        }
+        let hashed = inventory(dir.to_str().unwrap(), "reverse", true).unwrap();
+        let plain = inventory(dir.to_str().unwrap(), "reverse", false).unwrap();
+        assert_eq!(hashed.paths, plain.paths, "并发哈希不得改变路径与顺序");
+        assert_eq!(hashed.file_count, plain.file_count);
+        assert_eq!(hashed.total_bytes, plain.total_bytes);
+        let again = inventory(dir.to_str().unwrap(), "reverse", true).unwrap();
+        assert_eq!(hashed.manifest_hash, again.manifest_hash);
+        assert_ne!(
+            hashed.manifest_hash, plain.manifest_hash,
+            "复核哈希与修改时间身份应产生不同清单"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

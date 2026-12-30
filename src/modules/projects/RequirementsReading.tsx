@@ -388,7 +388,7 @@ export function RequirementsReading({ project, sources, loading, errors: sourceE
           <button className="req-tree-open" onClick={() => open(source)} title={`${source.displayRoot ? "项目" : source.entityId ?? "文件"} ${source.title}`}><span className={`req-kind ${source.kind}`}>{kindNames[source.kind]}</span><span className="ellipsis">{source.title}</span></button>
           {!source.displayRoot && <div className="req-tree-sub">
             <button className="req-tree-code" onClick={() => open(source)} title={`${source.entityId ?? source.sourceUri} ${source.title}`}><small>{source.entityId ?? source.sourceUri}</small></button>
-            {source.kind === "feature" && source.entityId && (() => {
+            {["epic", "feature", "story"].includes(source.kind) && source.entityId && (() => {
               const view = deriveFeatureScoreView(reverseScores[source.entityId]);
               return view ? <ReverseScoreMark mark={view.mark} expanded={scorePopover?.entityId === source.entityId} controlsId={REVERSE_SCORE_POPOVER_ID} onActivate={anchor => toggleScorePopover(source.entityId!, anchor)} /> : null;
             })()}

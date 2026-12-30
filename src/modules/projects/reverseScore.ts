@@ -2,7 +2,7 @@ import type {
   ReverseRequirementScoreItem, ReverseScoreBand, ReverseScoreHistoryRow, ReverseScoreLatest,
 } from "@/api";
 
-/** CR-208 / UI-CR208-v1：需求树逆向特性评分标记的只读投影。
+/** CR-208 / UI-CR208-v1（CR-221 扩展至 Epic／Feature／Story）：需求树与导图逆向评分标记的只读投影。
  *  只消费 `reverse_requirement_scores_list` 返回值；不写台账、不改需求文档、不提供按分操作。 */
 
 export type ScoreMarkState = "high" | "mid" | "low" | "none" | "stale";
@@ -59,7 +59,7 @@ export function failureReasonLabel(category: string | null | undefined): string 
 }
 
 const CURRENT_REASON: Record<string, string> = {
-  source_missing: "未找到当前 Feature 源文档",
+  source_missing: "未找到当前需求源文档",
   project_unavailable: "项目暂不可用",
   scan_failed: "需求源扫描失败",
 };
@@ -81,7 +81,7 @@ export function formatScoreTime(iso: string | null | undefined): string {
   return `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())} ${pad2(date.getHours())}:${pad2(date.getMinutes())}`;
 }
 
-/** 仅来源为 AI 逆向的 Feature 产生标记视图；本地人工/无来源台账返回 null（不显示任何标记）。 */
+/** 仅来源为 AI 逆向的 Epic／Feature／Story 条目产生标记视图；本地人工/无来源台账返回 null（不显示任何标记）。 */
 export function deriveFeatureScoreView(item: ReverseRequirementScoreItem | null | undefined): FeatureScoreView | null {
   if (!item || item.origin?.origin !== "ai-reverse") return null;
   const latest = item.latest ?? null;

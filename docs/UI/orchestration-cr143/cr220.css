@@ -1,0 +1,102 @@
+/* UI-CR220-v1 · 项目 → 任务：任务行、运行记录列表、标题宽度、模板图标与模板单列表 · 仅合成设计演示 */
+/* 1. 任务行：选中底色覆盖整行（含 ⋯ 区域）；⋯ 在行内右侧悬浮显示，不占独立列 */
+.task-row-wrap{position:relative;display:block;margin:2px 0;border-radius:6px}
+.task-row-wrap .task-row{width:100%;height:40px;padding:0 36px 0 10px;margin:0;border-radius:6px;background:transparent}
+.task-row-wrap.active{background:color-mix(in srgb,var(--primary) 9%,transparent)}
+.task-row-wrap.active .task-row.active{background:transparent;color:var(--primary)}
+.task-row-wrap:not(.active):hover{background:color-mix(in srgb,var(--primary) 4%,transparent)}
+.task-row-wrap .task-more{position:absolute;right:5px;top:50%;transform:translateY(-50%);width:24px;height:24px;padding:0;border:1px solid transparent;border-radius:5px;background:transparent;color:var(--muted);display:grid;place-items:center;font-size:15px;line-height:1;z-index:1;opacity:0}
+.task-row-wrap.active .task-more{opacity:0}
+.task-row-wrap:hover .task-more,.task-row-wrap:has(:focus-visible) .task-more,.task-row-wrap .task-more:focus,.task-row-wrap .task-more[aria-expanded="true"]{opacity:1;visibility:visible}
+.task-row-wrap .task-more:hover{background:var(--surface);border-color:var(--line);color:var(--ink)}
+@media (hover:none){.task-row-wrap .task-more,.task-row-wrap.active .task-more{opacity:1}}
+
+/* 2. 顶部名称按文本宽度自适应；状态标记紧随名称 8px */
+.title-row{gap:8px}
+.title-row .title-input{width:auto;min-width:0;max-width:570px;flex:0 1 auto;text-overflow:ellipsis}
+.title-row .title-input:not(:disabled):hover,.title-row .title-input:not(:disabled):focus{border-color:var(--line)}
+.title-row .title-input:disabled{color:var(--ink);-webkit-text-fill-color:var(--ink);opacity:1;cursor:default}
+.title-row .badge{flex-shrink:0;margin-left:0}
+.title-input.title-sizer{position:absolute;left:-9999px;top:0;visibility:hidden;display:inline-block;width:auto!important;max-width:none!important;min-width:0!important;padding:0;border:1px solid transparent;white-space:pre;pointer-events:none;font-size:21px;font-weight:650;letter-spacing:-.4px;line-height:1.6;font-family:var(--font)}
+@media(max-width:720px){.title-row .title-input{max-width:calc(100% - 112px)}}
+
+/* 3. 运行记录列表（倒序）；详情页保留流程图并增加返回入口 */
+.run-list-view{flex:1;min-height:0;overflow:auto;padding:22px 28px 40px;background:var(--bg)}
+.run-list-head{display:flex;align-items:flex-start;gap:12px;margin-bottom:12px}
+.run-list-head h2{font-size:15px;font-weight:650}
+.run-list-head p{font-size:11.5px;color:var(--muted);margin-top:3px}
+.run-list{border:1px solid var(--line);border-radius:9px;background:var(--surface);overflow:hidden}
+.run-line{display:grid;grid-template-columns:minmax(150px,1.15fr) 96px 168px 112px 112px 76px;gap:12px;align-items:center;padding:11px 14px;border-top:1px solid var(--line);font-size:12px}
+.run-line:first-child{border-top:0}
+.run-line.head{background:var(--surface-2,#fafbfc);color:var(--muted);font-size:11px;padding:8px 14px}
+.run-line[data-run-row]:hover{background:color-mix(in srgb,var(--primary) 3%,var(--surface))}
+.run-name{min-width:0}
+.run-name b{font-weight:600;display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.run-name small{font-size:10.5px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;display:block}
+.run-state{display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
+.run-time,.run-duration,.run-progress{color:var(--ink-2,#4e5969);font-variant-numeric:tabular-nums;white-space:nowrap}
+.run-actions,.run-ops-head{text-align:right}
+.run-detail-btn{font-size:11px;padding:3px 10px;border-radius:6px}
+.run-detail-crumb{display:flex;align-items:center;gap:8px;padding:10px 24px 0;font-size:11.5px;color:var(--muted)}
+.run-back{border:0;background:transparent;padding:4px 6px 4px 0;font-size:11.5px;color:var(--primary)}
+.run-back:hover{background:transparent;text-decoration:underline}
+.run-crumb-sep{color:var(--muted-2)}
+.run-crumb-title{color:var(--muted)}
+
+/* 4. 模板图标：前层方框内嵌菱形、后层旋转方框露于右上（单色线框） */
+.cr220-tpl-icon{width:16px;height:16px;display:block;overflow:visible}
+.cr220-tpl-icon.sm{width:14px;height:14px}
+.rail button i{display:inline-flex;align-items:center;justify-content:center}
+
+/* 5. 模板管理：单列表格，四列；类型标签 项目/全局；操作 ⋯ 悬浮显示 */
+.templates .tpl-table.tpl-flat{margin-top:18px;overflow:hidden}
+.tpl-flat .tpl-line{grid-template-columns:minmax(150px,1fr) 74px minmax(0,1.7fr) 48px;gap:14px;min-height:50px;padding:10px 12px 10px 16px}
+.tpl-flat .tpl-line.head{padding:8px 12px 8px 16px}
+.tpl-flat .tpl-line[data-tpl]:hover{background:color-mix(in srgb,var(--primary) 3%,var(--surface))}
+.tpl-flat .tpl-name{min-width:0}
+.tpl-flat .tpl-name b{display:block;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tpl-type-cell{display:inline-flex;align-items:center}
+.tpl-desc{min-width:0;color:var(--ink-2,#4e5969);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;line-height:1.55}
+.tpl-flat .tpl-actions{display:flex;justify-content:flex-end;align-items:center;flex-wrap:nowrap;gap:0}
+.tpl-more{width:26px;height:26px;padding:0;border:1px solid transparent;border-radius:5px;background:transparent;color:var(--muted);display:grid;place-items:center;font-size:16px;line-height:1;opacity:0}
+.tpl-line[data-tpl] .tpl-more[aria-expanded="true"]{opacity:1}
+.tpl-line[data-tpl]:hover .tpl-more,.tpl-line[data-tpl]:has(:focus-visible) .tpl-more,.tpl-line[data-tpl] .tpl-more:focus{opacity:1}
+.tpl-more:hover{background:var(--surface-3,#f2f3f5);border-color:var(--line);color:var(--ink)}
+.tpl-menu{min-width:178px}
+@media (hover:none){.tpl-line[data-tpl] .tpl-more{opacity:1}}
+
+/* 查看模板只读弹窗 */
+.tpl-view .info-grid{grid-template-columns:78px 1fr;gap:10px 12px}
+.tpl-view .info-grid dd{line-height:1.7}
+.tpl-view-steps-title{font-size:12px;font-weight:650;margin:16px 0 8px}
+.tpl-steps{margin:0 0 12px;padding-left:22px;font-size:12px;line-height:1.9;color:var(--ink-2,#4e5969)}
+.tpl-steps li::marker{color:var(--muted)}
+
+/* 6. 响应式：1100 与 390 */
+@media(max-width:1100px){
+  .run-list-view{padding:18px 20px 32px}
+  .run-line{grid-template-columns:minmax(120px,1fr) 84px 152px 96px 96px 66px;gap:9px}
+  .tpl-flat .tpl-line{grid-template-columns:minmax(130px,1fr) 64px minmax(0,1.5fr) 44px;gap:10px}
+}
+@media(max-width:720px){
+  .task-row-wrap .task-more,.task-row-wrap.active .task-more{opacity:1}
+  .run-list-view{padding:14px}
+  .run-list{border-radius:8px}
+  .run-line{grid-template-columns:minmax(0,1fr) auto;gap:6px 10px;padding:12px}
+  .run-line.head{display:none}
+  .run-name{grid-column:1}
+  .run-state{grid-column:2;justify-self:end}
+  .run-time{grid-column:1;color:var(--muted)}
+  .run-duration{grid-column:2;justify-self:end;color:var(--muted)}
+  .run-progress{grid-column:1;color:var(--muted)}
+  .run-actions{grid-column:2;justify-self:end;text-align:right}
+  .run-detail-crumb{padding:10px 14px 0;flex-wrap:wrap}
+  .tpl-flat .tpl-line{grid-template-columns:minmax(0,1fr) auto 36px;gap:6px 8px;padding:12px 8px 12px 12px}
+  .tpl-flat .tpl-line.head{display:none}
+  .tpl-flat .tpl-name{grid-column:1;grid-row:1}
+  .tpl-type-cell{grid-column:2;grid-row:1;justify-self:start}
+  .tpl-desc{grid-column:1/3;grid-row:2;white-space:normal;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+  .tpl-flat .tpl-actions{grid-column:3;grid-row:1/3;align-self:center}
+  .tpl-line[data-tpl] .tpl-more{opacity:1}
+}
+

@@ -1846,6 +1846,7 @@ fn merge_fact_pages(c: &mut Check, pages: &[Value], kind: &str, snapshots: &Valu
             "surfaceIds",
             "capabilities",
             "dispositions",
+            "actionDispositions",
             "evidenceRefs",
             "issueReceipts",
             "unknowns",
@@ -1904,10 +1905,13 @@ fn merge_fact_pages(c: &mut Check, pages: &[Value], kind: &str, snapshots: &Valu
         }
     }
     for field in fields {
+        if *field == "actionDispositions" && !normalized.iter().any(|page| page.get(*field).is_some()) {
+            continue;
+        }
         let mut result = Vec::new();
         let mut seen = BTreeMap::<String, Value>::new();
         for (i, page) in normalized.iter().enumerate() {
-            if *field == "issueReceipts" && page.get(*field).is_none() {
+            if matches!(*field, "issueReceipts" | "actionDispositions") && page.get(*field).is_none() {
                 continue;
             }
             let mut page_ids = BTreeSet::new();
@@ -1921,6 +1925,7 @@ fn merge_fact_pages(c: &mut Check, pages: &[Value], kind: &str, snapshots: &Valu
                     "surfaces" | "capabilities" | "evidenceRefs" => Some("id"),
                     "checkedPaths" => Some("path"),
                     "dispositions" => Some("surfaceId"),
+                    "actionDispositions" => Some("actionId"),
                     "issueReceipts" => Some("issueId"),
                     _ => None,
                 };
@@ -1940,7 +1945,7 @@ fn merge_fact_pages(c: &mut Check, pages: &[Value], kind: &str, snapshots: &Valu
                         c.fail("duplicate_page_id", &loc, format!("同页重复：{id}"));
                     }
                     if let Some(previous) = seen.get(&id) {
-                        if matches!(*field, "checkedPaths" | "dispositions" | "issueReceipts")
+                        if matches!(*field, "checkedPaths" | "dispositions" | "actionDispositions" | "issueReceipts")
                             || previous != row
                         {
                             c.fail(
