@@ -1,0 +1,52 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || 'file:///C:/Users/gaohu/AppData/Local/npm-cache/_npx/e41f203b7505f1fb/node_modules/playwright/index.mjs');
+const output = path.resolve('docs/Test/bug080-design');
+fs.mkdirSync(output, { recursive: true });
+const browser = await chromium.launch({ executablePath: process.env.BROWSER_PATH || 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe', headless: true, ignoreDefaultArgs: ['--hide-scrollbars'] });
+const checks = [];
+try {
+  const general = fs.readFileSync('src-tauri/src/commands/general.rs', 'utf8');
+  const handoff = general.slice(general.indexOf('pub fn startup_present_main'), general.indexOf('pub fn app_data_dir'));
+  assert.ok(handoff.includes('if !window.is_visible().map_err(|error| error.to_string())? {'));
+  assert.ok(handoff.includes('window.show().map_err(|error| error.to_string())?;'));
+  assert.ok(handoff.includes('window.label() != "main"'));
+  assert.ok(handoff.includes('crate::startup_splash::finish();'));
+  assert.ok(!handoff.includes('set_focus'));
+  checks.push('源码契约：仅主窗、已显示不重复 show、无强制聚焦、保留 finish（非原生交接实测）');
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  const errors = [];
+  page.on('pageerror', error => errors.push(String(error)));
+  await page.goto(pathToFileURL(path.resolve('docs/UI/仿真原型UI.html')).href + '?design=cr140-startup&scene=stacking');
+  await page.waitForSelector('body[data-stacking] #startup-screen');
+  const topWindow = () => page.evaluate(() => document.elementFromPoint(500, 350).closest('#other-app, #startup-screen')?.id);
+  assert.equal(await topWindow(), 'startup-screen');
+  checks.push('普通启动窗口初显');
+  await page.screenshot({ path: path.join(output, '01-startup.png') });
+  await page.click('#switch-app');
+  assert.equal(await topWindow(), 'other-app');
+  checks.push('其他软件可以覆盖启动画面');
+  await page.screenshot({ path: path.join(output, '02-other-app.png') });
+  await page.click('#handoff');
+  assert.equal(await topWindow(), 'other-app');
+  assert.equal(await page.getAttribute('#startup-screen', 'aria-busy'), 'false');
+  checks.push('交接就绪不改变窗口层级');
+  await page.screenshot({ path: path.join(output, '03-handoff.png') });
+  await page.click('#return-app');
+  assert.equal(await topWindow(), 'startup-screen');
+  checks.push('主动返回可正常显示');
+  await page.selectOption('#scene', 'error');
+  assert.equal(await page.isVisible('#startup-retry'), true);
+  await page.click('#startup-retry');
+  assert.equal(await page.getAttribute('#startup-screen', 'aria-busy'), 'true');
+  checks.push('原失败重试状态回归');
+  assert.deepEqual(errors, []);
+  checks.push('无页面异常');
+  fs.writeFileSync(path.join(output, 'results.json'), JSON.stringify({ checks, errors, scope: '仅 HTML 设计演示；不证明真实系统窗口层级或 Tauri 已验证' }, null, 2));
+  console.log(`${checks.length}/${checks.length} 通过`);
+} finally {
+  await browser.close();
+}

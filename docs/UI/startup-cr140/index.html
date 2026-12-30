@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>UI-CR181-001-v1 · 启动过渡</title>
+  <title>UI-CR181-001-v1.3 · 启动过渡</title>
   <style>
     :root { color-scheme: light; --startup-bg:#f5f6f8; --startup-ink:#1f2329; --startup-muted:#86909c; --startup-line:#d7dbe0; --startup-accent:#0f9f8f; }
     @media(prefers-color-scheme:dark) { :root { color-scheme:dark; --startup-bg:#17191d; --startup-ink:#e8eaee; --startup-muted:#9aa3ae; --startup-line:#3a404a; } }
@@ -33,10 +33,15 @@
     @keyframes startup-sweep { to { transform:translateX(340%); } }
     @media(prefers-reduced-motion:reduce) { .startup-orbit,.startup-progress::after { animation:none; } .startup-progress::after { left:29%; width:42%; background:var(--startup-accent); opacity:.65; } }
     .design-controls { position:fixed; top:16px; right:16px; display:flex; gap:8px; color:var(--startup-ink); font:12px "Microsoft YaHei",sans-serif; }
-    .design-controls select { padding:5px; background:var(--startup-bg); color:inherit; border:1px solid var(--startup-line); border-radius:5px; }
+    .design-controls { z-index:10; }
+    .design-controls select,.design-controls button { padding:5px; background:var(--startup-bg); color:inherit; border:1px solid var(--startup-line); border-radius:5px; }
+    body[data-stacking] { background:#dce2e9; }
+    body[data-stacking] .startup-screen { position:fixed; inset:15% 8% 8% 18%; width:auto; height:auto; min-height:0; border:1px solid #ccd2da; border-radius:8px; }
+    .other-app { position:fixed; inset:22% 22% 18% 6%; padding:28px; background:#fff; border:1px solid #ccd2da; border-radius:8px; color:#1f2329; }
   </style>
 </head>
 <body>
+  <section class="other-app" id="other-app" hidden><h2>其他软件（演示）</h2><p>启动期间切换到这里后，栖造不应遮挡此窗口或抢回焦点。</p></section>
   <main class="startup-screen" id="startup-screen" role="status" aria-live="polite" aria-busy="true" data-state="loading">
     <div class="startup-content">
       <div class="startup-emblem"><span class="startup-orbit"></span><img class="startup-logo" src="./logo-sail.png" alt="栖造平台帆船 Logo" draggable="false"></div>
@@ -46,21 +51,28 @@
     </div>
   </main>
   <aside class="design-controls" aria-label="设计状态">
-    <select aria-label="场景" id="scene"><option value="native">原生窗口首次显示</option><option value="loading">HTML 正在加载</option><option value="error">加载失败</option><option value="route-loading">首次打开页面</option><option value="route-error">页面加载失败</option></select>
+    <select aria-label="场景" id="scene"><option value="native">原生窗口首次显示</option><option value="loading">HTML 正在加载</option><option value="error">加载失败</option><option value="route-loading">首次打开页面</option><option value="route-error">页面加载失败</option><option value="stacking">启动窗口层级（BUG-080）</option></select>
+    <span id="stacking-controls" hidden><button id="switch-app">切换到其他软件</button><button id="handoff">完成启动交接</button><button id="return-app">返回栖造</button></span>
     <select aria-label="主题" id="theme"><option value="light">浅色</option><option value="dark">深色</option></select>
   </aside>
   <script>
     const query = new URLSearchParams(location.search);
     const scene = document.getElementById('scene');
     const theme = document.getElementById('theme');
-    scene.value = ['native', 'error', 'route-loading', 'route-error'].includes(query.get('scene')) ? query.get('scene') : 'loading';
+    scene.value = ['native', 'error', 'route-loading', 'route-error', 'stacking'].includes(query.get('scene')) ? query.get('scene') : 'loading';
     theme.value = query.get('theme') === 'dark' ? 'dark' : 'light';
     function render() {
+      const stacking = scene.value === 'stacking';
+      document.body.toggleAttribute('data-stacking', stacking);
+      document.getElementById('other-app').hidden = !stacking;
+      document.getElementById('stacking-controls').hidden = !stacking;
       const pane = scene.value.startsWith('route-');
       const failed = scene.value.endsWith('error');
       const screen = document.getElementById('startup-screen');
       screen.dataset.scope = pane ? 'pane' : 'window';
-      screen.dataset.state = pane ? scene.value.slice(6) : scene.value;
+      screen.dataset.state = stacking ? 'native' : pane ? scene.value.slice(6) : scene.value;
+      screen.style.zIndex = '2';
+      document.getElementById('other-app').style.zIndex = '1';
       screen.setAttribute('aria-busy', String(!failed));
        document.getElementById('startup-message').textContent = failed ? '工作台暂时无法打开，请检查后重试。' : '正在准备工作台';
        document.querySelector('.startup-progress').hidden = failed;
@@ -68,6 +80,13 @@
       document.documentElement.dataset.startupTheme = theme.value;
     }
     scene.addEventListener('change', render);
+    document.getElementById('switch-app').addEventListener('click', () => { document.getElementById('other-app').style.zIndex = '3'; });
+    document.getElementById('handoff').addEventListener('click', () => {
+      document.getElementById('startup-message').textContent = '工作台已就绪（仅演示交接，不改变窗口层级）';
+      document.querySelector('.startup-progress').hidden = true;
+      document.getElementById('startup-screen').setAttribute('aria-busy', 'false');
+    });
+    document.getElementById('return-app').addEventListener('click', () => { document.getElementById('other-app').style.zIndex = '1'; });
     theme.addEventListener('change', render);
     document.getElementById('startup-retry').addEventListener('click', () => { scene.value = scene.value === 'route-error' ? 'route-loading' : 'loading'; render(); });
     render();

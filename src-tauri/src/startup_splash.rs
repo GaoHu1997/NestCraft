@@ -36,7 +36,7 @@ mod imp {
         RegisterClassExW, SetTimer, ShowWindow, SystemParametersInfoW, TranslateMessage, IDC_ARROW, SM_CXSCREEN,
         SM_CYSCREEN, SPI_GETCLIENTAREAANIMATION, SPI_GETWORKAREA, SW_SHOWNA, WM_APP, WM_CLOSE,
         WM_DESTROY, WM_PAINT, WM_TIMER, WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-        WS_EX_TOPMOST, WS_POPUP,
+        WS_POPUP,
     };
 
     static HWND_VALUE: AtomicIsize = AtomicIsize::new(0);
@@ -292,7 +292,7 @@ mod imp {
         let motion = client_animation_enabled().unwrap_or(true);
         MOTION.get_or_init(|| motion);
         let hwnd = CreateWindowExW(
-            WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+            WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
             CLASS_NAME.as_ptr(),
             TITLE.as_ptr(),
             WS_POPUP,
@@ -584,6 +584,58 @@ mod imp {
 
     #[cfg(test)]
     mod tests {
+        use super::*;
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            GetForegroundWindow, GetWindow, GetWindowLongPtrW, SetWindowPos,
+            GWL_EXSTYLE, GW_HWNDPREV, HWND_TOP, WS_EX_TOPMOST,
+            SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW,
+        };
+
+        struct TestWindow(HWND);
+
+        impl Drop for TestWindow {
+            fn drop(&mut self) {
+                unsafe { DestroyWindow(self.0); }
+            }
+        }
+
+        fn is_above(upper: HWND, lower: HWND) -> bool {
+            let mut current = unsafe { GetWindow(lower, GW_HWNDPREV) };
+            while !current.is_null() {
+                if current == upper {
+                    return true;
+                }
+                current = unsafe { GetWindow(current, GW_HWNDPREV) };
+            }
+            false
+        }
+
+        #[test]
+        fn startup_cover_is_not_topmost_and_other_windows_can_cover_it() {
+            unsafe {
+                let foreground = GetForegroundWindow();
+                let splash = TestWindow(create_window());
+                assert!(!splash.0.is_null());
+                assert_eq!(GetWindowLongPtrW(splash.0, GWL_EXSTYLE) & WS_EX_TOPMOST as isize, 0);
+                let make_window = || {
+                    let window = TestWindow(CreateWindowExW(
+                        WS_EX_TOOLWINDOW, CLASS_NAME.as_ptr(), TITLE.as_ptr(), WS_POPUP,
+                        20, 20, 80, 60, std::ptr::null_mut(), std::ptr::null_mut(),
+                        GetModuleHandleW(std::ptr::null()), std::ptr::null(),
+                    ));
+                    assert!(!window.0.is_null());
+                    window
+                };
+                let other = make_window();
+                assert_ne!(SetWindowPos(other.0, HWND_TOP, 0, 0, 0, 0,
+                    SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW), 0);
+                assert!(is_above(other.0, splash.0));
+                assert_eq!(GetForegroundWindow(), foreground);
+                drop(splash);
+                assert_eq!(GetForegroundWindow(), foreground);
+            }
+        }
+
         #[test]
         fn startup_text_and_palette_are_local_and_stable() {
             assert_eq!(super::FONT.last(), Some(&0));

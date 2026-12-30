@@ -1,4 +1,6 @@
-//! CR-206：续跑（run_retried）后运行总时长窗口从续跑时刻重新计时，不再从首次启动算。
+//! CR-222：运行与节点执行不设时长上限。
+//! 旧流程即使 startedAt 已超过原 maxRunMinutes（120 分钟）、节点带 timeoutSec，
+//! 显式续跑仍正常创建新尝试，不再出现「续跑/重试后立刻超时」。
 use agent_workbench_lib::commands::orchestration::{flow, run, store, types::*};
 use rusqlite::Connection;
 use serde_json::{json, Value};
@@ -26,7 +28,7 @@ fn exec(id: &str) -> FlowNode {
     node(
         id,
         "exec",
-        json!({"cli":"claude","providerId":"provider","model":"test-model","prompt":"生成资料","permission":"plan"}),
+        json!({"cli":"claude","providerId":"provider","model":"test-model","prompt":"生成资料","permission":"plan","timeoutSec":1800}),
     )
 }
 fn chain() -> FlowDefinition {
@@ -35,7 +37,7 @@ fn chain() -> FlowDefinition {
         direction: "forward".into(),
         origin: "manual".into(),
         nodes: vec![
-            node("start", "start", json!({})),
+            node("start", "start", json!({"maxRunMinutes":120})),
             exec("a"),
             node("end", "end", json!({})),
         ],
@@ -57,7 +59,7 @@ fn publish(c: &Connection) -> FlowDetail {
             project_id: "p".into(),
             scope: "code".into(),
             id: None,
-            name: "续跑时长窗口".into(),
+            name: "无时长上限续跑".into(),
             description: String::new(),
             revision: 0,
             definition: chain(),
@@ -75,7 +77,7 @@ fn now_ms() -> i64 {
 }
 
 #[test]
-fn continue_run_resets_time_window_start_for_non_default_flows() {
+fn continue_run_is_not_blocked_by_old_run_duration_window() {
     let c = setup();
     let f = publish(&c);
     let id = run::create(&c, "p", &f.summary.id, "manual", None, json!({})).unwrap();
@@ -86,22 +88,25 @@ fn continue_run_resets_time_window_start_for_non_default_flows() {
     let r = run::advance(&c, "p", &id).unwrap();
     assert_eq!(r.summary.status, "failed");
 
-    let old_start = now_ms() - 121 * 60_000;
+    // 10 小时前开始：远超旧 maxRunMinutes=120 分钟与节点 timeoutSec=1800 秒。
+    let old_start = now_ms() - 10 * 60 * 60 * 1000;
     c.execute(
         "UPDATE orchestration_run SET startedAt=?1 WHERE projectId='p' AND id=?2",
         rusqlite::params![old_start, &id],
     )
     .unwrap();
-    let detail = run::get(&c, "p", &id).unwrap();
-    assert_eq!(
-        run::run_window_start(&c, "p", &id, detail.summary.started_at).unwrap(),
-        Some(old_start),
-        "没有显式重跑时窗口从首次启动算"
-    );
 
-    run::continue_run(&c, "p", &id).unwrap();
+    // 旧定义字段保留但不生效：保存/发布/续跑均不报校验错误，续跑创建新尝试且不携带任何截止时间。
     let detail = run::get(&c, "p", &id).unwrap();
-    let window = run::run_window_start(&c, "p", &id, detail.summary.started_at).unwrap().unwrap();
-    assert!(window >= now_ms() - 10_000, "续跑后窗口从续跑时刻重新计时");
-    assert!(now_ms() - window < 120 * 60_000);
+    assert_eq!(detail.definition.nodes[0].config["maxRunMinutes"], 120);
+    assert_eq!(detail.nodes.iter().find(|n| n.node_id == "a").unwrap().config["timeoutSec"], 1800);
+
+    run::continue_run(&c, "p", &id, &[]).unwrap();
+    let detail = run::get(&c, "p", &id).unwrap();
+    assert_eq!(detail.summary.status, "running");
+    let next = detail.nodes.iter().find(|n| n.node_id == "a").unwrap();
+    assert_eq!(next.attempt, 2);
+    assert_eq!(next.status, "pending");
+    assert!(next.ended_at.is_none());
+    assert!(detail.history.iter().any(|n| n.node_id == "a" && n.attempt == 1 && n.status == "failed"));
 }
