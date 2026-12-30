@@ -271,3 +271,40 @@ MySQL/TiDB 使用 MySQL ODBC；PostgreSQL/PgSQL 与人大金仓走 PostgreSQL OD
 - 修复：`mount.ts` 以 `container.closest(".dbkit-root") ?? container` 为作用域显式安装并保存两个清理句柄，`dispose()` 与 `app.init()` 失败路径均释放；`main.ts` 同样显式作用域；`SearchableSelect.ts`／`SearchableInput.ts` 的 `root` 改为必填，新增 `scopeRoot`，浮层优先挂所属对话框、否则挂 `scopeRoot`／最近 `.dbkit-root`／`document.body`，`MutationObserver` 只观察 `root`。
 - 不改宿主全局样式、编排源码、dbkit 业务逻辑、Rust、数据库结构或依赖。
 - 验证：`node scripts/verify-bug065-software.mjs`（真实 `mountDbkit` + 真实 `SearchableSelect`／`SearchableInput` + 真实 `NodeInspector` 同页，合成 dbkit IPC）**12/12 通过、0 页面异常**；`node scripts/verify-cr199-software.mjs` **15/15 通过、0 页面异常**；`npx tsc --noEmit`、`npm run build` 通过。真实 Tauri／WebView2 桌面、真实数据库与用户验收未执行，待验收，未发布、未替换便携版。
+
+## BUG-075/076/077 增量：首次加载优化、结果选字复制与列导航、SQL 补全关键字（2026-12-30，用户授权修复正式软件）
+
+- 关联：[BUG-075](../../PRD/BUG-075-数据源管理页首次打开耗时较长.md)（AC-STORY-242-13）、[BUG-076](../../PRD/BUG-076-SQL结果单元格无法选字复制与多列无横向滚动.md)（AC-STORY-243-28）、[BUG-077](../../PRD/BUG-077-SQL自动补全缺少ORDER-BY关键字.md)（AC-STORY-243-29）；设计基准 UI-CR184-v31（`docs/UI/database-cr184/v31/index.html`，设计验证 18/18）；工作包 [WP-BUG075-077-FEAT070](WP-BUG075-077-FEAT070-数据库三项修复工作包.md)。
+- 数据/后端/依赖：无 DB 结构或 Rust 命令变更，无依赖变更。
+
+### 1. BUG-075 首次加载优化
+
+- 现状：宿主 `src/App.tsx` 以 `lazy(() => import('@/dbkit-mount/DbKitPage'))` 按需进入，`DbKitPage` 再 `import('@/dbkit/mount')`；生产入口包 2.26 MB JS（其中 `dbIcons.ts` 约 1.00 MB）与 245 KB CSS 在首次点击才加载/求值，`App.init()` 串行等待 6 个 IPC 且后台数据源同步阻塞 `mountDbkit` 完成，等待期空容器。
+- 方案：
+  1. `src/dbkit/ui/dbIcons.ts` 仅保留本产品开放的 7 种数据源（mysql、oracle、sqlserver、tidb、postgresql、dameng、kingbase）在用的品牌图（含 `_off` 变体与 UI 实际引用的图标项）；`kindIconBody/kindIconBodyOpen` 对缺失 id 返回 null，`icons.ts` 既有字母徽标兜底不变；未开放类型在 UI 中仍不可选。
+  2. 宿主 `src/App.tsx` 在应用首屏空闲（`requestIdleCallback`，回退 `setTimeout`）时预取 `@/dbkit-mount/DbKitPage` 与 `@/dbkit/mount`，失败静默不弹错；点击「数据库管理」时模块已在内存，不再承担首次取块/解析/求值。
+  3. `src/dbkit/core/App.ts` `init()`：设置、连接、分组、收藏（保留 try/catch 错误读取语义）、最近记录并行 `Promise.all` 发起；`datasourceSync.start()` 改为不阻塞挂载完成的异步启动（错误处理与调度语义不变）；`renderManager()` 仍在数据就绪后绘制。
+  4. `src/dbkit-mount/DbKitPage.tsx`：挂载前渲染轻量 `role=status` 提示「正在加载数据源…」，`mountDbkit` 成功/卸载时清除；错误仍走既有 `dbkit-boot-error`。
+
+### 2. BUG-076 结果选字复制与常驻横向滚动控件
+
+- 选字：`DataGrid` 新增只读结果网格选项（`textSelectable`，由 QueryTabView 传入），给 `.grid-wrap` 加 `grid-text-selectable` 类；`base.css` 仅对该类 `tbody td` 设 `user-select:text; cursor:text`，表头 `thead th` 与行号列保持 `user-select:none`；不改变表数据页其它网格。
+- Ctrl+C：`App.setupKeyboard()` 在映射复制命令前检查活动网格内是否存在非折叠且文本非空的 `window.getSelection()` 且选区锚点在 `.grid-wrap` 中；满足时直接返回放行浏览器原生复制（不 `preventDefault`），不触发 `cmdCopy`/toast；否则保持既有应用级复制与右键菜单 `GRID_CONTEXT_MENU` 全部模式。
+- 列导航（常驻横向滚动控件）：`DataGrid` 新增选项（由 QueryTabView 传入 `columnNavigator: true`）在 `.grid-wrap` 内、`.grid-scroll` 上方渲染 30px 高 `.grid-col-nav`（`‹`、`列 a–b / 共 N 列`、`›`、灰字提示）；仅在 `scrollWidth - clientWidth > 1` 时显示，否则 `hidden` 不占位。计算可见列范围按表头 `th` 与 `.grid-scroll` 视口的实际交集（含部分可见列）；左右按钮点击按 `max(120, 0.8*clientWidth)` 滚动；在 `scroll`、`setData/setState`、容器 ResizeObserver 回调与列宽拖拽后刷新；最左/最右禁用对应按钮；按钮提供 `aria-label` 与 `disabled`。原生滚动条仍由宿主 `scrollbar.ts` 与 `UI-SCROLL-001` 管理（不改 `src/theme/base.css`，不改宽度/overflow）。
+- 键盘：`DataGrid.moveFocus()` 在纵向滚动外补充横向 `scrollLeft` 调整，使目标列完整进入视口。
+- 滚动事件由 `DataGrid` 的 `.grid-scroll` `scroll` 监听触发原生 `.scrollbar-active`（宿主捕获阶段监听），列导航点击同样触发滚动与按需滑块。
+
+### 3. BUG-077 SQL 自动补全关键字
+
+- 结论：TiDB 已按 `kind=tidb / protocol=mysql` 适配（目录、关键字表、查询创建工具、执行均支持 ORDER BY），缺陷在补全分析通用分支。
+- `src/dbkit/core/sqlCompletion.ts`：
+  1. 在 `group`/`order` 分支且前一个未完成关键字（光标前最后一个词为 `GROUP` 或 `ORDER`、尚未出现 `BY`）时补充 `BY` 候选（boost 高，不受字段/表名干扰）；`ORDER BY ` 后仍按既有逻辑给字段与 `ASC/DESC/LIMIT/OFFSET/UNION`。
+  2. 在尚未成条件/待选对象的子句分支（`from/join` 表名待选、`where/on/having` 空条件及 `AND/OR/(` 之后等）以 boost 0 追加完整 SQL 关键字候选（含 `ORDER BY`、`GROUP BY`、`WHERE`、`HAVING`、`LIMIT`、`UNION` 等），使输入 `o/ord` 可出现 `ORDER BY`，同时字段/表名/子句候选保持更高 boost 排前。
+  3. 语句起始（空编辑器）语义不变。
+- 测试：`src/dbkit/core/sqlCompletion.test.mjs` 增加 TiDB/通用上下文用例；隔离软件脚本用真实查询页输入验证候选含 `ORDER BY`/`BY`。
+
+### 4. 验证与回退
+
+- 验证：`npx tsc --noEmit`、`npm run build`；`node scripts/verify-bug075-077-design.mjs`（设计 18/18）；新增 `node scripts/verify-bug075-077-software.mjs`（真实 dbkit + 宿主主题/滚动脚本、合成 IPC，覆盖 BUG-075/076/077 行为、剪贴板复制、列导航、UI-SCROLL-001 三态、补全候选与截图）；单测 `node --test src/dbkit/core/sqlCompletion.test.mjs`（或项目现有运行方式）。
+- 回退：全部为前端增量与选项化行为（`textSelectable`/`columnNavigator` 默认关闭，仅查询结果网格启用）；预取、图标收敛与 init 并行互不改变业务语义，可独立回退。
+- 未验证：真实 Tauri/WebView2 桌面冷启动绝对耗时、真实系统剪贴板权限、真实 TiDB 数据库连接、用户验收；不发布、不替换便携版。

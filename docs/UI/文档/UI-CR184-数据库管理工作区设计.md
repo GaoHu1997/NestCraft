@@ -354,3 +354,38 @@
   - 数据库模块卸载后不得残留影响宿主页面的监听器或浮层。
 - **不适用/不改**：不新增页面、导航、控件或配色；不改宿主全局 `src/theme/base.css`；不改编排节点源码；不新增滚动区域（`UI-SCROLL-001` 沿用既有画布/抽屉/结果区，700ms 规则不变）。
 - **实现与验证**：`src/dbkit/mount.ts`／`main.ts` 显式限定 `.dbkit-root` 作用域并释放安装句柄；`src/dbkit/ui/SearchableSelect.ts`／`SearchableInput.ts` 修正浮层挂载目标与观察范围。`node scripts/verify-bug065-software.mjs`（真实 `mountDbkit` + 真实 `NodeInspector` 同页）**12/12 通过、0 页面异常**，`node scripts/verify-cr199-software.mjs` **15/15 通过**，`npx tsc --noEmit`、`npm run build` 通过；详见 [BUG-065](../../PRD/BUG-065-数据库搜索增强全局劫持所有下拉框.md)／[REPORT-BUG065](../../Test/REPORT-BUG065-软件实现验证.md)。真实 Tauri／WebView2 桌面整窗与用户验收未执行，待验收，未发布、未替换便携版。
+
+## UI-CR184-v31：结果单元格选字复制、常驻横向滚动控件与补全关键字（BUG-075/076/077，2026-12-30）
+
+- 状态：**已授权并实现（2026-12-30 用户选择「授权修复正式软件」后按 v31 实现；设计验证 18/18、软件隔离验证 36/36、0 页面异常；待真实桌面与用户验收；未发布）**。当前公开设计浏览基准由 v30 更新为 v31；v30 及更早保留为历史资源，仅用于追溯，不再作为当前原型入口。
+- 需求来源：用户 2026-12-30 三项反馈——① 数据源管理页首次加载较慢；② SQL 查询结果单元格无法选中文字 Ctrl+C 复制、字段多时无可见横向滚动；③ TiDB 下 SQL 查询页补全列表看不到 ORDER BY。用户确认：③ 具体为「自动补全列表里没有 ORDER BY」；② 选择「加常驻的横向滚动控件（推荐）」；并选择「授权修复正式软件（推荐）」。
+- 关联：[BUG-075](../../PRD/BUG-075-数据源管理页首次打开耗时较长.md)（AC-STORY-242-13）、[BUG-076](../../PRD/BUG-076-SQL结果单元格无法选字复制与多列无横向滚动.md)（AC-STORY-243-28）、[BUG-077](../../PRD/BUG-077-SQL自动补全缺少ORDER-BY关键字.md)（AC-STORY-243-29）。
+- 可操作原型：`docs/UI/database-cr184/v31/index.html`（SHA-256 `6C4B645FA6D1E0CCFB88FDB1995C1B6E607C6C1D054FEC0C56561052B1F45254`）；唯一公开入口 `仿真原型UI.html?design=database-cr184` 指向 v31，v30 历史入口 `?design=database-cr184-v30`；支持参数 `scene=query|empty`、`theme=light|dark`、`state=loading`、`bare=1`、`tree=open|closed`、`open`/`active`。
+- 设计验证：`node scripts/verify-bug075-077-design.mjs` **18/18 通过、0 页面异常**，截图位于 `docs/Test/screenshots/bug075-077-design/`，结果 `results.json`；纯合成数据和原型演示，不连接真实数据库，不证明正式软件已经实现。
+
+### 设计与场景（SC-31-01～18）
+
+| 场景 | 预期（设计与原型） |
+| --- | --- |
+| SC-31-01/02 资源登记 | 公开入口 `database-cr184` → v31；保留 `database-cr184-v30` 历史入口；原型标题与版本标记 UI-CR184-v31 |
+| SC-31-03/04/05 常驻列导航 | 查询场景 18 列、结果区实际溢出时，结果区在结果条与表格之间常驻一行 30px 列导航：`‹`（左移）、`列 a–b / 共 N 列`（当前可见列范围与总列数，tabular-nums）、`›`（右移），右侧灰字提示「常驻列导航；原生滚动条仅在滚动时显示（UI-SCROLL-001）」；最左时左移禁用、最右时右移禁用，中间两侧可用；无溢出时整行隐藏且不占位 |
+| SC-31-06/07/08/09 列导航滚动 | 点击左右按钮按约 0.8×可视宽度（最小 120px）横向滚动结果区；范围文字随可见列实时更新；连续右移可达第 18 列并禁用右移；左移可回滚至起点 |
+| SC-31-10 单元格选字 | 结果正文 `td` 可选中文字（`user-select:text`），表头 `th` 保持不可选；拖选/选区文本即单元格展示文本，供原生 Ctrl+C 复制 |
+| SC-31-11 补全候选 | SQL 编辑器示意为 TiDB × orders，补全浮层示意列出输入 `o` 的候选：`ORDER BY`（关键字，高亮）、表 `orders`、字段 `owner_id`；输入 `ORDER ␣` 后列出 `BY`（补全为 ORDER BY） |
+| SC-31-12 UI-SCROLL-001 | 结果区原生滚动条：静止无活动类、滑块透明；实际滚动（含列导航滚动）显示活动类；连续滚动保持；停止 700ms 后隐藏；容器 `clientWidth` 不变 |
+| SC-31-13/14 深色与窄屏 | 深色主题下列导航、范围文字与按钮随主题令牌；1100×700 窄屏仍可见可用，页面本身不横向溢出 |
+| SC-31-15/16 管理页加载提示 | `state=loading` 时数据源管理页在标题/操作区与状态栏之间显示居中灰字「正在加载数据源…」（`role=status`），不显示卡片；挂载完成态提示消失并显示卡片（回归 v30 管理页） |
+| SC-31-17/18 入口回归 | 唯一公开入口可打开 v31 且查询结果列导航可用；v30 历史入口仍为 v30 原稿 |
+
+### 视觉与交互约束
+
+- 列导航不是滚动条：它是常驻的按钮＋列范围文字控件，遵循普通控件焦点/禁用/可点样式；不改变 `UI-SCROLL-001` 的滚动条按需显隐规则（原生滚动条初始/静止透明、仅实际滚动显示、700ms 后隐藏、不通过切换宽度或 display 实现）。
+- 结果正文允许选字只作用于 SQL 查询结果网格；表头、行号列保持不可选；右键复制菜单及网格整行/单元格复制模式不变。
+- 管理页加载提示只占内容区居中一行文字，不改变标题、操作按钮与底部状态栏；加载完成后不残留占位。
+- 补全浮层示意仅表达「候选包含 ORDER BY 与 BY」，真实浮层样式沿用现有 `.cm-tooltip-autocomplete`，不在本次改样式。
+
+### 覆盖与继承
+
+- 继承 v30 数据源卡片页、顶部对象标签页、v28 壳层几何与 v29 树列对齐；v31 仅增量新增/调整查询结果区、SQL 补全候选与管理页加载等待态。
+- 受影响滚动区域：SQL 查询结果区横向/纵向滚动（`UI-SCROLL-001` 700ms 不回归、宽度不变）；v28/v29 数据源树与命令条滚动、v30 管理页纵向滚动继续生效。适用浅/深主题、1440×900 与 1100×700。
+- 实现摘要：`src/App.tsx`（空闲预取 dbkit）、`src/dbkit/ui/dbIcons.ts`（仅开放 7 类品牌图，vite 入口 JS −42.1%）、`src/dbkit/core/App.ts`（并行初始化、非阻塞数据源同步、网格内原生文本选区放行 Ctrl+C、结果网格选项）、`src/dbkit-mount/DbKitPage.tsx`（挂载前「正在加载数据源…」`role=status`，骨架 `visibility:hidden`）、`src/dbkit/ui/DataGrid.ts`＋`styles/base.css`＋`ui/QueryResultPanel.ts`（`textSelectable` 正文可选字/表头行号不可选；`columnNavigator` 常驻列导航 `‹ 列 a–b / 共 N 列 ›`、约 0.8×可视宽度滚动、两端禁用、溢出才显示；方向键焦点横向滚入；键盘监听改挂可聚焦根节点）、`src/dbkit/core/sqlCompletion.ts`（`ORDER`/`GROUP` 后 `BY` 与低优先级关键字候选）＋`sqlCompletion.test.mjs`。UI-SCROLL-001 仍按 UI-CR049-v1 700ms 由宿主 `scrollbar.ts` 管理，列导航不改变原生滚动条显隐规则与宽度；软件动态三态截图 `docs/Test/screenshots/bug075-077-software/b075-05/06/07-*.png`。设计/软件分离：v31 原型为预期基准，正式实现证据登记于 `docs/Test/REPORT-BUG075-077-软件实现验证.md`（36/36、12 图）。

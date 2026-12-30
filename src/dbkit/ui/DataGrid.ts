@@ -77,6 +77,10 @@ export interface GridOptions {
   pinnedColumns?: string[];
   /** 待提交单元格集合（"row:col" 键）。 */
   dirtyCells?: Set<string>;
+  /** BUG-076：正文单元格允许选中文字（仅 SQL 结果网格启用；表头与行号列仍不可选）。 */
+  textSelectable?: boolean;
+  /** BUG-076：列宽溢出时在网格顶部显示常驻横向滚动控件（列导航）；仅 SQL 结果网格启用。 */
+  columnNavigator?: boolean;
 }
 
 /** 兜底行高/表头高（逻辑px）。真实值运行时取自 base.css 的 --h-row / --h-header，
@@ -166,6 +170,7 @@ export class DataGrid {
   private frozenContext: import("../core/grid-clipboard").GridCopySnapshot | null = null;
   /** 最近一次渲染的可视窗口；滚动不跨窗口时不重建 DOM（否则逐像素滚动会整表闪烁）。 */
   private lastWindow = { first: -1, last: -1, total: -1, cols: -1 };
+  private colNav: { el: HTMLElement; prev: HTMLButtonElement; next: HTMLButtonElement; range: HTMLElement } | null = null;
   /** 滚动渲染的 rAF 合并句柄。 */
   private renderHandle = 0;
 
@@ -178,6 +183,33 @@ export class DataGrid {
 
     this.scroll = document.createElement("div");
     this.scroll.className = "grid-scroll";
+
+    // BUG-076：常驻横向滚动控件（列导航）位于网格上方；仅在列宽溢出且启用时显示，无溢出时不占位。
+    const colNav = document.createElement("div");
+    colNav.className = "grid-col-nav";
+    colNav.setAttribute("role", "group");
+    colNav.setAttribute("aria-label", "结果列横向导航");
+    colNav.hidden = true;
+    const prev = document.createElement("button");
+    prev.type = "button";
+    prev.className = "grid-col-nav-btn";
+    prev.textContent = "‹";
+    prev.setAttribute("aria-label", "向左滚动结果列");
+    const range = document.createElement("span");
+    range.className = "grid-col-nav-range";
+    const next = document.createElement("button");
+    next.type = "button";
+    next.className = "grid-col-nav-btn";
+    next.textContent = "›";
+    next.setAttribute("aria-label", "向右滚动结果列");
+    const hint = document.createElement("span");
+    hint.className = "grid-col-nav-hint";
+    hint.textContent = "常驻列导航；原生滚动条仅在滚动时显示";
+    prev.addEventListener("click", () => this.scrollHorizontally(-1));
+    next.addEventListener("click", () => this.scrollHorizontally(1));
+    colNav.append(prev, range, next, hint);
+    this.colNav = { el: colNav, prev, next, range };
+    this.el.appendChild(colNav);
 
     this.table = document.createElement("table");
     this.table.className = "grid-table";
@@ -193,11 +225,12 @@ export class DataGrid {
     // 键盘导航需要本组件可获得焦点（点击行/单元格后聚焦）
     this.el.tabIndex = 0;
 
-    this.scroll.addEventListener("scroll", () => this.scheduleRenderRows());
+    this.scroll.addEventListener("scroll", () => { this.scheduleRenderRows(); this.updateColumnNavigator(); });
     this.scroll.addEventListener("mousedown", this.onMouseDown);
     this.scroll.addEventListener("dblclick", this.onDoubleClick);
     this.scroll.addEventListener("contextmenu", this.onContextMenu);
-    this.scroll.addEventListener("keydown", this.onKeyDown);
+    // 键盘监听挂到可获得焦点的根节点：点击单元格/列导航时焦点落在 grid-wrap，keydown 不会向子节点 scroll 冒泡。
+    this.el.addEventListener("keydown", this.onKeyDown);
     this.thead.addEventListener("click", this.onHeaderClick);
     this.thead.addEventListener("mousedown", this.onHeaderMouseDown);
     this.thead.addEventListener("mousemove", this.onHeaderHover);
@@ -229,6 +262,7 @@ export class DataGrid {
     this.thead.removeEventListener("mouseleave", this.onHeaderLeave);
     this.thead.removeEventListener("contextmenu", this.onHeaderContextMenu);
     this.thead.removeEventListener("keydown", this.onResizeKeyDown);
+    this.el.removeEventListener("keydown", this.onKeyDown);
     if (this.renderHandle) {
       cancelAnimationFrame(this.renderHandle);
       this.renderHandle = 0;
@@ -291,6 +325,7 @@ export class DataGrid {
       });
     }
     this.opts = { ...this.opts, ...opts };
+    this.el.classList.toggle("grid-text-selectable", !!this.opts.textSelectable);
     if (columnsChanged) {
       // 列宽自适应：按列名与样本数据量宽，至少完整展示列名（不再均分固定宽）。
       this.baseWidths = this.measureColumnWidths();
@@ -373,6 +408,7 @@ export class DataGrid {
     if (opts.readOnly) this.endEdit();
     this.lastWindow = { first: -1, last: -1, total: -1, cols: -1 };
     this.opts = { ...this.opts, ...opts };
+    this.el.classList.toggle("grid-text-selectable", !!this.opts.textSelectable);
     this.renderRows();
   }
 
@@ -505,6 +541,40 @@ export class DataGrid {
     const rowHeader = this.rowHeaderPx();
     this.table.style.setProperty("--grid-row-header-width", `${rowHeader}px`);
     this.table.style.width = `${sum + rowHeader}px`;
+    this.updateColumnNavigator();
+  }
+
+  /**
+   * BUG-076：常驻横向滚动控件状态同步。
+   * 仅在启用且列总宽超出可视宽度时显示；范围按表头与滚动视口的实际交集计算（避让粘性行号列）。
+   */
+  private updateColumnNavigator(): void {
+    const nav = this.colNav;
+    if (!nav) return;
+    const maxScroll = Math.max(0, this.scroll.scrollWidth - this.scroll.clientWidth);
+    const overflow = !!this.opts.columnNavigator && this.opts.columns.length > 0 && maxScroll > 1;
+    nav.el.hidden = !overflow;
+    if (!overflow) return;
+    const headers = Array.from(this.thead.querySelectorAll<HTMLElement>("th[data-col]"));
+    const viewRect = this.scroll.getBoundingClientRect();
+    const leftEdge = viewRect.left + (this.opts.showRowNumbers === false ? 0 : this.rowHeaderPx());
+    const visible: number[] = [];
+    headers.forEach((th, index) => {
+      const rect = th.getBoundingClientRect();
+      if (rect.right > leftEdge + 1 && rect.left < viewRect.right - 1) visible.push(index + 1);
+    });
+    const first = visible.length ? visible[0] : 0;
+    const last = visible.length ? visible[visible.length - 1] : 0;
+    nav.range.textContent = `列 ${first}–${last} / 共 ${headers.length} 列`;
+    nav.prev.disabled = this.scroll.scrollLeft <= 0.5;
+    nav.next.disabled = this.scroll.scrollLeft >= maxScroll - 0.5;
+  }
+
+  /** BUG-076：点击列导航按钮按约 0.8×可视宽度横向滚动（最小 120px）。 */
+  private scrollHorizontally(direction: number): void {
+    const step = Math.max(120, Math.round(this.scroll.clientWidth * 0.8));
+    this.scroll.scrollBy({ left: direction * step, behavior: "auto" });
+    this.updateColumnNavigator();
   }
 
   /** 行号列宽（不显示行号时为 0）。 */
@@ -950,6 +1020,9 @@ export class DataGrid {
   };
 
   private onKeyDown = (e: KeyboardEvent): void => {
+    const target = e.target as HTMLElement | null;
+    // 列导航按钮/输入控件保留自身键盘行为（Tab/方向键/Enter），不驱动单元格焦点。
+    if (target?.closest?.(".grid-col-nav, input, textarea, select")) return;
     if (!this.lastFocused) return;
     const { row, col } = this.lastFocused;
     const total = this.opts.rows.length;
@@ -1029,6 +1102,16 @@ export class DataGrid {
     const viewBottom = viewTop + (this.scroll.clientHeight || 400);
     if (top < viewTop) this.scroll.scrollTop = top;
     else if (bottom > viewBottom) this.scroll.scrollTop = bottom - (this.scroll.clientHeight || 400);
+    // BUG-076：方向键把焦点移到右侧/左侧不可见列时，横向滚动使目标列进入可见区（避让粘性行号列）。
+    const th = this.thead.querySelector<HTMLElement>(`th[data-col="${col}"]`);
+    if (th && this.opts.columnNavigator) {
+      const viewRect = this.scroll.getBoundingClientRect();
+      const cellRect = th.getBoundingClientRect();
+      const leftEdge = viewRect.left + (this.opts.showRowNumbers === false ? 0 : this.rowHeaderPx());
+      if (cellRect.left < leftEdge) this.scroll.scrollLeft -= leftEdge - cellRect.left;
+      else if (cellRect.right > viewRect.right) this.scroll.scrollLeft += cellRect.right - viewRect.right;
+      this.updateColumnNavigator();
+    }
   }
 
   /** 在指定单元格显示编辑输入框。 */

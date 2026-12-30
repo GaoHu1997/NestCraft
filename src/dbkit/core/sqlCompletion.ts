@@ -256,6 +256,9 @@ export function analyzeSqlCompletion(sql: string, cursor: number, data: SqlCompl
     (CLAUSE_WORDS[lastBefore.value.toUpperCase()] !== undefined || openWord.test(lastBefore.value));
   const endsExpression = !!lastBefore && !isOpenWord &&
     (lastBefore.kind === "identifier" || lastBefore.value === ")" || lastBefore.value === "*" || lastBefore.value === "]");
+  // BUG-077：已输入 ORDER / GROUP 但尚未输入 BY 时（如 "ORDER "、"ORDER b"），补全优先提示 BY。
+  const pendingBy = !!lastBefore && lastBefore.kind === "identifier" && !lastBefore.quote &&
+    (lastBefore.value.toUpperCase() === "ORDER" || lastBefore.value.toUpperCase() === "GROUP");
 
   const options: SqlCompletionItem[] = [];
   const seen = new Set<string>();
@@ -315,6 +318,10 @@ export function analyzeSqlCompletion(sql: string, cursor: number, data: SqlCompl
   const addWords = (words: readonly string[], boost: number, type = "keyword") => {
     for (const word of words) add(word, type, undefined, boost, false);
   };
+  // BUG-077：低优先级追加完整关键字候选，保证 ORDER BY 等子句关键字在补全列表中可发现且不挤占字段/表名。
+  const addAllKeywords = () => {
+    for (const keyword of keywords) add(keyword, "keyword", undefined, 0, false);
+  };
   // CASE 不是普通关键字：一次插入完整骨架，光标停在第一个 WHEN 后面。
   const addCaseTemplate = (boost: number) => {
     const label = "CASE";
@@ -332,9 +339,14 @@ export function analyzeSqlCompletion(sql: string, cursor: number, data: SqlCompl
     const owner = (qualifier.length === 1 ? aliases.get(normal(qualifier[0])) : undefined) ?? resolveOwner(qualifier, names, schema, data);
     if (!tableContext && owner) addColumns(owner, 20);
     else addTables(qualifier);
+  } else if (pendingBy) {
+    // BUG-077：ORDER / GROUP 之后先提示 BY；同时保留关键字候选，使 "ORDER o" 等输入仍可看到 ORDER BY。
+    addWords(["BY"], 45);
+    addAllKeywords();
   } else if (tableContext) {
     addTables();
     for (const s of new Set(data.__schemas__ ?? (schema ? [schema] : []))) add(s, "namespace", "命名空间", 5);
+    addAllKeywords();
   } else if (!clause) {
     // 语句开头：只给能开启一条语句的关键字。
     addWords(["SELECT", "INSERT", "UPDATE", "DELETE", "WITH", "CREATE", "ALTER", "DROP", "TRUNCATE", "EXPLAIN", "BEGIN", "COMMIT", "ROLLBACK", "PRAGMA", "VACUUM", "ANALYZE"], 30);
@@ -344,6 +356,7 @@ export function analyzeSqlCompletion(sql: string, cursor: number, data: SqlCompl
       // 表达式已完成：下一步是逗号续列或 FROM 等子句，而不是继续堆字段。
       addWords([",", "FROM", "UNION", "INTO"], 30);
       for (const owner of referenced) addColumns(owner, 5);
+      addAllKeywords();
     } else {
       // SELECT 列表起点：字段、别名、函数、* 与少量列表关键字；不再以表名为主。
       for (const owner of referenced) addColumns(owner, 30);
@@ -351,12 +364,13 @@ export function analyzeSqlCompletion(sql: string, cursor: number, data: SqlCompl
       add("*", "keyword", undefined, 15, false);
       addFunctions(20);
       addWords(["DISTINCT", "ALL", "CASE"], 12);
-      for (const keyword of keywords) add(keyword, "keyword", undefined, 0, false);
+      addAllKeywords();
     }
   } else if (clause === "from" || clause === "join") {
     if (!endsExpression) {
       addTables();
       addWords(["SELECT"], 5);
+      addAllKeywords();
     } else {
       // 表名/别名已写完：先给下一个子句（WHERE/JOIN/GROUP BY…），字段只作低优先级兜底。
       addWords(clause === "join"
@@ -364,6 +378,7 @@ export function analyzeSqlCompletion(sql: string, cursor: number, data: SqlCompl
         : ["WHERE", "JOIN", "LEFT JOIN", "RIGHT JOIN", "INNER JOIN", "FULL JOIN", "CROSS JOIN", "GROUP BY", "ORDER BY", "HAVING", "LIMIT", ",", "UNION"], 30);
       for (const owner of referenced) addColumns(owner, 5);
       addAliases(4);
+      addAllKeywords();
     }
   } else if (clause === "where" || clause === "having" || clause === "on") {
     if (endsExpression) {
@@ -372,44 +387,55 @@ export function analyzeSqlCompletion(sql: string, cursor: number, data: SqlCompl
         ? ["AND", "OR", "JOIN", "LEFT JOIN", "INNER JOIN", "WHERE", "GROUP BY", "ORDER BY", "HAVING", "LIMIT"]
         : clause === "having" ? ["AND", "OR", "ORDER BY", "LIMIT"] : ["AND", "OR", "GROUP BY", "ORDER BY", "HAVING", "LIMIT", "UNION"], 25);
       for (const owner of referenced) addColumns(owner, 3);
+      addAllKeywords();
     } else {
       for (const owner of referenced) addColumns(owner, 30);
       addAliases(25);
       addFunctions(20);
       addWords(["NOT", "EXISTS", "CASE"], 8);
+      addAllKeywords();
     }
   } else if (clause === "group" || clause === "order") {
     if (endsExpression) {
       addWords(clause === "group" ? [",", "HAVING", "ORDER BY", "LIMIT", "UNION"] : [",", "ASC", "DESC", "LIMIT", "OFFSET", "UNION"], 30);
+      addAllKeywords();
     } else {
       for (const owner of referenced) addColumns(owner, 30);
       addAliases(25);
       addFunctions(15);
+      addAllKeywords();
     }
   } else if (clause === "set") {
-    if (endsExpression) addWords(["=", ",", "WHERE", "RETURNING"], 30);
-    else { for (const owner of referenced) addColumns(owner, 30); addFunctions(15); }
+    if (endsExpression) { addWords(["=", ",", "WHERE", "RETURNING"], 30); addAllKeywords(); }
+    else { for (const owner of referenced) addColumns(owner, 30); addFunctions(15); addAllKeywords(); }
   } else if (clause === "values") {
     addWords(["(", "DEFAULT", "NULL"], 20);
+    addAllKeywords();
   } else if (clause === "insert" || clause === "into") {
     addWords(["INTO", "VALUES", "SELECT", "TABLE", "("], 25);
+    addAllKeywords();
   } else if (clause === "update") {
     addWords(["SET"], 30);
+    addAllKeywords();
   } else if (clause === "delete") {
     addWords(["FROM"], 30);
+    addAllKeywords();
   } else if (clause === "union") {
     addWords(["SELECT", "ALL"], 30);
+    addAllKeywords();
   } else if (clause === "with") {
     addWords(["RECURSIVE"], 10);
+    addAllKeywords();
   } else if (clause === "returning") {
     for (const owner of referenced) addColumns(owner, 25);
     add("*", "keyword", undefined, 15, false);
+    addAllKeywords();
   } else {
     for (const owner of referenced) addColumns(owner, 20);
     addAliases(8);
     if (!referenced.size) addTables();
     addFunctions(0);
-    for (const keyword of keywords) add(keyword, "keyword", undefined, 0, false);
+    addAllKeywords();
   }
   return { from, to, options, validFor: tail?.quote ? /^[^`"\]]*$/ : /^[\p{L}\p{N}_$]*$/u };
 }

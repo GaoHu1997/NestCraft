@@ -1162,6 +1162,19 @@
   position: relative;
 }
 
+/* BUG-076：SQL 结果网格正文可选文字；表头与行号列保持不可选。 */
+.dbkit-root .grid-wrap.grid-text-selectable .grid-table tbody td { user-select: text; cursor: text; }
+.dbkit-root .grid-wrap.grid-text-selectable .grid-table tbody td.grid-row-header { user-select: none; cursor: default; }
+
+/* BUG-076：常驻横向滚动控件（列导航）。它不是滚动条：原生滚动条仍按 UI-SCROLL-001 仅在实际滚动时显示。 */
+.dbkit-root .grid-col-nav { height: 30px; flex: 0 0 auto; display: flex; align-items: center; gap: 8px; padding: 0 12px; border-bottom: 1px solid var(--border-subtle); background: var(--bg-surface); color: var(--text-secondary); font-size: var(--fs-12); }
+.dbkit-root .grid-col-nav[hidden] { display: none; }
+.dbkit-root .grid-col-nav-btn { min-width: 24px; height: 22px; padding: 0 6px; border: 1px solid var(--border); border-radius: var(--r-2); background: var(--bg-surface); color: var(--text); cursor: pointer; font: inherit; line-height: 1; }
+.dbkit-root .grid-col-nav-btn:hover:not(:disabled) { background: var(--bg-hover); }
+.dbkit-root .grid-col-nav-btn:disabled { color: var(--text-disabled); opacity: .45; cursor: default; }
+.dbkit-root .grid-col-nav-range { color: var(--text); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.dbkit-root .grid-col-nav-hint { color: var(--text-tertiary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
 .dbkit-root .grid-table {
   border-collapse: separate;
   border-spacing: 0;

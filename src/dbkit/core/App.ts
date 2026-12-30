@@ -459,14 +459,21 @@ export class App {
   // ------------------------------------------------------------ 初始化
 
   async init(): Promise<void> {
-    this.settings = await api.getSettings();
+    // 并行发起只读初始化请求，缩短首次进入管理页的串行 IPC 等待（BUG-075）；结果与错误语义不变。
+    const [settings, connections, groups, favorites, recent] = await Promise.all([
+      api.getSettings(),
+      api.listConnections(),
+      api.listGroups(),
+      api.listFavorites().then((value) => ({ value }), (error: unknown) => ({ error })),
+      api.listRecent(),
+    ]);
+    this.settings = settings;
     this.applySettings();
-
-    this.connections = await api.listConnections();
-    this.groups = await api.listGroups();
-    try { this.favorites = await api.listFavorites(); }
-    catch (e) { this.favoritesError = `收藏不可读取，原文件已保留；修复文件后请重启：${String(e)}`; }
-    this.recent = await api.listRecent();
+    this.connections = connections;
+    this.groups = groups;
+    if ("error" in favorites) this.favoritesError = `收藏不可读取，原文件已保留；修复文件后请重启：${String(favorites.error)}`;
+    else this.favorites = favorites.value;
+    this.recent = recent;
 
     this.menu = new MenuRenderer(this.menuHost, (id) => this.dispatchCommand(id), (id) => this.ribbonDisabled(id));
     // 「设置」以文字项形式置于菜单栏末尾（替代原先的齿轮图标，语义更直白）；WebDAV 同步配置在设置的对应选项卡内。
@@ -529,7 +536,8 @@ export class App {
     });
     void this.reloadScheduleJobs();
     this.setupScheduleTimer();
-    await this.datasourceSync.start();
+    // 后台数据源同步仅用于定时调度，不阻塞首屏挂载完成（BUG-075）；配置读取失败仍在状态栏提示。
+    void this.datasourceSync.start();
     window.addEventListener("beforeunload", () => this.datasourceSync.stop());
     // 更新徽标：探测已有安装包 + 定时检查新版本
     if (!(window as unknown as { __DBKIT_EMBEDDED__?: boolean }).__DBKIT_EMBEDDED__) this.updateBadge.start();
@@ -908,6 +916,13 @@ export class App {
         return;
       }
       const key = e.key.toLowerCase();
+      // BUG-076：SQL 结果网格正文存在非折叠的原生文本选区时，Ctrl/Cmd+C 交还浏览器原生复制，不拦截为网格整行/选区行复制。
+      if (key === "c" && !e.shiftKey) {
+        const selection = window.getSelection();
+        const anchor = selection?.anchorNode ?? null;
+        const anchorEl = anchor instanceof Element ? anchor : anchor?.parentElement ?? null;
+        if (selection && !selection.isCollapsed && selection.toString().length > 0 && anchorEl?.closest(".grid-wrap")) return;
+      }
       if (e.shiftKey) {
         if (key === "s") {
           e.preventDefault();
@@ -11124,6 +11139,8 @@ class QueryTabView extends TabView {
         readOnly: true,
         skipNull: this.app.skipNullState(),
         lined: this.app.showGridLinesState(),
+        textSelectable: true,
+        columnNavigator: true,
       });
       // 结果页重绘后没有选中单元格：面板一并收起，避免残留上一次的焦点内容。
       const preview = this.cellPreviewEl;

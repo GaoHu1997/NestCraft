@@ -364,7 +364,8 @@ export class QueryResultPanel {
     this.grid.setData({ columns: columns.map(c => ({ name: c.name, type: c.data_type, nullable: true, primary_key: false, auto_increment: false })), rows: view.rows.map(row => columns.map(c => text(row[this.snapshot.columns.findIndex(original => original.id === c.id)]))),
       // 有行即可内联编辑；空结果、锁定态与未知回执仍保持只读。
       readOnly: locked || view.tokens.length === 0,
-      selectedRows: new Set(view.tokens.flatMap((token, i) => selected.has(token) ? [i] : [])), rowFlags, lined: true, showRowNumbers: false });
+      selectedRows: new Set(view.tokens.flatMap((token, i) => selected.has(token) ? [i] : [])), rowFlags, lined: true, showRowNumbers: false,
+      textSelectable: true, columnNavigator: true });
     this.status.textContent = `${view.scope} · 完整结果 ${view.total} 行 · 已选 ${selected.size} 行 · 未提交 ${view.dirty + (this.newRow !== null ? 1 : 0)} 行${view.hidden_dirty ? `（${view.hidden_dirty} 行被筛选隐藏，草稿仍保留）` : ""}`;
     const hiddenColumnDirty = [...this.drafts.values()].some(change => change.changes.some(([id]) => this.hidden.has(id))) || (this.newRow !== null && [...this.newRow.keys()].some(id => this.hidden.has(id)));
     this.note.textContent = `${this.snapshot.rows.length < view.total ? `仅当前类型化前缀 ${view.loaded} 行可操作；前缀外 ${view.total - view.loaded} 行保持只读。` : "筛选、排序与复制仅作用于已加载行。"} ${hiddenColumnDirty ? "隐藏列内有未提交值，草稿仍保留。" : ""} ${this.snapshot.editability?.mode === "single_table" ? "编辑须通过后端逐行预览与核验。" : this.snapshot.editability?.reason || "缺少来源证明，保持只读。"} ${view.warnings.join("；")}`;

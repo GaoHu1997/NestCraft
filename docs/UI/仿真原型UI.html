@@ -102,8 +102,9 @@
     // CR-182：AI 会话变更入口、拖动条与统计槽位布局稳定设计。
     resources['chat-composer-cr182'] = 'chat-composer-cr182/index.html';
     // CR-184：数据库数据源列表、表导航与 SQL 工作区静态设计演示（不连接真实数据库）。
-    // CR-191：v28（数据源树通栏到顶、命令条只占右侧工作区上方）；BUG-063：v29（数据源树展开数据库后的节点列对齐，历史）；CR-199：当前设计浏览基准 v30（数据源卡片点击以顶部对象标签页打开，首页保留数据源管理卡片页）；v20/v28/v29 旧稿保留为历史资源。
-    resources['database-cr184'] = 'database-cr184/v30/index.html';
+    // CR-191：v28（数据源树通栏到顶、命令条只占右侧工作区上方）；BUG-063：v29（数据源树展开数据库后节点列对齐，历史）；CR-199：v30（数据源卡片以顶部对象标签页打开，历史）；BUG-075/076/077：当前设计浏览基准 v31（结果网格常驻横向滚动控件、单元格可选字复制、SQL 补全 ORDER BY/BY 候选、管理页轻量加载提示）。
+    resources['database-cr184'] = 'database-cr184/v31/index.html';
+    resources['database-cr184-v30'] = 'database-cr184/v30/index.html';
     resources['database-cr184-v29'] = 'database-cr184/v29/index.html';
     resources['database-cr184-v28'] = 'database-cr184/v28/index.html';
     resources['database-cr184-v20'] = 'database-cr184/index.html';
@@ -228,9 +229,9 @@
       const query = new URLSearchParams(location.search);
       if (query.has('theme')) target.searchParams.set('theme', query.get('theme'));
     }
-    if (scene === 'database-cr184' || scene === 'database-cr184-v29' || scene === 'database-cr184-v28' || scene === 'database-cr184-v20') {
+    if (scene === 'database-cr184' || scene === 'database-cr184-v30' || scene === 'database-cr184-v29' || scene === 'database-cr184-v28' || scene === 'database-cr184-v20') {
       const query = new URLSearchParams(location.search);
-      for (const key of ['layout', 'scene', 'theme', 'guides', 'bare', 'tree', 'open', 'active']) {
+      for (const key of ['layout', 'scene', 'theme', 'guides', 'bare', 'tree', 'open', 'active', 'state']) {
         if (query.has(key)) target.searchParams.set(key, query.get(key));
       }
     }

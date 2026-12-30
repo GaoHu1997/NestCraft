@@ -70,6 +70,27 @@ export default function App() {
     window.addEventListener("app:open-settings", onOpenSettings);
     return () => window.removeEventListener("app:open-settings", onOpenSettings);
   }, [setSettingsOpen]);
+  /* BUG-075：启动后空闲预取数据库模块（页面组件 + dbkit 工作台），首次点击「数据库管理」不再承担
+     整份入口包的取块、解析与求值；预取失败静默，点击时仍按既有懒加载正常加载。 */
+  useEffect(() => {
+    let cancelled = false;
+    const preload = () => {
+      if (cancelled) return;
+      void import("@/dbkit-mount/DbKitPage")
+        .then(() => import("@/dbkit/mount"))
+        .catch(() => {});
+    };
+    const idle = window as typeof window & {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+    if (typeof idle.requestIdleCallback === "function") {
+      const id = idle.requestIdleCallback(preload, { timeout: 3500 });
+      return () => { cancelled = true; idle.cancelIdleCallback?.(id); };
+    }
+    const timer = window.setTimeout(preload, 1200);
+    return () => { cancelled = true; window.clearTimeout(timer); };
+  }, []);
   const [projects, setProjects] = useState<api.Project[]>([]);
   const [libraries, setLibraries] = useState<api.KnowledgeLibrary[]>([]);
   const [hosts, setHosts] = useState<api.ServerHost[]>([]);
