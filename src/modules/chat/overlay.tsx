@@ -74,7 +74,7 @@ export function ChatOverlayProvider({ visible = true, children }: { visible?: bo
         // 真正的浮层切换按钮由自身toggle处理；普通输入区仍是模型浮层外部。
         if (trigger && trigger.dataset.chatOverlayTrigger !== "input") return;
       }
-      // `!` 任务 CLI 指定浮层：外点关闭与 Escape 一样把焦点还给输入框；
+      // `!` 内联标识选择浮层：外点关闭与 Escape 一样把焦点还给输入框；
       // 指针默认动作会在 pointerdown 之后把焦点移到命中目标或 body，故延后一帧仅在焦点落空时恢复。
       const restore = activeOverlay === "!" ? triggerRef.current : null;
       close(activeOverlay === "!");

@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AI 输入框 · UI-CR219-v1（会话输入内联 !&lt;cli&gt; 子智能体标识）</title>
+<link rel="stylesheet" href="../workbench-v4/tokens.css"><link rel="stylesheet" href="../workbench-v4/base.css"><link rel="stylesheet" href="./cr219.css">
+<script defer src="../workbench-v4/scrollbar.js"></script><script defer src="./cr219.js"></script>
+</head><body>
+<header class="review">
+  <a href="../文档/UI-CR219-会话输入内联CLI子智能体标识设计.md">UI-CR219-v1 · 会话输入内联 !&lt;cli&gt; 子智能体标识（仅设计演示，不代表正式软件已实现）</a>
+  <div class="review-ctl">
+    <select id="scene-select" aria-label="场景">
+      <option value="picker-open">输入「测试!」· 打开子智能体选择浮层（单步）</option>
+      <option value="picker-filter">输入「修复!d」· 按关键词过滤到 dsh</option>
+      <option value="picker-empty">输入「测试!zzz」· 无匹配只提示「没有匹配项」</option>
+      <option value="markers">输入「测试!codex，修复!dsh，写报告。」· 多个内联标识</option>
+      <option value="literal">输入「完成了!」继续输入 · 感叹号保留为普通文本</option>
+      <option value="sent">发送后 · 按标识派发 codex／dsh，未标识的写报告由 AI 判定</option>
+      <option value="sent-unmarked">发送后 · 未写任何标识，由 AI 判定不派发</option>
+      <option value="cli-main">CLI 主会话 · 只读说明，不提供候选</option>
+      <option value="no-cli">未配置可用 CLI · 提示并给出配置入口</option>
+    </select>
+    <button id="theme" type="button">切换深色</button>
+  </div>
+</header>
+
+<div class="readouts" id="readouts" aria-label="设计与行为读数">
+  <span class="rd"><b>浮层</b><i id="rd-pop">未打开</i></span>
+  <span class="rd"><b>候选行</b><i id="rd-rows">0</i></span>
+  <span class="rd"><b>空态</b><i id="rd-empty">—</i></span>
+  <span class="rd"><b>识别标识</b><i id="rd-markers">无</i></span>
+  <span class="rd"><b>任务 dock</b><i id="rd-tasks">0（不创建任务）</i></span>
+  <span class="rd"><b>指令块</b><i id="rd-directive">无</i></span>
+  <span class="rd"><b>toast 调用</b><i id="rd-toast">0</i></span>
+  <span class="rd rd--hint">读数来自当前浏览器实际计算，随场景／输入／主题实时更新</span>
+</div>
+
+<main class="stage">
+  <section class="chat-panel" id="chat-panel" aria-label="AI 会话">
+    <header class="chat-head">
+      <div class="chat-head-title"><span class="ws-projtag">▣ 预约服务</span><span class="chat-head-sep">/</span><strong id="chat-title">预订幂等与超时回滚排查</strong></div>
+      <div class="chat-head-actions"><span class="session-kind" id="session-kind">栖造 NestCraft 主代理会话</span></div>
+    </header>
+
+    <div class="chat-body" id="chat-body" data-scrollbar aria-label="会话内容">
+      <div class="chat-stream" id="chat-stream">
+        <article class="turn"><div class="msg-user"><div class="user-bubble">检查预约创建接口在高并发重试下的幂等键校验，顺便确认超时回滚后库存快照是否一致。</div></div>
+          <div class="msg-assistant"><p>已核对预约创建与回滚链路，可以把接下来的工作直接写在一条消息里。</p></div></article>
+        <article class="turn"><div class="msg-user"><div class="user-bubble">我准备在一条消息里写「测试!codex，修复!dsh，写报告。」，别帮我建任务，也不要用任务清单那套。</div></div>
+          <div class="msg-assistant"><p>明白：<code>!</code> 只是输入里的内联标识，和 <code>/</code> 一样直接写在消息正文里；不创建任务、不改任务清单。带标识的任务我按标识派发给对应 CLI 子智能体，没带标识的（如「写报告」）由我判断是否派发。</p></div></article>
+      </div>
+      <div class="chat-stream-sent" id="sent-stream" hidden></div>
+    </div>
+
+    <div class="chat-composer-wrap" id="composer-wrap">
+      <div class="chat-composer-input" id="composer-input">
+
+        <div class="chat-refpop chat-clipop" id="pop-excl" role="dialog" aria-label="选择子智能体" hidden>
+          <div class="chat-refpop-head">
+            <span>!</span>
+            <b class="clipop-title">选择子智能体</b>
+            <span class="clipop-query" id="excl-query"></span>
+            <button class="chat-refpop-close" type="button" data-close="excl" aria-label="关闭子智能体选择浮层">×</button>
+          </div>
+          <div class="chat-refpop-body" id="body-excl" data-scrollbar></div>
+          <div class="chat-refpop-foot" id="excl-foot"></div>
+        </div>
+
+        <div class="chat-workspace" id="workspace-line">
+          <div class="chat-ws-left"><button class="chat-ws-place" type="button">▣ <span>本地</span>⌄</button><span class="ws-projtag ws-projtag--inline">▣ 预约服务</span></div>
+          <div class="chat-ws-detail">
+            <button class="chat-ws-changes-toggle" type="button" id="changes-toggle"><span class="chat-ws-changes-summary"><span>106个文件已更改</span><span class="chat-ws-stat-add">+13.1k</span><span class="chat-ws-stat-del">-23</span></span></button>
+            <button class="chat-ws-branch" type="button">⌘ feature/booking-idempotency⌄</button>
+          </div>
+        </div>
+
+        <div class="chat-composer" id="composer-card">
+          <textarea class="chat-ta" id="chat-ta" rows="2" placeholder="描述你想构建的内容，/ 调用指令，@ 文件或对话" aria-label="会话输入"></textarea>
+          <div class="chat-tools">
+            <div class="chat-tools-left">
+              <button class="chat-ctl-chip icon-only" id="btn-plus" type="button" title="添加" aria-label="添加">＋</button>
+              <span class="chat-tool-divider"></span>
+              <button class="chat-ctl-chip" type="button">栖造</button>
+              <button class="chat-ctl-chip" type="button">⛨ 受限</button>
+              <button class="chat-ctl-chip icon-only" id="btn-at" type="button" title="引用" aria-label="引用" aria-haspopup="dialog" aria-expanded="false">@</button>
+              <button class="chat-ctl-chip icon-only" id="btn-slash" type="button" title="能力与指令" aria-label="能力与指令" aria-haspopup="dialog" aria-expanded="false">/</button>
+            </div>
+            <div class="chat-tools-right"><button class="chat-ctl-chip" type="button">GPT-6.1 · High⌄</button><button class="chat-send" type="button" id="btn-send" aria-label="发送">↑</button></div>
+          </div>
+        </div>
+      </div>
+      <div class="chat-stats-slot" id="stats-slot"><div class="chat-stats cr074-stats"><button class="chat-stat-btn" type="button"><span class="chat-stat-dot"></span>会话 12 轮 36 步 · 24 tok/s</button><button class="chat-stat-btn" type="button"><span class="chat-stat-dot"></span>token 22K · 缓存 60%</button><button class="chat-stat-btn" type="button"><span class="chat-stat-dot"></span>上下文 30%</button></div></div>
+    </div>
+  </section>
+</main>
+
+<div class="excl-note" id="excl-note" role="status" hidden></div>
+<div class="toast" id="toast" role="status" hidden></div>
+</body></html>

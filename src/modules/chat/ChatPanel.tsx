@@ -27,7 +27,6 @@ import { projectSessionStats, parseSessionStatsSnapshot } from "./sessionStats";
 import type { PersistentSessionStats } from "./sessionStats";
 import { GoalBar, TodoPanel } from "./ChatDock";
 import { emptyPlan, projectPlan } from "./sessionPlan";
-import type { PlanItem } from "./sessionPlan";
 import { ChatOverlayProvider, useChatOverlay } from "./overlay";
 import { ReadingColumnHandles, useReadingColumn } from "./reading-column";
 import { notifyChatSessionsChanged, onChatSessionsChanged } from "./sessionEvents";
@@ -309,28 +308,6 @@ export function inSessionScope(
   return !s.projectId && !s.serverId;
 }
 
-const EMPTY_TASK_CLI: Record<string, string> = {};
-
-/**
- * CR-215：把仍待处理（pending）且已指定且当前可用的 CLI 的任务整理为随消息发送的文本指令块。
- * 任务编号与任务 dock 同序（含已完成任务占位）；任务文本截断 200 字符；无有效条目返回空串。
- */
-export function buildTaskCliDirective(
-  tasks: PlanItem[],
-  assignments: Record<string, string>,
-  availableCli: (cliId: string) => boolean = () => true,
-): string {
-  const lines: string[] = [];
-  tasks.forEach((task, index) => {
-    if (task.state !== "pending") return;
-    const cliId = assignments[task.id];
-    if (!cliId || !availableCli(cliId)) return;
-    const text = task.text.length > 200 ? `${task.text.slice(0, 200)}…` : task.text;
-    lines.push(`- 任务${index + 1}「${text}」：由 ${cliId} 执行`);
-  });
-  return lines.length ? `[任务执行 CLI 指定]\n${lines.join("\n")}` : "";
-}
-
 function Panel(props: PanelProps) {
   const toast = useToast();
   const overlay = useChatOverlay();
@@ -564,48 +541,7 @@ function Panel(props: PanelProps) {
     return () => { ++actionReq.current; };
   }, [cur?.id, scope, runningIds.length]);
   const curRt = cur ? getRuntime(cur.id) : null;
-  // CR-215：任务→CLI 指定为当前会话内存状态（不落库、不改 runner/cliId/草稿/模型/权限，不跨重启恢复）。
-  const taskCliStore = useRef(new Map<string, Record<string, string>>());
-  const [, bumpTaskCli] = useState(0);
-  const taskCliKey = cur?.id ?? `${scope}:new`;
-  const taskCliAssignments = taskCliStore.current.get(taskCliKey) ?? EMPTY_TASK_CLI;
-  const taskCliTasks: PlanItem[] = curRt ? [...curRt.plan.tasks.values(), ...curRt.plan.todos] : [];
-  const taskCliTaskKey = taskCliTasks.map(task => task.id).join("\u0001");
-  const assignTaskCli = (taskId: string, cliId: string | null) => {
-    const stored = { ...(taskCliStore.current.get(taskCliKey) ?? {}) };
-    if (cliId) stored[taskId] = cliId;
-    else delete stored[taskId];
-    if (Object.keys(stored).length) taskCliStore.current.set(taskCliKey, stored);
-    else taskCliStore.current.delete(taskCliKey);
-    bumpTaskCli(value => value + 1);
-  };
   const openCliSettings = () => { window.dispatchEvent(new CustomEvent("app:open-settings", { detail: { tab: "sdk" } })); };
-  // 任务从当前清单消失（投影变化或全部移除）时清理其指定；加载中的瞬时空清单不清理。
-  useEffect(() => {
-    const sid = cur?.id;
-    const stored = sid ? taskCliStore.current.get(sid) : undefined;
-    if (!sid || !stored) return;
-    if (!taskCliTasks.length && msgs.length === 0) return;
-    const valid = new Set(taskCliTasks.map(task => task.id));
-    const kept = Object.fromEntries(Object.entries(stored).filter(([id]) => valid.has(id)));
-    if (Object.keys(kept).length === Object.keys(stored).length) return;
-    if (Object.keys(kept).length) taskCliStore.current.set(sid, kept);
-    else taskCliStore.current.delete(sid);
-    bumpTaskCli(value => value + 1);
-  }, [cur?.id, taskCliTaskKey, msgs.length]);
-  // 发送时按仍待处理任务的当前指定附加指令块；无有效指定时原样返回。
-  const withTaskCliDirective = (text: string): string => {
-    const sid = currentIdRef.current ?? curRef.current?.id ?? null;
-    const runtime = sid ? getRuntime(sid) : null;
-    if (!runtime) return text;
-    const tasks = [...runtime.plan.tasks.values(), ...runtime.plan.todos];
-    const assignments = taskCliStore.current.get(sid ?? "") ?? EMPTY_TASK_CLI;
-    if (!tasks.length || !Object.keys(assignments).length) return text;
-    const available = new Set(cliCands.map(candidate => candidate.id));
-    const directive = buildTaskCliDirective(tasks, assignments, id => available.has(id));
-    return directive ? `${text}\n\n${directive}` : text;
-  };
-  const taskCliLabel = (cliId: string) => cliCands.find(candidate => candidate.id === cliId)?.id ?? cliId;
   const running = !!cur && runningIds.includes(cur.id);
   const worktreeCreationFailed = worktreeStatus?.state === "planned" && worktreeFailureKey === worktreeKey && !running;
   // J08：working 绑定本轮发送代次；本轮已结算即收起，不等待后端彻底静止或 assistant 消息创建。
@@ -2455,7 +2391,7 @@ function Panel(props: PanelProps) {
         const saved = await persistProjectDraftNow(props.projectId, scope, payload);
         if (!canDispatch(first)) return;
         if (!saved) throw new Error("项目草稿保存失败，未发送");
-        const prepared = await enrichSendRefs(withTaskCliDirective(text), attempt.refs);
+        const prepared = await enrichSendRefs(text, attempt.refs);
         if (!canDispatch(first)) return;
         if (!prepared.ok) throw new Error(prepared.message);
         first.promoting = true;
@@ -2567,7 +2503,7 @@ function Panel(props: PanelProps) {
     snapshot.textRevision = draftVersions.get(key) ?? 0;
     snapshot.composerRevision = composerDraftRevision(key);
     void saveDraftNow(targetScope);
-    const ok = await performSend(withTaskCliDirective(text), snapshot.refs, snapshot.atts, () => {}, snapshot);
+    const ok = await performSend(text, snapshot.refs, snapshot.atts, () => {}, snapshot);
     if (ok || snapshot.accepted) return true;
     const targetKey = snapshot.draftKey;
     const current = { scope: snapshot.scope, sessionId: snapshot.sessionId, draftKey: targetKey,
@@ -3210,7 +3146,7 @@ function Panel(props: PanelProps) {
         if (process) { process.open = true; process.scrollIntoView({ block: "nearest" }); }
       }} />}
       {cur && curRt && <>
-        <TodoPanel items={[...curRt.plan.tasks.values(), ...curRt.plan.todos]} expanded={curRt.todoExpanded} onToggle={() => { curRt.todoExpanded = !curRt.todoExpanded; bumpRt(); }} assignments={taskCliAssignments} cliLabel={taskCliLabel} />
+        <TodoPanel items={[...curRt.plan.tasks.values(), ...curRt.plan.todos]} expanded={curRt.todoExpanded} onToggle={() => { curRt.todoExpanded = !curRt.todoExpanded; bumpRt(); }} />
         {curRt.goal && curRt.goal.state !== "cancelled" && curRt.goal.state !== "complete" && <GoalBar key={curRt.goal.id} goal={curRt.goal} disarmed={!curRt.goalArmed} onEdit={text => { setGoal(cur.id, text); bumpRt(); }} onStateChange={state => { updateGoalState(cur.id, state); bumpRt(); }} onCleared={() => { composerFocusAfterClear.current = { sid: cur.id, scope }; }} />}
       </>}
       {queued > 0 && <ChatQueuePanel
@@ -3231,7 +3167,7 @@ function Panel(props: PanelProps) {
         pendingDecision={!!approvalBusy[approvalKey(currentApproval)]} error={approvalErrors[approvalKey(currentApproval)]}
         onDecide={decision => void decideApproval(currentApproval, decision)} onStop={() => void stopSend()} />}
       <div className="chat-composer-input" hidden={!!currentApproval}>
-        <Composer taskCli={{ tasks: taskCliTasks, assignments: taskCliAssignments, cliCandidates: cliCands, sessionRunner: currentRunner, onAssignTaskCli: assignTaskCli, onOpenCliSettings: openCliSettings }} visionEnabled={dynamicVisionEnabled} scopeKey={`${scope}:${cur?.id ?? "new"}`} rootUri={props.rootUri} projectId={props.projectId} office={props.office} officeFiles={props.officeFiles} sessions={sessions} serverId={props.serverId} value={draft} streaming={running || !!pendingFirst} firstPending={!!pendingFirst} disabled={composerLocked} suspended={!!currentApproval} editingMessage={!!editingMsg} runner={currentRunner} workspaceChanges={cur && props.projectId && !props.office ? <WorkspaceChangesBar sessionId={cur.id} projectId={props.projectId} rootUri={props.rootUri} summary={wsChanges} loading={wsState.loading} error={wsState.error} onRefresh={() => refreshWorkspaceChanges(cur.id, scope)} /> : undefined} hat={{ gitStatus: visibleWorkspaceGit?.status, branches: visibleWorkspaceGit?.branches ?? [], worktree: worktreeStatus, projectTag: props.projectInfo ?? null, creating: running && worktreeStatus?.state === "planned", creationFailed: worktreeCreationFailed, locked: executionLocked || cfgBusy, onWorktreeChange: changeWorktree, onCopyWorktree: copyWorktree }} cliId={currentCliId} onCreateGoal={text => { void createGoal(text); }} onOpenGoal={() => setGoalDraft("")} onOpenSearchGrant={() => setSearchGrantOpen(true)} onChange={onDraftChange} onSend={async (text, refs, atts) => { const ok = await (ordinaryProjectDraft && !currentIdRef.current ? submitFirst : startSend)(text, refs, atts); if (ok && editingMsgRef.current) { editingMsgRef.current = null; setEditingMsg(null); } return ok; }} onStop={stopSend} renderControls={({ add, send }) => <ModelPicker addControl={add} sendControl={send} cliId={currentCliId} providerId={displayedProvider} modelId={displayedModel} effort={displayedEffort} cliCandidates={cliCands} models={models} permissionId={currentPermission} locked={executionLocked || cfgBusy || retiredSession} onChange={applyCfg} runner={currentRunner} onRuntimeChange={target => { void switchRuntime(target); }} platformPermission={platformPermission} onPlatformPermissionChange={permissionId => { void applyCfg({ permissionId }); }} />} onSessionSearch={async (q: string) => (await api.chatSessionsPage({ ...(props.projectId ? { projectId: props.projectId } : {}), ...(props.serverId ? { serverId: props.serverId } : {}), ...(q.trim() ? { keyword: q.trim() } : {}), limit: 20 })).items} />
+        <Composer cliMarker={{ candidates: cliCands, sessionRunner: currentRunner, onOpenCliSettings: openCliSettings }} visionEnabled={dynamicVisionEnabled} scopeKey={`${scope}:${cur?.id ?? "new"}`} rootUri={props.rootUri} projectId={props.projectId} office={props.office} officeFiles={props.officeFiles} sessions={sessions} serverId={props.serverId} value={draft} streaming={running || !!pendingFirst} firstPending={!!pendingFirst} disabled={composerLocked} suspended={!!currentApproval} editingMessage={!!editingMsg} runner={currentRunner} workspaceChanges={cur && props.projectId && !props.office ? <WorkspaceChangesBar sessionId={cur.id} projectId={props.projectId} rootUri={props.rootUri} summary={wsChanges} loading={wsState.loading} error={wsState.error} onRefresh={() => refreshWorkspaceChanges(cur.id, scope)} /> : undefined} hat={{ gitStatus: visibleWorkspaceGit?.status, branches: visibleWorkspaceGit?.branches ?? [], worktree: worktreeStatus, projectTag: props.projectInfo ?? null, creating: running && worktreeStatus?.state === "planned", creationFailed: worktreeCreationFailed, locked: executionLocked || cfgBusy, onWorktreeChange: changeWorktree, onCopyWorktree: copyWorktree }} cliId={currentCliId} onCreateGoal={text => { void createGoal(text); }} onOpenGoal={() => setGoalDraft("")} onOpenSearchGrant={() => setSearchGrantOpen(true)} onChange={onDraftChange} onSend={async (text, refs, atts) => { const ok = await (ordinaryProjectDraft && !currentIdRef.current ? submitFirst : startSend)(text, refs, atts); if (ok && editingMsgRef.current) { editingMsgRef.current = null; setEditingMsg(null); } return ok; }} onStop={stopSend} renderControls={({ add, send }) => <ModelPicker addControl={add} sendControl={send} cliId={currentCliId} providerId={displayedProvider} modelId={displayedModel} effort={displayedEffort} cliCandidates={cliCands} models={models} permissionId={currentPermission} locked={executionLocked || cfgBusy || retiredSession} onChange={applyCfg} runner={currentRunner} onRuntimeChange={target => { void switchRuntime(target); }} platformPermission={platformPermission} onPlatformPermissionChange={permissionId => { void applyCfg({ permissionId }); }} />} onSessionSearch={async (q: string) => (await api.chatSessionsPage({ ...(props.projectId ? { projectId: props.projectId } : {}), ...(props.serverId ? { serverId: props.serverId } : {}), ...(q.trim() ? { keyword: q.trim() } : {}), limit: 20 })).items} />
       </div>
 
       {goalDraft !== null && <Modal title="创建目标" onClose={() => setGoalDraft(null)} footer={<>

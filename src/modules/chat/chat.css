@@ -856,37 +856,24 @@ html[data-theme='dark'] .chat-agent-brand-mark:is([data-display-cli='codex'],[da
 .chat-retry-copy:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; border-radius: 4px; }
 @media (prefers-reduced-motion: reduce) { .chat-retry-glyph { animation: none; } }
 
-/* ===== CR-215 第 3 项：! 任务 CLI 指定浮层、输入区任务 chip（设计基线 UI-CR215-v2） ===== */
-.chat-composer-wrap .chat-composer > .chat-task-chips { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 9px 10px 0; }
-.chat-task-chips[hidden] { display: none; }
-.chat-task-chip { display: inline-flex; align-items: center; gap: 5px; height: 24px; padding: 0 4px 0 8px; border-radius: 999px; border: 1px solid var(--primary-line, var(--primary)); background: var(--primary-soft); color: var(--primary-strong); font-size: 11px; max-width: 100%; min-width: 0; }
-.chat-task-chip b { font-family: var(--mono); font-weight: 700; }
-.chat-task-chip .chip-cli { font-family: var(--mono); font-weight: 600; }
-.chat-task-chip .chip-task { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 150px; }
-.chat-task-chip-x { width: 18px; height: 18px; flex: 0 0 18px; border: 0; border-radius: 50%; background: transparent; color: inherit; font-size: 12px; line-height: 1; display: inline-grid; place-items: center; cursor: pointer; padding: 0; }
-.chat-task-chip-x:hover { background: var(--surface-3, var(--hover-bg)); color: var(--ink); }
-.chat-taskclipop .chat-refpop-head { gap: 6px; }
-.chat-taskclipop .chat-refpop-head > span:first-child { flex: 0 0 auto; font-family: var(--mono); color: var(--muted); }
-.chat-taskclipop .chat-refpop-head b.excl-title { color: var(--ink); font-size: 12px; font-weight: 600; white-space: nowrap; }
-.excl-sub { flex: 1 1 auto; min-width: 0; font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.chat-taskclipop .chat-refpop-close { width: 20px; height: 20px; flex: 0 0 20px; border: 0; border-radius: 5px; background: transparent; color: var(--muted); font-size: 13px; line-height: 1; display: inline-grid; place-items: center; cursor: pointer; }
-.chat-taskclipop .chat-refpop-close:hover { background: var(--surface-3, var(--hover-bg)); color: var(--ink); }
-.chat-taskclipop .task-row { gap: 8px; padding: 7px 8px; border-radius: 7px; }
-.chat-taskclipop .task-num { flex: 0 0 auto; font-family: var(--mono); font-size: 10.5px; color: var(--muted); background: var(--surface-2); border: 1px solid var(--line-soft); border-radius: 4px; padding: 0 5px; line-height: 16px; }
-.chat-taskclipop .task-main { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
-.chat-taskclipop .task-main b { font-size: 12px; font-weight: 500; color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; line-height: 1.3; }
-.chat-taskclipop .task-main span { font-size: 10.5px; color: var(--muted); line-height: 1.25; }
-.chat-taskclipop .task-assigned { flex: 0 0 auto; display: inline-flex; align-items: center; gap: 4px; height: 20px; padding: 0 7px; border-radius: 999px; border: 1px solid var(--primary-line, var(--primary)); background: var(--primary-soft); color: var(--primary-strong); font-size: 10.5px; font-family: var(--mono); }
-.chat-taskclipop .task-arrow { flex: 0 0 auto; color: var(--muted-2, var(--muted)); font-size: 12px; }
-.chat-taskclipop .excl-row { gap: 9px; padding: 7px 8px; border-radius: 7px; }
-.chat-taskclipop .excl-row .cli-logo { width: 20px; height: 20px; flex: 0 0 20px; display: inline-grid; place-items: center; border-radius: 6px; background: var(--surface-3, var(--hover-bg)); color: var(--ink-2, var(--ink)); font-size: 12px; }
-.chat-taskclipop .excl-row[aria-pressed="true"] .cli-logo { background: var(--primary-soft); color: var(--primary-strong); }
-.chat-taskclipop .excl-main { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
-.chat-taskclipop .excl-main b { font-size: 12px; font-weight: 600; color: var(--ink); display: flex; align-items: center; gap: 6px; line-height: 1.3; }
-.chat-taskclipop .excl-main b small { font-size: 9.5px; font-weight: 500; color: var(--muted); background: var(--surface-2); border: 1px solid var(--line-soft); border-radius: 4px; padding: 0 4px; line-height: 14px; }
-.chat-taskclipop .excl-main > span { font-size: 10.5px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; line-height: 1.25; }
-.chat-taskclipop .excl-state { display: inline-flex; align-items: center; gap: 8px; flex: 0 0 auto; font-size: 10.5px; color: var(--muted); }
-.chat-taskclipop .excl-check { color: var(--primary-strong); font-size: 13px; width: 14px; text-align: center; }
-.chat-taskclipop .excl-cancel { border-top: 1px solid var(--line-soft); margin-top: 4px; padding-top: 4px; }
-.chat-taskclipop .excl-back { border: 0; background: transparent; color: var(--primary-strong); font-size: 11px; padding: 4px 8px 6px; text-align: left; cursor: pointer; align-self: flex-start; width: fit-content; line-height: 1.4; }
-.chat-taskclipop .excl-lock { display: flex; align-items: flex-start; gap: 6px; margin: 4px 4px 0; padding: 7px 9px; border-radius: 7px; background: var(--surface-2); font-size: 11px; line-height: 1.55; color: var(--muted); }
+/* ===== CR-219：会话输入内联 !<cli> 子智能体标识（设计基线 UI-CR219-v1） ===== */
+.chat-clipop { max-height: 340px; }
+.chat-clipop .chat-refpop-head { gap: 6px; }
+.chat-clipop .chat-refpop-head > span:first-child { flex: 0 0 auto; font-family: var(--mono); color: var(--muted); }
+.chat-clipop .clipop-title { color: var(--ink); font-size: 12px; font-weight: 600; white-space: nowrap; }
+.clipop-query { flex: 1 1 auto; min-width: 0; font-size: 11px; color: var(--muted); font-family: var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chat-clipop .chat-refpop-close { width: 20px; height: 20px; flex: 0 0 20px; border: 0; border-radius: 5px; background: transparent; color: var(--muted); font-size: 13px; line-height: 1; display: inline-grid; place-items: center; cursor: pointer; }
+.chat-clipop .chat-refpop-close:hover { background: var(--surface-3, var(--hover-bg)); color: var(--ink); }
+.chat-refpop-foot { flex: 0 0 auto; border-top: 1px solid var(--line-soft); padding: 6px 8px 2px; font-size: 10.5px; line-height: 1.5; color: var(--muted); }
+.chat-clipop .chat-refpop-body { padding: 4px 4px 6px; }
+.chat-clipop .clipop-row { gap: 9px; padding: 5px 8px; border-radius: 7px; }
+.chat-clipop .clipop-row .cli-logo { width: 22px; height: 22px; flex: 0 0 22px; display: inline-grid; place-items: center; border-radius: 6px; background: var(--surface-3, var(--hover-bg)); color: var(--ink-2, var(--ink)); font-size: 11px; }
+.clipop-main { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.clipop-main b { font-size: 12px; font-weight: 600; color: var(--ink); line-height: 1.35; display: flex; align-items: center; gap: 6px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.clipop-main > span { font-size: 10.5px; color: var(--muted); line-height: 1.35; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.clipop-insert { flex: 0 0 auto; font-family: var(--mono); font-size: 10.5px; color: var(--muted); }
+.chat-clipop .clipop-row:hover .clipop-insert, .chat-clipop .clipop-row:focus .clipop-insert { color: var(--primary-strong); }
+.clipop-lock { display: flex; align-items: flex-start; gap: 6px; margin: 4px; padding: 8px 9px; border-radius: 7px; background: var(--surface-2); font-size: 11.5px; line-height: 1.6; color: var(--muted); }
+.chat-clipop .clipop-settings { margin-top: 2px; }
+.chat-clipop .clipop-settings .name { flex: 0 0 auto; font-weight: 600; }
+.chat-clipop .clipop-settings .sub { flex: 1 1 auto; min-width: 0; color: var(--muted); font-size: 11px; font-family: var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

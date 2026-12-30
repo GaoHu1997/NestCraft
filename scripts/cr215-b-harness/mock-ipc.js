@@ -1,11 +1,12 @@
-/* CR-215 第 3 项（FEAT-025／STORY-129）软件隔离验证：浏览器内合成后端。
-   真实 ChatPanel / Composer（TaskCliPopover + ReferencePopover）/ TodoPanel / ModelPicker + 真实 CSS + 合成 __ipc。
-   查询参数：plan=pending|with-completed|empty；session=platform|cli；cli=full|empty；theme=light|dark。 */
+/* CR-219（FEAT-025／STORY-129）软件隔离验证：浏览器内合成后端（复用并扩展 CR-215 夹具）。
+   真实 ChatPanel / Composer（CliMarkerPopover + ReferencePopover）/ TodoPanel / ModelPicker + 真实 CSS + 合成 __ipc。
+   查询参数：plan=pending|with-completed|empty；session=platform|cli；cli=full|empty；theme=light|dark；draft=1（普通项目首发草稿，无既有会话）。 */
 (() => {
   const qs = new URLSearchParams(location.search);
   const planMode = qs.get("plan") || "pending";
   const sessionMode = qs.get("session") || "platform";
   const cliMode = qs.get("cli") || "full";
+  const draftMode = qs.get("draft") === "1";
   const now = Date.now();
   const hour = 3600 * 1000;
   let seq = 0;
@@ -26,8 +27,8 @@
     pinnedAt: 0, runner: "platform", permissionMode: "platform:limited", archivedAt: 0, running: false, ...extra,
   });
 
-  // 列表按 pinnedAt 优先、再按 updatedAt 倒序：s-pin 始终首个自动打开。
-  const sessions = [
+  // 列表按 pinnedAt 优先、再按 updatedAt 倒序：s-pin 始终首个自动打开；draft=1 模拟普通项目尚无会话的首发草稿。
+  const sessions = draftMode ? [] : [
     sessionMode === "cli"
       ? mkSession("s-pin", "p1", "置顶：修复登录会话超时", 1, { pinnedAt: now - 5000, runner: "cli", cliId: "codex", permissionMode: "default" })
       : mkSession("s-pin", "p1", "置顶：修复登录会话超时", 1, { pinnedAt: now - 5000 }),
@@ -92,7 +93,7 @@
     { id: "dsh", package: "@deepseek/harness", enabled: false, installState: "installed", version: "1.0.0", path: "/synth/bin/dsh" },
   ];
 
-  const db = { projects, defaultProject, sessions, messages, settings, calls: [], sent: [], sessionUpdates: [] };
+  const db = { projects, defaultProject, sessions, messages, settings, projectDrafts: {}, calls: [], sent: [], sessionUpdates: [] };
   window.__db = db;
   window.__TAURI_INTERNALS__ = {};
   const copy = (v) => JSON.parse(JSON.stringify(v));
@@ -173,10 +174,33 @@
       }
       case "chat_session_generate_title": { const s = findSession(args.id); return meta(s); }
       case "chat_session_delete": { const idx = db.sessions.findIndex((s) => s.id === args.id); if (idx >= 0) db.sessions.splice(idx, 1); return null; }
-      case "chat_new_draft_get":
-      case "chat_new_draft_save":
-      case "chat_new_draft_clear":
-      case "chat_session_promote_draft":
+      case "chat_new_draft_get": return db.projectDrafts[args.projectId] ? copy(db.projectDrafts[args.projectId]) : null;
+      case "chat_new_draft_save": {
+        const current = db.projectDrafts[args.projectId] || null;
+        const draft = args.draft || {};
+        const empty = !String(draft.text || "").trim() && !(draft.refs || []).length && !(draft.atts || []).length;
+        if (empty) { delete db.projectDrafts[args.projectId]; return null; }
+        const saved = { ...copy(draft), revision: Math.max(Date.now(), (current ? current.revision : 0) + 1) };
+        db.projectDrafts[args.projectId] = saved;
+        return copy(saved);
+      }
+      case "chat_new_draft_clear": delete db.projectDrafts[args.projectId]; return null;
+      case "chat_session_promote_draft": {
+        const draft = db.projectDrafts[args.projectId];
+        if (!draft) throw new Error("new_draft_missing");
+        if (args.expectedRevision != null && args.expectedRevision !== draft.revision) throw new Error("new_draft_revision_conflict");
+        const runner = args.runner || "platform";
+        const created = mkSession("promoted-" + (++seq), args.projectId, "新会话", 0, {
+          createdAt: Date.now(), updatedAt: Date.now(), messageCount: 0, runner,
+          cliId: runner === "cli" ? (args.cliId || "codex") : null,
+          providerId: args.providerId || "p", modelId: args.modelId || "fixture-model", effort: args.effort || "low",
+          permissionMode: "platform:limited", pinnedAt: 0,
+        });
+        db.sessions.push(created);
+        db.messages.set(created.id, []);
+        delete db.projectDrafts[args.projectId];
+        return meta(created);
+      }
       case "chat_noop": return null;
       case "chat_session_set_permission": {
         const s = findSession(args.id);
@@ -195,7 +219,7 @@
         s.messageCount = list.length;
         s.updatedAt = Date.now();
         const channel = args.channel;
-        const reply = "已收到任务执行 CLI 指定，将按任务分别派发独立子智能体。";
+        const reply = "已收到消息，将按消息内容与内联标识处理。";
         setTimeout(() => {
           try {
             channel?.onmessage?.({ type: "turnAccepted", userMessageId: "acc-" + n });

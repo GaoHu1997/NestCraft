@@ -1,5 +1,5 @@
-// CR-215 第 3 项（FEAT-025／STORY-129）软件隔离验证夹具：
-// 真实 ChatPanel / Composer（! 两步浮层与任务 chip）/ TodoPanel + 真实 CSS + 合成 __ipc。
+// CR-219（FEAT-025／STORY-129）软件隔离验证夹具（复用 CR-215 夹具壳）：
+// 真实 ChatPanel / Composer（! 单步内联标识浮层）/ TodoPanel + 真实 CSS + 合成 __ipc。
 import React from "react";
 import { createRoot } from "react-dom/client";
 import { AppProvider } from "@/store/app";

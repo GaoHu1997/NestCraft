@@ -13,15 +13,21 @@ import { getComposerDraft as getDraft, setComposerDraft as setDraft, subscribeCo
 export { migrateComposerDraft, clearComposerDraft, restoreComposerDraft } from "./sendDraftState";
 import "./composer-reference.css";
 
-function detectTrigger(value: string, caret: number) {
+function detectTrigger(value: string, caret: number, cliIds: string[] = []) {
   const before = value.slice(0, caret);
   const at = /(?:^|\s)@(?:"([^"\n]*)|([^\s@"]*))$/u.exec(before);
   if (at) return { kind: "@" as const, query: at[1] ?? at[2], from: at.index + at[0].indexOf("@") };
   const slash = /(?:^|[\s(\[{:：，、])\/([^\s/@]*)$/u.exec(before);
   if (slash && !/(?:\S:\/\/|https?:)\S*$/iu.test(before)) return { kind: "/" as const, query: slash[1], from: slash.index + slash[0].indexOf("/") };
-  // CR-215：行首或空白后 ! 触发任务 CLI 指定浮层；句末感叹号（如「完成了!」）前为文字不触发。
-  const excl = /(?:^|[\s(\[{:：，、])!([^\s!]*)$/u.exec(before);
-  if (excl) return { kind: "!" as const, query: excl[1], from: excl.index + excl[0].indexOf("!") };
+  // CR-219：输入框内联 !<cli> 子智能体标识。光标位于已有标识中间时不触发；
+  // 行首、空白后或文字后（如「测试!」）均可触发；已完整匹配可用 CLI id（含刚插入的 !codex）时不重复弹层。
+  if (/^[A-Za-z0-9_-]/.test(value.slice(caret))) return null;
+  const excl = /(?<!!)!([A-Za-z0-9_-]*)$/u.exec(before);
+  if (excl) {
+    const query = excl[1];
+    if (query && cliIds.some(id => id.toLowerCase() === query.toLowerCase())) return null;
+    return { kind: "!" as const, query, from: excl.index + excl[0].indexOf("!") };
+  }
   return null;
 }
 
@@ -29,19 +35,12 @@ function visibleReferenceRows(root: ParentNode | null | undefined) {
   return Array.from(root?.querySelectorAll<HTMLButtonElement>("button.chat-ref-row:not(:disabled)") ?? []).filter(row => row.getClientRects().length && !row.closest("details:not([open])"));
 }
 
-/** CR-215：任务级 CLI 指定（会话内存状态由 ChatPanel 持有；不落库、不改 runner/cliId）。 */
-export interface TaskCliConfig {
-  tasks: PlanItem[];
-  assignments: Record<string, string>;
-  cliCandidates: SdkState[];
+/** CR-219：输入框内联 !<cli> 子智能体标识的只读配置（不创建任务、不写会话状态、不改 runner/cliId）。 */
+export interface CliMarkerConfig {
+  candidates: SdkState[];
   sessionRunner: "cli" | "platform";
-  onAssignTaskCli: (taskId: string, cliId: string | null) => void;
   onOpenCliSettings?: () => void;
 }
-
-const TASK_CLI_STATE_LABEL: Record<string, string> = {
-  pending: "待处理", running: "进行中", completed: "已完成", failed: "失败", cancelled: "已取消", awaiting_user: "待用户处理",
-};
 
 export function Composer(props: {
   scopeKey: string;
@@ -74,8 +73,8 @@ export function Composer(props: {
   onOpenSearchGrant?: () => void;
   /** CR-171：按当前所选模型的真实视觉模态动态放开图片粘贴/拖拽/上传；未传时保持旧默认。 */
   visionEnabled?: boolean;
-  /** CR-215：任务 CLI 指定数据与回调（只读任务清单 + 会话内存指定）。 */
-  taskCli?: TaskCliConfig;
+  /** CR-219：输入框内联 !<cli> 标识的只读配置（候选 CLI 与会话运行器）。 */
+  cliMarker?: CliMarkerConfig;
 }) {
   const overlay = useChatOverlay();
   const draft = useSyncExternalStore(subscribe, () => getDraft(props.scopeKey));
@@ -160,7 +159,8 @@ export function Composer(props: {
   const updateTrigger = (ta: HTMLTextAreaElement) => {
     if (composing.current) return;
     const caret = ta.selectionStart;
-    const found = ta.selectionEnd === caret ? detectTrigger(ta.value, caret) : null;
+    const cliIds = (props.cliMarker?.candidates ?? []).map(candidate => candidate.id);
+    const found = ta.selectionEnd === caret ? detectTrigger(ta.value, caret, cliIds) : null;
     range.current = found ? { from: found.from, to: caret } : null;
     if (found) { setQuery(found.query); if (overlay.activeOverlay !== found.kind) overlay.open(found.kind, ta); }
     else if (overlay.activeOverlay === "@" || overlay.activeOverlay === "/" || overlay.activeOverlay === "!") overlay.close(false);
@@ -185,21 +185,6 @@ export function Composer(props: {
     }
     insertToken(token);
   };
-  // CR-215：选定任务 CLI／不指定后，仅移除输入中的 ! 触发片段，关闭浮层并回焦输入框；不自动发送。
-  const assignTaskCli = (taskId: string, cliId: string | null) => {
-    const caret = textarea.current?.selectionStart ?? value.current.length;
-    const { from, to } = range.current ?? { from: caret, to: caret };
-    overlay.close(false);
-    range.current = null;
-    props.taskCli?.onAssignTaskCli(taskId, cliId);
-    if (from !== to) props.onChange(value.current.slice(0, from) + value.current.slice(to));
-    const key = props.scopeKey;
-    requestAnimationFrame(() => {
-      if (scope.current !== key) return;
-      textarea.current?.focus({ preventScroll: true });
-      textarea.current?.setSelectionRange(from, from);
-    });
-  };
   const addImages = async (files: File[]) => {
     if (!files.length || !imageEnabled || props.disabled) return;
     const key = props.scopeKey;
@@ -222,11 +207,6 @@ export function Composer(props: {
   };
   const isPicker = overlay.activeOverlay === "@" || overlay.activeOverlay === "/" || overlay.activeOverlay === "!";
   const workspaceComposer = props.hat?.worktree != null && props.hat.worktree.state !== "unsupported";
-  const taskCliName = (cliId: string) => props.taskCli?.cliCandidates.find(candidate => candidate.id === cliId)?.id ?? cliId;
-  const taskCliChips = (props.taskCli?.tasks ?? []).flatMap((task, index) => {
-    const cliId = props.taskCli?.assignments[task.id];
-    return cliId ? [{ task, index, cliId }] : [];
-  });
   const options = () => visibleReferenceRows(overlay.scopeRef.current?.querySelector(`[data-chat-overlay="${overlay.activeOverlay}"]`));
   const addControl = <button type="button" className="chat-ctl-chip icon-only" data-chat-overlay-trigger="+" title="添加" aria-label="添加" aria-expanded={overlay.activeOverlay === "+"} onClick={e => { overlay.toggle("+", e.currentTarget); }}><Icon name="plus" /></button>;
   const sendControl = <button type="button" className="chat-send" aria-label={stop ? "停止" : "发送"} title={stop ? "停止" : props.streaming ? "按设定立即发送或排队" : "发送"}
@@ -251,18 +231,9 @@ export function Composer(props: {
       </div>
     </div>}
     {(overlay.activeOverlay === "@" || overlay.activeOverlay === "/") && <ReferencePopover key={overlay.activeOverlay} trigger={overlay.activeOverlay} query={query} rootUri={props.rootUri} projectId={props.projectId} serverId={props.serverId} office={props.office} officeFiles={props.officeFiles} sessions={props.sessions} onSessionSearch={props.onSessionSearch} onPick={pick} onGoal={props.onCreateGoal || props.onOpenGoal ? () => insertToken("/goal ") : undefined} focusSearch={range.current === null} />}
-    {overlay.activeOverlay === "!" && props.taskCli && <TaskCliPopover taskCli={props.taskCli} onAssign={assignTaskCli} onClose={() => overlay.close(true)} />}
+    {overlay.activeOverlay === "!" && props.cliMarker && <CliMarkerPopover config={props.cliMarker} query={query} onPick={id => insertToken(`!${id}`)} onClose={() => overlay.close(true)} />}
     {props.hat && <ComposerHat {...props.hat} {...(props.workspaceChanges !== undefined ? { workspaceChanges: props.workspaceChanges } : {})} />}
     <div className={`chat-composer${workspaceComposer ? " chat-composer-workspace" : ""}`} onDragOver={e => { if (imageEnabled && e.dataTransfer.types.includes("Files")) e.preventDefault(); }} onDrop={e => { if (!imageEnabled || !e.dataTransfer.files.length) return; e.preventDefault(); void addImages(Array.from(e.dataTransfer.files)); }}>
-      <div className="chat-task-chips" hidden={taskCliChips.length === 0}>
-        {taskCliChips.map(({ task, index, cliId }) => {
-          const cliName = taskCliName(cliId);
-          return <span className="chat-task-chip" key={task.id} data-chip-task={task.id} data-chip-cli={cliId} title={`任务已指定由 ${cliName} 执行`} aria-label={`任务已指定由 ${cliName} 执行`}>
-            <b>!</b><span className="chip-task">任务{index + 1} · {task.text}</span><span aria-hidden="true">→</span><span className="chip-cli">{cliName}</span>
-            <button type="button" className="chat-task-chip-x" data-chip-remove={task.id} aria-label={`清除任务${index + 1}的 CLI 指定`} onClick={() => props.taskCli?.onAssignTaskCli(task.id, null)}>×</button>
-          </span>;
-        })}
-      </div>
       {draft.refs.length > 0 && <div className="chat-chips">
         {draft.refs.map(r => <span className="chat-chip" key={`${r.kind}-${r.objectId}-${r.libraryId ?? ""}`}><span className="ellipsis">{r.display}</span><button type="button" className="chat-chip-x" aria-label={`移除引用 ${r.display}`} onClick={() => setDraft(props.scopeKey, { ...draft, refs: draft.refs.filter(x => x !== r) })}><Icon name="x" size={12} /></button></span>)}
       </div>}
@@ -289,6 +260,8 @@ export function Composer(props: {
           }
           if (e.key === "Enter" && !e.shiftKey) {
             e.preventDefault();
+            // CR-219：裸 !（无过滤词）时 Enter 发送原文，不劫持为选中第一个 CLI；无匹配时 options 为空同样发送原文。
+            if (overlay.activeOverlay === "!" && !query) { void doSend(); return; }
             const row = isPicker && options()[0];
             if (row) row.click();
             else void doSend();
@@ -506,32 +479,29 @@ function ReferencePopover(props: {
   </div>;
 }
 
-/** CR-215：! 两步浮层——先选任务（与任务 dock 同源同序），再为该任务选择已启用且已安装的 CLI 或不指定。 */
-function TaskCliPopover(props: { taskCli: TaskCliConfig; onAssign: (taskId: string, cliId: string | null) => void; onClose: () => void }) {
-  const { tasks, assignments, cliCandidates, sessionRunner } = props.taskCli;
-  const [step, setStep] = useState<"tasks" | "clis">("tasks");
-  const [taskId, setTaskId] = useState<string | null>(null);
-  const bodyRef = useRef<HTMLDivElement>(null);
-  const stepped = useRef(false);
-  useEffect(() => {
-    if (!stepped.current) return;
-    bodyRef.current?.querySelector<HTMLButtonElement>("button.chat-ref-row:not(:disabled)")?.focus({ preventScroll: true });
-  }, [step, taskId]);
-  const cliName = (id: string) => cliCandidates.find(candidate => candidate.id === id)?.id ?? id;
-  const chosen = tasks.find(task => task.id === taskId) ?? tasks[0] ?? null;
-  const chosenIndex = chosen ? tasks.findIndex(task => task.id === chosen.id) : -1;
+/** CR-219：输入框内联 !<cli> 子智能体标识——单步选择已启用且已安装的 CLI，选中后由 Composer 插入纯文本 !<cli>。 */
+function CliMarkerPopover(props: { config: CliMarkerConfig; query: string; onPick: (cliId: string) => void; onClose: () => void }) {
+  const { candidates, sessionRunner } = props.config;
   const locked = sessionRunner !== "platform";
-  const title = locked || step === "tasks" || !chosen ? "为任务指定 CLI" : `任务${chosenIndex + 1} · 选择 CLI`;
-  const subtitle = locked ? "CLI 主会话" : step === "tasks" ? (tasks.length ? "选择要指定 CLI 的任务" : "") : chosen ? `为「${chosen.text}」选择执行 CLI` : "";
-  const current = chosen ? assignments[chosen.id] ?? null : null;
-  return <div className="chat-refpop chat-taskclipop" data-chat-overlay="!" role="dialog" aria-label="为任务指定 CLI">
+  const q = props.query;
+  const ql = q.toLowerCase();
+  const rows = locked ? [] : candidates.filter(candidate => !ql || candidate.id.toLowerCase().startsWith(ql));
+  const subtitle = locked ? "CLI 主会话" : q ? `筛选 ${q}` : "已启用且已安装的 CLI";
+  const foot = locked
+    ? "CLI 主会话：! 保留为普通文本，不插入标识、不派发"
+    : !candidates.length
+      ? "未配置可用 CLI 时不插入标识；! 保留为普通文本"
+      : rows.length
+        ? "选中后在光标处插入 !<cli>；不选择时 ! 保留为普通文字"
+        : "没有匹配项；按 Enter 发送原文，或按 Esc 保留普通 !";
+  return <div className="chat-refpop chat-clipop" data-chat-overlay="!" role="dialog" aria-label="选择子智能体">
     <div className="chat-refpop-head">
       <span>!</span>
-      <b className="excl-title">{title}</b>
-      <span className="excl-sub">{subtitle}</span>
-      <button type="button" className="chat-refpop-close" aria-label="关闭任务 CLI 指定" onClick={props.onClose}>×</button>
+      <b className="clipop-title">选择子智能体</b>
+      <span className="clipop-query">{subtitle}</span>
+      <button type="button" className="chat-refpop-close" aria-label="关闭子智能体选择浮层" onClick={props.onClose}>×</button>
     </div>
-    <div ref={bodyRef} className="chat-refpop-body" onKeyDown={e => {
+    <div className="chat-refpop-body" onKeyDown={e => {
       if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) { e.stopPropagation(); return; }
       if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
       const row = (e.target as HTMLElement).closest<HTMLButtonElement>("button.chat-ref-row");
@@ -543,48 +513,23 @@ function TaskCliPopover(props: { taskCli: TaskCliConfig; onAssign: (taskId: stri
       if (next) { e.preventDefault(); next.focus(); }
     }}>
       {locked
-        ? <div className="excl-lock" role="status">当前会话由 CLI 直接执行，不支持按任务指定其他 CLI 子智能体；请新建栖造 NestCraft 会话</div>
-        : !tasks.length
-          ? <div className="chat-ref-empty" role="status" aria-live="polite">当前会话还没有任务；先让 AI 列出任务后再用 ! 指定</div>
-          : step === "tasks"
-            ? tasks.map((task, index) => {
-              const stateLabel = TASK_CLI_STATE_LABEL[task.state] ?? task.state;
-              const assignedId = assignments[task.id];
-              const assignedName = assignedId ? cliName(assignedId) : "";
-              return <button type="button" className="chat-ref-row task-row" key={task.id} data-task-choose={task.id}
-                aria-label={`任务${index + 1}：${task.text}，${stateLabel}${assignedName ? `，已指定 ${assignedName}` : "，未指定 CLI"}`}
-                onClick={() => { stepped.current = true; setTaskId(task.id); setStep("clis"); }}>
-                <span className="task-num">任务{index + 1}</span>
-                <span className="task-main"><b>{task.text}</b><span>{stateLabel}{task.state === "completed" || task.state === "cancelled" ? " · 不再派发" : ""}</span></span>
-                {assignedName && <span className="task-assigned"><b>!</b>{assignedName}</span>}
-                <span className="task-arrow" aria-hidden="true">›</span>
-              </button>;
-            })
-            : chosen && <>
-              <button type="button" className="excl-back" data-excl-action="back" onClick={() => { stepped.current = true; setStep("tasks"); }}>‹ 返回任务列表</button>
-              {cliCandidates.length === 0
-                ? <>
-                  <div className="chat-ref-empty" role="status">未配置可用 CLI</div>
-                  <button type="button" className="chat-ref-row" data-excl-action="settings" onClick={() => props.taskCli.onOpenCliSettings?.()}><span className="name">前往 CLI 配置管理</span><span className="sub">设置 → SDK 与 CLI</span></button>
-                </>
-                : <>
-                  {cliCandidates.map(candidate => {
-                    const selected = current === candidate.id;
-                    return <button type="button" className="chat-ref-row excl-row" key={candidate.id} data-cli-choose={candidate.id} aria-pressed={selected} onClick={() => props.onAssign(chosen.id, candidate.id)}>
-                      <CliLogo id={candidate.id} size={20} />
-                      <span className="excl-main"><b>{candidate.id}{selected && <small>当前指定</small>}</b><span>{candidate.version ? `版本 ${candidate.version}` : "版本未知"} · 已启用并已安装</span></span>
-                      <span className="excl-state">{selected && <span className="excl-check" aria-label="当前选中">✓</span>}</span>
-                    </button>;
-                  })}
-                  <div className="excl-cancel">
-                    <button type="button" className="chat-ref-row excl-row" data-cli-clear="1" aria-pressed={current === null} onClick={() => props.onAssign(chosen.id, null)}>
-                      <span className="cli-logo excl-any" aria-hidden="true">↺</span>
-                      <span className="excl-main"><b>不指定（由平台主代理决定）{current === null && <small>当前</small>}</b><span>不绑定 CLI，由平台主代理按实际情况决定是否派发子智能体</span></span>
-                      <span className="excl-state">{current === null && <span className="excl-check" aria-label="当前选中">✓</span>}</span>
-                    </button>
-                  </div>
-                </>}
-            </>}
+        ? <div className="clipop-lock" role="status">当前会话由 CLI 直接执行，不支持用 ! 指定其他 CLI 子智能体；请新建栖造 NestCraft 会话</div>
+        : !candidates.length
+          ? <>
+            <div className="chat-ref-empty" role="status">未配置可用 CLI</div>
+            <button type="button" className="chat-ref-row clipop-settings" data-excl-action="settings" onClick={() => props.config.onOpenCliSettings?.()}><span className="name">前往 CLI 配置管理</span><span className="sub">设置 → SDK 与 CLI</span></button>
+          </>
+          : !rows.length
+            ? <div className="chat-ref-empty" role="status" aria-live="polite">没有匹配项</div>
+            : rows.map(candidate => <button type="button" className="chat-ref-row clipop-row" key={candidate.id} data-cli-choose={candidate.id}
+              aria-label={`${candidate.id}，版本 ${candidate.version ?? "未知"}，已启用并已安装`}
+              onClick={() => props.onPick(candidate.id)}>
+              <CliLogo id={candidate.id} size={20} />
+              <span className="clipop-main"><b>{candidate.id}</b><span>{candidate.version ? `版本 ${candidate.version}` : "版本未知"} · 已启用并已安装</span></span>
+              <span className="clipop-insert">↵ 插入 !{candidate.id}</span>
+            </button>)
+      }
     </div>
+    <div className="chat-refpop-foot">{foot}</div>
   </div>;
 }

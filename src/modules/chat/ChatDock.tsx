@@ -41,11 +41,8 @@ function TaskStatusGlyph({ state }: { state: SessionTaskState }) {
   </span>;
 }
 
-export function TodoPanel({ items, expanded, onToggle, assignments, cliLabel }: {
+export function TodoPanel({ items, expanded, onToggle }: {
   items: PlanItem[]; expanded: boolean; onToggle: () => void;
-  /** CR-215：任务级 CLI 指定（任务 id → CLI id），只读展示，不改变任务状态与折叠语义。 */
-  assignments?: Record<string, string>;
-  cliLabel?: (cliId: string) => string;
 }) {
   const listId = useId();
   if (!items.length) return null;
@@ -62,14 +59,10 @@ export function TodoPanel({ items, expanded, onToggle, assignments, cliLabel }: 
       <Icon name={expanded ? "chevronDown" : "chevronUp"} size={16} />
     </button>
     {expanded && <ul id={listId} className="chat-todo-list" data-testid="todo-list">
-      {items.map(item => {
-        const assignedCli = assignments?.[item.id] ? (cliLabel?.(assignments[item.id]) ?? assignments[item.id]) : null;
-        return <li key={item.id} data-status={item.state}>
-          <TaskStatusGlyph state={item.state} />
-          <span className="chat-dock-ellipsis" title={item.text}>{item.text}</span>
-          {assignedCli && <span className="chat-todo-cli" title={`任务已指定由 ${assignedCli} 执行`} aria-label={`任务已指定由 ${assignedCli} 执行`}><b>!</b>{assignedCli}</span>}
-        </li>;
-      })}
+      {items.map(item => <li key={item.id} data-status={item.state}>
+        <TaskStatusGlyph state={item.state} />
+        <span className="chat-dock-ellipsis" title={item.text}>{item.text}</span>
+      </li>)}
     </ul>}
   </section>;
 }

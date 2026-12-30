@@ -230,21 +230,3 @@ html[data-theme="dark"] .chat-todo-glyph {
 .chat-goal-action:hover { background: var(--hover-bg); color: var(--ink-2); }
 .chat-goal-action:disabled { opacity: .4; cursor: default; }
 
-/* CR-215：任务 dock 行只读 ! <cli> 指定标记（无点击、不可聚焦；不改变折叠、进度与状态语义）。 */
-.chat-todo-cli {
-  flex: 0 0 auto;
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  height: 20px;
-  padding: 0 7px;
-  border-radius: 999px;
-  border: 1px solid var(--primary-line, var(--primary));
-  background: var(--primary-soft);
-  color: var(--primary-strong);
-  font-size: 10.5px;
-  line-height: 1;
-  font-family: var(--mono);
-  white-space: nowrap;
-}
-.chat-todo-cli b { font-weight: 700; }

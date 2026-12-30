@@ -1,0 +1,144 @@
+/* UI-CR219-v1 设计演示样式（仅设计资源，不接入真实业务）。
+   会话输入内联 !<cli> 子智能体标识：单步 CLI 选择浮层（与输入卡片同宽，CR-212 保持）、
+   选中插入纯文本 !<cli>、不创建任务、无任务 chip／dock 标记／指令块；发送后按标识派发演示。 */
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+html, body { height: 100%; }
+body { margin: 0; font-family: var(--font); background: var(--bg); color: var(--ink); overflow: hidden; display: flex; flex-direction: column; }
+:root { --diff-add-ink: #257a4b; --diff-del-ink: #b0444c; --sb: var(--muted-2); --sb-hover: var(--muted); }
+html[data-theme=dark] { --diff-add-ink: #79d39b; --diff-del-ink: #f08b91; }
+button, select, input, textarea { font: inherit; }
+button { cursor: pointer; }
+button:focus-visible, select:focus-visible, input:focus-visible, textarea:focus-visible, [tabindex]:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+
+.review { flex: 0 0 auto; min-height: 44px; padding: 6px 16px; display: flex; align-items: center; justify-content: space-between; gap: 12px; font-size: 12px; color: var(--muted); border-bottom: 1px solid var(--line); background: var(--surface); }
+.review a { color: var(--ink-2); text-decoration: none; font-weight: 600; white-space: nowrap; }
+.review a:hover { color: var(--primary-strong); }
+.review-ctl { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.review select, .review button { height: 26px; border: 1px solid var(--line); background: var(--surface); color: var(--ink-2); border-radius: 6px; padding: 0 8px; font-size: 11.5px; }
+.review select:hover, .review button:hover { border-color: var(--line-strong); color: var(--ink); }
+
+.readouts { flex: 0 0 auto; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; padding: 6px 16px; font-size: 11px; color: var(--muted); background: var(--surface-2); border-bottom: 1px solid var(--line-soft); }
+.rd { display: inline-flex; align-items: center; gap: 5px; border: 1px solid var(--line); border-radius: 999px; padding: 2px 9px; background: var(--surface); }
+.rd b { font-weight: 500; color: var(--muted); }
+.rd i { font-style: normal; font-family: var(--mono); font-size: 11px; color: var(--ink); }
+.rd--hint { border: 0; background: transparent; color: var(--muted-2); }
+
+.stage { flex: 1 1 auto; min-height: 0; padding: 12px 16px 16px; display: flex; }
+.chat-panel { flex: 1 1 auto; max-width: 1040px; margin: 0 auto; min-width: 0; min-height: 0; display: flex; flex-direction: column; position: relative; background: var(--surface); border: 1px solid var(--line); border-radius: 12px; overflow: hidden; container-type: inline-size; container-name: chat-panel; --chat-col-l: 44px; --chat-col-r: 24px; }
+@container chat-panel (min-width: 900px) { .chat-panel { --chat-col-l: 110px; --chat-col-r: 110px; } }
+
+.chat-head { height: 44px; flex: 0 0 44px; padding: 0 14px; display: flex; align-items: center; justify-content: space-between; gap: 10px; border-bottom: 1px solid var(--line-soft); }
+.chat-head-title { display: flex; align-items: center; gap: 7px; min-width: 0; font-size: 12px; color: var(--muted); }
+.chat-head-title strong { color: var(--ink); font-size: 13px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chat-head-sep { opacity: .4; }
+.ws-projtag { display: inline-flex; align-items: center; gap: 4px; flex: 0 0 auto; font-size: 11px; color: var(--muted); border: 1px solid var(--line-soft); border-radius: 5px; padding: 1px 6px; background: var(--surface-2); white-space: nowrap; }
+.ws-projtag--inline { font-size: 10.5px; padding: 0 5px; border-color: transparent; background: transparent; }
+.session-kind { font-size: 10.5px; color: var(--muted); border: 1px solid var(--line); border-radius: 999px; padding: 1px 8px; white-space: nowrap; }
+
+.chat-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 18px var(--chat-col-r) 12px var(--chat-col-l); }
+.chat-stream, .chat-stream-sent { display: flex; flex-direction: column; gap: 22px; }
+.turn { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+.msg-user { display: flex; justify-content: flex-end; }
+.user-bubble { max-width: min(88%, 620px); padding: 9px 13px; border-radius: 12px; background: var(--surface-2); border: 1px solid var(--line-soft); font-size: 13px; line-height: 1.65; white-space: pre-wrap; overflow-wrap: anywhere; }
+.msg-assistant { font-size: 13px; line-height: 1.75; }
+.msg-assistant p { margin: 0; }
+.msg-assistant code { background: var(--surface-2); border-radius: 4px; padding: 1px 5px; font: 11.5px/1.5 var(--mono); }
+
+/* 输入区：与 CR-212 一致 */
+.chat-composer-wrap { position: relative; flex: 0 0 auto; padding: 8px var(--chat-col-r) 8px var(--chat-col-l); background: var(--surface); }
+.chat-composer-input { position: relative; }
+.chat-workspace { height: 26px; padding: 0 5px 2px; display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: 11px; color: var(--muted); }
+.chat-ws-left, .chat-ws-detail { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.chat-ws-detail { justify-content: flex-end; flex: 1 1 auto; overflow: hidden; }
+.chat-ws-place, .chat-ws-branch { height: 22px; border: 0; background: transparent; color: var(--muted); border-radius: 5px; padding: 0 5px; display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; font-size: 11px; min-width: 0; }
+.chat-ws-branch { flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; display: inline-block; line-height: 22px; max-width: 160px; }
+.chat-ws-changes-toggle { display: inline-flex; align-items: center; height: 24px; padding: 0 5px; border: 0; border-radius: 5px; background: transparent; color: var(--muted); font-size: 11px; white-space: nowrap; flex: 0 0 auto; }
+.chat-ws-changes-summary { display: inline; line-height: 15px; white-space: nowrap; }
+.chat-ws-stat-add, .chat-ws-stat-del { display: inline; font-family: var(--mono); font-weight: 600; font-size: 10px; line-height: inherit; white-space: nowrap; }
+.chat-ws-stat-add { color: var(--diff-add-ink); margin-left: 4px; }
+.chat-ws-stat-del { color: var(--diff-del-ink); margin-left: 3px; }
+
+.chat-composer { border: 1px solid var(--line-strong); border-radius: 10px; background: var(--surface); }
+.chat-ta { display: block; width: 100%; min-height: 56px; max-height: 168px; margin: 0; padding: 12px 13px 4px; border: 0; outline: 0; resize: none; overflow: auto; border-radius: 10px 10px 0 0; background: transparent; color: var(--ink); font: 13.5px/1.65 var(--font); }
+.chat-ta::placeholder { color: var(--muted-2); }
+.chat-tools { padding: 2px 8px 7px; display: flex; align-items: center; justify-content: space-between; gap: 8px; color: var(--muted); }
+.chat-tools-left, .chat-tools-right { display: flex; align-items: center; gap: 3px; min-width: 0; }
+.chat-ctl-chip { height: 24px; border: 0; border-radius: 6px; background: transparent; color: var(--muted); font-size: 11.5px; padding: 0 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.chat-ctl-chip.icon-only { width: 24px; flex: 0 0 24px; padding: 0; display: inline-grid; place-items: center; }
+.chat-ctl-chip:hover { background: var(--surface-2); color: var(--ink); }
+.chat-ctl-chip[aria-expanded="true"] { background: var(--surface-2); color: var(--ink); }
+.chat-tool-divider { height: 12px; width: 1px; flex: 0 0 1px; background: var(--line); margin: 0 3px; }
+.chat-send { width: 26px; height: 26px; flex: 0 0 26px; border: 0; border-radius: 8px; background: var(--primary); color: #fff; font-size: 15px; }
+
+.chat-stats-slot { height: 36px; flex: 0 0 36px; min-width: 0; width: 100%; }
+.chat-stats.cr074-stats { display: flex; justify-content: center; flex-wrap: wrap; align-content: center; gap: 0 10px; font-size: 11px; padding: 0 3px; width: 100%; height: 100%; min-height: 0; color: var(--muted); }
+.chat-stat-btn { display: inline-flex; align-items: center; gap: 5px; padding: 2px; border: 0; background: transparent; color: inherit; font-size: 11px; font-variant-numeric: tabular-nums; white-space: normal; overflow-wrap: anywhere; min-height: 26px; max-width: 100%; text-align: left; border-radius: 5px; }
+.chat-stat-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--muted-2); flex: 0 0 6px; }
+@container chat-panel (max-width: 619px) {
+  .chat-composer-wrap { padding-left: 34px; padding-right: 14px; }
+  .chat-body { padding-left: 34px; padding-right: 14px; }
+  .chat-stats-slot { height: 44px; flex-basis: 44px; }
+  .chat-stats.cr074-stats { gap: 1px 6px; padding-inline: 2px; }
+  .chat-panel .chat-stats.cr074-stats .chat-stat-btn { font-size: 10px; line-height: 14px; min-height: 20px; padding: 2px 4px; }
+  .chat-ws-changes-toggle { font-size: 10.5px; padding: 0 3px; }
+  .chat-ws-changes-summary { font-size: 10.5px; line-height: 14px; }
+  .chat-ws-stat-add { margin-left: 3px; }
+  .chat-ws-branch { max-width: 118px; }
+}
+
+/* ---------- 输入框浮层（与 CR-212 相同锚定与同宽） ---------- */
+.chat-refpop { position: absolute; left: 0; right: 0; width: auto; bottom: calc(100% + 6px); max-height: 340px; z-index: 45; background: var(--surface); border: 1px solid var(--line); border-radius: 10px; box-shadow: var(--shadow-pop); display: flex; flex-direction: column; overflow: hidden; padding: 6px; color: var(--ink); font-size: 12px; }
+.chat-refpop-head { display: flex; align-items: center; gap: 6px; padding: 6px 8px; border-bottom: 1px solid var(--line-soft); flex: 0 0 auto; color: var(--muted); }
+.chat-refpop-close { width: 20px; height: 20px; flex: 0 0 20px; border: 0; border-radius: 5px; background: transparent; color: var(--muted); font-size: 13px; line-height: 1; display: inline-grid; place-items: center; }
+.chat-refpop-close:hover { background: var(--surface-3); color: var(--ink); }
+.chat-refpop-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 4px 4px 6px; display: flex; flex-direction: column; gap: 1px; }
+.chat-refpop-foot { flex: 0 0 auto; border-top: 1px solid var(--line-soft); padding: 6px 8px 2px; font-size: 10.5px; line-height: 1.5; color: var(--muted); }
+.chat-ref-row { width: 100%; border: 0; background: transparent; color: var(--ink); text-align: left; padding: 6px 8px; border-radius: 7px; display: flex; align-items: center; gap: 8px; font-size: 12px; }
+.chat-ref-row:hover, .chat-ref-row:focus { background: var(--surface-2); }
+.chat-ref-empty { display: flex; align-items: center; justify-content: center; gap: 6px; padding: 26px 10px; font-size: 12px; color: var(--muted); text-align: center; }
+
+/* ---------- ! 内联标识：单步 CLI 选择浮层 ---------- */
+.chat-clipop .clipop-title { color: var(--ink); font-size: 12px; font-weight: 600; white-space: nowrap; }
+.clipop-query { flex: 1 1 auto; min-width: 0; font-size: 11px; color: var(--muted); font-family: var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.clipop-row { display: flex; align-items: center; gap: 9px; padding: 5px 8px; border-radius: 7px; }
+.clipop-row .cli-logo { width: 22px; height: 22px; flex: 0 0 22px; display: inline-grid; place-items: center; border-radius: 6px; background: var(--surface-3); color: var(--ink-2); font-size: 11px; font-weight: 700; font-family: var(--mono); }
+.clipop-main { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.clipop-main b { font-size: 12px; line-height: 1.35; font-weight: 600; color: var(--ink); display: flex; align-items: center; gap: 6px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.clipop-main b small { font-size: 9.5px; font-weight: 500; color: var(--muted); background: var(--surface-2); border: 1px solid var(--line-soft); border-radius: 4px; padding: 0 4px; line-height: 14px; }
+.clipop-main span { font-size: 10.5px; line-height: 1.35; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.clipop-insert { flex: 0 0 auto; font-family: var(--mono); font-size: 10.5px; color: var(--muted); }
+.clipop-row:hover .clipop-insert, .clipop-row:focus .clipop-insert { color: var(--primary-strong); }
+.clipop-lock { display: flex; align-items: flex-start; gap: 6px; margin: 4px; padding: 8px 9px; border-radius: 7px; background: var(--surface-2); font-size: 11.5px; line-height: 1.6; color: var(--muted); }
+.clipop-settings { margin-top: 2px; }
+.clipop-settings .name { flex: 0 0 auto; font-weight: 600; }
+.clipop-settings .sub { flex: 1 1 auto; min-width: 0; color: var(--muted); font-size: 11px; font-family: var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.excl-note { position: fixed; left: 50%; bottom: 18px; transform: translateX(-50%); z-index: 70; max-width: min(640px, calc(100vw - 24px)); padding: 8px 13px; border-radius: 8px; border: 1px solid var(--line); background: var(--surface); color: var(--ink-2); font-size: 12px; line-height: 1.5; box-shadow: var(--shadow-pop); }
+.excl-note[role="alert"] { border-color: var(--danger); color: var(--danger); }
+.toast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); z-index: 80; background: var(--ink); color: var(--surface); padding: 9px 14px; border-radius: 9px; font-size: 12px; box-shadow: var(--shadow-pop); }
+
+/* 发送后演示：仅用户原文 + 主代理说明 + 子智能体卡；无任务 dock／指令块 */
+.sent-reply { font-size: 13px; line-height: 1.75; color: var(--ink); }
+.sent-reply p { margin: 0; }
+.sent-reply code { background: var(--surface-2); border-radius: 4px; padding: 1px 5px; font: 11.5px/1.5 var(--mono); }
+.sent-subagents { display: flex; flex-direction: column; gap: 8px; }
+.subagent-card { display: flex; align-items: center; gap: 9px; padding: 8px 10px; border: 1px solid var(--line-soft); border-radius: 10px; background: var(--surface); max-width: 560px; }
+.subagent-card .sa-ico { width: 24px; height: 24px; flex: 0 0 24px; display: inline-grid; place-items: center; border-radius: 7px; background: var(--surface-3); color: var(--ink-2); font-size: 11px; font-weight: 700; font-family: var(--mono); }
+.subagent-card .sa-main { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.subagent-card .sa-main b { font-size: 12px; font-weight: 600; color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.subagent-card .sa-main span { font-size: 10.5px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.subagent-card .sa-state { flex: 0 0 auto; font-size: 10.5px; color: var(--primary-strong); display: inline-flex; align-items: center; gap: 4px; }
+.subagent-card .sa-cli { flex: 0 0 auto; font-family: var(--mono); font-size: 10.5px; color: var(--ink-2); border: 1px solid var(--line); border-radius: 5px; padding: 1px 6px; background: var(--surface-2); }
+.sent-footnote { font-size: 11px; line-height: 1.6; color: var(--muted); }
+
+@media (max-width: 900px) {
+  .review { min-height: 0; padding: 8px 12px; flex-wrap: wrap; gap: 8px; }
+  .review a { white-space: normal; min-width: 0; }
+  .review-ctl { min-width: 0; max-width: 100%; }
+  .review select { max-width: 100%; min-width: 0; }
+  .readouts { padding: 6px 12px; }
+  .stage { padding: 10px 12px 12px; }
+  .chat-head-title .ws-projtag { display: none; }
+  .chat-head-sep { display: none; }
+  .session-kind { display: none; }
+}
