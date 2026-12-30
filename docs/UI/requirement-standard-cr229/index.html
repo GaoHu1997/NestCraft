@@ -1,0 +1,158 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<title>UI-CR229-v1 · 逆向分级正文设计</title>
+<style>
+:root{color-scheme:light;--background:#f6f7f9;--paper:#fff;--text:#262c35;--muted:#697384;--line:#dfe3e8;--accent:#36658c;--fill:#f0f4f8;--thumb:#a4abb5;--thumb-hover:#86909c}
+:root.dark,body.dark{color-scheme:dark;--background:#15191f;--paper:#20252e;--text:#d9e0e8;--muted:#a5afbd;--line:#3b4552;--accent:#91bdea;--fill:#29323e;--thumb:#7d8794;--thumb-hover:#9aa3ae}
+*{box-sizing:border-box;scrollbar-width:thin;scrollbar-color:transparent transparent}
+.scrollbar-active{scrollbar-color:var(--thumb) transparent}
+::-webkit-scrollbar{width:10px;height:10px}
+::-webkit-scrollbar-thumb{background:transparent;border:3px solid transparent;background-clip:content-box;border-radius:8px}
+.scrollbar-active::-webkit-scrollbar-thumb{background-color:var(--thumb)}
+.scrollbar-active::-webkit-scrollbar-thumb:hover{background-color:var(--thumb-hover)}
+::-webkit-scrollbar-track,::-webkit-scrollbar-corner{background:transparent}
+body{margin:0;font:14px/1.75 system-ui,sans-serif;background:var(--background);color:var(--text)}
+header{background:var(--paper);border-bottom:1px solid var(--line);padding:24px max(20px,calc((100vw - 960px)/2))}
+.eyebrow{color:var(--accent);font-size:12px;letter-spacing:.03em}.page-title{display:block;font-size:24px;margin:5px 0}
+p{margin:8px 0 14px}p,li,a,h1,h2,h3,h4{overflow-wrap:anywhere}
+.muted{color:var(--muted)}nav{display:flex;flex-wrap:wrap;gap:8px;margin-top:18px}
+button{font:inherit;padding:6px 14px;border:1px solid var(--line);border-radius:6px;background:var(--paper);color:var(--text);cursor:pointer}
+button[aria-pressed=true]{background:var(--fill);border-color:var(--accent);color:var(--accent)}
+button:focus-visible,a:focus-visible,.source:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
+main{max-width:960px;margin:24px auto;padding:32px;background:var(--paper);border:1px solid var(--line);border-radius:8px}
+[hidden]{display:none!important}a{color:var(--accent)}.legend{padding:12px 16px;background:var(--fill);border-radius:6px}
+.toc{border-bottom:1px solid var(--line);padding-bottom:20px;margin-bottom:32px}.toc ul{list-style:none;padding:0;margin:5px 0}.toc li[data-level="2"]{padding-left:18px}.toc li[data-level="3"]{padding-left:36px}
+.entity{scroll-margin-top:20px}h1{font-size:26px;line-height:1.5;margin:40px 0 14px;border-bottom:2px solid var(--line);padding-bottom:10px}h2{font-size:21px;margin:28px 0 12px}h3{font-size:17px;margin:24px 0 12px}h4{font-size:15px;margin:18px 0 8px}
+.identity{color:var(--muted);font-size:12px}.source{max-height:220px;overflow:auto;border:1px solid var(--line);border-radius:6px;padding:16px;background:var(--background);white-space:pre-wrap;overflow-wrap:anywhere;font:13px/1.8 ui-monospace,monospace}
+.rule{border:1px solid var(--line);border-radius:6px;padding:18px;margin:16px 0}.rule strong{font-size:16px}.badge{color:var(--accent);font-size:12px;margin-bottom:4px}
+footer{color:var(--muted);padding-top:28px;border-top:1px solid var(--line);margin-top:36px}
+@media(max-width:600px){header{padding:18px}main{margin:12px 8px;padding:18px 14px}.page-title{font-size:21px}h1{font-size:22px}h2{font-size:19px}h3{font-size:16px}.toc li[data-level="3"]{padding-left:20px}button{padding:6px 10px}}
+</style>
+</head>
+<body>
+<header>
+<span class="eyebrow">UI-CR229-v1 · 新内容设计待实现</span>
+<strong class="page-title">逆向需求 · 分级正文与聚合规则</strong>
+<p class="muted">合成情景夹具，不是实际逆向结果。仅需求／设计，未修改正式模板或已有文档。</p>
+<nav aria-label="设计场景">
+<button type="button" data-panel="summary" aria-pressed="true">汇总正文</button>
+<button type="button" data-panel="standalone" aria-pressed="false">独立文件</button>
+<button type="button" data-panel="aggregation" aria-pressed="false">聚合示例</button>
+<button type="button" id="theme" aria-pressed="false">深色主题</button>
+</nav>
+</header>
+<main>
+<section id="summary" data-scene>
+<div class="legend">位置序号 <strong>1.1.2</strong> 表示本次汇总层级；稳定编号 <strong>STORY-002</strong> 表示实体身份。位置可变，身份不变；名称不含序号。</div>
+<div class="toc"><p><strong>需求目录</strong> · 与下方标题同源</p><ul id="toc-list"></ul></div>
+<div id="summary-content"></div>
+<h4>可复制的汇总源文</h4>
+<p class="muted">嵌套区域可独立滚动；700ms 停止后隐藏滚动条，不唤醒整页滚动条。</p>
+<pre id="source" class="source" tabindex="0" aria-label="汇总 Markdown 源文"></pre>
+</section>
+<section id="standalone" data-scene hidden>
+<p class="legend">独立源文件保留一级文件标题，不使用汇总位置序号。示例文件名：STORY-002-新建订单.md。</p>
+<p class="identity">id: STORY-002 · type: story · parent: FEAT-001 · title: 新建订单</p>
+<h1>STORY-002：新建订单</h1>
+<h2>业务说明</h2>
+<h3>用户故事</h3><p>作为业务操作员，我希望录入并保存订单，以便启动后续履约。本页全部规则为合成演示，不代表真实项目实现。</p>
+<h3>范围与边界</h3><p>演示新建、校验、保存与结果返回；修改订单另属独立故事，不因共用保存函数而合并。</p>
+<h3>逻辑设计</h3>
+<h4>输入</h4><p>客户标识、商品明细、数量；本夹具要求客户和明细非空、数量大于0。</p>
+<h4>输出</h4><p>订单编号和草稿状态；失败不返回创建成功。</p>
+<h4>计算与规则</h4><p>逐条校验数量，非正数拒绝；本夹具无金额计算，不引入定价口径。</p>
+<h4>处理流程</h4><ol><li>校验必要输入。</li><li>保存新订单及明细。</li><li>返回新订单编号及状态。</li></ol>
+<h4>分支与异常</h4><p>输入缺失返回对应字段错误；保存失败返回失败结果。真实项目权限、事务及重试策略须独立取证，不能沿用本夹具。</p>
+<h4>精度与边界</h4><p>本夹具数量为正整数，金额精度不适用；真实项目数量精度需取证。</p>
+<h3>待核验项</h3><p>真实项目业务规则不在本设计夹具证明范围。未知项在正文披露，不作为业务名称。</p>
+<h2>验收标准</h2><p>AC-STORY-002-01：给定客户和商品明细有效，当提交新建订单，则返回订单编号及草稿状态。</p><p>AC-STORY-002-02：给定数量为0，当提交，则拒绝并指出数量字段，不能记录为成功。</p>
+<h2>相关文档</h2><p>本页为独立合成夹具，不指向真实项目 PRD／LLD／DB；不生成虚假业务文档链接。</p>
+</section>
+<section id="aggregation" data-scene hidden>
+<p class="legend">聚合目标是同一用户价值，不是条目越少越好。以下均为合成示例，不执行真实接口。</p>
+<h1>业务聚合正反例</h1>
+<div class="rule"><div class="badge">应合并 · 同一个用户动作</div><strong>新建页面 → 创建接口 → 保存服务 → 创建事件</strong><p>归为「订单履约 → 订单信息维护 → 新建订单」。前后端不是四个 Story；校验、权限、幂等、保存和事件结果分别进入逻辑设计／AC，证据取并集。</p></div>
+<div class="rule"><div class="badge">应归同一 Feature · 保留独立 Story</div><strong>查询订单 ／ 新建订单 ／ 修改订单</strong><p>共用「订单信息维护」，保留三个可独立验收的故事。不能把新增／修改吞进只有查询验收的「管理订单」。查询 covered 不代表写动作 covered。</p></div>
+<div class="rule"><div class="badge">分支进 AC · 不重复建故事</div><strong>提交成功 ／ 无权限 ／ 重复提交 ／ 失败回滚</strong><p>属于同一用户动作的不同结果，分别列验收条目。规则冲突要保留并核查，不因同名而覆盖。</p></div>
+<div class="rule"><div class="badge">不强合并 · 词相似但目标不同</div><strong>审批订单 ≠ 审批退款</strong><p>对象和状态机不同，需分别验收。查看本人订单与审计全量订单也不能仅凭「查询订单」同词合并；先核角色、权限、结果和独立价值。</p></div>
+<h2>动作覆盖检查</h2><ol><li>从页面和路由／IPC／事件注册追到实现。</li><li>从新增、修改、删除和状态变化反查调用方。</li><li>同能力多个动作分别记证据与处置。</li><li>合并前后动作集合、证据及不同结果的 AC 不缩水。</li><li>无法识别的业务范围保留缺口，不发布「待核验」命名的实体。</li></ol>
+</section>
+<footer>设计比较工具，不新增软件按钮或阅读器功能。未运行真实模型；不声明全仓找全、正式模板已生效或用户已验收。</footer>
+</main>
+<script>
+const requirementTree = [
+  {id:'EPIC-001',title:'订单履约',description:'让订单从信息录入走向可追踪的履约。',children:[
+    {id:'FEAT-001',title:'订单信息维护',description:'统一承接查询、新建、修改；动作独立验收，证据不丢失。',children:[
+      {id:'STORY-001',title:'查询订单',description:'按条件获得订单列表和详情，不代表写动作已覆盖。'},
+      {id:'STORY-002',title:'新建订单',description:'录入并保存订单；页面、API和服务实现归为一个故事。'},
+      {id:'STORY-003',title:'修改订单',description:'更新已有订单信息，保留修改约束和失败结果。'}
+    ]},
+    {id:'FEAT-002',title:'订单审批',description:'处理订单的审批提交与结果。',children:[
+      {id:'STORY-004',title:'提交订单审批',description:'按当前状态提交审批，与新建或修改订单分别验收。'}
+    ]}
+  ]},
+  {id:'EPIC-002',title:'供应保障',description:'建立可用的供应商资料以支持采购。',children:[
+    {id:'FEAT-003',title:'供应商档案维护',description:'供应商新建和修改不因分属不同页面拆成两个 Feature。',children:[
+      {id:'STORY-005',title:'新建供应商',description:'录入供应商档案并获得登记结果。'},
+      {id:'STORY-006',title:'修改供应商',description:'修改已有档案并核查保存结果。'}
+    ]}
+  ]}
+];
+const entityLabels = ['史诗','特性','用户故事'];
+const markdownLines = [];
+function renderRequirements(entities, parentSequence = '', level = 1) {
+  entities.forEach((entity,index) => {
+    const sequence = parentSequence ? `${parentSequence}.${index+1}` : String(index+1);
+    const label = `${sequence} ${entityLabels[level-1]} ${entity.id}：${entity.title}`;
+    const heading = document.createElement(`h${level}`);
+    heading.id = `summary-${entity.id}`;
+    heading.className = 'entity';
+    heading.textContent = label;
+    document.getElementById('summary-content').append(heading);
+    const description = document.createElement('p');
+    description.textContent = entity.description;
+    document.getElementById('summary-content').append(description);
+    if (level === 3) {
+      const sectionHeading = document.createElement('h4');
+      sectionHeading.textContent = '业务说明';
+      heading.after(sectionHeading);
+    }
+    const item = document.createElement('li');
+    item.dataset.level = String(level);
+    const link = document.createElement('a');
+    link.href = `#summary-${entity.id}`;
+    link.textContent = label;
+    item.append(link);
+    document.getElementById('toc-list').append(item);
+    markdownLines.push(`${'#'.repeat(level)} ${label}`, '');
+    if (level === 3) markdownLines.push('#### 业务说明', '');
+    markdownLines.push(entity.description, '');
+    if (entity.children) renderRequirements(entity.children,sequence,level+1);
+  });
+}
+renderRequirements(requirementTree);
+document.getElementById('source').textContent = markdownLines.join(String.fromCharCode(10));
+document.querySelectorAll('[data-panel]').forEach(button => button.addEventListener('click',() => {
+  document.querySelectorAll('[data-scene]').forEach(panel => { panel.hidden = panel.id !== button.dataset.panel; });
+  document.querySelectorAll('[data-panel]').forEach(control => control.setAttribute('aria-pressed',String(control === button)));
+}));
+document.getElementById('theme').addEventListener('click',event => {
+  const dark = document.body.classList.toggle('dark');
+  document.documentElement.classList.toggle('dark',dark);
+  event.currentTarget.setAttribute('aria-pressed',String(dark));
+  event.currentTarget.textContent = dark ? '浅色主题' : '深色主题';
+});
+const scrollTimers = new WeakMap();
+document.addEventListener('scroll',event => {
+  const target = event.target === document ? document.documentElement : event.target;
+  target.classList.add('scrollbar-active');
+  clearTimeout(scrollTimers.get(target));
+  scrollTimers.set(target,setTimeout(() => target.classList.remove('scrollbar-active'),700));
+},true);
+</script>
+</body>
+</html>

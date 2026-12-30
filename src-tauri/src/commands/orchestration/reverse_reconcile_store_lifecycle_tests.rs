@@ -742,6 +742,18 @@ fn automatic_reverse_creates_parent_chain_and_replays_without_duplicate_writes()
 }
 
 #[test]
+fn reverse_v8_automatic_reconcile_inherits_v6_registration() {
+    let mut fixture = Fixture::new_with_version(8);
+    let source_candidate = candidate("支持活动预约并保存报名");
+    let run_id = fixture.automatic_candidate(&source_candidate);
+    let receipt = automatic_reconcile(&fixture.conn, PID, &run_id).unwrap();
+    assert_eq!(receipt["state"], "succeeded");
+    assert_eq!(receipt["automatic"]["created"], 3);
+    assert_eq!(receipt["automatic"]["readBack"], true);
+    assert_eq!(engine::local_requirements(&fixture.root).unwrap().len(), 3);
+}
+
+#[test]
 fn automatic_reverse_replaces_stale_mappings_when_entity_ids_are_reused() {
     let mut fixture = Fixture::new_with_version(6);
     let first_run = fixture.automatic_candidate(&candidate("支持活动预约并保存报名"));

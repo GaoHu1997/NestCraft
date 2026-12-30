@@ -82,8 +82,8 @@ pub(super) fn materialize_checked(
     let _budget = resources::admit(output.len().saturating_mul(3))?;
     match action.as_str() {
         Some("register-requirements") => {
-            let mut envelope: Value =
-                serde_json::from_str(output).map_err(|e| format!("reverse_result_invalid: {e}"))?;
+            let mut envelope: Value = super::model_output_json::parse_model_json::<Value>(output)
+                .map_err(|e| format!("reverse_result_invalid: {e}"))?;
             let augmentation = envelope
                 .as_object_mut()
                 .and_then(|map| map.remove("augmentationPlan"));
@@ -244,7 +244,7 @@ fn safe_relative(path: &str) -> bool {
             .all(|p| !p.is_empty() && p != "." && p != "..")
 }
 fn parse_requirements(output: &str) -> Result<Requirements, String> {
-    let batch: Requirements = serde_json::from_str(output)
+    let batch: Requirements = super::model_output_json::parse_model_json(output)
         .map_err(|e| format!("reverse_result_invalid：需求JSON：{e}"))?;
     if batch.requirements.is_empty() || batch.evidence_refs.is_empty() {
         return Err("reverse_result_invalid：需求及冻结证据不能为空".into());
@@ -1059,7 +1059,7 @@ fn write_documents(
     before: &mut dyn FnMut() -> Result<(), String>,
     v6_frontend: Option<bool>,
 ) -> Result<String, String> {
-    let batch: Documents = serde_json::from_str(output)
+    let batch: Documents = super::model_output_json::parse_model_json(output)
         .map_err(|e| format!("reverse_document_invalid：文档JSON：{e}"))?;
     let kind = node.config["documentKind"]
         .as_str()

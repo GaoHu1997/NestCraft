@@ -55,6 +55,13 @@ pub(super) fn writes_artifacts(config: &Value) -> bool {
 const FACETS: [&str; 3] = ["interaction", "service", "integration"];
 const MAX_OUTPUT_BYTES: usize = 2 * 1024 * 1024;
 
+/// Only the legacy R01-R12 presets carry `reverse-default@N`. Other built-in
+/// templates (for example `refactor-assessment@1`) may also stamp a `templateId`
+/// on their start node, so the prefix — not mere presence — decides identity.
+fn is_reverse_default_id(id: &str) -> bool {
+    id.starts_with("reverse-default@")
+}
+
 fn template_version(def: &FlowDefinition) -> Option<String> {
     // Legacy R01-R12 validation is identified by templateId, not the new
     // six-step templateRef. Do not run legacy normalization on v3/v4 documents.
@@ -62,6 +69,7 @@ fn template_version(def: &FlowDefinition) -> Option<String> {
         .iter()
         .find(|node| node.id == "start")
         .and_then(|node| node.config["templateId"].as_str())
+        .filter(|id| is_reverse_default_id(id))
         .map(str::to_owned)
 }
 
@@ -153,7 +161,7 @@ pub(super) fn template(paths: &[String], execution: &Value, review: &Value) -> F
         .enumerate()
         .map(|(index, step)| {
             let mut config = match step.kind {
-                "start" => json!({"trigger":"manual","maxRunMinutes":120,"parallelism":3,
+                "start" => json!({"trigger":"manual","parallelism":3,
                               "templateId":TEMPLATE_ID,"initialProfile":initial_profile}),
                 "exec" => {
                     let mut config = if execution.is_object() {
@@ -220,6 +228,46 @@ pub(super) fn template(paths: &[String], execution: &Value, review: &Value) -> F
     }
 }
 
+pub(super) fn quality_template(execution: &Value, review: &Value) -> FlowDefinition {
+    let mut definition = six_step_template(execution, review);
+    let retained = ["start", "scan", "evidence-interaction", "evidence-service", "evidence-integration", "extract", "documents-fork", "prd", "lld", "db", "ui", "documents-merge", "end"];
+    definition.nodes.retain(|node| retained.contains(&node.id.as_str()));
+    for node in &mut definition.nodes {
+        if node.id == "start" {
+            node.config["templateVersion"] = json!(9);
+            node.config["reverseQualityContract"] = json!("reverse-quality-v1");
+            node.config["reverseTransport"] = json!("frozen-facts-v1");
+        }
+        if node.kind == "exec" {
+            node.config.as_object_mut().unwrap().remove("timeoutSec");
+            let prompt = node.config["prompt"].as_str().unwrap_or_default();
+            node.config["prompt"] = json!(format!("{prompt}\n{QUALITY_SCAN_INSTRUCTIONS}"));
+        }
+        if node.id == "extract" {
+            node.title = "② 自动对账并写入需求树".into();
+            node.config["candidateMode"] = json!("auto-register");
+            node.config["resultAction"] = json!("register-requirements");
+        }
+    }
+    let mut score_config = execution.clone();
+    score_config["input"] = json!("宿主封存的本轮自动登记E/F/S完整材料与源码证据");
+    score_config["prompt"] = json!("按宿主提供的完整目标材料评价业务语义质量。仅输出JSON：{scores:[{entityId:实际ID,kind:epic或feature或story,semantics:0到100整数,summary:200字内}]}。目标及kind逐字来自宿主材料，不造编号、不写需求，不输出其他字段。评分非阻断，不代替覆盖或验收。");
+    score_config["scoreContract"] = json!("reverse-requirement-score-v2");
+    score_config["promptVersion"] = json!("reverse-score-v2");
+    score_config["required"] = json!(false);
+    score_config["nonBlocking"] = json!(true);
+    score_config["retries"] = json!(0);
+    score_config.as_object_mut().unwrap().remove("timeoutSec");
+    definition.nodes.push(FlowNode { id: "score".into(), kind: "exec".into(), title: "⑦ 史诗／特性／用户故事评分".into(), x: 220.0, y: 993.0, config: score_config });
+    definition.edges.retain(|edge| retained.contains(&edge.from.as_str()) && retained.contains(&edge.to.as_str()));
+    for (from, to) in [("extract", "documents-fork"), ("documents-merge", "score"), ("score", "end")] {
+        definition.edges.push(FlowEdge { id: format!("e-{from}-{to}"), from: from.into(), to: to.into(), condition: None, kind: None });
+    }
+    definition
+}
+
+const QUALITY_SCAN_INSTRUCTIONS: &str = "reverse@9质量合同：优先从UI动作、API/IPC/事件注册追实现，再从insert/update/delete、保存、提交、启停、审批、导入、批量与定时写入反查调用者。没有页面的写接口同样核查，不按HTTP方法猜行为、不虚构CRUD。surface可共用，但每个surface必须新增非空actions:[{id,businessObject,action,outcome,evidenceRefs:[证据ID],entryRefs:[具体入口],sideEffects:[]}]，动作ID全局唯一，证据必须来自同页顶层evidenceRefs；查询covered不能替代新增或修改。capabilities保留actionIds，actionDispositions逐动作给出status/capabilityIds/reason，未解决/未读保留缺口和分母。E/F/S名称具体且不含待核验、未知、未命名等占位；无法具名的动作unresolved，不发布占位实体，其他确定项继续。新建订单页面→创建API→保存服务→创建事件合一个新建订单Story；查询/新建/修改订单共用订单信息维护Feature但独立Story；权限/幂等/回滚分支列AC。审批订单与审批退款、本人查询与审计全量不得强并。全局统一同代全部分页的业务词汇与父链，保留全部动作/证据/AC。汇总用宿主生成的requirementSummary，不让模型重编编号；汇总# 1 史诗 EPIC-ID：名称、## 1.1 特性 FEAT-ID：名称、### 1.1.1 用户故事 STORY-ID：名称，独立文件仍保留一级文件标题。";
+
 pub(super) fn six_step_template(execution: &Value, review: &Value) -> FlowDefinition {
     // UI-CR143-R4: mirror the frontend template contract; saved v2 definitions are not rewritten.
     // Only executor/model choices and reviewer identities come from the caller.
@@ -265,7 +313,6 @@ pub(super) fn six_step_template(execution: &Value, review: &Value) -> FlowDefini
                 "catchUp": "skip",
                 "overlap": "skip",
                 "queueLimit": 1,
-                "maxRunMinutes": 120,
                 "parallelism": 2,
                 "templateRef": "reverse",
                 "templateVersion": 4,
@@ -751,7 +798,9 @@ pub(super) fn six_step_template(execution: &Value, review: &Value) -> FlowDefini
 
 pub(super) fn validate_definition(def: &FlowDefinition) -> Vec<ValidationIssue> {
     let official_marker = def.nodes.iter().any(|node| {
-        node.config.get("templateId").is_some()
+        node.config["templateId"]
+            .as_str()
+            .is_some_and(is_reverse_default_id)
             || node.config.get("reverseOutput").is_some()
             || node.config.get("reverseRequiredFacet").is_some()
             || cfg_str(&node.config, "action", "").starts_with("reverse_")
@@ -2761,6 +2810,59 @@ mod tests {
     }
 
     #[test]
+    fn foreign_builtin_template_ids_are_not_mistaken_for_reverse_default() {
+        // CR-214 重大问题分析模板的开始节点同样带有 templateId=refactor-assessment@1；
+        // 它不是默认逆向模板，不应进入逆向 R01～R12 合同校验。
+        let def: FlowDefinition = serde_json::from_value(json!({
+            "schemaVersion": 1, "direction": "forward", "origin": "manual",
+            "nodes": [
+                {"id":"start","type":"start","title":"开始","x":0,"y":0,
+                 "config":{"templateRef":"refactor-assessment","templateId":"refactor-assessment@1","templateVersion":1,"trigger":"manual"}},
+                {"id":"end","type":"end","title":"结束","x":0,"y":100,"config":{"status":"succeeded"}}
+            ],
+            "edges": [{"id":"start-end","from":"start","to":"end"}]
+        })).unwrap();
+        assert!(!is_default(&def));
+        assert!(
+            validate_definition(&def).is_empty(),
+            "{:?}",
+            validate_definition(&def)
+        );
+        // 任意非逆向 templateId 同样不应触发逆向合同。
+        let mut foreign = def.clone();
+        foreign.nodes[0].config["templateId"] = json!("some-other-template@3");
+        assert!(validate_definition(&foreign).is_empty());
+        // 真正的逆向前缀仍按原合同校验：未知版本必须拒绝。
+        let mut unknown = def.clone();
+        unknown.nodes[0].config["templateId"] = json!("reverse-default@99");
+        assert_eq!(
+            validate_definition(&unknown)
+                .iter()
+                .map(|issue| issue.message.as_str())
+                .collect::<Vec<_>>(),
+            vec!["缺少或无法识别默认逆向模板标记"]
+        );
+        // 存在逆向产物标记但缺 templateId 时仍拒绝，不能借非逆向 templateId 绕过。
+        let no_marker = serde_json::from_value::<FlowDefinition>(json!({
+            "schemaVersion": 1, "direction": "forward", "origin": "manual",
+            "nodes": [
+                {"id":"start","type":"start","title":"开始","x":0,"y":0,
+                 "config":{"templateId":"refactor-assessment@1"}},
+                {"id":"r03","type":"exec","title":"x","x":0,"y":100,
+                 "config":{"reverseOutput":"surface_inventory:v1"}}
+            ],
+            "edges": [{"id":"start-r03","from":"start","to":"r03"}]
+        })).unwrap();
+        assert_eq!(
+            validate_definition(&no_marker)
+                .iter()
+                .map(|issue| issue.message.as_str())
+                .collect::<Vec<_>>(),
+            vec!["缺少或无法识别默认逆向模板标记"]
+        );
+    }
+
+    #[test]
     fn protects_template_quality_gates_from_edits() {
         let mut def = template_fixture();
         assert!(validate_definition(&def).is_empty());
@@ -3196,6 +3298,22 @@ mod tests {
         assert_eq!(review["members"][0]["role"], json!("内容正确性"));
         assert!(def.uses_project_source());
         assert!(validate_definition(&def).is_empty());
+    }
+
+    #[test]
+    fn cr229_backend_default_uses_quality_contract_without_changing_legacy() {
+        let execution = json!({"cli":"codex","providerId":"p","model":"m","permission":"agent","prompt":"fixture"});
+        let current = quality_template(&execution, &json!({}));
+        assert!(current.uses_reverse_quality_contract());
+        assert!(current.uses_reverse_v6_contract());
+        assert_eq!(current.nodes.len(), 14);
+        assert_eq!(current.edges.len(), 18);
+        assert!(!current.edges.iter().any(FlowEdge::is_return));
+        assert!(current.nodes.iter().find(|node| node.id == "scan").unwrap().config["prompt"].as_str().unwrap().contains("actions:["));
+        let score = current.nodes.iter().find(|node| node.id == "score").unwrap();
+        assert_eq!(score.config["scoreContract"], "reverse-requirement-score-v2");
+        assert_eq!(score.config["nonBlocking"], true);
+        assert_eq!(six_step_template(&execution, &json!({})).reverse_template_version(), Some(4));
     }
 
     #[test]

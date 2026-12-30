@@ -328,8 +328,9 @@ pub(crate) fn prepare_models(
     node_id: &str,
     attempt: i64,
 ) -> Result<PreparedModels, String> {
-    let batch: ModelDocuments = serde_json::from_str(output)
-        .map_err(|e| format!("reverse_model_invalid：模型JSON：{e}"))?;
+    let batch: ModelDocuments =
+        crate::commands::orchestration::model_output_json::parse_model_json(output)
+            .map_err(|e| format!("reverse_model_invalid：模型JSON：{e}"))?;
     if batch.documents.is_empty() {
         if batch
             .not_applicable
