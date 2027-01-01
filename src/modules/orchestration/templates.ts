@@ -6,6 +6,52 @@ import { nodeLabels, refactorAssessmentTemplateRef } from "./types";
 
 export type FlowTemplate = "forward" | "reverse" | "blank" | "refactor-assessment";
 
+type TemplateFieldType = "string" | "boolean" | "number" | "object" | "array";
+const templateField = (id: string, name: string, type: TemplateFieldType, required = true) => ({ id, name, type, required });
+const templatePort = (id: string, name: string, alias: string, fields: ReturnType<typeof templateField>[], purpose: "intermediate" | "final" = "intermediate") => ({
+  id, name, alias, kind: "json" as const, purpose, required: true, fields,
+});
+const memoryPort = (id: string, name: string, alias: string, layer: string) => ({
+  id, name, alias, kind: "memory" as const, purpose: "handoff" as const, required: true, layers: [layer],
+});
+const documentPort = (
+  id: string,
+  name: string,
+  alias: string,
+  format: "Markdown" | "HTML",
+  path: string,
+  required = true,
+) => ({
+  id, name, alias, kind: "document" as const, purpose: "final" as const, required,
+  format, location: "project" as const, path,
+});
+const declaredModelIO = (outputs: Record<string, unknown>[], inputs: Record<string, unknown>[] = []) => ({
+  version: 1 as const, inputMode: "declared" as const, outputMode: "model" as const, inputs, outputs,
+});
+const hostIO = (outputs: Record<string, unknown>[]) => ({
+  version: 1 as const, inputMode: "host" as const, outputMode: "host" as const, inputs: [], outputs,
+});
+const jsonInput = (
+  id: string,
+  alias: string,
+  source: { nodeId: string; portId: string; fieldId?: string },
+  expectedType: string,
+) => ({
+  id, alias, kind: "json" as const, required: true, aggregation: "single" as const,
+  sources: [source], expectedTypes: [expectedType],
+});
+const documentInput = (id: string, alias: string, source: { nodeId: string; portId: string }) => ({
+  id, alias, kind: "document" as const, required: true, aggregation: "single" as const,
+  sources: [source], expectedTypes: ["document"],
+});
+const memoryInput = (id: string, alias: string, source: { nodeId: string; portId: string }, layers: string[]) => ({
+  id, alias, kind: "memory" as const, required: true, aggregation: "single" as const,
+  sources: [source], expectedTypes: ["memory"], layers,
+});
+const typedCondition = (source: { nodeId: string; portId: string; fieldId: string }, expectedType: "boolean" | "number" | "string", value: string) =>
+  JSON.stringify({ version: 1, fallback: false, source, expectedType, op: "eq", value });
+const defaultCondition = () => JSON.stringify({ version: 1, fallback: true });
+
 function isExecutorList(value: ModelCandidate[] | OrchestrationExecutor[]): value is OrchestrationExecutor[] {
   return value.length === 0 || value.every(item => "models" in item && "permissions" in item);
 }
@@ -62,7 +108,7 @@ export function newNode(kind: NodeKind, count: number, models: ModelCandidate[],
   return { id: crypto.randomUUID(), type: kind, title: nodeLabels[kind], x: 150 + count % 4 * 190, y: 150 + Math.floor(count / 4) * 130, config: defaultConfig(kind, models, clis, reviewClis, exactExecutors) };
 }
 
-export const reverseTemplateDescription = "按源码逆向生成史诗、特性与用户故事并自动对账写入需求树，同时补齐 PRD、方案（LLD）、数据模型（DB）与适用的 UI 设计资料；无前端项目可省略 UI。歧义和失败范围记录在运行结果中，其余可确定内容继续完成。无需人工确认，运行结束后可直接在需求页查看。运行末尾附带非阻断评分节点（reverse@8）：按宿主封存的已登记材料为本次逆向自动登记（create/update）的史诗、特性与用户故事计算可证性、覆盖与语义评分并写入只读评分台账，仅作观测，不阻断流程，不写入需求文档；已保存的 reverse@7 及更早流程保持原合同。";
+export const reverseTemplateDescription = "按源码逆向生成史诗、特性与用户故事并自动对账写入需求树，同时补齐 PRD、方案（LLD）、数据模型（DB）与适用的 UI 设计资料；无前端项目可省略 UI。歧义和失败范围记录在运行结果中，其余可确定内容继续完成。无需人工确认，运行结束后可直接在需求页查看。运行末尾附带非阻断评分节点（reverse@9）：按宿主封存的已登记材料为本次逆向自动登记（create/update）的史诗、特性与用户故事计算可证性、覆盖与语义评分并写入只读评分台账，仅作观测，不阻断流程，不写入需求文档；宿主专用节点发布独立只读运行投影。";
 
 export const refactorAssessmentTemplateDescription = "聚焦业务流程、规则与交接闭环的重大问题，完整报告先交付，再非阻断评分；低分或缺证不扣留结果，不修改源码或需求。";
 
@@ -102,6 +148,55 @@ export function reverseTemplate(models: ModelCandidate[], clis: SdkState[], revi
       if (id === "extract") spec.config.prompt += `\n\n${augmentationContract}`;
     }
     if (version >= 9 && extra.reverseContract) spec.config.prompt += `\n\n${qualityContract}\n${aggregationContract}`;
+    if (version >= 9 && id === "scan") {
+      spec.config.io = hostIO([
+        templatePort("reverse-surface-projection", "入口账本投影", "surface_projection", [
+          templateField("reverse-surface-status", "status", "string"),
+          templateField("reverse-surface-count", "surfaceCount", "number"),
+          templateField("reverse-unresolved-count", "unresolvedCount", "number"),
+        ]),
+        memoryPort("reverse-scan-memory", "扫描与资料记忆", "scan_memory", "00-scan"),
+      ]);
+    }
+    if (version >= 9 && id.startsWith("evidence-")) {
+      spec.config.io = hostIO([
+        templatePort("reverse-capability-projection", `${title}投影`, "capability_projection", [
+          templateField("reverse-capability-facet", "facet", "string"),
+          templateField("reverse-capability-count", "capabilityCount", "number"),
+          templateField("reverse-unresolved-count", "unresolvedCount", "number"),
+        ]),
+        memoryPort("reverse-evidence-memory", "取证交接记忆", "evidence_memory", "00-scan"),
+      ]);
+    }
+    if (version >= 9 && id === "extract") {
+      spec.config.io = hostIO([
+        templatePort("reverse-registration-projection", "自动登记投影", "registration_projection", [
+          templateField("reverse-registration-status", "status", "string"),
+          templateField("reverse-created-count", "createdCount", "number"),
+          templateField("reverse-updated-count", "updatedCount", "number"),
+          templateField("reverse-conflict-count", "conflictCount", "number"),
+        ]),
+        memoryPort("reverse-requirements-memory", "需求与规则记忆", "requirements_memory", "10-requirements"),
+      ]);
+    }
+    if (version >= 9 && documentIds.includes(id as typeof documentIds[number])) {
+      spec.config.io = hostIO([
+        documentPort(
+          `reverse-${id}-document`,
+          title,
+          `${id}_document`,
+          id === "ui" ? "HTML" : "Markdown",
+          id === "ui" ? "docs/UI/逆向恢复界面.html" : `docs/${id.toUpperCase()}/逆向整理${id.toUpperCase()}.md`,
+          id === "prd" || id === "lld",
+        ),
+        templatePort(`reverse-${id}-receipt`, `${title}封存回执`, `${id}_receipt`, [
+          templateField(`reverse-${id}-document-kind`, "documentKind", "string"),
+          templateField(`reverse-${id}-document-count`, "documentCount", "number"),
+          templateField(`reverse-${id}-read-back`, "readBack", "boolean"),
+        ], "final"),
+        memoryPort("reverse-design-memory", "设计与方案记忆", "design_memory", "30-designs"),
+      ]);
+    }
     return spec;
   };
   const documents = [
@@ -161,6 +256,7 @@ export function reverseTemplate(models: ModelCandidate[], clis: SdkState[], revi
     node("start", "start", "开始", 0, {
       templateRef: "reverse", templateVersion: version, parallelism: 2,
       ...(version >= 9 ? { reverseQualityContract: "reverse-quality-v1" } : {}),
+      ...(version >= 9 ? { builtinKey: "reverse", builtinRevision: 9 } : {}),
       reverseTransport: "frozen-facts-v1",
       reverseMode: "augment-existing", reverseAugmentationVersion: 1, scanBatchVersion: 1,
       scanInventoryStrategy: "entry-map-delta-v1",
@@ -264,6 +360,17 @@ export function reverseTemplate(models: ModelCandidate[], clis: SdkState[], revi
       scoreContract: version >= 8 ? "reverse-requirement-score-v2" : "reverse-feature-score-v1",
       promptVersion: version >= 8 ? "reverse-score-v2" : "reverse-score-v1",
       retries: 0,
+      ...(version >= 9 ? {
+        io: hostIO([
+          templatePort("reverse-score-projection", "评分台账投影", "score_projection", [
+            templateField("reverse-score-status", "status", "string"),
+            templateField("reverse-target-count", "targetCount", "number"),
+            templateField("reverse-scored-count", "scoredCount", "number"),
+            templateField("reverse-unscored-count", "unscoredCount", "number"),
+          ]),
+          memoryPort("reverse-acceptance-memory", "验收与证据记忆", "acceptance_memory", "40-acceptance"),
+        ]),
+      } : {}),
     })
     : null;
   if (endNode) endNode.y = 20 + (scoreNode ? 8 : 7) * 139;
@@ -387,11 +494,85 @@ export function refactorAssessmentTemplate(models: ModelCandidate[], clis: SdkSt
   const merge = stage("merge", "业务根因汇总与定向补充", '综合两路及明确失败信息，输出纯JSON：{"coverage":"complete|partial|unavailable","sections":["执行摘要正文","范围依据与方法正文","核心流程地图正文","重大业务问题正文","优化方向备选风险正文","推进顺序业务验收正文","未核待核争议正文","证据索引技术附录正文","版本补充记录正文"],"supplementRequests":[{"question":"具体仍可补的证据缺口","paths":["同冻结基线的相对源码路径"]}]}。sections必须恰好九段非空字符串，内容完整而非标题或占位。coverage只有全部约定范围已核才complete；单路失败为partial，无有效材料为unavailable。未核不当已证实，已反证注明撤回。没有具体可补路径时supplementRequests为空，不因低分要求返工。退回时只回查指定材料，返回完整九段新正文，不仅返回增量。');
   const report = stage("report", "完整报告组装与受管保存", "由宿主组装九章完整报告，保存到运行受管产物根并回读，不调用模型写源码。失败保留正文和原因。");
   report.config.deliverables = [{ name: "业务流程重大问题评估报告.md", type: "Markdown报告", storage: "managed", location: "reports/refactor-assessment/{runId}/{reportVersion}/业务流程重大问题评估报告.md", purpose: "final", required: true }];
+  report.config.io = hostIO([
+    documentPort(
+      "refactor-report-document",
+      "完整评估报告",
+      "assessment_report",
+      "Markdown",
+      "reports/refactor-assessment/业务流程重大问题评估报告.md",
+    ),
+    templatePort("refactor-report-receipt", "报告封存回执", "report_receipt", [
+      templateField("refactor-report-version", "reportVersion", "number"),
+      templateField("refactor-report-hash", "contentHash", "string"),
+      templateField("refactor-report-read-back", "readBack", "boolean"),
+    ]),
+  ]);
   const score = stage("score", "报告评分（非阻断）", '只对宿主提供的已发布报告评分，不是项目健康分，不输出verdict。仅返回JSON：{"runId":"逐字复制","reportVersion":1,"contentHash":"逐字复制","dimensions":{"business":0,"impact":0,"evidence":0,"actionability":0,"structure":0},"summary":"简评","suggestions":["具体改进建议"]}。五项为整数，分别0～30、0～25、0～20、0～15、0～10；总分由宿主合计，无及格线，低分不得阻止交付，不请求重构。');
   score.config.scoreContract = "assessment-report-score-v1";
-  const decision = { ...byId.get("decision")!, title: "是否结束定向补充", config: { source: "score", expression: "continue == true", maxReturns: 2, onReturnLimit: "continue" } };
+  score.config.io = hostIO([
+    templatePort("refactor-score-projection", "评分配置投影", "score_projection", [
+      templateField("refactor-score-status", "status", "string"),
+      templateField("refactor-score-total", "total", "number", false),
+      templateField("refactor-score-continue", "continue", "boolean"),
+    ]),
+  ]);
+  const decision = {
+    ...byId.get("decision")!,
+    title: "是否结束定向补充",
+    config: {
+      source: "score",
+      expression: "continue == false",
+      conditionMode: "edges",
+      maxReturns: 2,
+      onReturnLimit: "continue",
+    },
+  };
   const edge = (from: string, to: string, condition?: string, returning = false): FlowEdge => ({ id: "e-" + from + "-" + to, from, to, ...(condition ? { condition } : {}), ...(returning ? { kind: "return" as const } : {}) });
-  return { ...legacy, nodes: [{ ...start, config: { ...start.config, templateId: "refactor-assessment@2", templateVersion: 2 } }, baseline, design, defects, merge, report, score, decision, byId.get("end")!], edges: [edge("start", "baseline"), edge("baseline", "design"), edge("baseline", "defects"), edge("design", "merge"), edge("defects", "merge"), edge("merge", "report"), edge("report", "score"), edge("score", "decision"), edge("decision", "end", "true"), edge("decision", "merge", "false", true)] };
+  return {
+    ...legacy,
+    nodes: [
+      {
+        ...start,
+        config: {
+          ...start.config,
+          templateId: "refactor-assessment@2",
+          templateVersion: 2,
+          builtinKey: "refactor-assessment",
+          builtinRevision: 2,
+        },
+      },
+      baseline,
+      design,
+      defects,
+      merge,
+      report,
+      score,
+      decision,
+      byId.get("end")!,
+    ],
+    edges: [
+      edge("start", "baseline"),
+      edge("baseline", "design"),
+      edge("baseline", "defects"),
+      edge("design", "merge"),
+      edge("defects", "merge"),
+      edge("merge", "report"),
+      edge("report", "score"),
+      edge("score", "decision"),
+      edge("decision", "end", defaultCondition()),
+      edge(
+        "decision",
+        "merge",
+        typedCondition(
+          { nodeId: "score", portId: "refactor-score-projection", fieldId: "refactor-score-continue" },
+          "boolean",
+          "false",
+        ),
+        true,
+      ),
+    ],
+  };
 }
 
 export function flowTemplate(template: FlowTemplate, models: ModelCandidate[], clis: SdkState[], reviewClis: string[], exactExecutors?: OrchestrationExecutor[]): FlowDefinition {
@@ -399,19 +580,123 @@ export function flowTemplate(template: FlowTemplate, models: ModelCandidate[], c
   if (template === "refactor-assessment") return refactorAssessmentTemplate(models, clis, reviewClis, exactExecutors);
   const prompt = (title: string) => `目标：${title}。\n\n输入：已选择的需求、设计与上游输出。\n\n执行要求：\n1. 核对本节点的输入资料和参考信息。\n2. 在当前任务范围内完成工作，说明依据与未解决项。\n3. 保留用户已有修改；缺少必要信息时明确说明。\n\n输出：完成本节点指定结果，附简要说明，供下游继续使用。`;
   const node = (id: string, type: NodeKind, title: string, index: number, extra: Record<string, unknown> = {}): FlowNode => ({ id, type, title, x: 220, y: 20 + index * 139, config: { ...defaultConfig(type, models, clis, reviewClis, exactExecutors), ...(!["start", "end", "branch"].includes(type) ? { prompt: prompt(title), input: "当前项目资料", outputLabel: `${title}.md` } : {}), ...extra } });
-  const start = node("start", "start", "开始", 0, { templateRef: template, templateVersion: 1 });
+  const start = node("start", "start", "开始", 0, {
+    templateRef: template,
+    templateVersion: template === "forward" ? 2 : 1,
+    ...(template === "forward" ? { builtinKey: "forward", builtinRevision: 2 } : {}),
+  });
   if (template === "blank") return { schemaVersion: 1, direction: "forward", origin: "manual", nodes: [start, node("end", "end", "结束", 1)], edges: [{ id: "start-end", from: "start", to: "end" }] };
+  const discoveryPort = templatePort("forward-discovery", "需求理解结果", "discovery_result", [
+    templateField("forward-discovery-summary", "summary", "string"),
+    templateField("forward-discovery-risks", "risks", "array"),
+  ]);
+  const implementationPort = templatePort("forward-implementation", "实现交接", "implementation_result", [
+    templateField("forward-implementation-summary", "summary", "string"),
+    templateField("forward-implementation-files", "files", "array"),
+  ]);
+  const verificationPort = templatePort("forward-verification", "验证交接", "verification_result", [
+    templateField("forward-verification-passed", "passed", "boolean"),
+    templateField("forward-verification-summary", "summary", "string"),
+  ]);
+  const reviewPort = templatePort("forward-review-result", "评审结果", "review_result", [
+    templateField("forward-review-passed", "passed", "boolean"),
+    templateField("forward-review-summary", "summary", "string"),
+    templateField("forward-review-issues", "issues", "array"),
+  ]);
   const nodes = [
     start,
-    node("prepare", "exec", "理解需求与设计", 1),
-    node("work", "exec", "实现任务", 2),
-    node("verify", "exec", "验证结果", 3, { deliverables: [{ name: "验证报告", type: "报告", storage: "session", location: "本次运行 → 验证结果 → 输出结果", purpose: "final", required: true }] }),
-    node("review", "review", "评审结果", 4),
-    node("decision", "branch", "评审是否通过", 5, { source: "review" }),
+    node("prepare", "exec", "理解需求与设计", 1, {
+      io: declaredModelIO([discoveryPort]),
+      prompt: `${prompt("理解需求与设计")}\n\n输出 discovery_result JSON，至少包含 summary 与 risks；所有后续实现必须能追溯到本节点确认的需求、约束和风险。`,
+    }),
+    node("work", "exec", "实现任务", 2, {
+      io: declaredModelIO([
+        implementationPort,
+        {
+          id: "forward-implementation-document",
+          name: "实现说明",
+          alias: "implementation_document",
+          kind: "document",
+          purpose: "intermediate",
+          required: true,
+          format: "Markdown",
+          location: "run",
+          path: "中间文档/实现说明.md",
+        },
+        memoryPort("forward-work-memory", "实现交接记忆", "implementation_memory", "90-handoffs"),
+      ], [
+        jsonInput(
+          "forward-work-requirements",
+          "requirements",
+          { nodeId: "prepare", portId: "forward-discovery" },
+          "json",
+        ),
+      ]),
+      prompt: `${prompt("实现任务")}\n\n读取 {{requirements}} 中的需求摘要与风险，完成实现；把可复核的实现摘要写入 implementation_result JSON，把详细依据写入实现说明文档，并在 implementation_memory 的 90-handoffs 层记录交接要点。不得伪造验证结果。`,
+    }),
+    node("verify", "exec", "验证结果", 3, {
+      io: declaredModelIO([verificationPort], [
+        jsonInput(
+          "forward-verify-implementation",
+          "implementation",
+          { nodeId: "work", portId: "forward-implementation" },
+          "json",
+        ),
+        documentInput(
+          "forward-verify-document",
+          "implementation_document",
+          { nodeId: "work", portId: "forward-implementation-document" },
+        ),
+        memoryInput(
+          "forward-verify-memory",
+          "implementation_memory",
+          { nodeId: "work", portId: "forward-work-memory" },
+          ["90-handoffs"],
+        ),
+      ]),
+      deliverables: [{ name: "验证报告", type: "报告", storage: "session", location: "本次运行 → 验证结果 → 输出结果", purpose: "final", required: true }],
+      prompt: `${prompt("验证结果")}\n\n依据 {{implementation}}、{{implementation_document}} 与 {{implementation_memory}} 核对交付。逐项记录实际检查、证据和未解决项，并返回 verification_result；passed 只能表示本轮已执行验证且通过。`,
+    }),
+    node("review", "review", "评审结果", 4, {
+      io: declaredModelIO([reviewPort], [
+        jsonInput(
+          "forward-review-verification",
+          "verification",
+          { nodeId: "verify", portId: "forward-verification" },
+          "json",
+        ),
+      ]),
+      prompt: `${prompt("评审结果")}\n\n独立核对 {{verification}} 及上游实现交付，检查需求覆盖、证据、边界与未解决项。评审结论写入 review_result；passed=false 时必须给出具体 issues，供条件网关退回实现任务。`,
+    }),
+    node("decision", "branch", "评审是否通过", 5, {
+      source: "review",
+      conditionMode: "edges",
+      maxReturns: 3,
+      onReturnLimit: "continue",
+    }),
     node("end", "end", "结束", 6),
   ];
-  const edges = nodes.slice(0, -1).map((item, index) => ({ id: `e-${item.id}-${nodes[index + 1].id}`, from: item.id, to: nodes[index + 1].id, condition: item.type === "branch" ? "true" : null }));
-  return { schemaVersion: 1, direction: "forward", origin: "manual", nodes, edges: [...edges, { id: "e-decision-return", from: "decision", to: "work", condition: "false", kind: "return" }] };
+  const edges: FlowEdge[] = [
+    { id: "e-start-prepare", from: "start", to: "prepare" },
+    { id: "e-prepare-work", from: "prepare", to: "work" },
+    { id: "e-work-verify", from: "work", to: "verify" },
+    { id: "e-verify-review", from: "verify", to: "review" },
+    { id: "e-review-decision", from: "review", to: "decision" },
+    {
+      id: "e-decision-return",
+      from: "decision",
+      to: "work",
+      kind: "return",
+      condition: typedCondition({ nodeId: "review", portId: "forward-review-result", fieldId: "forward-review-passed" }, "boolean", "false"),
+    },
+    {
+      id: "e-decision-end",
+      from: "decision",
+      to: "end",
+      condition: defaultCondition(),
+    },
+  ];
+  return { schemaVersion: 1, direction: "forward", origin: "manual", nodes, edges };
 }
 
 export function directionPreset(direction: FlowDirection, models: ModelCandidate[], clis: SdkState[], reviewClis: string[]): FlowDefinition {

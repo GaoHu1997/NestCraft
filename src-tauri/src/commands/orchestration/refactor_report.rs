@@ -301,12 +301,11 @@ pub(super) fn publish(
             .cloned()
             .ok_or("报告节点尝试不存在")?;
         let baseline: Option<String> = conn.query_row("SELECT json_extract(inputSnapshotsJson,'$.__sourceScope.snapshotId') FROM orchestration_run WHERE projectId=?1 AND id=?2",params![pid,rid],|row|row.get(0)).map_err(|error|error.to_string())?;
-        if node
-            .artifact
-            .as_ref()
-            .and_then(|artifact| artifact.get("report"))
-            .is_some()
-        {
+        if node.artifact.as_ref().is_some_and(|artifact| {
+            artifact.get("report").is_some()
+                && (!super::designer_host_io::is_host_output(&node)
+                    || artifact["io"]["projectionHash"].as_str().is_some())
+        }) {
             return Ok(node);
         }
         if retry {
@@ -375,6 +374,17 @@ pub(super) fn publish(
         let mut artifact = current.artifact.clone().unwrap_or_else(|| json!({}));
         artifact["kind"] = json!("assessment_report");
         artifact["report"] = receipt.clone();
+        if super::designer_host_io::is_host_output(&current) {
+            let project_root = super::files::root(&store::project(conn, pid, None)?)?;
+            let host = super::designer_host_io::source_projection(&project_root, &artifact);
+            artifact["io"] = super::designer_host_io::publish_envelope(
+                &project_root,
+                rid,
+                &current,
+                &body,
+                json!({"kind":"assessment_report","report":receipt,"host":host}),
+            )?;
+        }
         conn.execute("UPDATE orchestration_node_run SET outputText=?1,artifactJson=?2,updatedAt=?3 WHERE projectId=?4 AND runId=?5 AND id=?6 AND attempt=?7",params![body,artifact.to_string(),now_ms(),pid,rid,node.id,node.attempt]).map_err(|error|error.to_string())?;
         let latest = run::get(conn, pid, rid)?;
         if latest.nodes.iter().any(|candidate| candidate.id == node.id)
@@ -448,6 +458,8 @@ pub(super) fn schedule_settlement(pid: &str, rid: &str) {
                             && terminal(&node.status)
                             && node.artifact.as_ref().is_none_or(|artifact| {
                                 artifact["kind"] != "assessment_report_score"
+                                    || (super::designer_host_io::is_host_output(node)
+                                        && artifact["io"]["projectionHash"].as_str().is_none())
                             })
                     }) {
                         let report = report_node
@@ -455,8 +467,43 @@ pub(super) fn schedule_settlement(pid: &str, rid: &str) {
                             .as_ref()
                             .and_then(|artifact| artifact.get("report"))
                             .ok_or("缺少报告回执")?;
-                        let score = json!({"status":"not_scored","reason":"运行已结束／中断，未取得有效评分；报告保留","runId":rid,"reportVersion":report["reportVersion"],"contentHash":report["contentHash"]});
-                        let artifact = json!({"kind":"assessment_report_score","reportNodeRunId":report_node.id,"score":score});
+                        let existing_score = score_node
+                            .artifact
+                            .as_ref()
+                            .filter(|artifact| {
+                                artifact["kind"] == "assessment_report_score"
+                                    && artifact.get("score").is_some()
+                            })
+                            .cloned();
+                        let (output, mut artifact) = if let Some(artifact) = existing_score {
+                            let output = score_node
+                                .output
+                                .as_deref()
+                                .and_then(|text| serde_json::from_str::<Value>(text).ok())
+                                .filter(|value| value.get("continue").is_some())
+                                .unwrap_or_else(|| {
+                                    json!({
+                                        "kind":"assessment_report_score",
+                                        "score":artifact["score"],
+                                        "continue":true,
+                                        "supplementRequests":[]
+                                    })
+                                });
+                            (output, artifact)
+                        } else {
+                            let score = json!({"status":"not_scored","reason":"运行已结束／中断，未取得有效评分；报告保留","runId":rid,"reportVersion":report["reportVersion"],"contentHash":report["contentHash"]});
+                            let output = json!({"kind":"assessment_report_score","score":score,"continue":true,"supplementRequests":[]});
+                            let artifact = json!({"kind":"assessment_report_score","reportNodeRunId":report_node.id,"score":score});
+                            (output, artifact)
+                        };
+                        attach_score_projection(
+                            conn,
+                            &pid,
+                            &rid,
+                            score_node,
+                            &output,
+                            &mut artifact,
+                        )?;
                         conn.execute("UPDATE orchestration_node_run SET artifactJson=?1,updatedAt=?2 WHERE projectId=?3 AND runId=?4 AND id=?5",params![artifact.to_string(),now_ms(),pid,rid,score_node.id]).map_err(|error|error.to_string())?;
                     }
                     Ok(())
@@ -671,11 +718,46 @@ pub(super) fn record_score(
         &snapshots,
     );
     let output = json!({"kind":"assessment_report_score","score":score,"continue":!can_supplement,"supplementRequests":requests});
-    let artifact = json!({"kind":"assessment_report_score","reportNodeRunId":report_node.id,"score":score,"model":node.config["model"],"providerId":node.config["providerId"]});
+    let mut artifact = json!({
+        "kind":"assessment_report_score",
+        "reportNodeRunId":report_node.id,
+        "score":score,
+        "continue":output["continue"],
+        "supplementRequests":output["supplementRequests"],
+        "model":node.config["model"],
+        "providerId":node.config["providerId"]
+    });
+    attach_score_projection(
+        conn,
+        &current.summary.project_id,
+        &current.summary.id,
+        node,
+        &output,
+        &mut artifact,
+    )?;
     let tx = conn
         .unchecked_transaction()
         .map_err(|error| error.to_string())?;
-    if run::update_node(
+    // 终态节点不可再修改。评分正文和 usage 必须先写入非终态尝试，再把同一尝试
+    // 原子切换为 succeeded；反序会让刚写入的终态拒绝随后的 artifact 更新。
+    let artifact_changed = tx
+        .execute(
+            "UPDATE orchestration_node_run SET artifactJson=?1,usageJson=?2
+             WHERE id=?3 AND projectId=?4 AND runId=?5
+               AND status NOT IN ('succeeded','failed','cancelled','skipped','blocked')",
+            params![
+                artifact.to_string(),
+                serde_json::to_string(usage).map_err(|error| error.to_string())?,
+                node.id,
+                current.summary.project_id,
+                current.summary.id
+            ],
+        )
+        .map_err(|error| error.to_string())?;
+    if artifact_changed != 1 {
+        return Err("评分尝试已结束或被新版本替代".into());
+    }
+    if !run::update_node(
         &tx,
         &current.summary.project_id,
         &current.summary.id,
@@ -689,9 +771,37 @@ pub(super) fn record_score(
         None,
         Some(&output.to_string()),
     )? {
-        tx.execute("UPDATE orchestration_node_run SET artifactJson=?1,usageJson=?2 WHERE id=?3 AND projectId=?4",params![artifact.to_string(),serde_json::to_string(usage).map_err(|error|error.to_string())?,node.id,current.summary.project_id]).map_err(|error|error.to_string())?;
+        return Err("评分尝试已结束或被新版本替代".into());
     }
     tx.commit().map_err(|error| error.to_string())
+}
+
+fn attach_score_projection(
+    conn: &Connection,
+    pid: &str,
+    rid: &str,
+    node: &NodeRun,
+    output: &Value,
+    artifact: &mut Value,
+) -> Result<(), String> {
+    if !super::designer_host_io::is_host_output(node) {
+        return Ok(());
+    }
+    let root = files::root(&store::project(conn, pid, None)?)?;
+    let host = super::designer_host_io::source_projection(&root, artifact);
+    artifact["io"] = super::designer_host_io::publish(
+        &root,
+        rid,
+        node,
+        &output.to_string(),
+        json!({
+            "kind":"assessment_report_score",
+            "score":artifact["score"],
+            "continue":output["continue"],
+            "host":host
+        }),
+    )?;
+    Ok(())
 }
 
 fn can_supplement(

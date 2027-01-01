@@ -42,10 +42,7 @@ const DEFAULTS_SEEDED_KEY: &str = "defaults.cr220.v1";
 
 /// CR-220：一次性写入既有全局模板（正向开发/逆向整理/重构前重大问题分析）。
 /// 它们与其它全局模板完全同类；只初始化一次，之后编辑或删除不会被重新写回。
-pub fn seed_defaults(
-    conn: &Connection,
-    defaults: &[DefaultTemplateInput],
-) -> Result<bool, String> {
+pub fn seed_defaults(conn: &Connection, defaults: &[DefaultTemplateInput]) -> Result<bool, String> {
     if defaults.is_empty() {
         return Ok(false);
     }
@@ -119,6 +116,9 @@ pub struct SaveTemplateInput {
     pub description: String,
     #[serde(default)]
     pub definition: Option<FlowDefinition>,
+    /// CR-233：编辑既有模板时以客户端读取的 updatedAt 做条件更新；新建时忽略。
+    #[serde(default)]
+    pub expected_updated_at: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -222,10 +222,15 @@ pub fn list(conn: &Connection, project_id: &str) -> Result<Vec<TemplateSummary>,
 }
 
 /// 校验项目上下文与模板可见性；项目模板跨项目访问按不存在处理。
-pub fn get(conn: &Connection, project_id: &str, template_id: &str) -> Result<TemplateDetail, String> {
+pub fn get(
+    conn: &Connection,
+    project_id: &str,
+    template_id: &str,
+) -> Result<TemplateDetail, String> {
     store::project(conn, project_id, None)?;
     let detail = template_row(conn, template_id)?;
-    if detail.summary.scope == "project" && detail.summary.project_id.as_deref() != Some(project_id) {
+    if detail.summary.scope == "project" && detail.summary.project_id.as_deref() != Some(project_id)
+    {
         return Err("模板不存在或不属于当前项目".into());
     }
     Ok(detail)
@@ -287,12 +292,44 @@ fn declaration_has_local_path(location: &str) -> bool {
             if ch == '/' && (prefix.ends_with("http:") || prefix.ends_with("https:")) {
                 return false;
             }
-            index == 0 || location[..index].chars().next_back().is_some_and(|previous| {
-                previous.is_whitespace() || matches!(previous,
-                    ':' | '：' | '\"' | '\'' | '`' | '“' | '”' | '‘' | '’'
-                    | '(' | ')' | '（' | '）' | '[' | ']' | '【' | '】' | '{' | '}'
-                    | '<' | '>' | '《' | '》' | ',' | '，' | ';' | '；' | '=' | '→')
-            })
+            index == 0
+                || location[..index]
+                    .chars()
+                    .next_back()
+                    .is_some_and(|previous| {
+                        previous.is_whitespace()
+                            || matches!(
+                                previous,
+                                ':' | '：'
+                                    | '\"'
+                                    | '\''
+                                    | '`'
+                                    | '“'
+                                    | '”'
+                                    | '‘'
+                                    | '’'
+                                    | '('
+                                    | ')'
+                                    | '（'
+                                    | '）'
+                                    | '['
+                                    | ']'
+                                    | '【'
+                                    | '】'
+                                    | '{'
+                                    | '}'
+                                    | '<'
+                                    | '>'
+                                    | '《'
+                                    | '》'
+                                    | ','
+                                    | '，'
+                                    | ';'
+                                    | '；'
+                                    | '='
+                                    | '→'
+                            )
+                    })
         })
 }
 
@@ -323,7 +360,10 @@ fn validate_deliverables(definition: &FlowDefinition) -> Result<(), String> {
             if !matches!(storage, Some("session" | "file" | "managed" | "database")) {
                 return Err(error("storage无效"));
             }
-            if !matches!(item.get("purpose").and_then(Value::as_str), Some("final" | "internal")) {
+            if !matches!(
+                item.get("purpose").and_then(Value::as_str),
+                Some("final" | "internal")
+            ) {
                 return Err(error("purpose无效"));
             }
             if item.get("required").and_then(Value::as_bool).is_none() {
@@ -334,11 +374,16 @@ fn validate_deliverables(definition: &FlowDefinition) -> Result<(), String> {
             }
             if matches!(storage, Some("file" | "managed"))
                 && (location.split(['/', '\\']).any(|part| part == "..")
-                    || location.split(['/', '\\']).next().is_some_and(|part| part.contains(':')))
+                    || location
+                        .split(['/', '\\'])
+                        .next()
+                        .is_some_and(|part| part.contains(':')))
             {
                 return Err(error("文件位置必须为安全相对路径，不能包含向上越界或URI"));
             }
-            if storage != Some("session") && !locations.insert((storage, location.replace('\\', "/"))) {
+            if storage != Some("session")
+                && !locations.insert((storage, location.replace('\\', "/")))
+            {
                 return Err(error("同一存放方式的交付位置不能重复"));
             }
         }
@@ -455,18 +500,39 @@ fn redact_text(text: &str) -> String {
         let trimmed = word.trim_matches(|c: char| {
             matches!(
                 c,
-                '"' | '\'' | ',' | ';' | ':' | '(' | ')' | '[' | ']' | '{' | '}' | '，' | '。' | '；' | '：'
+                '"' | '\''
+                    | ','
+                    | ';'
+                    | ':'
+                    | '('
+                    | ')'
+                    | '['
+                    | ']'
+                    | '{'
+                    | '}'
+                    | '，'
+                    | '。'
+                    | '；'
+                    | '：'
             )
         });
         let lower = trimmed.to_ascii_lowercase();
         let trigger = matches!(
             lower.as_str(),
-            "bearer" | "authorization:" | "token=" | "apikey=" | "api_key=" | "secret=" | "password="
+            "bearer"
+                | "authorization:"
+                | "token="
+                | "apikey="
+                | "api_key="
+                | "secret="
+                | "password="
         );
         if trigger {
             out.push_str(word);
             *redact_next = true;
-        } else if !trimmed.is_empty() && (*redact_next || looks_secret(&lower) || looks_local_path(trimmed)) {
+        } else if !trimmed.is_empty()
+            && (*redact_next || looks_secret(&lower) || looks_local_path(trimmed))
+        {
             out.push_str(&word.replace(trimmed, "[已脱敏]"));
             *redact_next = false;
         } else {
@@ -488,9 +554,18 @@ fn redact_text(text: &str) -> String {
 }
 
 fn looks_secret(lower: &str) -> bool {
-    ["sk-", "sk_", "ghp_", "github_pat_", "xoxb-", "xoxp-", "akia", "aiza"]
-        .iter()
-        .any(|prefix| lower.starts_with(prefix))
+    [
+        "sk-",
+        "sk_",
+        "ghp_",
+        "github_pat_",
+        "xoxb-",
+        "xoxp-",
+        "akia",
+        "aiza",
+    ]
+    .iter()
+    .any(|prefix| lower.starts_with(prefix))
 }
 
 fn looks_local_path(word: &str) -> bool {
@@ -512,9 +587,16 @@ fn looks_local_path(word: &str) -> bool {
     if word.starts_with("\\\\") {
         return true;
     }
-    ["/home/", "/users/", "/root/", "/workspace/", "/tmp/", "/var/"]
-        .iter()
-        .any(|prefix| lower.starts_with(prefix))
+    [
+        "/home/",
+        "/users/",
+        "/root/",
+        "/workspace/",
+        "/tmp/",
+        "/var/",
+    ]
+    .iter()
+    .any(|prefix| lower.starts_with(prefix))
 }
 
 /// 新建或编辑模板。编辑时范围与所属项目不可改变；全局模板任一项目可编辑同一份。
@@ -559,9 +641,14 @@ pub fn save(conn: &Connection, input: &SaveTemplateInput) -> Result<TemplateDeta
         if data.len() > 2 * 1024 * 1024 {
             return Err("模板定义过大，请精简节点或提示词。".into());
         }
-        conn.execute(
-            "UPDATE orchestration_template SET name=?1,description=?2,definitionJson=?3,updatedAt=?4 WHERE id=?5",
-            params![name, input.description, data, now, existing_id],
+        // CR-233：编辑器携带读取时的 updatedAt；条件更新避免预览期间覆盖另一窗口的新版本。
+        // 旧调用省略该字段时保留既有兼容行为，新模板编辑器始终传值。
+        let expected = input
+            .expected_updated_at
+            .unwrap_or(existing.summary.updated_at);
+        let changed = conn.execute(
+            "UPDATE orchestration_template SET name=?1,description=?2,definitionJson=?3,updatedAt=?4 WHERE id=?5 AND updatedAt=?6",
+            params![name, input.description, data, now, existing_id, expected],
         )
         .map_err(|error| {
             if error.to_string().contains("UNIQUE") {
@@ -570,6 +657,9 @@ pub fn save(conn: &Connection, input: &SaveTemplateInput) -> Result<TemplateDeta
                 error.to_string()
             }
         })?;
+        if changed != 1 {
+            return Err("模板已被其他窗口更新。当前草稿已保留，请重新载入并对比后再保存。".into());
+        }
         existing_id.to_string()
     } else {
         let stored_project = if scope == "project" {
@@ -630,8 +720,11 @@ pub fn delete(conn: &Connection, project_id: &str, template_id: &str) -> Result<
             "任务「{name}」正在运行或已启用定时，请先停止并关闭定时后再删除模板。"
         ));
     }
-    conn.execute("DELETE FROM orchestration_template WHERE id=?1", [template_id])
-        .map_err(|error| error.to_string())?;
+    conn.execute(
+        "DELETE FROM orchestration_template WHERE id=?1",
+        [template_id],
+    )
+    .map_err(|error| error.to_string())?;
     Ok(())
 }
 
@@ -705,10 +798,7 @@ pub fn draft_preview(
     if steps.is_empty() || steps.len() > 12 {
         return Err("steps 需要1～12个步骤".into());
     }
-    let cleaned: Vec<String> = steps
-        .iter()
-        .map(|step| step.trim().to_string())
-        .collect();
+    let cleaned: Vec<String> = steps.iter().map(|step| step.trim().to_string()).collect();
     if cleaned
         .iter()
         .any(|title| title.is_empty() || title.chars().count() > 80)
@@ -730,7 +820,8 @@ pub fn draft_preview(
         steps: cleaned,
         definition,
     };
-    let preview_hash = store::hash(serde_json::to_string(&payload).map_err(|error| error.to_string())?);
+    let preview_hash =
+        store::hash(serde_json::to_string(&payload).map_err(|error| error.to_string())?);
     let warnings = preview_warnings(conn, &payload.definition)?;
     Ok(json!({
         "kind": "orchestration_template_preview",
@@ -754,11 +845,9 @@ fn preview_warnings(conn: &Connection, definition: &FlowDefinition) -> Result<Ve
     if !has_executor {
         warnings.push("当前没有可用执行器或模型；套用模板后需在节点中选择 CLI 与模型。".into());
     }
-    if definition
-        .nodes
-        .iter()
-        .any(|node| node.kind == "review" && node.config["members"].as_array().is_none_or(Vec::is_empty))
-    {
+    if definition.nodes.iter().any(|node| {
+        node.kind == "review" && node.config["members"].as_array().is_none_or(Vec::is_empty)
+    }) {
         warnings.push("评审节点尚未配置评审 CLI；套用模板后请补全评审成员。".into());
     }
     Ok(warnings)
@@ -770,10 +859,18 @@ fn build_forward_definition(conn: &Connection, steps: &[String]) -> Result<FlowD
         .iter()
         .find(|executor| executor.available && !executor.models.is_empty());
     let model = executor.and_then(|executor| executor.models.first());
-    let cli = executor.map(|executor| executor.id.clone()).unwrap_or_default();
-    let provider_id = model.map(|model| model.provider_id.clone()).unwrap_or_default();
-    let model_id = model.map(|model| model.model_id.clone()).unwrap_or_default();
-    let effort = model.and_then(|model| model.default_effort.clone()).unwrap_or_default();
+    let cli = executor
+        .map(|executor| executor.id.clone())
+        .unwrap_or_default();
+    let provider_id = model
+        .map(|model| model.provider_id.clone())
+        .unwrap_or_default();
+    let model_id = model
+        .map(|model| model.model_id.clone())
+        .unwrap_or_default();
+    let effort = model
+        .and_then(|model| model.default_effort.clone())
+        .unwrap_or_default();
     let permission = executor
         .map(|executor| executor.default_permission.clone())
         .unwrap_or_else(|| "default".into());
@@ -848,7 +945,11 @@ fn build_forward_definition(conn: &Connection, steps: &[String]) -> Result<FlowD
         };
         nodes.push(FlowNode {
             id: node_id.clone(),
-            kind: if is_review { "review".into() } else { "exec".into() },
+            kind: if is_review {
+                "review".into()
+            } else {
+                "exec".into()
+            },
             title: title.clone(),
             x: 240.0,
             y: 110.0 * (index as f64 + 1.0),
@@ -893,9 +994,7 @@ pub fn confirm_preview(
     input: &ConfirmTemplatePreviewInput,
 ) -> Result<TemplateDetail, String> {
     let payload = &input.payload;
-    let expected = store::hash(
-        serde_json::to_string(payload).map_err(|error| error.to_string())?,
-    );
+    let expected = store::hash(serde_json::to_string(payload).map_err(|error| error.to_string())?);
     if expected != input.preview_hash {
         return Err("预览内容已变化，请重新生成预览后再确认保存。".into());
     }
@@ -908,6 +1007,7 @@ pub fn confirm_preview(
             name: payload.name.clone(),
             description: payload.description.clone(),
             definition: Some(payload.definition.clone()),
+            expected_updated_at: None,
         },
     )
 }

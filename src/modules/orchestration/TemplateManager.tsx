@@ -136,10 +136,22 @@ export function TemplateManager({ project, templates, loading, error, onReload, 
     </div>
   </div>;
 
-  if (editor && editor.projectId === project.id) return <TemplateFlowEditor key={`${editor.projectId}:${editor.template.id}:${editor.mode}`} project={project} template={editor.template} mode={editor.mode} executors={executors} reviewClis={reviewClis} onEditorStateChange={onEditorStateChange} onClose={() => setEditor(null)} onSaved={detail => {
+  if (editor && editor.projectId === project.id) return <TemplateFlowEditor
+    key={`${editor.projectId}:${editor.template.id}:${editor.mode}`}
+    project={project}
+    template={editor.template}
+    templates={templates}
+    mode={editor.mode}
+    executors={executors}
+    reviewClis={reviewClis}
+    onEditorStateChange={onEditorStateChange}
+    onClose={() => setEditor(null)}
+    onSwitchTemplate={next => setEditor(current => current ? { ...current, template: next } : current)}
+    onSaved={detail => {
     toast(editor.mode === "copy" ? `副本已保存为${scopeLabel(detail.scope)}「${detail.name}」，原模板保持不变。` : `模板已保存「${detail.name}」。`);
     void Promise.resolve().then(onReload).catch(cause => toast(`模板已保存，但列表刷新失败：${errorText(cause)}`, "warn"));
-  }} />;
+    }}
+  />;
 
   return <section className="orch213-templates" aria-label="模板管理">
     <header className="orch213-templates-head">
