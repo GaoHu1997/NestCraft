@@ -34,6 +34,8 @@
     resources['office-performance'] = 'office-performance/index.html';
     resources['project-loading'] = 'workbench-v4/index.html?bug023=1';
     resources['orchestration'] = 'workbench-v4/index.html?task-navigation=1&task-section=orchestration';
+    resources['orchestration-designer-cr232'] = 'orchestration-cr232/v4.2/index.html' + (location.search.includes('&') ? '?' + location.search.slice(1).split('&').filter(part => !part.startsWith('design=')).join('&') : '');
+    resources['collaboration-cr231'] = 'collaboration-cr231/index.html' + (new URLSearchParams(location.search).get('theme') === 'dark' ? '?theme=dark' : '');
     resources['refactor-report-cr230'] = 'refactor-report-cr230/index.html' + (new URLSearchParams(location.search).get('theme') === 'dark' ? '?theme=dark' : '');
     resources['task-navigation'] = 'workbench-v4/index.html?task-navigation=1';
     resources['task-workflow-cr133'] = 'task-workflow-cr133/index.html';
