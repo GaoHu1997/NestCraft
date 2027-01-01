@@ -52,7 +52,10 @@ fn paragraph(runs: &str, jc: &str, outline: Option<u8>, spacing_before: u32) -> 
         ppr.push_str(&format!("<w:outlineLvl w:val=\"{}\"/>", level - 1));
     }
     if spacing_before > 0 {
-        ppr.insert_str(0, &format!("<w:spacing w:before=\"{spacing_before}\" w:after=\"120\"/>"));
+        ppr.insert_str(
+            0,
+            &format!("<w:spacing w:before=\"{spacing_before}\" w:after=\"120\"/>"),
+        );
     }
     if !jc.is_empty() {
         ppr.push_str(&format!("<w:jc w:val=\"{jc}\"/>"));
@@ -64,7 +67,16 @@ fn paragraph(runs: &str, jc: &str, outline: Option<u8>, spacing_before: u32) -> 
 fn heading(text: &str, level: u8) -> String {
     format!(
         "<w:p><w:pPr><w:pStyle w:val=\"Heading{level}\"/></w:pPr>{}</w:p>",
-        run(text, true, match level { 1 => 32, 2 => 28, _ => 24 }, Some("14171C"))
+        run(
+            text,
+            true,
+            match level {
+                1 => 32,
+                2 => 28,
+                _ => 24,
+            },
+            Some("14171C")
+        )
     )
 }
 
@@ -160,7 +172,12 @@ pub fn build_docx(dto: &DictDatabase, opts: &DictExportOptions) -> anyhow::Resul
         0,
     ));
     body.push_str(&paragraph(
-        &run(&format!("导出时间：{}", opts.created_at), false, 20, Some("7D8794")),
+        &run(
+            &format!("导出时间：{}", opts.created_at),
+            false,
+            20,
+            Some("7D8794"),
+        ),
         "center",
         None,
         0,
@@ -169,9 +186,7 @@ pub fn build_docx(dto: &DictDatabase, opts: &DictExportOptions) -> anyhow::Resul
 
     // 修订日志
     body.push_str(&heading("修订日志", 2));
-    let log_rows: Vec<Vec<String>> = (0..12)
-        .map(|_| vec![String::new(); 5])
-        .collect();
+    let log_rows: Vec<Vec<String>> = (0..12).map(|_| vec![String::new(); 5]).collect();
     body.push_str(&table(
         &[16.0, 18.0, 40.0, 13.0, 13.0],
         &super::LOG_HEADERS,
@@ -183,7 +198,11 @@ pub fn build_docx(dto: &DictDatabase, opts: &DictExportOptions) -> anyhow::Resul
     // 目录（TOC 域：Word 打开时提示/自动更新字段）
     body.push_str(&heading("目录", 2));
     body.push_str(&paragraph(
-        &field(" TOC \\o \"1-3\" \\h \\z \\u ", "（在 Word 中打开时自动生成目录）", true),
+        &field(
+            " TOC \\o \"1-3\" \\h \\z \\u ",
+            "（在 Word 中打开时自动生成目录）",
+            true,
+        ),
         "left",
         None,
         0,

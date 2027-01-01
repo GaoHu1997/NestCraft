@@ -743,8 +743,8 @@ fn load_or_get_library_matrix(
         )
         .map_err(|_| "SEMANTIC_INDEX_UNAVAILABLE: 语义索引尚未建立".to_string())?;
 
-    let cache_lock = VECTOR_MATRIX_CACHE
-        .get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+    let cache_lock =
+        VECTOR_MATRIX_CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
     if let Ok(guard) = cache_lock.lock() {
         if let Some(cached) = guard.get(library_id) {
             if cached.db_path == db_path
@@ -833,7 +833,9 @@ fn rank_verified_candidates(
         .sum::<f64>()
         .sqrt();
 
-    let (mut hits, rejected_rows) = if let Some(matrix) = load_or_get_library_matrix(conn, library_id)? {
+    let (mut hits, rejected_rows) = if let Some(matrix) =
+        load_or_get_library_matrix(conn, library_id)?
+    {
         if query.len() != EMBED_DIM || query_norm == 0.0 {
             let rej = matrix.rejected_rows || !matrix.entries.is_empty();
             (Vec::new(), rej)
@@ -1911,15 +1913,25 @@ pub mod install {
     #[tauri::command]
     pub fn kb_semantic_model_state() -> serde_json::Value {
         let dir = installed_root();
-        let progress = model_progress_slot().lock().ok().and_then(|value| value.clone());
-        let last_error = model_install_error_slot().lock().ok().and_then(|value| value.clone());
+        let progress = model_progress_slot()
+            .lock()
+            .ok()
+            .and_then(|value| value.clone());
+        let last_error = model_install_error_slot()
+            .lock()
+            .ok()
+            .and_then(|value| value.clone());
         let disabled = dir.join(".disabled").is_file();
         let installed = super::model_available();
         if installed {
             return serde_json::json!({ "installed": true, "dir": dir.display().to_string(), "managed": true });
         }
         if let Some(progress) = progress {
-            let phase = if progress.phase == "downloading" { "downloading" } else { "extracting" };
+            let phase = if progress.phase == "downloading" {
+                "downloading"
+            } else {
+                "extracting"
+            };
             return serde_json::json!({
                 "installed": false,
                 "dir": dir.display().to_string(),

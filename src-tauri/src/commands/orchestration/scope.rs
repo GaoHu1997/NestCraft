@@ -276,19 +276,29 @@ fn sha256_file(path: &Path) -> Result<String, String> {
 }
 
 /// CR-227：有界并发映射，保持输入顺序返回结果；线程数不超过 `max_workers`，空输入或单元素直接串行。
-fn bounded_map<T: Sync, R: Send>(items: &[T], max_workers: usize, work: impl Fn(&T) -> R + Sync) -> Vec<R> {
+fn bounded_map<T: Sync, R: Send>(
+    items: &[T],
+    max_workers: usize,
+    work: impl Fn(&T) -> R + Sync,
+) -> Vec<R> {
     if items.len() < 2 || max_workers < 2 {
         return items.iter().map(work).collect();
     }
     let workers = max_workers
-        .min(std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1))
+        .min(
+            std::thread::available_parallelism()
+                .map(|n| n.get())
+                .unwrap_or(1),
+        )
         .min(items.len())
         .max(1);
     if workers < 2 {
         return items.iter().map(work).collect();
     }
     let next = std::sync::atomic::AtomicUsize::new(0);
-    let slots: Vec<std::sync::Mutex<Option<R>>> = (0..items.len()).map(|_| std::sync::Mutex::new(None)).collect();
+    let slots: Vec<std::sync::Mutex<Option<R>>> = (0..items.len())
+        .map(|_| std::sync::Mutex::new(None))
+        .collect();
     std::thread::scope(|scope| {
         for _ in 0..workers {
             scope.spawn(|| loop {
@@ -305,7 +315,12 @@ fn bounded_map<T: Sync, R: Send>(items: &[T], max_workers: usize, work: impl Fn(
     });
     slots
         .into_iter()
-        .map(|slot| slot.into_inner().ok().flatten().expect("有界并发任务应写入结果"))
+        .map(|slot| {
+            slot.into_inner()
+                .ok()
+                .flatten()
+                .expect("有界并发任务应写入结果")
+        })
         .collect()
 }
 
@@ -410,7 +425,9 @@ pub fn inventory(
     // CR-227：需要内容哈希时按候选顺序做有界并发（最多 8 线程）；结果按原候选顺序收集，
     // 截断判定、binary 跳过、错误返回与串行实现逐字一致。
     let hashes: Vec<Option<Result<String, String>>> = if hash_content {
-        bounded_map(&candidates, 8, |(_, entry_path, _)| Some(sha256_file(entry_path)))
+        bounded_map(&candidates, 8, |(_, entry_path, _)| {
+            Some(sha256_file(entry_path))
+        })
     } else {
         vec![None; candidates.len()]
     };
@@ -582,7 +599,10 @@ fn copy_checked(
 }
 
 pub fn freeze(root: &str, scope: &SourceScope) -> Result<FrozenScope, String> {
-    let workers = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1).min(8);
+    let workers = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1)
+        .min(8);
     freeze_with_workers(root, scope, workers)
 }
 
@@ -622,16 +642,18 @@ pub(crate) fn freeze_with_workers(
         ensure_checked_directory(&canonical_target, parent, &mut set)
     };
     let workers = workers.min(MAX_FREEZE_WORKERS);
-    let run_one = |file: &SourceFile| copy_checked(&root, &directory, &file.path, file.size, &ensure_parent);
+    let run_one =
+        |file: &SourceFile| copy_checked(&root, &directory, &file.path, file.size, &ensure_parent);
     let results: Vec<Result<(String, usize, serde_json::Value), String>> =
         if scope.files.len() < 2 || workers < 2 {
             scope.files.iter().map(run_one).collect()
         } else {
             let next = std::sync::atomic::AtomicUsize::new(0);
-            let slots: Vec<std::sync::Mutex<Option<Result<(String, usize, serde_json::Value), String>>>> =
-                (0..scope.files.len())
-                    .map(|_| std::sync::Mutex::new(None))
-                    .collect();
+            let slots: Vec<
+                std::sync::Mutex<Option<Result<(String, usize, serde_json::Value), String>>>,
+            > = (0..scope.files.len())
+                .map(|_| std::sync::Mutex::new(None))
+                .collect();
             std::thread::scope(|spawner| {
                 for _ in 0..workers.min(scope.files.len()) {
                     spawner.spawn(|| loop {

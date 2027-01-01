@@ -248,7 +248,8 @@ mod tests {
                     "reverseTransport":"frozen-facts-v1","reverseAugmentationVersion":1,
                     "scanBatchVersion":1,"scanInventoryStrategy":ENTRY_MAP_DELTA_STRATEGY}
             }]}
-        })).unwrap()
+        }))
+        .unwrap()
     }
 
     fn snapshots(root: &Path, generation: &str) -> Value {
@@ -449,8 +450,16 @@ mod tests {
             INSERT INTO orchestration_flow_version VALUES('old-version','project','flow','same','{}'), ('current-version','project','flow','same','{}');
             INSERT INTO orchestration_run VALUES('current','project','flow','current-version',200,'{}');
         ").unwrap();
-        conn.execute("INSERT INTO project VALUES('project','code',?1)", [root.to_str().unwrap()]).unwrap();
-        conn.execute("INSERT INTO orchestration_authorization VALUES('project',?1,1,1)", [root.to_str().unwrap()]).unwrap();
+        conn.execute(
+            "INSERT INTO project VALUES('project','code',?1)",
+            [root.to_str().unwrap()],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO orchestration_authorization VALUES('project',?1,1,1)",
+            [root.to_str().unwrap()],
+        )
+        .unwrap();
         conn.execute("INSERT INTO orchestration_run VALUES('previous-v6','project','flow','old-version',100,?1)", [previous.to_string()]).unwrap();
         conn.execute("INSERT INTO orchestration_node_run VALUES('project','previous-v6','scan','succeeded',1,120,?1,?2)", params![output,artifact.to_string()]).unwrap();
         let mut ordered = plan(&current);

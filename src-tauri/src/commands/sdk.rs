@@ -335,8 +335,7 @@ async fn detect_external(
             {
                 return Err("entryNotAbsolute：请选择绝对路径的可执行入口".into());
             }
-            record.configured_path =
-                Some(crate::util::normalize_display_path_str(&path));
+            record.configured_path = Some(crate::util::normalize_display_path_str(&path));
         }
     }
     let path_changed = record.configured_path != expected.configured_path;
@@ -739,13 +738,20 @@ fn launch_global_npm_job(id: &str, kind: &str, version: Option<&str>) -> Result<
                 // 保留所选精确版本的 engines.node 预检；不满足时拒绝安装，不改动现有实例。
                 npm::precheck_node(&root, &id, version, &mut abort).await?;
             }
-            let action = if kind == "install" { "install" } else { "uninstall" };
+            let action = if kind == "install" {
+                "install"
+            } else {
+                "uninstall"
+            };
             run_legacy_job(action, &target, registry.as_deref(), &mut abort).await
         }
         .await;
         if result.is_ok() {
             if let Err(error) = after_global_npm_job(&root, &id, &kind).await {
-                job_log(&job, format!("全局 npm 任务完成，刷新本地记录失败：{error}"));
+                job_log(
+                    &job,
+                    format!("全局 npm 任务完成，刷新本地记录失败：{error}"),
+                );
             }
         }
         settle_job(&job, result);
@@ -756,11 +762,7 @@ fn launch_global_npm_job(id: &str, kind: &str, version: Option<&str>) -> Result<
 
 /// 全局 npm 安装/卸载成功后的本地记录收敛：清掉旧应用私有安装记录与自定义路径，
 /// 重新检测全局入口并保存；历史私有代次（若有）在全局安装成功后安全回收。
-async fn after_global_npm_job(
-    root: &std::path::Path,
-    id: &str,
-    kind: &str,
-) -> Result<(), String> {
+async fn after_global_npm_job(root: &std::path::Path, id: &str, kind: &str) -> Result<(), String> {
     let before = {
         let guard = db::conn()?;
         let conn = guard.as_ref().ok_or("db not initialized")?;

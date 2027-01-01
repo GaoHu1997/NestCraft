@@ -52,7 +52,12 @@ mod cr222_tests {
     #[test]
     fn cr222_accepts_pure_json_and_bom_or_whitespace() {
         let parsed: Batch = parse_model_json(BODY).unwrap();
-        assert_eq!(parsed.documents, vec![Doc { name: "PRD-示例.md".into() }]);
+        assert_eq!(
+            parsed.documents,
+            vec![Doc {
+                name: "PRD-示例.md".into()
+            }]
+        );
         assert!(parsed.not_applicable.is_none());
         let with_bom = format!("\u{feff}  {BODY}\n");
         assert_eq!(parse_model_json::<Batch>(&with_bom).unwrap(), parsed);
@@ -64,15 +69,27 @@ mod cr222_tests {
         let text = format!("All evidence is gathered and cross-verified. Producing the final PRD payload now.\n\n{BODY}");
         assert_eq!(parse_model_json::<Batch>(&text).unwrap().documents.len(), 1);
         let chinese = format!("核验完成，结论明确：无前端资产。\n\n{BODY}");
-        assert_eq!(parse_model_json::<Batch>(&chinese).unwrap().documents.len(), 1);
+        assert_eq!(
+            parse_model_json::<Batch>(&chinese).unwrap().documents.len(),
+            1
+        );
     }
 
     #[test]
     fn cr222_accepts_markdown_fence_and_trailing_explanation() {
         let fenced = format!("```json\n{BODY}\n```\n以上为本次交付。");
-        assert_eq!(parse_model_json::<Batch>(&fenced).unwrap().documents.len(), 1);
+        assert_eq!(
+            parse_model_json::<Batch>(&fenced).unwrap().documents.len(),
+            1
+        );
         let trailing = format!("{BODY}\n\n说明：登记与办结不代表验收。");
-        assert_eq!(parse_model_json::<Batch>(&trailing).unwrap().documents.len(), 1);
+        assert_eq!(
+            parse_model_json::<Batch>(&trailing)
+                .unwrap()
+                .documents
+                .len(),
+            1
+        );
     }
 
     #[test]
@@ -84,7 +101,9 @@ mod cr222_tests {
     #[test]
     fn cr222_still_rejects_missing_or_structurally_invalid_json() {
         assert!(parse_model_json::<Batch>("模型无法产出，仅输出阻断说明。").is_err());
-        assert!(parse_model_json::<Batch>(r#"{"documents":[{"name":"x.md"}],"unexpected":1}"#).is_err());
+        assert!(
+            parse_model_json::<Batch>(r#"{"documents":[{"name":"x.md"}],"unexpected":1}"#).is_err()
+        );
         assert!(parse_model_json::<Batch>(r#"前言 {"documents": "not-array"}"#).is_err());
         assert!(parse_model_json::<Batch>("").is_err());
     }

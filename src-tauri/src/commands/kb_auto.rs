@@ -1046,9 +1046,7 @@ mod tests {
             "SOURCE_CHANGED: 构建基线已改变，旧快照保持可用; engine_prepare=Ok(unpublished)"
         ));
         assert!(is_build_baseline_change("SNAPSHOT_CAS_CONFLICT"));
-        assert!(!is_build_baseline_change(
-            "SNAPSHOT_DB: database is locked"
-        ));
+        assert!(!is_build_baseline_change("SNAPSHOT_DB: database is locked"));
     }
 
     #[test]

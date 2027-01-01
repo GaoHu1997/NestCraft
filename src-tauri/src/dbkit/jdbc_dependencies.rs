@@ -2,7 +2,11 @@
 //! These remain original official JAR/POM files; no global classpath or neighbour JAR guessing.
 use super::{check_asset, safe_relative, spec, DownloadSpec};
 use anyhow::{anyhow, bail, Result};
-use std::{collections::HashSet, io::Read, path::{Path, PathBuf}};
+use std::{
+    collections::HashSet,
+    io::Read,
+    path::{Path, PathBuf},
+};
 
 pub(super) struct Dependency {
     pub name: &'static str,
@@ -15,16 +19,40 @@ pub(super) struct Dependency {
     major: u16,
 }
 const BSON: Dependency = Dependency {
-    name: "bson-3.8.0.jar", pom_name: "bson-3.8.0.pom",
-    jar: spec("https://repo.maven.apache.org/maven2/org/mongodb/bson/3.8.0/bson-3.8.0.jar", 479203, "d30b5aeba3ae9b7c68c8a6103b41918c5f7318972007b9b92033ee861762d87e"),
-    pom: spec("https://repo.maven.apache.org/maven2/org/mongodb/bson/3.8.0/bson-3.8.0.pom", 1334, "32c2703382dbb92286d4977450646279a8eb42761e5edd4df595be6121b85136"),
-    entries: 394, expanded: 982896, anchor: "org/bson/BsonDocument.class", major: 50,
+    name: "bson-3.8.0.jar",
+    pom_name: "bson-3.8.0.pom",
+    jar: spec(
+        "https://repo.maven.apache.org/maven2/org/mongodb/bson/3.8.0/bson-3.8.0.jar",
+        479203,
+        "d30b5aeba3ae9b7c68c8a6103b41918c5f7318972007b9b92033ee861762d87e",
+    ),
+    pom: spec(
+        "https://repo.maven.apache.org/maven2/org/mongodb/bson/3.8.0/bson-3.8.0.pom",
+        1334,
+        "32c2703382dbb92286d4977450646279a8eb42761e5edd4df595be6121b85136",
+    ),
+    entries: 394,
+    expanded: 982896,
+    anchor: "org/bson/BsonDocument.class",
+    major: 50,
 };
 const JAXB: Dependency = Dependency {
-    name: "jaxb-api-2.3.1.jar", pom_name: "jaxb-api-2.3.1.pom",
-    jar: spec("https://repo.maven.apache.org/maven2/javax/xml/bind/jaxb-api/2.3.1/jaxb-api-2.3.1.jar", 128076, "88b955a0df57880a26a74708bc34f74dcaf8ebf4e78843a28b50eae945732b06"),
-    pom: spec("https://repo.maven.apache.org/maven2/javax/xml/bind/jaxb-api/2.3.1/jaxb-api-2.3.1.pom", 20160, "12b20cf922773445c3445c2883cbf671fa982111e9bf9f875020f9313b3814b1"),
-    entries: 136, expanded: 255598, anchor: "javax/xml/bind/DatatypeConverter.class", major: 52,
+    name: "jaxb-api-2.3.1.jar",
+    pom_name: "jaxb-api-2.3.1.pom",
+    jar: spec(
+        "https://repo.maven.apache.org/maven2/javax/xml/bind/jaxb-api/2.3.1/jaxb-api-2.3.1.jar",
+        128076,
+        "88b955a0df57880a26a74708bc34f74dcaf8ebf4e78843a28b50eae945732b06",
+    ),
+    pom: spec(
+        "https://repo.maven.apache.org/maven2/javax/xml/bind/jaxb-api/2.3.1/jaxb-api-2.3.1.pom",
+        20160,
+        "12b20cf922773445c3445c2883cbf671fa982111e9bf9f875020f9313b3814b1",
+    ),
+    entries: 136,
+    expanded: 255598,
+    anchor: "javax/xml/bind/DatatypeConverter.class",
+    major: 52,
 };
 const ACTIVATION: Dependency = Dependency {
     name: "javax.activation-api-1.2.0.jar", pom_name: "javax.activation-api-1.2.0.pom",
@@ -35,10 +63,22 @@ const ACTIVATION: Dependency = Dependency {
 // Ignite 2.18.0's exact non-optional closure. Keep each original POM, including
 // cache-api's version-specific JSR-107 license; do not relabel the closure Apache-2.0.
 const CACHE: Dependency = Dependency {
-    name: "cache-api-1.0.0.jar", pom_name: "cache-api-1.0.0.pom",
-    jar: spec("https://repo.maven.apache.org/maven2/javax/cache/cache-api/1.0.0/cache-api-1.0.0.jar", 49789, "d2836213144722e2eb1d7461f6e2ea3349d6fbbf9cd5f345c7133bc29bd39ca1"),
-    pom: spec("https://repo.maven.apache.org/maven2/javax/cache/cache-api/1.0.0/cache-api-1.0.0.pom", 11413, "424dd1d4e7e92bffb4bb9f18acf7f53835d218fb9788336b5fdc69cff5c675ef"),
-    entries: 79, expanded: 89815, anchor: "javax/cache/CacheException.class", major: 50,
+    name: "cache-api-1.0.0.jar",
+    pom_name: "cache-api-1.0.0.pom",
+    jar: spec(
+        "https://repo.maven.apache.org/maven2/javax/cache/cache-api/1.0.0/cache-api-1.0.0.jar",
+        49789,
+        "d2836213144722e2eb1d7461f6e2ea3349d6fbbf9cd5f345c7133bc29bd39ca1",
+    ),
+    pom: spec(
+        "https://repo.maven.apache.org/maven2/javax/cache/cache-api/1.0.0/cache-api-1.0.0.pom",
+        11413,
+        "424dd1d4e7e92bffb4bb9f18acf7f53835d218fb9788336b5fdc69cff5c675ef",
+    ),
+    entries: 79,
+    expanded: 89815,
+    anchor: "javax/cache/CacheException.class",
+    major: 50,
 };
 const ANNOTATIONS: Dependency = Dependency {
     name: "annotations-16.0.3.jar", pom_name: "annotations-16.0.3.pom",
@@ -80,8 +120,17 @@ const XUGU_CHECKER: Dependency = Dependency {
 };
 pub(super) fn specs(kind: &str) -> &'static [Dependency] {
     match kind {
-        "informix" => &[BSON], "kylin" => &[JAXB, ACTIVATION], "xugu" => &[XUGU_CHECKER],
-        "ignite" => &[CACHE, ANNOTATIONS, IGNITE_COMMONS, IGNITE_BINARY_API, IGNITE_BINARY_IMPL, IGNITE_UNSAFE],
+        "informix" => &[BSON],
+        "kylin" => &[JAXB, ACTIVATION],
+        "xugu" => &[XUGU_CHECKER],
+        "ignite" => &[
+            CACHE,
+            ANNOTATIONS,
+            IGNITE_COMMONS,
+            IGNITE_BINARY_API,
+            IGNITE_BINARY_IMPL,
+            IGNITE_UNSAFE,
+        ],
         _ => &[],
     }
 }
@@ -92,35 +141,55 @@ pub(super) fn verify(dir: &Path, kind: &str) -> Result<Vec<PathBuf>> {
         check_asset(&path, &dep.jar)?;
         check_asset(&dir.join(dep.pom_name), &dep.pom)?;
         let mut archive = zip::ZipArchive::new(std::fs::File::open(&path)?)?;
-        if archive.len() != dep.entries { bail!("JDBC 运行依赖 ZIP 条目数不符：{}", dep.name); }
+        if archive.len() != dep.entries {
+            bail!("JDBC 运行依赖 ZIP 条目数不符：{}", dep.name);
+        }
         let mut names = HashSet::new();
         let mut expanded = 0u64;
         let mut anchor = false;
         for i in 0..archive.len() {
             let mut entry = archive.by_index(i)?;
             let name = entry.name().to_owned();
-            if entry.enclosed_name().is_none() || !safe_relative(name.trim_end_matches('/'))
-                || !names.insert(name.clone()) || entry.unix_mode().is_some_and(|m| m & 0o170000 == 0o120000) {
+            if entry.enclosed_name().is_none()
+                || !safe_relative(name.trim_end_matches('/'))
+                || !names.insert(name.clone())
+                || entry.unix_mode().is_some_and(|m| m & 0o170000 == 0o120000)
+            {
                 bail!("JDBC 运行依赖含不安全条目：{}", dep.name);
             }
-            if entry.is_dir() { continue; }
-            expanded = expanded.checked_add(entry.size()).ok_or_else(|| anyhow!("JDBC 依赖大小溢出"))?;
-            if expanded > dep.expanded { bail!("JDBC 运行依赖超过固定展开大小：{}", dep.name); }
+            if entry.is_dir() {
+                continue;
+            }
+            expanded = expanded
+                .checked_add(entry.size())
+                .ok_or_else(|| anyhow!("JDBC 依赖大小溢出"))?;
+            if expanded > dep.expanded {
+                bail!("JDBC 运行依赖超过固定展开大小：{}", dep.name);
+            }
             let size = entry.size();
             if name == dep.anchor {
-                if size > 1024 * 1024 { bail!("JDBC 运行依赖主类过大"); }
+                if size > 1024 * 1024 {
+                    bail!("JDBC 运行依赖主类过大");
+                }
                 let mut bytes = Vec::new();
                 entry.by_ref().take(size + 1).read_to_end(&mut bytes)?;
-                if bytes.len() as u64 != size || bytes.len() < 10 || bytes[..4] != [0xca,0xfe,0xba,0xbe]
-                    || u16::from_be_bytes([bytes[6],bytes[7]]) != dep.major {
+                if bytes.len() as u64 != size
+                    || bytes.len() < 10
+                    || bytes[..4] != [0xca, 0xfe, 0xba, 0xbe]
+                    || u16::from_be_bytes([bytes[6], bytes[7]]) != dep.major
+                {
                     bail!("JDBC 运行依赖字节码不符：{}", dep.name);
                 }
                 anchor = true;
-            } else if std::io::copy(&mut entry.by_ref().take(size + 1), &mut std::io::sink())? != size {
+            } else if std::io::copy(&mut entry.by_ref().take(size + 1), &mut std::io::sink())?
+                != size
+            {
                 bail!("JDBC 运行依赖 ZIP 条目被截断：{}", dep.name);
             }
         }
-        if expanded != dep.expanded || !anchor { bail!("JDBC 运行依赖不完整：{}", dep.name); }
+        if expanded != dep.expanded || !anchor {
+            bail!("JDBC 运行依赖不完整：{}", dep.name);
+        }
         paths.push(path);
     }
     Ok(paths)

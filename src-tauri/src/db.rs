@@ -191,7 +191,9 @@ pub fn with_read_conn<T>(f: impl FnOnce(&Connection) -> Result<T, String>) -> Re
         .clone();
     let Some(path) = db_path else {
         let guard = conn()?;
-        let active = guard.as_ref().ok_or_else(|| "db not initialized".to_string())?;
+        let active = guard
+            .as_ref()
+            .ok_or_else(|| "db not initialized".to_string())?;
         return f(active);
     };
     let pooled = READ_POOL.lock().ok().and_then(|mut pool| pool.pop());
@@ -865,7 +867,6 @@ pub(crate) fn migrate_orchestration_flow_active_name(conn: &Connection) -> Resul
     restored.map_err(|e| e.to_string())?;
     Ok(())
 }
-
 
 fn migrate_cr085_provider_metadata(conn: &Connection) -> Result<(), String> {
     let cols: Vec<String> = conn
@@ -1695,10 +1696,8 @@ mod tests {
     /// CR-163：结构迁移代数门控必须「首次执行、二次跳过」，且新增的统计覆盖索引确实建立。
     #[test]
     fn cr163_schema_version_gate_skips_second_migration() {
-        let path = std::env::temp_dir().join(format!(
-            "nestcraft-cr163-{}.db",
-            uuid::Uuid::new_v4()
-        ));
+        let path =
+            std::env::temp_dir().join(format!("nestcraft-cr163-{}.db", uuid::Uuid::new_v4()));
         {
             let conn = Connection::open(&path).unwrap();
             conn.busy_timeout(std::time::Duration::from_millis(BUSY_TIMEOUT_MS))
@@ -1735,10 +1734,7 @@ mod tests {
             let applied: i64 = conn
                 .query_row("PRAGMA user_version", [], |row| row.get(0))
                 .unwrap();
-            assert!(
-                applied >= SCHEMA_VERSION,
-                "已升级的库不应再次执行结构迁移"
-            );
+            assert!(applied >= SCHEMA_VERSION, "已升级的库不应再次执行结构迁移");
         }
         let _ = std::fs::remove_file(&path);
     }
@@ -1746,10 +1742,8 @@ mod tests {
     /// BUG-078：既有 v6 库必须因 SCHEMA_VERSION 递增而执行一次结构迁移，补齐编排内部表。
     #[test]
     fn bug078_schema_version_bump_creates_missing_orchestration_tables() {
-        let path = std::env::temp_dir().join(format!(
-            "nestcraft-bug078-{}.db",
-            uuid::Uuid::new_v4()
-        ));
+        let path =
+            std::env::temp_dir().join(format!("nestcraft-bug078-{}.db", uuid::Uuid::new_v4()));
         {
             let conn = Connection::open(&path).unwrap();
             conn.execute_batch(
@@ -1876,4 +1870,3 @@ mod tests {
         migrate_orchestration_flow_active_name(&conn).expect("BUG-079 重复迁移应幂等");
     }
 }
-

@@ -149,7 +149,8 @@ const CLANGD_FIELDS: &[LspConfigFieldSpec] = &[
         kind: "file",
         required: false,
         placeholder: "例如 D:\\mingw64\\bin\\g++.exe",
-        help: "传给 clangd --query-driver，仅用于查询自定义工具链的系统 include 路径，绝不触发编译。",
+        help:
+            "传给 clangd --query-driver，仅用于查询自定义工具链的系统 include 路径，绝不触发编译。",
     },
 ];
 
@@ -247,7 +248,10 @@ pub fn normalize_clean_path_str(p: &Path) -> String {
         return raw;
     }
     let slash = raw.replace('\\', "/");
-    if slash.get(..8).is_some_and(|s| s.eq_ignore_ascii_case("//?/UNC/")) {
+    if slash
+        .get(..8)
+        .is_some_and(|s| s.eq_ignore_ascii_case("//?/UNC/"))
+    {
         return format!(r"\\{}", slash[8..].replace('/', r"\"));
     }
     if let Some(rest) = slash.strip_prefix("//?/") {
@@ -256,16 +260,30 @@ pub fn normalize_clean_path_str(p: &Path) -> String {
     raw
 }
 
-fn clean_config_values(plugin_id: &str, values: &HashMap<String, String>) -> HashMap<String, String> {
-    values.iter().map(|(key, value)| {
-        let is_path = fields_for_plugin(plugin_id).iter().any(|f| f.key == key && matches!(f.kind, "file" | "directory"));
-        let cleaned = if key == "extraPaths" {
-            value.split([';', '\n']).map(|p| normalize_clean_path_str(Path::new(&strip_wrapping_quotes(p.trim())))).collect::<Vec<_>>().join(";")
-        } else if is_path {
-            normalize_clean_path_str(Path::new(&strip_wrapping_quotes(value.trim())))
-        } else { value.clone() };
-        (key.clone(), cleaned)
-    }).collect()
+fn clean_config_values(
+    plugin_id: &str,
+    values: &HashMap<String, String>,
+) -> HashMap<String, String> {
+    values
+        .iter()
+        .map(|(key, value)| {
+            let is_path = fields_for_plugin(plugin_id)
+                .iter()
+                .any(|f| f.key == key && matches!(f.kind, "file" | "directory"));
+            let cleaned = if key == "extraPaths" {
+                value
+                    .split([';', '\n'])
+                    .map(|p| normalize_clean_path_str(Path::new(&strip_wrapping_quotes(p.trim()))))
+                    .collect::<Vec<_>>()
+                    .join(";")
+            } else if is_path {
+                normalize_clean_path_str(Path::new(&strip_wrapping_quotes(value.trim())))
+            } else {
+                value.clone()
+            };
+            (key.clone(), cleaned)
+        })
+        .collect()
 }
 
 /// 从 JDK 目录（或用户误选到 `bin` / `bin/java.exe` 的路径）归一化定位 `(jdk_home, java_exe)`。
@@ -327,7 +345,8 @@ pub fn parse_java_version_output(output: &str) -> Option<(u32, String)> {
             }
         }
         for tok in line.split_whitespace() {
-            let clean = tok.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '.' && c != '_');
+            let clean =
+                tok.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '.' && c != '_');
             if let Some(major) = parse_java_major(clean) {
                 return Some((major, clean.to_string()));
             }
@@ -383,7 +402,9 @@ pub fn extract_local_repository_from_settings_xml(xml: &str) -> Option<String> {
     if raw.is_empty() {
         return None;
     }
-    Some(normalize_clean_path_str(Path::new(&expand_maven_path_vars(raw))))
+    Some(normalize_clean_path_str(Path::new(
+        &expand_maven_path_vars(raw),
+    )))
 }
 
 fn strip_xml_comments(xml: &str) -> String {
@@ -413,8 +434,12 @@ fn expand_maven_path_vars(raw: &str) -> String {
     while let Some(start) = s.find("${env.") {
         if let Some(end_rel) = s[start + 6..].find('}') {
             let var_name = &s[start + 6..start + 6 + end_rel];
-            let Ok(val) = std::env::var(var_name) else { break; };
-            if val.contains("${") { break; }
+            let Ok(val) = std::env::var(var_name) else {
+                break;
+            };
+            if val.contains("${") {
+                break;
+            }
             s.replace_range(start..start + 6 + end_rel + 1, &val);
         } else {
             break;
@@ -492,19 +517,39 @@ pub fn prepare_effective_maven_settings(
 }
 
 /// One resolver for both validation and launch. Missing user localRepository inherits global.
-pub(crate) fn resolve_maven_repository(values: &HashMap<String, String>) -> Result<Option<PathBuf>, String> {
-    if let Some(repo) = values.get("mavenLocalRepo").filter(|s| !s.trim().is_empty()) {
+pub(crate) fn resolve_maven_repository(
+    values: &HashMap<String, String>,
+) -> Result<Option<PathBuf>, String> {
+    if let Some(repo) = values
+        .get("mavenLocalRepo")
+        .filter(|s| !s.trim().is_empty())
+    {
         return Ok(Some(PathBuf::from(repo)));
     }
-    let user = values.get("mavenSettingsPath").filter(|s| !s.trim().is_empty()).map(PathBuf::from);
-    let global = values.get("mavenHome").filter(|s| !s.trim().is_empty())
-        .map(|s| Path::new(s).join("conf/settings.xml")).filter(|p| p.is_file());
+    let user = values
+        .get("mavenSettingsPath")
+        .filter(|s| !s.trim().is_empty())
+        .map(PathBuf::from);
+    let global = values
+        .get("mavenHome")
+        .filter(|s| !s.trim().is_empty())
+        .map(|s| Path::new(s).join("conf/settings.xml"))
+        .filter(|p| p.is_file());
     for file in user.into_iter().chain(global) {
-        let xml = std::fs::read_to_string(&file).map_err(|e| format!("无法读取 Maven settings.xml（{}）：{e}", normalize_clean_path_str(&file)))?;
+        let xml = std::fs::read_to_string(&file).map_err(|e| {
+            format!(
+                "无法读取 Maven settings.xml（{}）：{e}",
+                normalize_clean_path_str(&file)
+            )
+        })?;
         if let Some(repo) = extract_local_repository_from_settings_xml(&xml) {
-            if repo.contains("${") { return Err("Maven 仓库路径包含无法解析的变量，请检查 settings.xml".into()); }
+            if repo.contains("${") {
+                return Err("Maven 仓库路径包含无法解析的变量，请检查 settings.xml".into());
+            }
             let path = PathBuf::from(repo);
-            if !path.is_absolute() { return Err("Maven 本地仓库必须为绝对路径，请检查 settings.xml".into()); }
+            if !path.is_absolute() {
+                return Err("Maven 本地仓库必须为绝对路径，请检查 settings.xml".into());
+            }
             return Ok(Some(path));
         }
     }
@@ -541,7 +586,9 @@ fn inject_or_replace_local_repo(orig_xml: &str, escaped_repo: &str) -> String {
             let insert_at = settings_open + gt_rel + 1;
             let mut out = String::with_capacity(stripped.len() + 128);
             out.push_str(&stripped[..insert_at]);
-            out.push_str(&format!("\n  <localRepository>{escaped_repo}</localRepository>"));
+            out.push_str(&format!(
+                "\n  <localRepository>{escaped_repo}</localRepository>"
+            ));
             out.push_str(&stripped[insert_at..]);
             return out;
         }
@@ -550,7 +597,10 @@ fn inject_or_replace_local_repo(orig_xml: &str, escaped_repo: &str) -> String {
 }
 
 /// 评估并校验指定插件的配置状态（不修改磁盘）。
-pub fn evaluate_plugin_config(plugin_id: &str, stored: &StoredPluginConfig) -> LspPluginConfigState {
+pub fn evaluate_plugin_config(
+    plugin_id: &str,
+    stored: &StoredPluginConfig,
+) -> LspPluginConfigState {
     let fields = fields_for_plugin(plugin_id).to_vec();
     let configurable = !fields.is_empty();
     let _requires_config = requires_explicit_config(plugin_id);
@@ -608,7 +658,11 @@ pub fn evaluate_plugin_config(plugin_id: &str, stored: &StoredPluginConfig) -> L
                         let has_src = jdk_home.join("lib").join("src.zip").is_file();
                         detected_jdk_version = Some(format!(
                             "JDK {ver_str}{}",
-                            if has_src { "（含 src.zip 标准库源码）" } else { "（无 src.zip，标准库走反编译）" }
+                            if has_src {
+                                "（含 src.zip 标准库源码）"
+                            } else {
+                                "（无 src.zip，标准库走反编译）"
+                            }
                         ));
                         if major < 17 {
                             errors.insert(
@@ -631,7 +685,11 @@ pub fn evaluate_plugin_config(plugin_id: &str, stored: &StoredPluginConfig) -> L
             }
 
             // 2. 校验 Maven 本地仓库 / settings.xml / mavenHome
-            if let Some(mh) = values.get("mavenHome").map(|s| s.trim()).filter(|s| !s.is_empty()) {
+            if let Some(mh) = values
+                .get("mavenHome")
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+            {
                 let p = Path::new(mh);
                 if !p.is_dir() {
                     errors.insert("mavenHome".into(), format!("Maven 安装目录不存在：{mh}"));
@@ -654,7 +712,10 @@ pub fn evaluate_plugin_config(plugin_id: &str, stored: &StoredPluginConfig) -> L
             {
                 let p = Path::new(ms);
                 if !p.is_file() {
-                    errors.insert("mavenSettingsPath".into(), format!("settings.xml 文件不存在：{ms}"));
+                    errors.insert(
+                        "mavenSettingsPath".into(),
+                        format!("settings.xml 文件不存在：{ms}"),
+                    );
                 } else if let Ok(xml) = std::fs::read_to_string(p) {
                     if let Some(repo) = extract_local_repository_from_settings_xml(&xml) {
                         resolved_maven_repo = Some(repo);
@@ -669,7 +730,10 @@ pub fn evaluate_plugin_config(plugin_id: &str, stored: &StoredPluginConfig) -> L
             {
                 let p = Path::new(mr);
                 if !p.is_dir() {
-                    errors.insert("mavenLocalRepo".into(), format!("Maven 本地仓库目录不存在：{mr}"));
+                    errors.insert(
+                        "mavenLocalRepo".into(),
+                        format!("Maven 本地仓库目录不存在：{mr}"),
+                    );
                 } else {
                     resolved_maven_repo = Some(mr.to_string());
                 }
@@ -677,9 +741,17 @@ pub fn evaluate_plugin_config(plugin_id: &str, stored: &StoredPluginConfig) -> L
 
             match resolve_maven_repository(&values) {
                 Ok(repo) => resolved_maven_repo = repo.as_deref().map(normalize_clean_path_str),
-                Err(e) => { errors.insert("mavenSettingsPath".into(), e); }
+                Err(e) => {
+                    errors.insert("mavenSettingsPath".into(), e);
+                }
             }
-            if values.get("mavenLocalRepo").is_some_and(|s| !s.trim().is_empty()) && values.get("mavenSettingsPath").is_some_and(|s| !s.trim().is_empty()) {
+            if values
+                .get("mavenLocalRepo")
+                .is_some_and(|s| !s.trim().is_empty())
+                && values
+                    .get("mavenSettingsPath")
+                    .is_some_and(|s| !s.trim().is_empty())
+            {
                 warnings.push("高级 Maven 仓库覆盖优先于 settings.xml；如需跟随 settings.xml，请清空高级仓库覆盖后保存。".into());
             }
             if let Some(ref repo_str) = resolved_maven_repo {
@@ -697,7 +769,10 @@ pub fn evaluate_plugin_config(plugin_id: &str, stored: &StoredPluginConfig) -> L
                 .filter(|s| !s.is_empty())
             {
                 if !Path::new(gh).is_dir() {
-                    errors.insert("gradleUserHome".into(), format!("Gradle 缓存目录不存在：{gh}"));
+                    errors.insert(
+                        "gradleUserHome".into(),
+                        format!("Gradle 缓存目录不存在：{gh}"),
+                    );
                 }
                 true
             } else {
@@ -758,7 +833,11 @@ pub fn evaluate_plugin_config(plugin_id: &str, stored: &StoredPluginConfig) -> L
             }
         }
         "lsp-dotnet" => {
-            if let Some(dr) = values.get("dotnetRoot").map(|s| s.trim()).filter(|s| !s.is_empty()) {
+            if let Some(dr) = values
+                .get("dotnetRoot")
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+            {
                 if !Path::new(dr).is_dir() {
                     errors.insert("dotnetRoot".into(), format!(".NET SDK 目录不存在：{dr}"));
                 }
@@ -769,7 +848,10 @@ pub fn evaluate_plugin_config(plugin_id: &str, stored: &StoredPluginConfig) -> L
                 .filter(|s| !s.is_empty())
             {
                 if !Path::new(np).is_dir() {
-                    errors.insert("nugetPackagesDir".into(), format!("NuGet 缓存目录不存在：{np}"));
+                    errors.insert(
+                        "nugetPackagesDir".into(),
+                        format!("NuGet 缓存目录不存在：{np}"),
+                    );
                 }
             }
             let valid = errors.is_empty();
@@ -803,13 +885,28 @@ pub fn evaluate_plugin_config(plugin_id: &str, stored: &StoredPluginConfig) -> L
             }
         }
         "lsp-python" => {
-            if let Some(pp) = values.get("pythonPath").map(|s| s.trim()).filter(|s| !s.is_empty()) {
+            if let Some(pp) = values
+                .get("pythonPath")
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+            {
                 if !Path::new(pp).exists() {
-                    errors.insert("pythonPath".into(), format!("指定的 Python / 虚拟环境路径不存在：{pp}"));
+                    errors.insert(
+                        "pythonPath".into(),
+                        format!("指定的 Python / 虚拟环境路径不存在：{pp}"),
+                    );
                 }
             }
-            if let Some(ep) = values.get("extraPaths").map(|s| s.trim()).filter(|s| !s.is_empty()) {
-                for seg in ep.split([';', '\n']).map(|s| s.trim()).filter(|s| !s.is_empty()) {
+            if let Some(ep) = values
+                .get("extraPaths")
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+            {
+                for seg in ep
+                    .split([';', '\n'])
+                    .map(|s| s.trim())
+                    .filter(|s| !s.is_empty())
+                {
                     if !Path::new(seg).is_dir() {
                         errors.insert("extraPaths".into(), format!("附加包搜索目录不存在：{seg}"));
                         break;
@@ -852,7 +949,11 @@ pub fn evaluate_plugin_config(plugin_id: &str, stored: &StoredPluginConfig) -> L
                     );
                 }
             }
-            if let Some(qd) = values.get("queryDriver").map(|s| s.trim()).filter(|s| !s.is_empty()) {
+            if let Some(qd) = values
+                .get("queryDriver")
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+            {
                 if !Path::new(qd).is_file() {
                     errors.insert("queryDriver".into(), format!("编译器文件不存在：{qd}"));
                 }
@@ -916,11 +1017,9 @@ pub fn detect_draft_candidates(plugin_id: &str) -> HashMap<String, String> {
                     }
                 }
             }
-            if let Some(java_on_path) = super::installer::find_on_path(if cfg!(windows) {
-                "java.exe"
-            } else {
-                "java"
-            }) {
+            if let Some(java_on_path) =
+                super::installer::find_on_path(if cfg!(windows) { "java.exe" } else { "java" })
+            {
                 if let Ok(canon) = std::fs::canonicalize(&java_on_path) {
                     jdk_candidates.push(canon);
                 } else {
@@ -955,7 +1054,9 @@ pub fn detect_draft_candidates(plugin_id: &str) -> HashMap<String, String> {
                         let clean_home = PathBuf::from(normalize_clean_path_str(&home));
                         match &best_jdk {
                             None => best_jdk = Some((major, clean_home)),
-                            Some((prev_major, _)) if major >= 17 && (*prev_major < 17 || major > *prev_major) => {
+                            Some((prev_major, _))
+                                if major >= 17 && (*prev_major < 17 || major > *prev_major) =>
+                            {
                                 best_jdk = Some((major, clean_home));
                             }
                             _ => {}
@@ -1107,10 +1208,20 @@ mod tests {
             (r"\\?\UNC\server\share", r"\\server\share"),
             (r"\\server\share", r"\\server\share"),
             ("/usr/lib/java", "/usr/lib/java"),
-        ] { assert_eq!(normalize_clean_path_str(Path::new(raw)), expected); }
+        ] {
+            assert_eq!(normalize_clean_path_str(Path::new(raw)), expected);
+        }
         let values = HashMap::from([("extraPaths".into(), "//?/D:/one; //?/D:/two".into())]);
-        assert_eq!(clean_config_values("lsp-python", &values)["extraPaths"], r"D:\one;D:\two");
-        for (id, key) in [("lsp-java", "jdkHome"), ("lsp-dotnet", "dotnetRoot"), ("lsp-python", "pythonPath"), ("lsp-clangd", "queryDriver")] {
+        assert_eq!(
+            clean_config_values("lsp-python", &values)["extraPaths"],
+            r"D:\one;D:\two"
+        );
+        for (id, key) in [
+            ("lsp-java", "jdkHome"),
+            ("lsp-dotnet", "dotnetRoot"),
+            ("lsp-python", "pythonPath"),
+            ("lsp-clangd", "queryDriver"),
+        ] {
             let values = HashMap::from([(key.into(), "//?/D:/tools/bin".into())]);
             assert_eq!(clean_config_values(id, &values)[key], r"D:\tools\bin");
         }
@@ -1123,19 +1234,35 @@ mod tests {
         let user = dir.join("user.xml");
         let repo = dir.join("repo");
         let repo_xml = xml_escape(&repo.to_string_lossy());
-        std::fs::write(&user, format!("<settings><localRepository>{repo_xml}</localRepository></settings>")).unwrap();
-        let mut values = HashMap::from([("mavenSettingsPath".into(), user.to_string_lossy().into_owned())]);
-        let (effective, _, resolved) = prepare_effective_maven_settings(&values, &dir.join("cache")).unwrap();
+        std::fs::write(
+            &user,
+            format!("<settings><localRepository>{repo_xml}</localRepository></settings>"),
+        )
+        .unwrap();
+        let mut values = HashMap::from([(
+            "mavenSettingsPath".into(),
+            user.to_string_lossy().into_owned(),
+        )]);
+        let (effective, _, resolved) =
+            prepare_effective_maven_settings(&values, &dir.join("cache")).unwrap();
         assert_eq!(effective, Some(user.clone()));
         assert_eq!(resolved, Some(repo.clone()));
         assert!(!dir.join("cache").exists());
-        std::fs::write(dir.join("conf/settings.xml"), format!("<settings><localRepository>{repo_xml}</localRepository></settings>")).unwrap();
+        std::fs::write(
+            dir.join("conf/settings.xml"),
+            format!("<settings><localRepository>{repo_xml}</localRepository></settings>"),
+        )
+        .unwrap();
         std::fs::write(&user, "<settings/>").unwrap();
         values.insert("mavenHome".into(), dir.to_string_lossy().into_owned());
         assert_eq!(resolve_maven_repository(&values).unwrap(), Some(repo));
-        let (_, _, launch_repo) = prepare_effective_maven_settings(&values, &dir.join("cache")).unwrap();
+        let (_, _, launch_repo) =
+            prepare_effective_maven_settings(&values, &dir.join("cache")).unwrap();
         assert_eq!(launch_repo, resolve_maven_repository(&values).unwrap());
-        values.insert("mavenSettingsPath".into(), dir.join("missing.xml").to_string_lossy().into_owned());
+        values.insert(
+            "mavenSettingsPath".into(),
+            dir.join("missing.xml").to_string_lossy().into_owned(),
+        );
         assert!(resolve_maven_repository(&values).is_err());
         std::fs::remove_dir_all(&dir).unwrap();
     }

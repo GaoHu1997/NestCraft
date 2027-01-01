@@ -11,12 +11,12 @@
 use super::{digest_file, safe_relative, DownloadSpec, DriverStatus, Staging, DOWNLOAD_GATE};
 #[path = "jdbc_dependencies.rs"]
 mod dependencies;
-#[path = "managed_vendor_assets.rs"]
-mod vendor_assets;
-#[path = "managed_spanner.rs"]
-mod spanner;
 #[path = "managed_mirror.rs"]
 mod mirror;
+#[path = "managed_spanner.rs"]
+mod spanner;
+#[path = "managed_vendor_assets.rs"]
+mod vendor_assets;
 use crate::dbkit::{
     driver_manager::{DriverResolution, OdbcInventory, PARAMS_PREFIX},
     models::ConnectionRequest,
@@ -55,11 +55,17 @@ pub(crate) struct Vendor {
 }
 const MAVEN: &str = "https://repo.maven.apache.org/maven2/";
 const fn spec(path: &'static str, size: u64, sha256: &'static str) -> DownloadSpec {
-    DownloadSpec { url: path, size, sha256 }
+    DownloadSpec {
+        url: path,
+        size,
+        sha256,
+    }
 }
 impl Vendor {
     /// 固定原包版本号（如 "435"、"2.3.232"）；字段对外只读。
-    pub(crate) fn version(&self) -> &'static str { self.version }
+    pub(crate) fn version(&self) -> &'static str {
+        self.version
+    }
 }
 fn vendor(kind: &str) -> Option<Vendor> {
     match kind {
@@ -275,7 +281,9 @@ fn extra_versions(kind: &str) -> Vec<Vendor> {
 /// 该产品的全部已核验版本（推荐版本在最前）。驱动管理按版本展示/下载/删除。
 pub fn versions(kind: &str) -> Vec<Vendor> {
     let mut all = extra_versions(kind);
-    if let Some(v) = vendor(kind) { all.insert(0, v); }
+    if let Some(v) = vendor(kind) {
+        all.insert(0, v);
+    }
     all
 }
 /// 按版本号查找已核验且明确来源的原包定义。
@@ -294,13 +302,17 @@ pub fn package_dir_for(v: &Vendor) -> PathBuf {
 /// 与该产品/版本一致则继续使用（向后兼容已下载的旧包）；都没有则返回版本化目录（下载目标）。
 pub fn resolve_package_dir(v: &Vendor) -> PathBuf {
     let versioned = package_dir_for(v);
-    if versioned.exists() { return versioned; }
+    if versioned.exists() {
+        return versioned;
+    }
     let legacy = crate::dbkit::storage::data_dir()
         .join("managed-drivers")
         .join(v.kind)
         .join("jdbc");
     if legacy.exists() {
-        if let Ok(m) = serde_json::from_slice::<Manifest>(&fs::read(legacy.join("manifest.json")).unwrap_or_default()) {
+        if let Ok(m) = serde_json::from_slice::<Manifest>(
+            &fs::read(legacy.join("manifest.json")).unwrap_or_default(),
+        ) {
             if m.format == 1 && m.kind == v.kind && m.version == v.version {
                 return legacy;
             }
@@ -321,10 +333,7 @@ fn check_asset(path: &Path, spec: &DownloadSpec) -> Result<()> {
         || fs::metadata(path)?.len() != spec.size
         || digest_file(path)? != spec.sha256
     {
-        bail!(
-            "固定原件不完整、被替换或 SHA-256 不符：{}",
-            path.display()
-        )
+        bail!("固定原件不完整、被替换或 SHA-256 不符：{}", path.display())
     }
     Ok(())
 }
@@ -392,12 +401,17 @@ fn verify_jar(path: &Path, v: &Vendor) -> Result<()> {
     // 这里只做防御性的版本一致性检查；空 manifest_version 表示该产品无版本行。
     if !v.manifest_version.is_empty()
         && !manifest.lines().any(|line| {
-            line.trim().starts_with(&format!("Implementation-Version: {}", v.manifest_version))
+            line.trim()
+                .starts_with(&format!("Implementation-Version: {}", v.manifest_version))
         })
     {
         bail!("JDBC 产品正式版本不符")
     }
-    if v.kind == "xugu" && !manifest.lines().any(|line| line.trim() == "Bundle-Version: 12.3.9") {
+    if v.kind == "xugu"
+        && !manifest
+            .lines()
+            .any(|line| line.trim() == "Bundle-Version: 12.3.9")
+    {
         bail!("虚谷官方 Bundle-Version 不符")
     }
     let spi = String::from_utf8(spi.ok_or_else(|| anyhow!("缺少 JDBC SPI"))?)?;
@@ -407,12 +421,23 @@ fn verify_jar(path: &Path, v: &Vendor) -> Result<()> {
         .filter(|s| !s.is_empty())
         .collect();
     let expected_drivers: &[&str] = if v.kind == "informix" {
-        &["com.informix.jdbc.IfxDriver", "com.informix.jdbc.InformixDriver"]
+        &[
+            "com.informix.jdbc.IfxDriver",
+            "com.informix.jdbc.InformixDriver",
+        ]
     } else if v.kind == "ignite" {
-        &["org.apache.ignite.IgniteJdbcDriver", "org.apache.ignite.IgniteJdbcThinDriver"]
+        &[
+            "org.apache.ignite.IgniteJdbcDriver",
+            "org.apache.ignite.IgniteJdbcThinDriver",
+        ]
     } else if v.kind == "access" {
-        &["net.ucanaccess.jdbc.UcanaccessDriver", "shaded.org.hsqldb.jdbc.JDBCDriver"]
-    } else { std::slice::from_ref(&v.class) };
+        &[
+            "net.ucanaccess.jdbc.UcanaccessDriver",
+            "shaded.org.hsqldb.jdbc.JDBCDriver",
+        ]
+    } else {
+        std::slice::from_ref(&v.class)
+    };
     if drivers != expected_drivers {
         bail!("JDBC SPI 不属于这个产品")
     }
@@ -431,8 +456,16 @@ fn verify_package(dir: &Path, v: &Vendor) -> Result<PathBuf> {
         .chain(v.pom.as_ref().map(|_| "official.pom"))
         .chain(v.license.as_ref().map(|_| "LICENSE"))
         .map(String::from)
-        .chain(dependencies::specs(v.kind).iter().flat_map(|d| [d.name.to_string(), d.pom_name.to_string()]))
-        .chain(vendor_assets::extra_files(v.kind).iter().map(|name| name.to_string()))
+        .chain(
+            dependencies::specs(v.kind)
+                .iter()
+                .flat_map(|d| [d.name.to_string(), d.pom_name.to_string()]),
+        )
+        .chain(
+            vendor_assets::extra_files(v.kind)
+                .iter()
+                .map(|name| name.to_string()),
+        )
         .collect();
     if fs::symlink_metadata(dir)?.file_type().is_symlink() {
         bail!("托管 JDBC 包目录不得为链接")
@@ -455,7 +488,9 @@ fn verify_package(dir: &Path, v: &Vendor) -> Result<PathBuf> {
     if m.format != 1 || m.kind != v.kind || m.version != v.version || m.class != v.class {
         bail!("托管 JDBC 产品清单被替换")
     }
-    if let Some(pom) = &v.pom { check_asset(&dir.join("official.pom"), pom)?; }
+    if let Some(pom) = &v.pom {
+        check_asset(&dir.join("official.pom"), pom)?;
+    }
     if let Some(license) = &v.license {
         check_asset(&dir.join("LICENSE"), license)?
     }
@@ -470,17 +505,53 @@ fn verify_package(dir: &Path, v: &Vendor) -> Result<PathBuf> {
 fn runtime(jar: &Path, v: &Vendor) -> Result<String> {
     let dir = jar.parent().ok_or_else(|| anyhow!("JDBC 驱动目录无效"))?;
     let dependencies = dependencies::verify(dir, v.kind)?;
-    crate::dbkit::jdbc_db::driver_runtime_status_with_dependencies(jar, v.class, v.probe_url, &dependencies)
+    crate::dbkit::jdbc_db::driver_runtime_status_with_dependencies(
+        jar,
+        v.class,
+        v.probe_url,
+        &dependencies,
+    )
 }
 /// A managed connection only loads the dependencies of its verified product package.
 /// User-supplied JARs never load arbitrary neighbouring files.
 pub(crate) fn classpath_for(jar: &Path) -> Result<std::ffi::OsString> {
-    for kind in ["trino", "prestosql", "databricks", "db2", "informix", "saphana", "teradata", "vertica", "exasol", "dameng", "firebird", "oracle", "hive", "kylin", "snowflake", "dremio", "ignite", "access", "yashandb", "xugu", "iris", "bigquery", "gbase", "inceptor", "spanner", "cache", "sundb", "oscar", "argodb"] {
+    for kind in [
+        "trino",
+        "prestosql",
+        "databricks",
+        "db2",
+        "informix",
+        "saphana",
+        "teradata",
+        "vertica",
+        "exasol",
+        "dameng",
+        "firebird",
+        "oracle",
+        "hive",
+        "kylin",
+        "snowflake",
+        "dremio",
+        "ignite",
+        "access",
+        "yashandb",
+        "xugu",
+        "iris",
+        "bigquery",
+        "gbase",
+        "inceptor",
+        "spanner",
+        "cache",
+        "sundb",
+        "oscar",
+        "argodb",
+    ] {
         for v in versions(kind) {
             let dir = resolve_package_dir(&v);
             if jar == dir.join("driver.jar") {
                 verify_package(&dir, &v)?;
-                let paths = std::iter::once(jar.to_path_buf()).chain(dependencies::verify(&dir, v.kind)?);
+                let paths =
+                    std::iter::once(jar.to_path_buf()).chain(dependencies::verify(&dir, v.kind)?);
                 return std::env::join_paths(paths).context("JDBC classpath 路径无效");
             }
         }
@@ -530,7 +601,10 @@ pub fn status(kind: &str) -> Option<DriverStatus> {
 }
 /// 按版本展开的全部状态（推荐版本在最前）；驱动管理「官方驱动」页逐版本展示。
 pub fn statuses(kind: &str) -> Vec<DriverStatus> {
-    versions(kind).iter().map(|v| status_at(v, &resolve_package_dir(v), kind)).collect()
+    versions(kind)
+        .iter()
+        .map(|v| status_at(v, &resolve_package_dir(v), kind))
+        .collect()
 }
 
 // Pinned textual assets remain small, but BigQuery's original POM is 97,953 bytes.
@@ -574,8 +648,9 @@ fn publish(staging: &Path, destination: &Path) -> Result<Option<PathBuf>> {
 pub async fn download(kind: &str, version: Option<&str>) -> Result<DriverStatus, String> {
     let v = match version {
         // 明确请求某版本：只下载该已核验版本，不做静默替换。
-        Some(requested) => vendor_version(kind, requested)
-            .ok_or(format!("数据源 {kind} 没有已核验的托管 JDBC 版本 {requested}"))?,
+        Some(requested) => vendor_version(kind, requested).ok_or(format!(
+            "数据源 {kind} 没有已核验的托管 JDBC 版本 {requested}"
+        ))?,
         None => vendor(kind).ok_or("这个产品没有已核验的托管 JDBC 自动下载链")?,
     };
     let permit = DOWNLOAD_GATE
@@ -594,7 +669,9 @@ pub async fn download(kind: &str, version: Option<&str>) -> Result<DriverStatus,
         if !vendor_assets::download(&v, &package).await? {
             super::download_file(&v.jar, &package.join("driver.jar")).await?;
         }
-        if let Some(pom) = &v.pom { download_text(pom, &package.join("official.pom")).await?; }
+        if let Some(pom) = &v.pom {
+            download_text(pom, &package.join("official.pom")).await?;
+        }
         for dep in dependencies::specs(v.kind) {
             super::download_file(&dep.jar, &package.join(dep.name)).await?;
             download_text(&dep.pom, &package.join(dep.pom_name)).await?;
@@ -623,9 +700,14 @@ pub async fn download(kind: &str, version: Option<&str>) -> Result<DriverStatus,
         verify_package(&package, &v).map_err(|e| format!("JDBC 全包校验失败：{e:#}"))?;
         // A missing/incompatible Java still leaves the verified package available, but only manual.
         // Status after publication MUST run the real probe; never infer readiness from a download.
-        let retained_backup = publish(&staging.0, &destination).map_err(|e| format!("JDBC 原子发布失败：{e:#}"))?;
+        let retained_backup =
+            publish(&staging.0, &destination).map_err(|e| format!("JDBC 原子发布失败：{e:#}"))?;
         let mut status = status_at(&v, &destination, &kind);
-        if let Some(path) = retained_backup { status.message.push_str(&format!(" 原包备份暂被占用，保留于 {}。", path.display())); }
+        if let Some(path) = retained_backup {
+            status
+                .message
+                .push_str(&format!(" 原包备份暂被占用，保留于 {}。", path.display()));
+        }
         Ok(status)
     })
     .await
@@ -648,7 +730,12 @@ fn installed_odbc_ready(kind: &str, inventory: Option<&OdbcInventory>) -> bool {
 }
 /// TLS 设置统一为一个四值模型：Plain（显式明文）/ Require / VerifyCa / VerifyFull。
 /// ssl_verify=false 一律拒绝；互相矛盾的参数一律拒绝。None 表示用户未表达。
-enum TlsMode { Plain, Require, VerifyCa, VerifyFull }
+enum TlsMode {
+    Plain,
+    Require,
+    VerifyCa,
+    VerifyFull,
+}
 fn tls_mode(pairs: &[(String, String)]) -> Result<Option<TlsMode>> {
     use TlsMode::*;
     let mut ssl = None;
@@ -658,17 +745,15 @@ fn tls_mode(pairs: &[(String, String)]) -> Result<Option<TlsMode>> {
                 true => Require,
                 false => Plain,
             }),
-            "sslmode" | "ssl-mode" => {
-                Some(match value.trim().to_ascii_lowercase().as_str() {
-                    "disable" | "disabled" => Plain,
-                    "require" | "required" => Require,
-                    "verify-ca" => VerifyCa,
-                    "verify-full" => VerifyFull,
-                    _ => bail!(
-                        "托管 JDBC 不支持可能降级明文的 sslmode，请明确 disable 或 require/verify-full"
-                    ),
-                })
-            }
+            "sslmode" | "ssl-mode" => Some(match value.trim().to_ascii_lowercase().as_str() {
+                "disable" | "disabled" => Plain,
+                "require" | "required" => Require,
+                "verify-ca" => VerifyCa,
+                "verify-full" => VerifyFull,
+                _ => bail!(
+                    "托管 JDBC 不支持可能降级明文的 sslmode，请明确 disable 或 require/verify-full"
+                ),
+            }),
             "ssl_verify" => {
                 if !bool_value(value)? {
                     bail!("托管 JDBC 不关闭 TLS 证书验证")
@@ -678,7 +763,9 @@ fn tls_mode(pairs: &[(String, String)]) -> Result<Option<TlsMode>> {
             _ => None,
         };
         if let Some(setting) = setting {
-            if ssl.is_some_and(|old: TlsMode| std::mem::discriminant(&old) != std::mem::discriminant(&setting)) {
+            if ssl.is_some_and(|old: TlsMode| {
+                std::mem::discriminant(&old) != std::mem::discriminant(&setting)
+            }) {
                 bail!("托管 JDBC TLS 参数互相矛盾")
             }
             ssl = Some(setting);
@@ -780,7 +867,11 @@ fn validated_host(req: &ConnectionRequest) -> Result<String> {
     Ok(host.to_string())
 }
 fn server_authority(req: &ConnectionRequest, default_port: u16) -> Result<String> {
-    let port = if req.port == 0 { default_port } else { req.port };
+    let port = if req.port == 0 {
+        default_port
+    } else {
+        req.port
+    };
     Ok(format!("{}:{port}", validated_host(req)?))
 }
 /// 简单标识符（数据库名 / schema / project / server 名）的公共白名单：
@@ -789,8 +880,10 @@ fn plain_name<'a>(value: &'a str, label: &str) -> Result<&'a str> {
     let value = value.trim();
     if value.is_empty()
         || value.chars().any(|c| {
-            matches!(c, '/' | '\\' | '?' | '#' | ';' | '&' | '=' | '%' | '@' | ':' | '\0')
-                || c.is_whitespace()
+            matches!(
+                c,
+                '/' | '\\' | '?' | '#' | ';' | '&' | '=' | '%' | '@' | ':' | '\0'
+            ) || c.is_whitespace()
         })
     {
         bail!("{label} 不能为空且不能包含 URL/连接串分隔符或空白")
@@ -835,8 +928,13 @@ fn databricks_url(req: &ConnectionRequest, pairs: &[(String, String)]) -> Result
         bail!("Databricks 托管 JDBC 必须启用 TLS，不接受 SSL=0/disable")
     }
     let get = |keys: &[&str]| -> Result<Option<&str>> {
-        let values: Vec<_> = pairs.iter().filter(|(key, _)| keys.contains(&key.as_str())).collect();
-        if values.len() > 1 { bail!("Databricks JDBC 参数重复或别名冲突") }
+        let values: Vec<_> = pairs
+            .iter()
+            .filter(|(key, _)| keys.contains(&key.as_str()))
+            .collect();
+        if values.len() > 1 {
+            bail!("Databricks JDBC 参数重复或别名冲突")
+        }
         Ok(values.first().map(|(_, value)| value.as_str()))
     };
     if get(&["authmech"])?.is_some_and(|value| value != "3") {
@@ -845,34 +943,58 @@ fn databricks_url(req: &ConnectionRequest, pairs: &[(String, String)]) -> Result
     if req.user != "token" || req.password.is_empty() {
         bail!("Databricks PAT 连接要求用户名 token、密码填写 PAT；凭据不会写入 JDBC URL")
     }
-    let http_path = get(&["httppath", "http_path"])?.ok_or_else(|| anyhow!("Databricks JDBC 必须填写 httpPath（计算资源连接详情中的 HTTP 路径）"))?;
-    if !http_path.starts_with('/') || http_path.len() > 2048
-        || http_path.split('/').skip(1).any(|part| part.is_empty() || part == "." || part == "..")
-        || !http_path.bytes().all(|b| b.is_ascii_alphanumeric() || b"/_.-".contains(&b)) {
+    let http_path = get(&["httppath", "http_path"])?.ok_or_else(|| {
+        anyhow!("Databricks JDBC 必须填写 httpPath（计算资源连接详情中的 HTTP 路径）")
+    })?;
+    if !http_path.starts_with('/')
+        || http_path.len() > 2048
+        || http_path
+            .split('/')
+            .skip(1)
+            .any(|part| part.is_empty() || part == "." || part == "..")
+        || !http_path
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"/_.-".contains(&b))
+    {
         bail!("Databricks httpPath 必须为安全的绝对 HTTP 路径，不能包含连接串/凭据/URL 参数")
     }
     let database = req.database.trim();
     let parts: Vec<_> = database.split('/').collect();
-    if parts.len() > 2 { bail!("Databricks database 格式为 catalog 或 catalog/schema") }
+    if parts.len() > 2 {
+        bail!("Databricks database 格式为 catalog 或 catalog/schema")
+    }
     let catalog = get(&["catalog"])?.unwrap_or(parts[0]);
-    let schema = get(&["schema"])?.or_else(|| parts.get(1).copied()).unwrap_or("default");
+    let schema = get(&["schema"])?
+        .or_else(|| parts.get(1).copied())
+        .unwrap_or("default");
     // The driver's semicolon property parser is not Trino's percent-decoded path.
     // Reject reserved delimiters rather than silently changing names or options.
     for value in [catalog, schema] {
-        if value.len() > 255 || (!value.is_empty() && !value.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '-')) {
+        if value.len() > 255
+            || (!value.is_empty()
+                && !value
+                    .chars()
+                    .all(|c| c.is_alphanumeric() || c == '_' || c == '-'))
+        {
             bail!("Databricks catalog/schema 仅支持字母、数字、下划线和连字符；复杂名称请显式配置自定义 JDBC")
         }
     }
-    if schema.is_empty() { bail!("Databricks schema 不能为空") }
-    let mut url = format!("jdbc:databricks://{authority}/{schema};httpPath={http_path};AuthMech=3;SSL=1");
-    if !catalog.is_empty() { url.push_str(&format!(";ConnCatalog={catalog}")); }
+    if schema.is_empty() {
+        bail!("Databricks schema 不能为空")
+    }
+    let mut url =
+        format!("jdbc:databricks://{authority}/{schema};httpPath={http_path};AuthMech=3;SSL=1");
+    if !catalog.is_empty() {
+        url.push_str(&format!(";ConnCatalog={catalog}"));
+    }
     Ok(url)
 }
 fn trino_presto_url(
     req: &ConnectionRequest,
     v: &Vendor,
     pairs: &[(String, String)],
-) -> Result<String> {    let authority = server_authority(req, 8080)?;
+) -> Result<String> {
+    let authority = server_authority(req, 8080)?;
     let ssl = tls_mode(pairs)?;
     let database = req.database.trim();
     let db_parts: Vec<_> = database.split('/').collect();
@@ -901,11 +1023,16 @@ fn trino_presto_url(
             url.push_str(&percent(schema));
         }
     }
-    url.push_str(if matches!(ssl, Some(TlsMode::Require | TlsMode::VerifyCa | TlsMode::VerifyFull)) {
-        "?SSL=true"
-    } else {
-        "?SSL=false"
-    });
+    url.push_str(
+        if matches!(
+            ssl,
+            Some(TlsMode::Require | TlsMode::VerifyCa | TlsMode::VerifyFull)
+        ) {
+            "?SSL=true"
+        } else {
+            "?SSL=false"
+        },
+    );
     Ok(url)
 }
 fn db2_url(req: &ConnectionRequest, pairs: &[(String, String)]) -> Result<String> {
@@ -914,7 +1041,10 @@ fn db2_url(req: &ConnectionRequest, pairs: &[(String, String)]) -> Result<String
     let db = plain_name(req.database.trim(), "DB2 数据库名")?;
     let mut url = format!("jdbc:db2://{authority}/{db}");
     // 实测接受的 TLS 形态只有 URL 属性 :sslConnection=true;；明文是驱动默认，无需写入。
-    if matches!(ssl, Some(TlsMode::Require | TlsMode::VerifyCa | TlsMode::VerifyFull)) {
+    if matches!(
+        ssl,
+        Some(TlsMode::Require | TlsMode::VerifyCa | TlsMode::VerifyFull)
+    ) {
         url.push_str(":sslConnection=true;");
     }
     Ok(url)
@@ -925,7 +1055,10 @@ fn informix_url(req: &ConnectionRequest, pairs: &[(String, String)]) -> Result<S
         bail!("Informix 托管 JDBC 没有经核验的 URL TLS 参数；TLS 由服务器 sqlhosts/环境决定，需要 TLS 请使用自定义 JDBC")
     }
     let get = |keys: &[&str]| -> Option<&str> {
-        pairs.iter().find(|(k, _)| keys.contains(&k.as_str())).map(|(_, v)| v.as_str())
+        pairs
+            .iter()
+            .find(|(k, _)| keys.contains(&k.as_str()))
+            .map(|(_, v)| v.as_str())
     };
     let server = get(&["informixserver", "informix_server"])
         .ok_or_else(|| anyhow!("Informix 需要参数 informixserver（sqlhosts 服务器名）"))?;
@@ -943,38 +1076,53 @@ fn saphana_url(req: &ConnectionRequest, pairs: &[(String, String)]) -> Result<St
     let authority = server_authority(req, 30015)?;
     let ssl = tls_mode(pairs)?;
     let db = req.database.trim();
-    if !db.is_empty() { plain_name(db, "HANA databaseName")?; }
+    if !db.is_empty() {
+        plain_name(db, "HANA databaseName")?;
+    }
     let mut url = format!("jdbc:sap://{authority}/?");
     if !db.is_empty() {
         url.push_str(&format!("databaseName={}&", percent(db)));
     }
     // 实测：encrypt=true 必须伴随 validateCertificate=true 才是可验证的严格 TLS。
-    url.push_str(if matches!(ssl, Some(TlsMode::Require | TlsMode::VerifyCa | TlsMode::VerifyFull)) {
-        "encrypt=true&validateCertificate=true"
-    } else {
-        "encrypt=false"
-    });
+    url.push_str(
+        if matches!(
+            ssl,
+            Some(TlsMode::Require | TlsMode::VerifyCa | TlsMode::VerifyFull)
+        ) {
+            "encrypt=true&validateCertificate=true"
+        } else {
+            "encrypt=false"
+        },
+    );
     Ok(url)
 }
 fn teradata_url(req: &ConnectionRequest, pairs: &[(String, String)]) -> Result<String> {
     let host = validated_host(req)?;
     let port = if req.port == 0 { 1025 } else { req.port };
     let db = req.database.trim();
-    if !db.is_empty() { plain_name(db, "Teradata DATABASE")?; }
+    if !db.is_empty() {
+        plain_name(db, "Teradata DATABASE")?;
+    }
     let mut parts: Vec<String> = match tls_mode(pairs)? {
         Some(TlsMode::Plain) => vec![format!("DBS_PORT={port}"), "SSLMode=DISABLE".into()],
         Some(TlsMode::Require) => vec!["SSLMode=REQUIRE".into(), format!("https_port={port}")],
         Some(TlsMode::VerifyCa) => vec!["SSLMode=VERIFY-CA".into(), format!("https_port={port}")],
-        Some(TlsMode::VerifyFull) => vec!["SSLMode=VERIFY-FULL".into(), format!("https_port={port}")],
+        Some(TlsMode::VerifyFull) => {
+            vec!["SSLMode=VERIFY-FULL".into(), format!("https_port={port}")]
+        }
         None => vec![format!("DBS_PORT={port}")],
     };
-    if !db.is_empty() { parts.push(format!("DATABASE={db}")); }
+    if !db.is_empty() {
+        parts.push(format!("DATABASE={db}"));
+    }
     Ok(format!("jdbc:teradata://{host}/{}", parts.join(",")))
 }
 fn vertica_url(req: &ConnectionRequest, pairs: &[(String, String)]) -> Result<String> {
     let authority = server_authority(req, 5433)?;
     let db = req.database.trim();
-    if !db.is_empty() { plain_name(db, "Vertica 数据库名")?; }
+    if !db.is_empty() {
+        plain_name(db, "Vertica 数据库名")?;
+    }
     let mut url = format!("jdbc:vertica://{authority}");
     if !db.is_empty() {
         url.push('/');
@@ -1011,7 +1159,10 @@ fn dameng_url(req: &ConnectionRequest, pairs: &[(String, String)]) -> Result<Str
         bail!("DM 托管 JDBC 的 TLS 需要 sslFilesPath 等客户端证书参数；需要 TLS 请使用自定义 JDBC")
     }
     let get = |key: &str| {
-        pairs.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str())
+        pairs
+            .iter()
+            .find(|(k, _)| k == key)
+            .map(|(_, v)| v.as_str())
     };
     // 目录页的「数据库」字段承载 DM 的 schema 语义；params.schema 优先。
     let schema: Option<String> = if let Some(s) = get("schema") {
@@ -1030,7 +1181,11 @@ fn dameng_url(req: &ConnectionRequest, pairs: &[(String, String)]) -> Result<Str
 fn firebird_url(req: &ConnectionRequest, pairs: &[(String, String)]) -> Result<String> {
     let authority = server_authority(req, 3050)?;
     let db = req.database.trim();
-    if db.is_empty() || db.chars().any(|c| matches!(c, '?' | '&' | ';' | '#' | '\0') || c.is_whitespace()) {
+    if db.is_empty()
+        || db
+            .chars()
+            .any(|c| matches!(c, '?' | '&' | ';' | '#' | '\0') || c.is_whitespace())
+    {
         bail!("Firebird 需要服务器端数据库路径或别名（不能包含 URL 分隔符/空白）")
     }
     let mut url = format!("jdbc:firebirdsql://{authority}/{db}");
@@ -1051,7 +1206,10 @@ fn oracle_thin_url(req: &ConnectionRequest, pairs: &[(String, String)]) -> Resul
         bail!("Oracle thin JDBC 的 TLS (TCPS) 需要 wallet 配置；需要 TCPS 请使用自定义 JDBC 或托管 ODBC 客户端")
     }
     let get = |key: &str| {
-        pairs.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str())
+        pairs
+            .iter()
+            .find(|(k, _)| k == key)
+            .map(|(_, v)| v.as_str())
     };
     let mode = get("oracle_connect_as").unwrap_or("service");
     if mode != "service" && mode != "sid" {
@@ -1059,11 +1217,14 @@ fn oracle_thin_url(req: &ConnectionRequest, pairs: &[(String, String)]) -> Resul
     }
     let sid = get("sid").map(str::trim).filter(|s| !s.is_empty());
     if mode == "sid" || sid.is_some() {
-        let sid = sid.ok_or_else(|| anyhow!("SID 连接需要显式填写 params.sid，不会猜测数据库名为 SID"))?;
+        let sid =
+            sid.ok_or_else(|| anyhow!("SID 连接需要显式填写 params.sid，不会猜测数据库名为 SID"))?;
         let sid = plain_name(sid, "Oracle SID")?;
         Ok(format!("jdbc:oracle:thin:@{host}:{port}:{sid}"))
     } else {
-        let service = get("service").map(str::trim).filter(|s| !s.is_empty())
+        let service = get("service")
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
             .unwrap_or_else(|| req.database.trim());
         let service = plain_name(service, "Oracle service name")?;
         Ok(format!("jdbc:oracle:thin:@//{host}:{port}/{service}"))
@@ -1072,7 +1233,9 @@ fn oracle_thin_url(req: &ConnectionRequest, pairs: &[(String, String)]) -> Resul
 fn hive_url(req: &ConnectionRequest, pairs: &[(String, String)]) -> Result<String> {
     let authority = server_authority(req, 10000)?;
     let db = req.database.trim();
-    if !db.is_empty() { plain_name(db, "Hive 数据库名")?; }
+    if !db.is_empty() {
+        plain_name(db, "Hive 数据库名")?;
+    }
     let mut url = format!("jdbc:hive2://{authority}");
     if !db.is_empty() {
         url.push('/');
@@ -1097,88 +1260,195 @@ fn kylin_url(req: &ConnectionRequest, pairs: &[(String, String)]) -> Result<Stri
     Ok(format!("jdbc:kylin://{authority}/{project}"))
 }
 fn access_url(req: &ConnectionRequest, pairs: &[(String, String)]) -> Result<String> {
-    if tls_mode(pairs)?.is_some() { bail!("Access 是本地文件连接，不接受 SSL/TLS 参数") }
-    if pairs.iter().any(|(key, _)| key != "newdatabaseversion") { bail!("Access 托管连接只支持明确的 newDatabaseVersion=V2010；其它属性请使用自定义 JDBC") }
-    if !req.database.trim().is_empty() { bail!("Access 数据库字段应留空，请填写数据库文件路径") }
+    if tls_mode(pairs)?.is_some() {
+        bail!("Access 是本地文件连接，不接受 SSL/TLS 参数")
+    }
+    if pairs.iter().any(|(key, _)| key != "newdatabaseversion") {
+        bail!("Access 托管连接只支持明确的 newDatabaseVersion=V2010；其它属性请使用自定义 JDBC")
+    }
+    if !req.database.trim().is_empty() {
+        bail!("Access 数据库字段应留空，请填写数据库文件路径")
+    }
     let file = req.file.trim();
-    if file.is_empty() || !Path::new(file).is_absolute() || file.chars().any(|c| matches!(c, ';' | '\0' | '\r' | '\n')) {
+    if file.is_empty()
+        || !Path::new(file).is_absolute()
+        || file.chars().any(|c| matches!(c, ';' | '\0' | '\r' | '\n'))
+    {
         bail!("Access 需要数据库文件绝对路径，且路径不能含分号、NUL 或换行")
     }
-    let suffix = Path::new(file).extension().and_then(|s| s.to_str()).unwrap_or("");
-    if !suffix.eq_ignore_ascii_case("mdb") && !suffix.eq_ignore_ascii_case("accdb") { bail!("Access 文件必须为 .mdb 或 .accdb") }
-    let mut url = format!("jdbc:ucanaccess://{};immediatelyReleaseResources=true", file.replace('\\', "/"));
-    let versions: Vec<_> = pairs.iter().filter(|(key, _)| key == "newdatabaseversion").collect();
-    if versions.len() > 1 { bail!("Access newDatabaseVersion 不能重复") }
+    let suffix = Path::new(file)
+        .extension()
+        .and_then(|s| s.to_str())
+        .unwrap_or("");
+    if !suffix.eq_ignore_ascii_case("mdb") && !suffix.eq_ignore_ascii_case("accdb") {
+        bail!("Access 文件必须为 .mdb 或 .accdb")
+    }
+    let mut url = format!(
+        "jdbc:ucanaccess://{};immediatelyReleaseResources=true",
+        file.replace('\\', "/")
+    );
+    let versions: Vec<_> = pairs
+        .iter()
+        .filter(|(key, _)| key == "newdatabaseversion")
+        .collect();
+    if versions.len() > 1 {
+        bail!("Access newDatabaseVersion 不能重复")
+    }
     if let Some((_, version)) = versions.first() {
-        if version != "V2010" { bail!("Access 托管新建文件只核验了 newDatabaseVersion=V2010") }
+        if version != "V2010" {
+            bail!("Access 托管新建文件只核验了 newDatabaseVersion=V2010")
+        }
         url.push_str(";newDatabaseVersion=V2010");
-    } else if !Path::new(file).is_file() { bail!("Access 文件不存在；新建文件请明确 newDatabaseVersion=V2010") }
+    } else if !Path::new(file).is_file() {
+        bail!("Access 文件不存在；新建文件请明确 newDatabaseVersion=V2010")
+    }
     Ok(url)
 }
 fn yashan_url(req: &ConnectionRequest, pairs: &[(String, String)]) -> Result<String> {
-    if matches!(tls_mode(pairs)?, Some(TlsMode::Require | TlsMode::VerifyCa | TlsMode::VerifyFull)) { bail!("YashanDB 托管 JDBC 未核验 TLS/TLCP 参数；不会降级明文，请使用自定义 JDBC") }
-    if pairs.iter().any(|(key, _)| !["ssl", "tls", "sslmode", "ssl-mode", "ssl_verify"].contains(&key.as_str())) { bail!("YashanDB 扩展属性请显式配置自定义 JDBC") }
+    if matches!(
+        tls_mode(pairs)?,
+        Some(TlsMode::Require | TlsMode::VerifyCa | TlsMode::VerifyFull)
+    ) {
+        bail!("YashanDB 托管 JDBC 未核验 TLS/TLCP 参数；不会降级明文，请使用自定义 JDBC")
+    }
+    if pairs.iter().any(|(key, _)| {
+        !["ssl", "tls", "sslmode", "ssl-mode", "ssl_verify"].contains(&key.as_str())
+    }) {
+        bail!("YashanDB 扩展属性请显式配置自定义 JDBC")
+    }
     let database = req.database.trim();
-    if !database.is_empty() { plain_name(database, "YashanDB 数据库名")?; }
-    Ok(format!("jdbc:yasdb://{}/{}", server_authority(req, 1688)?, database))
+    if !database.is_empty() {
+        plain_name(database, "YashanDB 数据库名")?;
+    }
+    Ok(format!(
+        "jdbc:yasdb://{}/{}",
+        server_authority(req, 1688)?,
+        database
+    ))
 }
-fn xugu_iris_url(req: &ConnectionRequest, kind: &str, pairs: &[(String, String)]) -> Result<String> {
-    if matches!(tls_mode(pairs)?, Some(TlsMode::Require | TlsMode::VerifyCa | TlsMode::VerifyFull)) {
+fn xugu_iris_url(
+    req: &ConnectionRequest,
+    kind: &str,
+    pairs: &[(String, String)],
+) -> Result<String> {
+    if matches!(
+        tls_mode(pairs)?,
+        Some(TlsMode::Require | TlsMode::VerifyCa | TlsMode::VerifyFull)
+    ) {
         bail!("虚谷/IRIS 托管连接尚未核验 TLS 参数，不会静默降级；请使用自定义 JDBC")
     }
-    if pairs.iter().any(|(key, _)| !["ssl", "tls", "sslmode", "ssl-mode", "ssl_verify"].contains(&key.as_str())) {
+    if pairs.iter().any(|(key, _)| {
+        !["ssl", "tls", "sslmode", "ssl-mode", "ssl_verify"].contains(&key.as_str())
+    }) {
         bail!("虚谷/IRIS 扩展参数需要显式自定义 JDBC，不能静默忽略")
     }
-    let database = if req.database.trim().is_empty() { if kind == "iris" { "USER" } else { "SYSTEM" } }
-        else { plain_name(req.database.trim(), "数据库或 namespace")? };
-    let (prefix, port) = if kind == "iris" { ("IRIS", 1972) } else { ("xugu", 5138) };
-    Ok(format!("jdbc:{prefix}://{}/{database}", server_authority(req, port)?))
+    let database = if req.database.trim().is_empty() {
+        if kind == "iris" {
+            "USER"
+        } else {
+            "SYSTEM"
+        }
+    } else {
+        plain_name(req.database.trim(), "数据库或 namespace")?
+    };
+    let (prefix, port) = if kind == "iris" {
+        ("IRIS", 1972)
+    } else {
+        ("xugu", 5138)
+    };
+    Ok(format!(
+        "jdbc:{prefix}://{}/{database}",
+        server_authority(req, port)?
+    ))
 }
 fn bigquery_url(req: &ConnectionRequest, pairs: &[(String, String)]) -> Result<String> {
-    if pairs.iter().any(|(key, _)| !["ssl", "tls", "sslmode", "ssl-mode", "ssl_verify"].contains(&key.as_str())) {
+    if pairs.iter().any(|(key, _)| {
+        !["ssl", "tls", "sslmode", "ssl-mode", "ssl_verify"].contains(&key.as_str())
+    }) {
         bail!("BigQuery 托管连接仅支持预生成访问令牌；OAuth/ADC/任意端点参数请用自定义 JDBC")
     }
-    if req.user != "token" || req.password.is_empty() || !req.password.bytes().all(|b| b.is_ascii_alphanumeric() || b"._~+/=-".contains(&b)) {
+    if req.user != "token"
+        || req.password.is_empty()
+        || !req
+            .password
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._~+/=-".contains(&b))
+    {
         bail!("BigQuery 用户名必须为 token，密码填写预生成 OAuth 访问令牌；令牌不会进入 URL")
     }
     let parts: Vec<_> = req.database.trim().split('/').collect();
-    if parts.len() > 2 || parts.iter().any(|part| part.is_empty() || !part.bytes().all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b))) {
+    if parts.len() > 2
+        || parts.iter().any(|part| {
+            part.is_empty()
+                || !part
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b))
+        })
+    {
         bail!("BigQuery 数据库格式为 project 或 project/dataset，仅支持字母、数字、下划线和连字符")
     }
     let host = validated_host(req)?;
     let loopback = host == "127.0.0.1" || host == "[::1]";
     let tls = tls_mode(pairs)?;
     let mut url = if loopback {
-        if !matches!(tls, Some(TlsMode::Plain)) { bail!("BigQuery 本地端点必须使用字面回环地址并显式 ssl=false；默认不重定向云令牌") }
+        if !matches!(tls, Some(TlsMode::Plain)) {
+            bail!("BigQuery 本地端点必须使用字面回环地址并显式 ssl=false；默认不重定向云令牌")
+        }
         let authority = server_authority(req, 443)?;
         let base = format!("http://{authority}");
         format!("jdbc:bigquery://{authority};EndpointOverrides=BIGQUERY={base},OAUTH2={base}/token,READ_API={authority},STS={base}/sts")
     } else {
-        if host != "bigquery.googleapis.com" || ![0,443].contains(&req.port) || matches!(tls, Some(TlsMode::Plain)) {
+        if host != "bigquery.googleapis.com"
+            || ![0, 443].contains(&req.port)
+            || matches!(tls, Some(TlsMode::Plain))
+        {
             bail!("BigQuery 托管云连接固定 bigquery.googleapis.com:443 和正常 HTTPS，不接受任意主机或 TLS 降级")
         }
         "jdbc:bigquery://bigquery.googleapis.com:443".into()
     };
-    url.push_str(&format!(";ProjectId={};OAuthType=2;OAuthAccessTokenReadonly=0", parts[0]));
-    if let Some(dataset) = parts.get(1) { url.push_str(&format!(";DefaultDataset={dataset}")); }
-    let secs = req.timeout_secs.clamp(1,300);
+    url.push_str(&format!(
+        ";ProjectId={};OAuthType=2;OAuthAccessTokenReadonly=0",
+        parts[0]
+    ));
+    if let Some(dataset) = parts.get(1) {
+        url.push_str(&format!(";DefaultDataset={dataset}"));
+    }
+    let secs = req.timeout_secs.clamp(1, 300);
     url.push_str(&format!(";LogLevel=0;EnableDiagnosticTelemetry=0;EnableHighThroughputAPI=0;EnableWriteAPI=0;EnableProjectDiscovery=0;enableGcpTraceExporter=false;enableGcpLogExporter=false;useGlobalOpenTelemetry=false;HttpConnectTimeout={};HttpReadTimeout={};Timeout={secs};RetryInitialDelay=1;RetryMaxDelay=1;UseStatelessQueryMode=1", secs*1000, secs*1000));
     Ok(url)
 }
-fn remaining_url(req: &ConnectionRequest, kind: &str, pairs: &[(String, String)]) -> Result<String> {
-    if matches!(tls_mode(pairs)?, Some(TlsMode::Require | TlsMode::VerifyCa | TlsMode::VerifyFull)) {
+fn remaining_url(
+    req: &ConnectionRequest,
+    kind: &str,
+    pairs: &[(String, String)],
+) -> Result<String> {
+    if matches!(
+        tls_mode(pairs)?,
+        Some(TlsMode::Require | TlsMode::VerifyCa | TlsMode::VerifyFull)
+    ) {
         bail!("此托管 JDBC 尚未核验 TLS 参数；不会降级明文，需要 TLS 请使用自定义 JDBC")
     }
-    if pairs.iter().any(|(key, _)| !["ssl", "tls", "sslmode", "ssl-mode", "ssl_verify"].contains(&key.as_str())) {
+    if pairs.iter().any(|(key, _)| {
+        !["ssl", "tls", "sslmode", "ssl-mode", "ssl_verify"].contains(&key.as_str())
+    }) {
         bail!("Dremio/Ignite 的扩展参数需要显式自定义 JDBC，不能静默忽略")
     }
     if kind == "ignite" {
         let server = server_authority(req, 10800)?;
-        let schema = if req.database.trim().is_empty() { "PUBLIC" } else { plain_name(req.database.trim(), "Ignite schema")? };
+        let schema = if req.database.trim().is_empty() {
+            "PUBLIC"
+        } else {
+            plain_name(req.database.trim(), "Ignite schema")?
+        };
         Ok(format!("jdbc:ignite:thin://{server}/{schema}"))
     } else {
-        if !req.database.trim().is_empty() { bail!("Dremio legacy 默认连接的数据库字段请留空；schema/扩展属性请使用自定义 JDBC") }
-        Ok(format!("jdbc:dremio:direct={}", server_authority(req, 31010)?))
+        if !req.database.trim().is_empty() {
+            bail!("Dremio legacy 默认连接的数据库字段请留空；schema/扩展属性请使用自定义 JDBC")
+        }
+        Ok(format!(
+            "jdbc:dremio:direct={}",
+            server_authority(req, 31010)?
+        ))
     }
 }
 fn snowflake_url(req: &ConnectionRequest, pairs: &[(String, String)]) -> Result<String> {
@@ -1194,8 +1464,12 @@ fn snowflake_url(req: &ConnectionRequest, pairs: &[(String, String)]) -> Result<
     }
     let db = parts[0].trim();
     let schema = parts.get(1).copied().unwrap_or("").trim();
-    let db = (!db.is_empty()).then(|| plain_name(db, "Snowflake db")).transpose()?;
-    let schema = (!schema.is_empty()).then(|| plain_name(schema, "Snowflake schema")).transpose()?;
+    let db = (!db.is_empty())
+        .then(|| plain_name(db, "Snowflake db"))
+        .transpose()?;
+    let schema = (!schema.is_empty())
+        .then(|| plain_name(schema, "Snowflake schema"))
+        .transpose()?;
     let mut url = format!("jdbc:snowflake://{host}");
     if port != 443 {
         url.push_str(&format!(":{port}"));
@@ -1242,9 +1516,16 @@ pub fn resolve_default(req: &ConnectionRequest) -> Result<Option<DriverResolutio
 
 /// 连接明确选择了托管驱动版本时的解析：版本必须已核验且已下载，缺一都如实报错，
 /// 不做静默回退（否则用户以为在用 A 版本实际跑的是 B 版本）。
-pub fn resolve_versioned(req: &ConnectionRequest, version: &str) -> Result<Option<DriverResolution>> {
+pub fn resolve_versioned(
+    req: &ConnectionRequest,
+    version: &str,
+) -> Result<Option<DriverResolution>> {
     let Some(v) = vendor_version(req.kind.as_str(), version) else {
-        bail!("数据源 {} 没有已核验的托管驱动版本 {}；请在驱动管理中查看可用版本", req.kind.as_str(), version);
+        bail!(
+            "数据源 {} 没有已核验的托管驱动版本 {}；请在驱动管理中查看可用版本",
+            req.kind.as_str(),
+            version
+        );
     };
     if v.kind == "oracle" && super::managed_library("oracle").is_ok_and(|l| l.is_some()) {
         bail!("Oracle 已有可用的托管 ODBC 客户端；如需 thin JDBC 版本请先移除托管 ODBC 客户端或改用自定义 JDBC");
@@ -1254,7 +1535,10 @@ pub fn resolve_versioned(req: &ConnectionRequest, version: &str) -> Result<Optio
     };
     let dir = resolve_package_dir(&v);
     if !dir.exists() {
-        bail!("托管驱动版本 {} 未下载，请先在驱动管理中下载后再连接", version);
+        bail!(
+            "托管驱动版本 {} 未下载，请先在驱动管理中下载后再连接",
+            version
+        );
     }
     let jar = verify_package(&dir, &v)?;
     let url = connection_url(req, &v, &pairs)?;
@@ -1267,17 +1551,11 @@ pub fn resolve_versioned(req: &ConnectionRequest, version: &str) -> Result<Optio
 }
 
 #[cfg(test)]
-#[path = "managed_jdbc_package_tests.rs"]
-mod package_tests;
-#[cfg(test)]
-#[path = "managed_jdbc_remaining_tests.rs"]
-mod remaining_tests;
-#[cfg(test)]
 #[path = "managed_jdbc_access_yashan_tests.rs"]
 mod access_yashan_tests;
 #[cfg(test)]
-#[path = "managed_jdbc_xugu_iris_tests.rs"]
-mod xugu_iris_tests;
+#[path = "managed_argodb_tests.rs"]
+mod argodb_tests;
 #[cfg(test)]
 #[path = "managed_jdbc_bigquery_tests.rs"]
 mod bigquery_tests;
@@ -1285,14 +1563,20 @@ mod bigquery_tests;
 #[path = "managed_gbase_inceptor_tests.rs"]
 mod gbase_inceptor_tests;
 #[cfg(test)]
-#[path = "managed_spanner_tests.rs"]
-mod spanner_tests;
-#[cfg(test)]
 #[path = "managed_mirror_tests.rs"]
 mod mirror_tests;
 #[cfg(test)]
-#[path = "managed_argodb_tests.rs"]
-mod argodb_tests;
+#[path = "managed_jdbc_package_tests.rs"]
+mod package_tests;
+#[cfg(test)]
+#[path = "managed_jdbc_remaining_tests.rs"]
+mod remaining_tests;
+#[cfg(test)]
+#[path = "managed_spanner_tests.rs"]
+mod spanner_tests;
+#[cfg(test)]
+#[path = "managed_jdbc_xugu_iris_tests.rs"]
+mod xugu_iris_tests;
 
 #[cfg(test)]
 mod tests {
@@ -1320,29 +1604,86 @@ mod tests {
         let mut checked = 0;
         for meta in crate::dbkit::catalog::CATALOG {
             for release in versions(meta.id) {
-                for asset in release.pom.iter().chain(release.license.iter())
-                    .chain(dependencies::specs(release.kind).iter().map(|dep| &dep.pom)) {
-                    text_asset_url(asset).unwrap_or_else(|error| panic!("{} {}: {error:#}", meta.id, release.version));
+                for asset in release
+                    .pom
+                    .iter()
+                    .chain(release.license.iter())
+                    .chain(dependencies::specs(release.kind).iter().map(|dep| &dep.pom))
+                {
+                    text_asset_url(asset).unwrap_or_else(|error| {
+                        panic!("{} {}: {error:#}", meta.id, release.version)
+                    });
                     checked += 1;
                 }
             }
         }
-        assert!(checked >= 24, "The actual registry and runtime dependency POMs must be checked");
+        assert!(
+            checked >= 24,
+            "The actual registry and runtime dependency POMs must be checked"
+        );
         for size in [0, MAX_TEXT_ASSET_BYTES + 1] {
             assert!(text_asset_url(&spec(pom.url, size, pom.sha256)).is_err());
         }
-        assert!(text_asset_url(&spec("https://untrusted.example/driver.pom", 10, pom.sha256)).is_err());
-        assert!(text_asset_url(&spec("http://repo.maven.apache.org/driver.pom", 10, pom.sha256)).is_err());
+        assert!(text_asset_url(&spec(
+            "https://untrusted.example/driver.pom",
+            10,
+            pom.sha256
+        ))
+        .is_err());
+        assert!(text_asset_url(&spec(
+            "http://repo.maven.apache.org/driver.pom",
+            10,
+            pom.sha256
+        ))
+        .is_err());
     }
     #[test]
     fn only_exact_registered_original_products() {
-        for k in ["trino", "prestosql", "databricks", "db2", "informix", "saphana", "teradata",
-                  "vertica", "exasol", "dameng", "firebird", "oracle", "hive", "kyuubi", "impala",
-                  "spark", "kylin", "snowflake", "dremio", "ignite", "access", "yashandb", "xugu", "iris", "bigquery", "gbase", "inceptor", "spanner", "cache", "sundb", "oscar", "argodb"] {
+        for k in [
+            "trino",
+            "prestosql",
+            "databricks",
+            "db2",
+            "informix",
+            "saphana",
+            "teradata",
+            "vertica",
+            "exasol",
+            "dameng",
+            "firebird",
+            "oracle",
+            "hive",
+            "kyuubi",
+            "impala",
+            "spark",
+            "kylin",
+            "snowflake",
+            "dremio",
+            "ignite",
+            "access",
+            "yashandb",
+            "xugu",
+            "iris",
+            "bigquery",
+            "gbase",
+            "inceptor",
+            "spanner",
+            "cache",
+            "sundb",
+            "oscar",
+            "argodb",
+        ] {
             assert!(supports(k), "{k} 应有托管 JDBC");
         }
-        for k in ["saphana2", "presto", "kafka", "cassandra", "duckdb",
-                  "hbase", "salesforce"] {
+        for k in [
+            "saphana2",
+            "presto",
+            "kafka",
+            "cassandra",
+            "duckdb",
+            "hbase",
+            "salesforce",
+        ] {
             assert!(!supports(k), "{k} 不应有托管 JDBC");
         }
     }
@@ -1372,43 +1713,79 @@ mod tests {
         // 每种拼写都与真实驱动的 acceptsURL/死端口连接验证一致（见交付说明）。
         let mut r = request("db2");
         r.database = "navkit".into();
-        assert_eq!(db2_url(&r, &[]).unwrap(), "jdbc:db2://db.example:8080/navkit");
+        assert_eq!(
+            db2_url(&r, &[]).unwrap(),
+            "jdbc:db2://db.example:8080/navkit"
+        );
         r.params = "ssl=true".into();
-        assert_eq!(db2_url(&r, &params(&vendor("db2").unwrap(), &r).unwrap().unwrap()).unwrap(), "jdbc:db2://db.example:8080/navkit:sslConnection=true;");
+        assert_eq!(
+            db2_url(&r, &params(&vendor("db2").unwrap(), &r).unwrap().unwrap()).unwrap(),
+            "jdbc:db2://db.example:8080/navkit:sslConnection=true;"
+        );
 
         let mut r = request("informix");
         r.database = "stores".into();
         let v = vendor("informix").unwrap();
-        assert!(informix_url(&r, &params(&v, &r).unwrap().unwrap()).is_err(), "缺少 informixserver 必须失败");
+        assert!(
+            informix_url(&r, &params(&v, &r).unwrap().unwrap()).is_err(),
+            "缺少 informixserver 必须失败"
+        );
         r.params = "informixserver=ol_navkit".into();
-        assert_eq!(informix_url(&r, &params(&v, &r).unwrap().unwrap()).unwrap(), "jdbc:informix-sqli://db.example:8080/stores:INFORMIXSERVER=ol_navkit");
+        assert_eq!(
+            informix_url(&r, &params(&v, &r).unwrap().unwrap()).unwrap(),
+            "jdbc:informix-sqli://db.example:8080/stores:INFORMIXSERVER=ol_navkit"
+        );
         r.params = "informixserver=ol_navkit;ssl=true".into();
-        assert!(informix_url(&r, &params(&v, &r).unwrap().unwrap()).is_err(), "Informix 不提供经核验的 TLS 参数");
+        assert!(
+            informix_url(&r, &params(&v, &r).unwrap().unwrap()).is_err(),
+            "Informix 不提供经核验的 TLS 参数"
+        );
 
         let mut r = request("saphana");
         r.database = "HXE".into();
         let v = vendor("saphana").unwrap();
-        assert_eq!(saphana_url(&r, &params(&v, &r).unwrap().unwrap()).unwrap(), "jdbc:sap://db.example:8080/?databaseName=HXE&encrypt=false");
+        assert_eq!(
+            saphana_url(&r, &params(&v, &r).unwrap().unwrap()).unwrap(),
+            "jdbc:sap://db.example:8080/?databaseName=HXE&encrypt=false"
+        );
         r.params = "ssl=true".into();
-        assert_eq!(saphana_url(&r, &params(&v, &r).unwrap().unwrap()).unwrap(), "jdbc:sap://db.example:8080/?databaseName=HXE&encrypt=true&validateCertificate=true");
+        assert_eq!(
+            saphana_url(&r, &params(&v, &r).unwrap().unwrap()).unwrap(),
+            "jdbc:sap://db.example:8080/?databaseName=HXE&encrypt=true&validateCertificate=true"
+        );
 
         let mut r = request("teradata");
         r.port = 1025;
         r.database = "navkit".into();
         let v = vendor("teradata").unwrap();
-        assert_eq!(teradata_url(&r, &params(&v, &r).unwrap().unwrap()).unwrap(), "jdbc:teradata://db.example/DBS_PORT=1025,DATABASE=navkit");
+        assert_eq!(
+            teradata_url(&r, &params(&v, &r).unwrap().unwrap()).unwrap(),
+            "jdbc:teradata://db.example/DBS_PORT=1025,DATABASE=navkit"
+        );
         r.params = "sslmode=verify-full".into();
-        assert_eq!(teradata_url(&r, &params(&v, &r).unwrap().unwrap()).unwrap(), "jdbc:teradata://db.example/SSLMode=VERIFY-FULL,https_port=1025,DATABASE=navkit");
+        assert_eq!(
+            teradata_url(&r, &params(&v, &r).unwrap().unwrap()).unwrap(),
+            "jdbc:teradata://db.example/SSLMode=VERIFY-FULL,https_port=1025,DATABASE=navkit"
+        );
         r.params = "ssl=false".into();
-        assert_eq!(teradata_url(&r, &params(&v, &r).unwrap().unwrap()).unwrap(), "jdbc:teradata://db.example/DBS_PORT=1025,SSLMode=DISABLE,DATABASE=navkit");
+        assert_eq!(
+            teradata_url(&r, &params(&v, &r).unwrap().unwrap()).unwrap(),
+            "jdbc:teradata://db.example/DBS_PORT=1025,SSLMode=DISABLE,DATABASE=navkit"
+        );
 
         let mut r = request("vertica");
         r.port = 5433;
         r.database = "navkit".into();
         let v = vendor("vertica").unwrap();
-        assert_eq!(vertica_url(&r, &[]).unwrap(), "jdbc:vertica://db.example:5433/navkit");
+        assert_eq!(
+            vertica_url(&r, &[]).unwrap(),
+            "jdbc:vertica://db.example:5433/navkit"
+        );
         r.params = "sslmode=verify-ca".into();
-        assert_eq!(vertica_url(&r, &params(&v, &r).unwrap().unwrap()).unwrap(), "jdbc:vertica://db.example:5433/navkit?tlsmode=verify-ca");
+        assert_eq!(
+            vertica_url(&r, &params(&v, &r).unwrap().unwrap()).unwrap(),
+            "jdbc:vertica://db.example:5433/navkit?tlsmode=verify-ca"
+        );
 
         let mut r = request("exasol");
         let v = vendor("exasol").unwrap();
@@ -1416,7 +1793,10 @@ mod tests {
         r.database.clear();
         assert_eq!(exasol_url(&r, &[]).unwrap(), "jdbc:exa:db.example:8563");
         r.params = "ssl=true".into();
-        assert_eq!(exasol_url(&r, &params(&v, &r).unwrap().unwrap()).unwrap(), "jdbc:exa:db.example:8563;encryption=true");
+        assert_eq!(
+            exasol_url(&r, &params(&v, &r).unwrap().unwrap()).unwrap(),
+            "jdbc:exa:db.example:8563;encryption=true"
+        );
         r.database = "nope".into();
         assert!(exasol_url(&r, &[]).is_err(), "Exasol URL 不含数据库名");
 
@@ -1425,64 +1805,106 @@ mod tests {
         r.database = "".into();
         r.params = "schema=SYSDBA".into();
         let v = vendor("dameng").unwrap();
-        assert_eq!(dameng_url(&r, &params(&v, &r).unwrap().unwrap()).unwrap(), "jdbc:dm://db.example:5236?schema=SYSDBA");
+        assert_eq!(
+            dameng_url(&r, &params(&v, &r).unwrap().unwrap()).unwrap(),
+            "jdbc:dm://db.example:5236?schema=SYSDBA"
+        );
         r.params = "".into();
         r.database = "SYSDBA".into();
-        assert_eq!(dameng_url(&r, &[]).unwrap(), "jdbc:dm://db.example:5236?schema=SYSDBA");
+        assert_eq!(
+            dameng_url(&r, &[]).unwrap(),
+            "jdbc:dm://db.example:5236?schema=SYSDBA"
+        );
 
         let mut r = request("firebird");
         r.port = 3050;
         r.database = "/data/navkit.fdb".into();
         let v = vendor("firebird").unwrap();
-        assert_eq!(firebird_url(&r, &[]).unwrap(), "jdbc:firebirdsql://db.example:3050//data/navkit.fdb");
+        assert_eq!(
+            firebird_url(&r, &[]).unwrap(),
+            "jdbc:firebirdsql://db.example:3050//data/navkit.fdb"
+        );
         r.params = "ssl=true".into();
-        assert_eq!(firebird_url(&r, &params(&v, &r).unwrap().unwrap()).unwrap(), "jdbc:firebirdsql://db.example:3050//data/navkit.fdb?wireCrypt=REQUIRED");
+        assert_eq!(
+            firebird_url(&r, &params(&v, &r).unwrap().unwrap()).unwrap(),
+            "jdbc:firebirdsql://db.example:3050//data/navkit.fdb?wireCrypt=REQUIRED"
+        );
 
         let mut r = request("oracle");
         r.port = 1521;
         r.database = "ORCLPDB".into();
         r.params = "".into();
         let v = vendor("oracle").unwrap();
-        assert_eq!(oracle_thin_url(&r, &[]).unwrap(), "jdbc:oracle:thin:@//db.example:1521/ORCLPDB");
+        assert_eq!(
+            oracle_thin_url(&r, &[]).unwrap(),
+            "jdbc:oracle:thin:@//db.example:1521/ORCLPDB"
+        );
         r.params = r#"{"oracle_connect_as":"sid","sid":"ORCL"}"#.into();
-        assert_eq!(oracle_thin_url(&r, &params(&v, &r).unwrap().unwrap()).unwrap(), "jdbc:oracle:thin:@db.example:1521:ORCL");
+        assert_eq!(
+            oracle_thin_url(&r, &params(&v, &r).unwrap().unwrap()).unwrap(),
+            "jdbc:oracle:thin:@db.example:1521:ORCL"
+        );
         r.params = "ssl=true".into();
-        assert!(oracle_thin_url(&r, &params(&v, &r).unwrap().unwrap()).is_err(), "TCPS 需要 wallet，不允许静默明文或假 TLS");
+        assert!(
+            oracle_thin_url(&r, &params(&v, &r).unwrap().unwrap()).is_err(),
+            "TCPS 需要 wallet，不允许静默明文或假 TLS"
+        );
 
         let mut r = request("hive");
         r.port = 10000;
         r.database = "navkit".into();
         let v = vendor("hive").unwrap();
-        assert_eq!(hive_url(&r, &[]).unwrap(), "jdbc:hive2://db.example:10000/navkit");
+        assert_eq!(
+            hive_url(&r, &[]).unwrap(),
+            "jdbc:hive2://db.example:10000/navkit"
+        );
         r.params = "ssl=true".into();
-        assert_eq!(hive_url(&r, &params(&v, &r).unwrap().unwrap()).unwrap(), "jdbc:hive2://db.example:10000/navkit;ssl=true");
+        assert_eq!(
+            hive_url(&r, &params(&v, &r).unwrap().unwrap()).unwrap(),
+            "jdbc:hive2://db.example:10000/navkit;ssl=true"
+        );
         r.params = "sslmode=verify-full".into();
         assert!(hive_url(&r, &params(&v, &r).unwrap().unwrap()).is_err());
 
         let mut r = request("kylin");
         r.port = 7070;
         r.database = "navkit_project".into();
-        assert_eq!(kylin_url(&r, &[]).unwrap(), "jdbc:kylin://db.example:7070/navkit_project");
+        assert_eq!(
+            kylin_url(&r, &[]).unwrap(),
+            "jdbc:kylin://db.example:7070/navkit_project"
+        );
 
         let mut r = request("snowflake");
         r.port = 0;
         r.host = "org-account.snowflakecomputing.com".into();
         r.database = "navkit/public".into();
         r.user = "u".into();
-        assert_eq!(snowflake_url(&r, &[]).unwrap(), "jdbc:snowflake://org-account.snowflakecomputing.com/?db=navkit&schema=public&");
+        assert_eq!(
+            snowflake_url(&r, &[]).unwrap(),
+            "jdbc:snowflake://org-account.snowflakecomputing.com/?db=navkit&schema=public&"
+        );
         r.params = "ssl=false".into();
-        assert!(snowflake_url(&r, &params(&vendor("snowflake").unwrap(), &r).unwrap().unwrap()).is_err(), "Snowflake 强制 TLS");
+        assert!(
+            snowflake_url(
+                &r,
+                &params(&vendor("snowflake").unwrap(), &r).unwrap().unwrap()
+            )
+            .is_err(),
+            "Snowflake 强制 TLS"
+        );
     }
     #[test]
     fn tls_never_downgrades_or_silently_ignores_invalid_json() {
         let mut r = request("trino");
         for text in ["ssl=true", r#"{"tls":true}"#, "sslmode=verify-full"] {
             r.params = text.into();
-            assert!(
-                connection_url(&r, &vendor("trino").unwrap(), &params(&vendor("trino").unwrap(), &r).unwrap().unwrap())
-                    .unwrap()
-                    .ends_with("SSL=true")
-            );
+            assert!(connection_url(
+                &r,
+                &vendor("trino").unwrap(),
+                &params(&vendor("trino").unwrap(), &r).unwrap().unwrap()
+            )
+            .unwrap()
+            .ends_with("SSL=true"));
         }
         for text in [
             "ssl=true;tls=false",
@@ -1491,10 +1913,12 @@ mod tests {
             "tls=maybe",
         ] {
             r.params = text.into();
-            assert!(
-                connection_url(&r, &vendor("trino").unwrap(), &params(&vendor("trino").unwrap(), &r).unwrap().unwrap())
-                    .is_err()
-            );
+            assert!(connection_url(
+                &r,
+                &vendor("trino").unwrap(),
+                &params(&vendor("trino").unwrap(), &r).unwrap().unwrap()
+            )
+            .is_err());
         }
         for text in ["[]", "{bad"] {
             r.params = text.into();
@@ -1518,8 +1942,13 @@ mod tests {
     fn product_specific_params_do_not_leak_across_products() {
         let mut r = request("databricks");
         r.params = "httpPath=/sql/1.0/warehouses/abc_123".into();
-        assert!(params(&vendor("databricks").unwrap(), &r).unwrap().is_some());
-        assert!(params(&vendor("trino").unwrap(), &r).unwrap().is_none(), "Databricks options must not leak into Trino");
+        assert!(params(&vendor("databricks").unwrap(), &r)
+            .unwrap()
+            .is_some());
+        assert!(
+            params(&vendor("trino").unwrap(), &r).unwrap().is_none(),
+            "Databricks options must not leak into Trino"
+        );
         let mut r = request("informix");
         r.params = "informixserver=ol_a".into();
         assert!(params(&vendor("informix").unwrap(), &r).unwrap().is_some());
@@ -1566,27 +1995,45 @@ mod tests {
         let url = connection_url(&r, &v, &params(&v, &r).unwrap().unwrap()).unwrap();
         assert_eq!(url, "jdbc:databricks://db.example:443/default;httpPath=/sql/1.0/warehouses/abc_123;AuthMech=3;SSL=1;ConnCatalog=iceberg");
         assert!(!url.contains(&r.password));
-        for bad in ["", "httpPath=/sql/ok;ssl=false", "httpPath=/sql/ok;ssl_verify=false",
-                    "httpPath=/sql/ok;sslmode=prefer", "httpPath=/sql/ok;AuthMech=11",
-                    "httpPath=/sql/ok;http_path=/sql/other",
-                    "httpPath=/sql/ok?SSL=0", "httpPath=https://example/sql",
-                    "httpPath=/sql/../x", "httpPath=/sql//x"] {
+        for bad in [
+            "",
+            "httpPath=/sql/ok;ssl=false",
+            "httpPath=/sql/ok;ssl_verify=false",
+            "httpPath=/sql/ok;sslmode=prefer",
+            "httpPath=/sql/ok;AuthMech=11",
+            "httpPath=/sql/ok;http_path=/sql/other",
+            "httpPath=/sql/ok?SSL=0",
+            "httpPath=https://example/sql",
+            "httpPath=/sql/../x",
+            "httpPath=/sql//x",
+        ] {
             r.params = bad.into();
-            assert!(connection_url(&r, &v, &params(&v, &r).unwrap().unwrap()).is_err(), "{bad}");
+            assert!(
+                connection_url(&r, &v, &params(&v, &r).unwrap().unwrap()).is_err(),
+                "{bad}"
+            );
         }
         r.params = r#"{"httpPath":"/sql/x;SSL=0"}"#.into();
         assert!(connection_url(&r, &v, &params(&v, &r).unwrap().unwrap()).is_err());
         r.params = "httpPath=/sql/ok;PWD=secret".into();
-        assert!(params(&v, &r).unwrap().is_none(), "Never absorb credentials from arbitrary URL options");
+        assert!(
+            params(&v, &r).unwrap().is_none(),
+            "Never absorb credentials from arbitrary URL options"
+        );
         r.params = "httpPath=/sql/ok".into();
         r.user = "not-token".into();
         assert!(connection_url(&r, &v, &params(&v, &r).unwrap().unwrap()).is_err());
-        r.user = "token".into(); r.password.clear();
+        r.user = "token".into();
+        r.password.clear();
         assert!(connection_url(&r, &v, &params(&v, &r).unwrap().unwrap()).is_err());
-        r.password = "secret".into(); r.database = "cat/schema;SSL=0".into();
+        r.password = "secret".into();
+        r.database = "cat/schema;SSL=0".into();
         assert!(connection_url(&r, &v, &params(&v, &r).unwrap().unwrap()).is_err());
-        r.database.clear(); r.host = "::1".into();
-        assert!(connection_url(&r, &v, &params(&v, &r).unwrap().unwrap()).unwrap().starts_with("jdbc:databricks://[::1]:443/default;"));
+        r.database.clear();
+        r.host = "::1".into();
+        assert!(connection_url(&r, &v, &params(&v, &r).unwrap().unwrap())
+            .unwrap()
+            .starts_with("jdbc:databricks://[::1]:443/default;"));
     }
     #[test]
     fn fake_and_html_jars_are_not_ready() {
@@ -1606,20 +2053,85 @@ mod tests {
             .expect("set evidence root to downloaded official packages");
         for (kind, folder, name, pom) in [
             ("trino", "trino", "trino-jdbc-435.jar", "official.pom"),
-            ("prestosql", "prestosql", "presto-jdbc-350.jar", "official.pom"),
-            ("databricks", "databricks-new", "databricks-jdbc-3.4.4.jar", "databricks-jdbc-3.4.4.pom"),
+            (
+                "prestosql",
+                "prestosql",
+                "presto-jdbc-350.jar",
+                "official.pom",
+            ),
+            (
+                "databricks",
+                "databricks-new",
+                "databricks-jdbc-3.4.4.jar",
+                "databricks-jdbc-3.4.4.pom",
+            ),
             ("db2", "db2", "jcc-12.1.5.0.jar", "jcc-12.1.5.0.pom"),
-            ("informix", "informix", "jdbc-15.0.1.4.jar", "jdbc-15.0.1.4.pom"),
-            ("saphana", "saphana", "ngdbc-2.30.11.jar", "ngdbc-2.30.11.pom"),
-            ("teradata", "teradata", "terajdbc-20.00.00.62.jar", "terajdbc-20.00.00.62.pom"),
-            ("vertica", "vertica", "vertica-jdbc-25.3.0-0.jar", "vertica-jdbc-25.3.0-0.pom"),
-            ("exasol", "exasol", "exasol-jdbc-26.2.10.jar", "exasol-jdbc-26.2.10.pom"),
-            ("dameng", "dameng", "DmJdbcDriver18-8.1.3.140.jar", "DmJdbcDriver18-8.1.3.140.pom"),
-            ("firebird", "firebird", "jaybird-5.0.13.java11.jar", "jaybird-5.0.13.java11.pom"),
-            ("oracle", "oracle-thin", "ojdbc11-23.26.4.0.0.jar", "ojdbc11-23.26.4.0.0.pom"),
-            ("hive", "hive", "hive-jdbc-3.1.3-standalone.jar", "hive-jdbc-3.1.3.pom"),
-            ("kylin", "kylin", "kylin-jdbc-5.0.5.jar", "kylin-jdbc-5.0.5.pom"),
-            ("snowflake", "snowflake", "snowflake-jdbc-4.4.1.jar", "snowflake-jdbc-4.4.1.pom"),
+            (
+                "informix",
+                "informix",
+                "jdbc-15.0.1.4.jar",
+                "jdbc-15.0.1.4.pom",
+            ),
+            (
+                "saphana",
+                "saphana",
+                "ngdbc-2.30.11.jar",
+                "ngdbc-2.30.11.pom",
+            ),
+            (
+                "teradata",
+                "teradata",
+                "terajdbc-20.00.00.62.jar",
+                "terajdbc-20.00.00.62.pom",
+            ),
+            (
+                "vertica",
+                "vertica",
+                "vertica-jdbc-25.3.0-0.jar",
+                "vertica-jdbc-25.3.0-0.pom",
+            ),
+            (
+                "exasol",
+                "exasol",
+                "exasol-jdbc-26.2.10.jar",
+                "exasol-jdbc-26.2.10.pom",
+            ),
+            (
+                "dameng",
+                "dameng",
+                "DmJdbcDriver18-8.1.3.140.jar",
+                "DmJdbcDriver18-8.1.3.140.pom",
+            ),
+            (
+                "firebird",
+                "firebird",
+                "jaybird-5.0.13.java11.jar",
+                "jaybird-5.0.13.java11.pom",
+            ),
+            (
+                "oracle",
+                "oracle-thin",
+                "ojdbc11-23.26.4.0.0.jar",
+                "ojdbc11-23.26.4.0.0.pom",
+            ),
+            (
+                "hive",
+                "hive",
+                "hive-jdbc-3.1.3-standalone.jar",
+                "hive-jdbc-3.1.3.pom",
+            ),
+            (
+                "kylin",
+                "kylin",
+                "kylin-jdbc-5.0.5.jar",
+                "kylin-jdbc-5.0.5.pom",
+            ),
+            (
+                "snowflake",
+                "snowflake",
+                "snowflake-jdbc-4.4.1.jar",
+                "snowflake-jdbc-4.4.1.pom",
+            ),
         ] {
             let v = vendor(kind).unwrap();
             let dir = PathBuf::from(&root).join(folder);
@@ -1653,18 +2165,24 @@ mod tests {
         );
         for (kind, folder, name, pom) in [
             ("trino", "trino", "trino-jdbc-435.jar", "official.pom"),
-            ("prestosql", "prestosql", "presto-jdbc-350.jar", "official.pom"),
-            ("databricks", "databricks-new", "databricks-jdbc-3.4.4.jar", "databricks-jdbc-3.4.4.pom"),
+            (
+                "prestosql",
+                "prestosql",
+                "presto-jdbc-350.jar",
+                "official.pom",
+            ),
+            (
+                "databricks",
+                "databricks-new",
+                "databricks-jdbc-3.4.4.jar",
+                "databricks-jdbc-3.4.4.pom",
+            ),
         ] {
             let v = vendor(kind).unwrap();
             let dir = package_dir(kind);
             fs::create_dir_all(&dir).unwrap();
             fs::copy(root.join(folder).join(name), dir.join("driver.jar")).unwrap();
-            fs::copy(
-                root.join(folder).join(pom),
-                dir.join("official.pom"),
-            )
-            .unwrap();
+            fs::copy(root.join(folder).join(pom), dir.join("official.pom")).unwrap();
             if v.license.is_some() {
                 fs::copy(root.join(kind).join("LICENSE"), dir.join("LICENSE")).unwrap();
             }
@@ -1693,7 +2211,11 @@ mod tests {
                 .unwrap()
                 .expect("standard product selects verified managed JDBC without a custom id");
             assert_eq!(resolved.driver_class, v.class);
-            assert!(if kind == "databricks" { resolved.url.contains(";SSL=1") } else { resolved.url.ends_with("SSL=true") });
+            assert!(if kind == "databricks" {
+                resolved.url.contains(";SSL=1")
+            } else {
+                resolved.url.ends_with("SSL=true")
+            });
             let e = match crate::dbkit::db::open(&req).await {
                 Ok(_) => panic!("closed port must not connect"),
                 Err(e) => format!("{e:#}"),
@@ -1707,7 +2229,8 @@ mod tests {
             assert!(verify_package(&dir, &v).is_err());
         }
         let jar = PathBuf::from(std::env::var_os("NAVKIT_H2_JAR").expect("real official H2 jar"));
-        crate::dbkit::jdbc_db::driver_runtime_status(&jar, "org.h2.Driver", "jdbc:h2:mem:probe").unwrap();
+        crate::dbkit::jdbc_db::driver_runtime_status(&jar, "org.h2.Driver", "jdbc:h2:mem:probe")
+            .unwrap();
         let id = uuid::Uuid::new_v4().to_string();
         let url = format!("jdbc:h2:mem:navkit_jdbc_{}", id.replace('-', ""));
         let driver = DriverDefinition {

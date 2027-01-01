@@ -208,7 +208,9 @@ where
             selected_ids.insert(id.to_owned());
         }
         for action in surface["actions"].as_array().into_iter().flatten() {
-            for evidence_id in string_array(action, "evidenceRefs")? { selected_ids.insert(evidence_id); }
+            for evidence_id in string_array(action, "evidenceRefs")? {
+                selected_ids.insert(evidence_id);
+            }
         }
     }
 
@@ -325,7 +327,9 @@ fn prompt_text(
                 "domainId":surface["domainId"],
                 "evidenceRefs":surface["evidenceRefs"]
             });
-            if let Some(actions) = surface.get("actions") { row["actions"] = actions.clone(); }
+            if let Some(actions) = surface.get("actions") {
+                row["actions"] = actions.clone();
+            }
             row
         })
         .collect::<Vec<_>>();
@@ -446,18 +450,46 @@ pub(super) fn prepare_v6(
     prepare_with_policy(snapshots, inventory, facet, node_id, true)
 }
 
-pub(super) fn prepare_v9(snapshots: &Value, inventory: &Value, facet: &str, node_id: &str) -> Result<FactTask, String> {
+pub(super) fn prepare_v9(
+    snapshots: &Value,
+    inventory: &Value,
+    facet: &str,
+    node_id: &str,
+) -> Result<FactTask, String> {
     let mut seen_actions = BTreeSet::new();
-    let evidence_ids = inventory["evidenceRefs"].as_array().into_iter().flatten().filter_map(|row| row["id"].as_str()).collect::<BTreeSet<_>>();
-    for surface in inventory["surfaces"].as_array().ok_or_else(|| error("inventory_surfaces_missing"))? {
-        let actions = surface["actions"].as_array().filter(|rows| !rows.is_empty()).ok_or_else(|| error("surface_actions_required"))?;
+    let evidence_ids = inventory["evidenceRefs"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|row| row["id"].as_str())
+        .collect::<BTreeSet<_>>();
+    for surface in inventory["surfaces"]
+        .as_array()
+        .ok_or_else(|| error("inventory_surfaces_missing"))?
+    {
+        let actions = surface["actions"]
+            .as_array()
+            .filter(|rows| !rows.is_empty())
+            .ok_or_else(|| error("surface_actions_required"))?;
         for action in actions {
             let action_id = required_text(action, "id")?;
-            if !token(&action_id) || !seen_actions.insert(action_id) { return Err(error("action_id_invalid_or_duplicate")); }
-            for field in ["businessObject", "action", "outcome"] { required_text(action, field)?; }
+            if !token(&action_id) || !seen_actions.insert(action_id) {
+                return Err(error("action_id_invalid_or_duplicate"));
+            }
+            for field in ["businessObject", "action", "outcome"] {
+                required_text(action, field)?;
+            }
             let references = string_array(action, "evidenceRefs")?;
-            if references.is_empty() || references.iter().any(|id| !evidence_ids.contains(id.as_str())) { return Err(error("action_evidence_invalid")); }
-            if string_array(action, "entryRefs")?.is_empty() { return Err(error("action_entries_required")); }
+            if references.is_empty()
+                || references
+                    .iter()
+                    .any(|id| !evidence_ids.contains(id.as_str()))
+            {
+                return Err(error("action_evidence_invalid"));
+            }
+            if string_array(action, "entryRefs")?.is_empty() {
+                return Err(error("action_entries_required"));
+            }
             string_array(action, "sideEffects")?;
         }
     }
@@ -465,7 +497,9 @@ pub(super) fn prepare_v9(snapshots: &Value, inventory: &Value, facet: &str, node
     task.quality_contract = true;
     for prompt in &mut task.prompts {
         prompt.push_str(QUALITY_FACTS_INSTRUCTIONS);
-        if prompt.len() > MAX_PROMPT_BYTES { return Err(error("source_context_exceeds_single_task_limit")); }
+        if prompt.len() > MAX_PROMPT_BYTES {
+            return Err(error("source_context_exceeds_single_task_limit"));
+        }
     }
     Ok(task)
 }
@@ -598,7 +632,11 @@ impl FactTask {
             .ok_or_else(|| error("unknown_fact_group"))?;
         let cleaned = super::reverse_windows::strip_markdown_json_fence(response);
         let mut facts = parse_facts_json(cleaned)?;
-        normalize_facts_envelope(&mut facts, &assignment.surfaces, self.allow_unresolved_empty_facet);
+        normalize_facts_envelope(
+            &mut facts,
+            &assignment.surfaces,
+            self.allow_unresolved_empty_facet,
+        );
         normalize_standard_facts(&mut facts, self.allow_unresolved_empty_facet)?;
         let checked = self.convert(
             &facts,
@@ -610,8 +648,17 @@ impl FactTask {
         Ok((facts, checked))
     }
 
-    fn convert(&self, facts: &Value, node_id: &str, facet: &str, expected: &BTreeSet<String>, evidence: &BTreeMap<String, Value>) -> Result<Value, String> {
-        if !self.quality_contract { return convert_facts(facts, node_id, facet, expected, evidence); }
+    fn convert(
+        &self,
+        facts: &Value,
+        node_id: &str,
+        facet: &str,
+        expected: &BTreeSet<String>,
+        evidence: &BTreeMap<String, Value>,
+    ) -> Result<Value, String> {
+        if !self.quality_contract {
+            return convert_facts(facts, node_id, facet, expected, evidence);
+        }
         convert_quality_facts(facts, node_id, facet, expected, evidence, &self.inventory)
     }
 
@@ -693,7 +740,9 @@ impl FactTask {
             "issueReceipts":[], "unknowns":[], "conflicts":[], "omissions":[],
         });
         let mut ids = BTreeMap::<String, usize>::new();
-        if self.quality_contract { combined["actionDispositions"] = json!([]); }
+        if self.quality_contract {
+            combined["actionDispositions"] = json!([]);
+        }
         let mut bytes = 0usize;
         for (index, response) in responses.iter().enumerate() {
             bytes = bytes.saturating_add(response.len());
@@ -722,12 +771,21 @@ impl FactTask {
                 }
             }
             if self.quality_contract {
-                for row in page["actionDispositions"].as_array_mut().ok_or_else(|| error("action_dispositions_required"))? {
-                    for reference in row["factIndexes"].as_array_mut().ok_or_else(|| error("fact_indexes_required"))? {
+                for row in page["actionDispositions"]
+                    .as_array_mut()
+                    .ok_or_else(|| error("action_dispositions_required"))?
+                {
+                    for reference in row["factIndexes"]
+                        .as_array_mut()
+                        .ok_or_else(|| error("fact_indexes_required"))?
+                    {
                         *reference = json!(remap[reference.as_u64().unwrap() as usize]);
                     }
                 }
-                combined["actionDispositions"].as_array_mut().unwrap().append(page["actionDispositions"].as_array_mut().unwrap());
+                combined["actionDispositions"]
+                    .as_array_mut()
+                    .unwrap()
+                    .append(page["actionDispositions"].as_array_mut().unwrap());
             }
             for field in [
                 "dispositions",
@@ -825,7 +883,9 @@ impl FactTask {
                 &self.evidence,
             )?
         };
-        if self.quality_contract && expected.is_empty() { raw["actionDispositions"] = json!([]); }
+        if self.quality_contract && expected.is_empty() {
+            raw["actionDispositions"] = json!([]);
+        }
         let file = ("result.json".to_owned(), raw.to_string());
         let collected = if self.allow_unresolved_empty_facet {
             super::reverse_coverage::collect_shard_v6(
@@ -942,51 +1002,137 @@ fn merge_identical_fact(previous: &mut Value, incoming: &Value) -> Result<(), St
         }
     }
     if let Some(actions) = incoming["actionIds"].as_array() {
-        let target = previous["actionIds"].as_array_mut().ok_or_else(|| error("action_ids_required"))?;
-        for action in actions { if !target.contains(action) { target.push(action.clone()); } }
+        let target = previous["actionIds"]
+            .as_array_mut()
+            .ok_or_else(|| error("action_ids_required"))?;
+        for action in actions {
+            if !target.contains(action) {
+                target.push(action.clone());
+            }
+        }
     }
     Ok(())
 }
 
-fn convert_quality_facts(value: &Value, node_id: &str, facet: &str, expected: &BTreeSet<String>, evidence: &BTreeMap<String, Value>, inventory: &Value) -> Result<Value, String> {
+fn convert_quality_facts(
+    value: &Value,
+    node_id: &str,
+    facet: &str,
+    expected: &BTreeSet<String>,
+    evidence: &BTreeMap<String, Value>,
+    inventory: &Value,
+) -> Result<Value, String> {
     let mut legacy = value.clone();
-    legacy.as_object_mut().ok_or_else(|| error("invalid_envelope"))?.remove("actionDispositions");
-    for fact in legacy["facts"].as_array_mut().ok_or_else(|| error("facts_array_required"))? {
-        fact.as_object_mut().ok_or_else(|| error("invalid_fact"))?.remove("actionIds");
+    legacy
+        .as_object_mut()
+        .ok_or_else(|| error("invalid_envelope"))?
+        .remove("actionDispositions");
+    for fact in legacy["facts"]
+        .as_array_mut()
+        .ok_or_else(|| error("facts_array_required"))?
+    {
+        fact.as_object_mut()
+            .ok_or_else(|| error("invalid_fact"))?
+            .remove("actionIds");
     }
     let mut shard = convert_facts_with_policy(&legacy, node_id, facet, expected, evidence, true)?;
-    let actions = inventory["surfaces"].as_array().into_iter().flatten().filter(|surface| surface["id"].as_str().is_some_and(|id| expected.contains(id))).flat_map(|surface| surface["actions"].as_array().into_iter().flatten().map(move |action| (action["id"].as_str().unwrap_or_default().to_owned(), (surface, action)))).collect::<BTreeMap<_, _>>();
-    let facts = value["facts"].as_array().ok_or_else(|| error("facts_array_required"))?;
+    let actions = inventory["surfaces"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|surface| {
+            surface["id"]
+                .as_str()
+                .is_some_and(|id| expected.contains(id))
+        })
+        .flat_map(|surface| {
+            surface["actions"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(move |action| {
+                    (
+                        action["id"].as_str().unwrap_or_default().to_owned(),
+                        (surface, action),
+                    )
+                })
+        })
+        .collect::<BTreeMap<_, _>>();
+    let facts = value["facts"]
+        .as_array()
+        .ok_or_else(|| error("facts_array_required"))?;
     for (index, fact) in facts.iter().enumerate() {
         let action_ids = unique_ids(string_array(fact, "actionIds")?)?;
-        if action_ids.is_empty() { return Err(error("action_ids_required")); }
+        if action_ids.is_empty() {
+            return Err(error("action_ids_required"));
+        }
         let surfaces = string_array(fact, "surfaceIds")?;
         let fact_evidence = string_array(fact, "evidenceIds")?;
         for action_id in &action_ids {
-            let (surface, action) = actions.get(action_id).ok_or_else(|| error("action_outside_assignment"))?;
-            if !surfaces.iter().any(|id| surface["id"] == *id) || string_array(action, "evidenceRefs")?.iter().any(|id| !fact_evidence.contains(id)) { return Err(error("action_fact_evidence_or_surface_mismatch")); }
+            let (surface, action) = actions
+                .get(action_id)
+                .ok_or_else(|| error("action_outside_assignment"))?;
+            if !surfaces.iter().any(|id| surface["id"] == *id)
+                || string_array(action, "evidenceRefs")?
+                    .iter()
+                    .any(|id| !fact_evidence.contains(id))
+            {
+                return Err(error("action_fact_evidence_or_surface_mismatch"));
+            }
         }
         shard["capabilities"][index]["actionIds"] = json!(action_ids);
     }
     let mut seen = BTreeSet::new();
     let mut dispositions = Vec::new();
-    for row in value["actionDispositions"].as_array().ok_or_else(|| error("action_dispositions_required"))? {
+    for row in value["actionDispositions"]
+        .as_array()
+        .ok_or_else(|| error("action_dispositions_required"))?
+    {
         object_fields(row, &["actionId", "status", "reason", "factIndexes"])?;
         let action_id = required_text(row, "actionId")?;
-        if !actions.contains_key(&action_id) || !seen.insert(action_id.clone()) { return Err(error("action_disposition_unknown_or_duplicate")); }
-        let status = required_text(row, "status")?;
-        if !["covered", "partial", "excluded_with_reason", "unresolved"].contains(&status.as_str()) { return Err(error("action_disposition_status")); }
-        let mut linked = BTreeSet::new();
-        for reference in row["factIndexes"].as_array().ok_or_else(|| error("fact_indexes_required"))? {
-            let index = reference.as_u64().and_then(|index| usize::try_from(index).ok()).filter(|index| *index < facts.len()).ok_or_else(|| error("fact_index_out_of_range"))?;
-            if !string_array(&facts[index], "actionIds")?.contains(&action_id) || !linked.insert(index) { return Err(error("action_fact_link_mismatch")); }
+        if !actions.contains_key(&action_id) || !seen.insert(action_id.clone()) {
+            return Err(error("action_disposition_unknown_or_duplicate"));
         }
-        if status == "covered" && linked.is_empty() { return Err(error("covered_action_without_fact")); }
-        if facts.iter().enumerate().any(|(index, fact)| string_array(fact, "actionIds").is_ok_and(|ids| ids.contains(&action_id)) && !linked.contains(&index)) { return Err(error("missing_action_fact_link")); }
-        let reason = if status == "covered" { Value::Null } else { json!(required_text(row, "reason")?) };
+        let status = required_text(row, "status")?;
+        if !["covered", "partial", "excluded_with_reason", "unresolved"].contains(&status.as_str())
+        {
+            return Err(error("action_disposition_status"));
+        }
+        let mut linked = BTreeSet::new();
+        for reference in row["factIndexes"]
+            .as_array()
+            .ok_or_else(|| error("fact_indexes_required"))?
+        {
+            let index = reference
+                .as_u64()
+                .and_then(|index| usize::try_from(index).ok())
+                .filter(|index| *index < facts.len())
+                .ok_or_else(|| error("fact_index_out_of_range"))?;
+            if !string_array(&facts[index], "actionIds")?.contains(&action_id)
+                || !linked.insert(index)
+            {
+                return Err(error("action_fact_link_mismatch"));
+            }
+        }
+        if status == "covered" && linked.is_empty() {
+            return Err(error("covered_action_without_fact"));
+        }
+        if facts.iter().enumerate().any(|(index, fact)| {
+            string_array(fact, "actionIds").is_ok_and(|ids| ids.contains(&action_id))
+                && !linked.contains(&index)
+        }) {
+            return Err(error("missing_action_fact_link"));
+        }
+        let reason = if status == "covered" {
+            Value::Null
+        } else {
+            json!(required_text(row, "reason")?)
+        };
         dispositions.push(json!({"actionId":action_id,"status":status,"reason":reason,"capabilityIds":linked.into_iter().map(|index| shard["capabilities"][index]["id"].clone()).collect::<Vec<_>>()}));
     }
-    if seen != actions.keys().cloned().collect() { return Err(error("action_dispositions_incomplete")); }
+    if seen != actions.keys().cloned().collect() {
+        return Err(error("action_dispositions_incomplete"));
+    }
     shard["actionDispositions"] = json!(dispositions);
     Ok(shard)
 }
@@ -1068,7 +1214,11 @@ fn unique_ids(values: Vec<String>) -> Result<Vec<String>, String> {
     Ok(values)
 }
 
-fn normalize_facts_envelope(value: &mut Value, expected_surfaces: &BTreeSet<String>, standard: bool) {
+fn normalize_facts_envelope(
+    value: &mut Value,
+    expected_surfaces: &BTreeSet<String>,
+    standard: bool,
+) {
     let Some(envelope) = value.as_object_mut() else {
         return;
     };
@@ -1108,49 +1258,53 @@ fn normalize_facts_envelope(value: &mut Value, expected_surfaces: &BTreeSet<Stri
                 }
                 let mut migrated_unknowns: Vec<String> = Vec::new();
                 if standard {
-                if let Some(ld_obj) = obj.get_mut("logicalDesign").and_then(Value::as_object_mut) {
-                    if let Some(ld_unknowns) = ld_obj.remove("unknowns") {
-                        match ld_unknowns {
-                            Value::Null => {}
-                            Value::String(text) => {
-                                let trimmed = text.trim();
-                                if !trimmed.is_empty() {
-                                    migrated_unknowns.push(trimmed.to_owned());
+                    if let Some(ld_obj) =
+                        obj.get_mut("logicalDesign").and_then(Value::as_object_mut)
+                    {
+                        if let Some(ld_unknowns) = ld_obj.remove("unknowns") {
+                            match ld_unknowns {
+                                Value::Null => {}
+                                Value::String(text) => {
+                                    let trimmed = text.trim();
+                                    if !trimmed.is_empty() {
+                                        migrated_unknowns.push(trimmed.to_owned());
+                                    }
                                 }
-                            }
-                            Value::Array(items)
-                                if items.iter().all(|item| item.is_string() || item.is_null()) =>
-                            {
-                                for item in items {
-                                    if let Some(text) = item.as_str() {
-                                        let trimmed = text.trim();
-                                        if !trimmed.is_empty() {
-                                            migrated_unknowns.push(trimmed.to_owned());
+                                Value::Array(items)
+                                    if items
+                                        .iter()
+                                        .all(|item| item.is_string() || item.is_null()) =>
+                                {
+                                    for item in items {
+                                        if let Some(text) = item.as_str() {
+                                            let trimmed = text.trim();
+                                            if !trimmed.is_empty() {
+                                                migrated_unknowns.push(trimmed.to_owned());
+                                            }
                                         }
                                     }
                                 }
+                                other => {
+                                    ld_obj.insert("unknowns".to_owned(), other);
+                                }
                             }
-                            other => {
-                                ld_obj.insert("unknowns".to_owned(), other);
+                        }
+                        ld_obj.retain(|key, val| {
+                            super::reverse_coverage::LOGICAL_DESIGN_FIELDS.contains(&key.as_str())
+                                || !val.is_null()
+                        });
+                        for field in super::reverse_coverage::LOGICAL_DESIGN_FIELDS {
+                            if let Some(Value::String(text)) = ld_obj.get(*field) {
+                                let trimmed = text.trim();
+                                if trimmed.chars().count() >= 4
+                                    && super::reverse_coverage::logical_item_valid(trimmed)
+                                {
+                                    let normalized = trimmed.to_owned();
+                                    ld_obj.insert((*field).to_owned(), json!([normalized]));
+                                }
                             }
                         }
                     }
-                    ld_obj.retain(|key, val| {
-                        super::reverse_coverage::LOGICAL_DESIGN_FIELDS.contains(&key.as_str())
-                            || !val.is_null()
-                    });
-                    for field in super::reverse_coverage::LOGICAL_DESIGN_FIELDS {
-                        if let Some(Value::String(text)) = ld_obj.get(*field) {
-                            let trimmed = text.trim();
-                            if trimmed.chars().count() >= 4
-                                && super::reverse_coverage::logical_item_valid(trimmed)
-                            {
-                                let normalized = trimmed.to_owned();
-                                ld_obj.insert((*field).to_owned(), json!([normalized]));
-                            }
-                        }
-                    }
-                }
                 }
                 if !migrated_unknowns.is_empty() {
                     if let Some(unknowns_arr) =
@@ -1300,7 +1454,14 @@ fn convert_facts(
     expected_surfaces: &BTreeSet<String>,
     evidence_catalog: &BTreeMap<String, Value>,
 ) -> Result<Value, String> {
-    convert_facts_with_policy(value, node_id, facet, expected_surfaces, evidence_catalog, false)
+    convert_facts_with_policy(
+        value,
+        node_id,
+        facet,
+        expected_surfaces,
+        evidence_catalog,
+        false,
+    )
 }
 
 fn convert_facts_with_policy(
@@ -1382,7 +1543,9 @@ fn convert_facts_with_policy(
         let mut identity = format!("{facet}\0{actor}\0{business_outcome}\0{goal}\0{trigger}");
         if quality {
             for field in ["rules", "states"] {
-                let values = string_array(fact, field)?.into_iter().collect::<BTreeSet<_>>();
+                let values = string_array(fact, field)?
+                    .into_iter()
+                    .collect::<BTreeSet<_>>();
                 identity.push_str(&json!([field, values]).to_string());
             }
         }
@@ -1812,42 +1975,81 @@ mod tests {
             {"id":"A-query","businessObject":"任务","action":"查询","outcome":"返回任务","evidenceRefs":["V1"],"entryRefs":["query"],"sideEffects":[]},
             {"id":"A-create","businessObject":"任务","action":"新建","outcome":"保存任务","evidenceRefs":["V1"],"entryRefs":["create"],"sideEffects":["写入任务"]}
         ]);
-        let mut task = prepare_local_v6(temp.path(), &snapshots, &inventory, "service", "evidence-service").unwrap();
+        let mut task = prepare_local_v6(
+            temp.path(),
+            &snapshots,
+            &inventory,
+            "service",
+            "evidence-service",
+        )
+        .unwrap();
         task.quality_contract = true;
         assert!(task.prompt().contains("A-create"));
         let mut answer: Value = serde_json::from_str(&response()).unwrap();
         answer["facts"][0]["actionIds"] = json!(["A-query"]);
-        answer["actionDispositions"] = json!([{"actionId":"A-query","status":"covered","factIndexes":[0]}]);
-        assert!(task.validate_response(0, &answer.to_string()).unwrap_err().contains("action_dispositions_incomplete"));
+        answer["actionDispositions"] =
+            json!([{"actionId":"A-query","status":"covered","factIndexes":[0]}]);
+        assert!(task
+            .validate_response(0, &answer.to_string())
+            .unwrap_err()
+            .contains("action_dispositions_incomplete"));
         answer["actionDispositions"].as_array_mut().unwrap().push(json!({"actionId":"A-create","status":"unresolved","reason":"未核实写入规则","factIndexes":[]}));
         let shard = task.shard(&answer.to_string()).unwrap();
-        assert_eq!(shard["actionDispositions"][0]["capabilityIds"][0], shard["capabilities"][0]["id"]);
+        assert_eq!(
+            shard["actionDispositions"][0]["capabilityIds"][0],
+            shard["capabilities"][0]["id"]
+        );
         assert_eq!(shard["actionDispositions"][1]["status"], "unresolved");
-        let combined: Value = serde_json::from_str(&task.combine_responses(&[answer.to_string()]).unwrap()).unwrap();
+        let combined: Value =
+            serde_json::from_str(&task.combine_responses(&[answer.to_string()]).unwrap()).unwrap();
         assert_eq!(combined["facts"][0]["actionIds"], json!(["A-query"]));
         assert_eq!(combined["actionDispositions"][0]["factIndexes"], json!([0]));
-        let unresolved: Value = serde_json::from_str(&task.unresolved_response(0, "取证失败").unwrap()).unwrap();
-        assert_eq!(unresolved["actionDispositions"].as_array().unwrap().len(), 2);
+        let unresolved: Value =
+            serde_json::from_str(&task.unresolved_response(0, "取证失败").unwrap()).unwrap();
+        assert_eq!(
+            unresolved["actionDispositions"].as_array().unwrap().len(),
+            2
+        );
     }
 
     #[test]
     fn cr229_fact_action_references_and_evidence_are_checked() {
         let (temp, snapshots, mut inventory) = fixture();
         inventory["surfaces"][0]["actions"] = json!([{"id":"A1","businessObject":"任务","action":"新建","outcome":"写入任务","evidenceRefs":["V1"],"entryRefs":["create"],"sideEffects":[]}]);
-        let mut task = prepare_local_v6(temp.path(), &snapshots, &inventory, "service", "evidence-service").unwrap();
+        let mut task = prepare_local_v6(
+            temp.path(),
+            &snapshots,
+            &inventory,
+            "service",
+            "evidence-service",
+        )
+        .unwrap();
         task.quality_contract = true;
         let mut answer: Value = serde_json::from_str(&response()).unwrap();
         answer["facts"][0]["actionIds"] = json!(["A404"]);
-        answer["actionDispositions"] = json!([{"actionId":"A1","status":"covered","factIndexes":[0]}]);
-        assert!(task.validate_response(0, &answer.to_string()).unwrap_err().contains("action_outside_assignment"));
+        answer["actionDispositions"] =
+            json!([{"actionId":"A1","status":"covered","factIndexes":[0]}]);
+        assert!(task
+            .validate_response(0, &answer.to_string())
+            .unwrap_err()
+            .contains("action_outside_assignment"));
         answer["facts"][0]["actionIds"] = json!(["A1"]);
         answer["actionDispositions"][0]["factIndexes"] = json!([99]);
-        assert!(task.validate_response(0, &answer.to_string()).unwrap_err().contains("fact_index_out_of_range"));
+        assert!(task
+            .validate_response(0, &answer.to_string())
+            .unwrap_err()
+            .contains("fact_index_out_of_range"));
         answer["actionDispositions"][0]["factIndexes"] = json!([0]);
         task.validate_response(0, &answer.to_string()).unwrap();
         let duplicate = answer["actionDispositions"][0].clone();
-        answer["actionDispositions"].as_array_mut().unwrap().push(duplicate);
-        assert!(task.validate_response(0, &answer.to_string()).unwrap_err().contains("action_disposition_unknown_or_duplicate"));
+        answer["actionDispositions"]
+            .as_array_mut()
+            .unwrap()
+            .push(duplicate);
+        assert!(task
+            .validate_response(0, &answer.to_string())
+            .unwrap_err()
+            .contains("action_disposition_unknown_or_duplicate"));
     }
 
     #[test]
@@ -2419,7 +2621,9 @@ mod tests {
         )
         .unwrap();
         assert_eq!(v6_task.prompts().len(), 2);
-        assert!(v6_task.prompt().contains("\"logicalDesign\":{\"inputs\":[\"\"]"));
+        assert!(v6_task
+            .prompt()
+            .contains("\"logicalDesign\":{\"inputs\":[\"\"]"));
 
         let group1_answer = json!({
             "kind":"frozen_facts",
@@ -2458,7 +2662,10 @@ mod tests {
         let missing_disp_err = v6_task
             .validate_response(1, &group1_answer.to_string())
             .unwrap_err();
-        assert!(missing_disp_err.contains("dispositions_array_required"), "{missing_disp_err}");
+        assert!(
+            missing_disp_err.contains("dispositions_array_required"),
+            "{missing_disp_err}"
+        );
 
         let mut partial_missing_disp = group1_answer.clone();
         partial_missing_disp["facts"][0]["surfaceIds"] = json!(["S9"]);
@@ -2476,7 +2683,10 @@ mod tests {
         let v5_err = v5_task
             .validate_response(0, &group1_with_disp.to_string())
             .unwrap_err();
-        assert!(v5_err.contains("logicalDesign_unknown_field:branchesNote"), "{v5_err}");
+        assert!(
+            v5_err.contains("logicalDesign_unknown_field:branchesNote"),
+            "{v5_err}"
+        );
         let mut v5_objects = group1_with_disp.clone();
         v5_objects["facts"][0]["logicalDesign"]
             .as_object_mut()
@@ -2537,7 +2747,11 @@ mod tests {
             cap_last["logicalDesign"]["precision"],
             json!(["不适用：本能力为开关与存在性核对，无数值舍入精度要求"])
         );
-        assert!(cap_last.get("logicalDesign").unwrap().get("branchesNote").is_none());
+        assert!(cap_last
+            .get("logicalDesign")
+            .unwrap()
+            .get("branchesNote")
+            .is_none());
         assert!(cap_last["unknowns"]
             .as_array()
             .unwrap()

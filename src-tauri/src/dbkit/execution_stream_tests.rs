@@ -1,11 +1,35 @@
 use super::*;
-use crate::dbkit::{execution::{Binding, Registry}, execution_contracts::{ExecutionRequest, ExecutionState}, models::{MultiResult, ResultSet}};
-use std::{sync::atomic::{AtomicBool, Ordering}, time::Duration};
+use crate::dbkit::{
+    execution::{Binding, Registry},
+    execution_contracts::{ExecutionRequest, ExecutionState},
+    models::{MultiResult, ResultSet},
+};
+use std::{
+    sync::atomic::{AtomicBool, Ordering},
+    time::Duration,
+};
 
 fn registered(page_rows: usize) -> (Registry, Arc<Entry>, Arc<StreamProgress>) {
     let registry = Registry::default();
-    let binding = Binding { principal: "main".into(), owner: "tab".into(), connection: "c".into(), namespace: "db".into(), fingerprint: "test".into() };
-    let mut req = ExecutionRequest { execution_id: String::new(), connection_id: "c".into(), namespace: "db".into(), owner_id: "tab".into(), sql: "SELECT test".into(), transaction_owner: None, timeout_ms: Some(0), origin: Some("query".into()), execution_grant: None, cancel_before_send: false };
+    let binding = Binding {
+        principal: "main".into(),
+        owner: "tab".into(),
+        connection: "c".into(),
+        namespace: "db".into(),
+        fingerprint: "test".into(),
+    };
+    let mut req = ExecutionRequest {
+        execution_id: String::new(),
+        connection_id: "c".into(),
+        namespace: "db".into(),
+        owner_id: "tab".into(),
+        sql: "SELECT test".into(),
+        transaction_owner: None,
+        timeout_ms: Some(0),
+        origin: Some("query".into()),
+        execution_grant: None,
+        cancel_before_send: false,
+    };
     registry.grant_request(&mut req, binding.clone()).unwrap();
     let entry = registry.register(&req, binding, 0).unwrap();
     let progress = StreamProgress::new(StreamOptions { page_rows });
@@ -13,21 +37,45 @@ fn registered(page_rows: usize) -> (Registry, Arc<Entry>, Arc<StreamProgress>) {
     (registry, entry, progress)
 }
 fn result(spool_id: Option<String>, total: u64) -> MultiResult {
-    MultiResult { sets: vec![ResultSet { columns: vec![], rows: vec![vec![Some("retained only in spool".into())]], affected: 0, elapsed_ms: 1, ok: true, message: String::new(), has_rows: true, primary_keys: vec![], total }], messages: vec![], elapsed_ms: 1, spool_id }
+    MultiResult {
+        sets: vec![ResultSet {
+            columns: vec![],
+            rows: vec![vec![Some("retained only in spool".into())]],
+            affected: 0,
+            elapsed_ms: 1,
+            ok: true,
+            message: String::new(),
+            has_rows: true,
+            primary_keys: vec![],
+            total,
+        }],
+        messages: vec![],
+        elapsed_ms: 1,
+        spool_id,
+    }
 }
 async fn settled(entry: &Entry, progress: &StreamProgress) -> StreamSnapshot {
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
             let notified = progress.changed.notified();
-            tokio::pin!(notified); notified.as_mut().enable();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
             let snapshot = progress.snapshot(entry);
-            if snapshot.outcome.is_some() { return snapshot; }
+            if snapshot.outcome.is_some() {
+                return snapshot;
+            }
             notified.await;
         }
-    }).await.expect("stream never settled")
+    })
+    .await
+    .expect("stream never settled")
 }
 struct OwnedResource(Arc<AtomicBool>);
-impl Drop for OwnedResource { fn drop(&mut self) { self.0.store(true, Ordering::Release); } }
+impl Drop for OwnedResource {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Release);
+    }
+}
 
 #[test]
 fn page_options_reject_unbounded_or_zero() {
@@ -59,7 +107,9 @@ async fn first_page_returns_before_tail_and_keeps_real_owner_and_export_gate() {
             worker_entry.observe_stream_row(0, &["n".into()], &["TEXT".into()], &row);
         }
         tail.await.unwrap();
-        for n in 3..20 { worker_set.push(&[Some(n.to_string())]); }
+        for n in 3..20 {
+            worker_set.push(&[Some(n.to_string())]);
+        }
         worker_spool.finish_all();
         worker_entry.work_settled();
         // Explicit ownership release before terminal receipt (physical cleanup).
@@ -83,7 +133,10 @@ async fn first_page_returns_before_tail_and_keeps_real_owner_and_export_gate() {
     let outcome = final_snapshot.outcome.unwrap();
     assert_eq!(outcome.state, ExecutionState::Succeeded);
     assert!(!outcome.resources_pending);
-    assert!(outcome.result.unwrap().sets[0].rows.is_empty(), "receipt must not retain full rows");
+    assert!(
+        outcome.result.unwrap().sets[0].rows.is_empty(),
+        "receipt must not retain full rows"
+    );
     assert!(final_snapshot.preview.is_none());
     assert!(!registry.has_active("c"));
     assert!(dropped.load(Ordering::Acquire));
@@ -103,11 +156,16 @@ async fn first_waiter_can_be_dropped_without_aborting_database_work() {
         worker.work_settled();
         Ok(worker.finish(Ok(result(None, 1)), false, false))
     });
-    let p = progress.clone(); let e = entry.clone();
+    let p = progress.clone();
+    let e = entry.clone();
     let waiter = tokio::spawn(async move { p.wait_first(&e).await });
-    waiter.abort(); let _ = waiter.await;
+    waiter.abort();
+    let _ = waiter.await;
     release.send(()).unwrap();
-    assert_eq!(settled(&entry, &progress).await.outcome.unwrap().state, ExecutionState::Succeeded);
+    assert_eq!(
+        settled(&entry, &progress).await.outcome.unwrap().state,
+        ExecutionState::Succeeded
+    );
 }
 #[tokio::test]
 async fn cancel_after_preview_revokes_rows_and_never_validates_spool() {
@@ -125,12 +183,19 @@ async fn cancel_after_preview_revokes_rows_and_never_validates_spool() {
     // Finished bytes alone must not make exports possible.
     assert!(set.ensure_complete().is_err());
     entry.work_settled();
-    entry.finish(Err(AppError::coded("QUERY_INTERRUPTED", "controlled stop")), true, false);
+    entry.finish(
+        Err(AppError::coded("QUERY_INTERRUPTED", "controlled stop")),
+        true,
+        false,
+    );
     let snapshot = settled(&entry, &progress).await;
     assert_eq!(snapshot.outcome.unwrap().state, ExecutionState::Cancelled);
     assert!(snapshot.preview.is_none());
     assert!(!crate::dbkit::query_spool::exists(&spool.id));
-    assert!(set.ensure_complete().is_err(), "even an Arc pinned before revocation must be unusable");
+    assert!(
+        set.ensure_complete().is_err(),
+        "even an Arc pinned before revocation must be unusable"
+    );
 }
 #[tokio::test]
 async fn background_panic_is_unknown_and_keeps_quarantine() {
@@ -139,7 +204,8 @@ async fn background_panic_is_unknown_and_keeps_quarantine() {
     launch(entry.clone(), async move {
         working.start();
         panic!("test worker panic");
-        #[allow(unreachable_code)] Ok(working.finish(Ok(result(None, 0)), false, false))
+        #[allow(unreachable_code)]
+        Ok(working.finish(Ok(result(None, 0)), false, false))
     });
     let snapshot = settled(&entry, &progress).await;
     assert_eq!(snapshot.status.state, ExecutionState::Unknown);
@@ -157,22 +223,34 @@ async fn late_drain_cannot_overwrite_unknown_receipt() {
     let dropped = Arc::new(AtomicBool::new(false));
     let resource = OwnedResource(dropped.clone());
     let task = crate::dbkit::sql_history::spawn(async move {
-        let (r, confirmed) = crate::dbkit::execution::supervise_with_grace(worker.clone(), async move {
-            let _owner = resource;
-            worker.work_settled();
-            tail.await.unwrap();
-            (Ok(result(None, 0)), false)
-        }, Duration::from_millis(5)).await;
+        let (r, confirmed) = crate::dbkit::execution::supervise_with_grace(
+            worker.clone(),
+            async move {
+                let _owner = resource;
+                worker.work_settled();
+                tail.await.unwrap();
+                (Ok(result(None, 0)), false)
+            },
+            Duration::from_millis(5),
+        )
+        .await;
         (r, confirmed)
     });
     let (r, confirmed) = task.await.unwrap();
     entry.finish(r, confirmed, false);
-    assert_eq!(settled(&entry, &progress).await.outcome.unwrap().state, ExecutionState::Unknown);
+    assert_eq!(
+        settled(&entry, &progress).await.outcome.unwrap().state,
+        ExecutionState::Unknown
+    );
     assert!(!dropped.load(Ordering::Acquire));
     release.send(()).unwrap();
     tokio::time::timeout(Duration::from_secs(3), async {
-        while entry.status().resources_pending { tokio::task::yield_now().await; }
-    }).await.unwrap();
+        while entry.status().resources_pending {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
     let snapshot = progress.snapshot(&entry);
     assert_eq!(snapshot.outcome.unwrap().state, ExecutionState::Unknown);
     assert!(!snapshot.status.resources_pending);
@@ -182,27 +260,40 @@ async fn late_drain_cannot_overwrite_unknown_receipt() {
 fn preview_limits_are_prefix_only_and_later_results_cannot_replace_it() {
     let (_, entry, progress) = registered(1000);
     entry.start();
-    let names = ["x".into()]; let types = ["TEXT".into()];
+    let names = ["x".into()];
+    let types = ["TEXT".into()];
     entry.observe_stream_row(1, &names, &types, &[Some("wrong set".into())]);
     assert!(progress.snapshot(&entry).preview.is_none());
     entry.observe_stream_row(0, &names, &types, &[Some("prefix".into())]);
-    entry.observe_stream_row(0, &names, &types, &[Some("\u{0000}".repeat(STREAM_PREVIEW_BYTES / 6))]);
+    entry.observe_stream_row(
+        0,
+        &names,
+        &types,
+        &[Some("\u{0000}".repeat(STREAM_PREVIEW_BYTES / 6))],
+    );
     let snapshot = progress.snapshot(&entry);
     let preview = snapshot.preview.unwrap();
     assert_eq!(preview.rows, vec![vec![Some("prefix".into())]]);
     assert!(serde_json::to_vec(&preview).unwrap().len() < STREAM_PREVIEW_BYTES);
-    entry.observe_stream_row(0, &names, &types, &[Some("must not skip to a later small row".into())]);
+    entry.observe_stream_row(
+        0,
+        &names,
+        &types,
+        &[Some("must not skip to a later small row".into())],
+    );
     assert_eq!(progress.snapshot(&entry).preview.unwrap().rows.len(), 1);
     entry.finish(Ok(result(None, 3)), false, false);
 }
 #[test]
 fn quick_completion_needs_no_prior_preview_poll() {
     let (_, entry, progress) = registered(200);
-    entry.start(); entry.work_settled();
+    entry.start();
+    entry.work_settled();
     entry.finish(Ok(result(None, 1)), false, false);
     let snapshot = progress.snapshot(&entry);
     assert_eq!(snapshot.status.state, ExecutionState::Succeeded);
-    assert!(snapshot.outcome.is_some()); assert!(snapshot.preview.is_none());
+    assert!(snapshot.outcome.is_some());
+    assert!(snapshot.preview.is_none());
 }
 
 #[tokio::test]
@@ -210,14 +301,19 @@ async fn slow_first_row_returns_pending_ticket_without_stopping_worker() {
     let (_, entry, progress) = registered(200);
     entry.start();
     let started = std::time::Instant::now();
-    let snapshot = tokio::time::timeout(Duration::from_secs(4), progress.wait_first(&entry)).await.unwrap();
+    let snapshot = tokio::time::timeout(Duration::from_secs(4), progress.wait_first(&entry))
+        .await
+        .unwrap();
     assert!(started.elapsed() >= Duration::from_millis(900));
     assert_eq!(snapshot.status.state, ExecutionState::Running);
     assert!(snapshot.preview.is_none() && snapshot.outcome.is_none());
     assert!(!entry.stopping(), "the IPC wait cap is not a query timeout");
     entry.work_settled();
     entry.finish(Ok(result(None, 0)), false, false);
-    assert_eq!(settled(&entry, &progress).await.outcome.unwrap().state, ExecutionState::Succeeded);
+    assert_eq!(
+        settled(&entry, &progress).await.outcome.unwrap().state,
+        ExecutionState::Succeeded
+    );
 }
 
 #[tokio::test]
@@ -225,12 +321,27 @@ async fn first_row_waiter_observes_cancel_request_before_database_settles() {
     let (_, entry, progress) = registered(200);
     entry.start();
     let worker = entry.clone();
-    let request = tokio::spawn(async move { tokio::task::yield_now().await; worker.request_stop(false); });
-    let snapshot = tokio::time::timeout(Duration::from_millis(500), progress.wait_first(&entry)).await.unwrap();
+    let request = tokio::spawn(async move {
+        tokio::task::yield_now().await;
+        worker.request_stop(false);
+    });
+    let snapshot = tokio::time::timeout(Duration::from_millis(500), progress.wait_first(&entry))
+        .await
+        .unwrap();
     request.await.unwrap();
     assert_eq!(snapshot.status.state, ExecutionState::CancelRequested);
     assert!(snapshot.preview.is_none() && snapshot.outcome.is_none());
     entry.work_settled();
-    entry.finish(Err(AppError::coded("INTERRUPTED", "confirmed by synthetic database")), true, false);
-    assert_eq!(settled(&entry, &progress).await.outcome.unwrap().state, ExecutionState::Cancelled);
+    entry.finish(
+        Err(AppError::coded(
+            "INTERRUPTED",
+            "confirmed by synthetic database",
+        )),
+        true,
+        false,
+    );
+    assert_eq!(
+        settled(&entry, &progress).await.outcome.unwrap().state,
+        ExecutionState::Cancelled
+    );
 }

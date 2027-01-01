@@ -166,7 +166,8 @@ struct StoredScore {
     created_at: String,
 }
 
-const SCORE_COLUMNS: &str = "id, projectId, entityId, runId, nodeRunId, documentHash, status, score, \
+const SCORE_COLUMNS: &str =
+    "id, projectId, entityId, runId, nodeRunId, documentHash, status, score, \
 evidenceScore, coverageScore, semanticsScore, scorerProvider, scorerModel, promptVersion, \
 failureCategory, createdAt";
 
@@ -241,7 +242,10 @@ pub(crate) fn upsert_score(conn: &Connection, input: &ScoreInput) -> Result<Valu
     let project_id = clean_required("projectId", &input.project_id, 200)?;
     let entity_id = clean_required("entityId", &input.entity_id, 120)?;
     if !valid_requirement_id(&entity_id) {
-        return Err("reverse_score_invalid：仅史诗／特性／用户故事（EPIC-／FEAT-／STORY-）可写入评分台账".into());
+        return Err(
+            "reverse_score_invalid：仅史诗／特性／用户故事（EPIC-／FEAT-／STORY-）可写入评分台账"
+                .into(),
+        );
     }
     let run_id = clean_required("runId", &input.run_id, 200)?;
     let node_run_id = clean_required("nodeRunId", &input.node_run_id, 200)?;
@@ -472,7 +476,10 @@ pub(crate) fn record_reverse_origin(
     let project_id = clean_required("projectId", project_id, 200)?;
     let entity_id = clean_required("entityId", entity_id, 120)?;
     if !valid_requirement_id(&entity_id) {
-        return Err("reverse_origin_invalid：仅史诗／特性／用户故事（EPIC-／FEAT-／STORY-）记录来源台账".into());
+        return Err(
+            "reverse_origin_invalid：仅史诗／特性／用户故事（EPIC-／FEAT-／STORY-）记录来源台账"
+                .into(),
+        );
     }
     let run_id = clean_required("runId", run_id, 200)?;
     let document_hash = clean_required("documentHash", document_hash, 256)?;
@@ -493,7 +500,14 @@ pub(crate) fn record_reverse_origin(
                     lastWriteAction=excluded.lastWriteAction,
                     docHashAtWrite=excluded.docHashAtWrite,
                     createdAt=excluded.createdAt",
-                params![project_id, entity_id, ORIGIN_AI_REVERSE, run_id, now, document_hash],
+                params![
+                    project_id,
+                    entity_id,
+                    ORIGIN_AI_REVERSE,
+                    run_id,
+                    now,
+                    document_hash
+                ],
             )
             .map_err(|e| e.to_string())?,
         "update" => conn
@@ -508,7 +522,14 @@ pub(crate) fn record_reverse_origin(
                     lastWrittenAt=excluded.lastWrittenAt,
                     lastWriteAction='update',
                     docHashAtWrite=excluded.docHashAtWrite",
-                params![project_id, entity_id, ORIGIN_AI_REVERSE, run_id, now, document_hash],
+                params![
+                    project_id,
+                    entity_id,
+                    ORIGIN_AI_REVERSE,
+                    run_id,
+                    now,
+                    document_hash
+                ],
             )
             .map_err(|e| e.to_string())?,
         other => {
@@ -1012,7 +1033,9 @@ mod tests {
         // 调用方传 score 与服务端合成不符 → 拒绝。
         let mut mismatch = scored_input("r1", 90, 80, 85);
         mismatch.score = Some(99);
-        assert!(upsert_score(&conn, &mismatch).unwrap_err().contains("不一致"));
+        assert!(upsert_score(&conn, &mismatch)
+            .unwrap_err()
+            .contains("不一致"));
         // scored 缺分项。
         let mut missing = scored_input("r1", 90, 80, 85);
         missing.semantics_score = None;
@@ -1159,14 +1182,13 @@ mod tests {
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
             .unwrap();
-        assert_eq!(
-            recreated,
-            ("r3".into(), "r3".into(), "create".into())
-        );
+        assert_eq!(recreated, ("r3".into(), "r3".into(), "create".into()));
 
         // 非法前缀或非法动作被拒绝。
         assert!(record_reverse_origin(&conn, "p1", "BUG-001", "r3", "create", "sha256:c").is_err());
-        assert!(record_reverse_origin(&conn, "p1", "FEAT-001", "r3", "delete", "sha256:c").is_err());
+        assert!(
+            record_reverse_origin(&conn, "p1", "FEAT-001", "r3", "delete", "sha256:c").is_err()
+        );
         assert!(record_reverse_origin(&conn, "p1", "FEAT-001", "r3", "update", "").is_err());
     }
 
@@ -1222,7 +1244,7 @@ mod tests {
         let conn = memory_conn();
         record_reverse_origin(&conn, "p1", "FEAT-001", "r1", "create", "sha256:doc-a").unwrap();
         upsert_score(&conn, &scored_input("r1", 90, 80, 85)).unwrap(); // FEAT-001 hash doc1 = 86
-        // FEAT-002：只有评分没有来源；hash 不一致 → 过期。
+                                                                       // FEAT-002：只有评分没有来源；hash 不一致 → 过期。
         let mut f2 = scored_input("r1", 60, 60, 60);
         f2.entity_id = "FEAT-002".into();
         f2.document_hash = "sha256:old".into();
@@ -1243,7 +1265,10 @@ mod tests {
         let items = list["items"].as_array().unwrap();
         assert_eq!(items.len(), 3);
 
-        let f1 = items.iter().find(|item| item["entityId"] == "FEAT-001").unwrap();
+        let f1 = items
+            .iter()
+            .find(|item| item["entityId"] == "FEAT-001")
+            .unwrap();
         assert_eq!(f1["origin"]["origin"], "ai-reverse");
         assert_eq!(f1["origin"]["docHashAtWrite"], "sha256:doc-a");
         assert_eq!(f1["latest"]["score"], 86);
@@ -1255,12 +1280,18 @@ mod tests {
         assert_eq!(f1["latest"]["runId"], "r1");
         assert!(f1["latest"]["scoredAt"].as_str().is_some());
 
-        let f2 = items.iter().find(|item| item["entityId"] == "FEAT-002").unwrap();
+        let f2 = items
+            .iter()
+            .find(|item| item["entityId"] == "FEAT-002")
+            .unwrap();
         assert!(f2["origin"].is_null());
         assert_eq!(f2["latest"]["current"], false);
         assert_eq!(f2["latest"]["currentReason"], "hash_mismatch");
 
-        let f3 = items.iter().find(|item| item["entityId"] == "FEAT-003").unwrap();
+        let f3 = items
+            .iter()
+            .find(|item| item["entityId"] == "FEAT-003")
+            .unwrap();
         assert_eq!(f3["history"].as_array().unwrap().len(), 20);
         // 缺失当前哈希：current=false 且如实记录原因。
         let list_missing = list_scores_with_hashes(&conn, "p1", &BTreeMap::new(), "ok").unwrap();
@@ -1280,7 +1311,10 @@ mod tests {
             .iter()
             .find(|item| item["entityId"] == "FEAT-001")
             .unwrap();
-        assert_eq!(f1_unavailable["latest"]["currentReason"], "project_unavailable");
+        assert_eq!(
+            f1_unavailable["latest"]["currentReason"],
+            "project_unavailable"
+        );
     }
 
     #[test]

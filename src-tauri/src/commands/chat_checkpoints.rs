@@ -275,7 +275,10 @@ struct SessionWorkspaceInfo {
     is_worktree: bool,
 }
 
-fn resolve_session_workspace(conn: &Connection, session_id: &str) -> Result<Option<SessionWorkspaceInfo>, String> {
+fn resolve_session_workspace(
+    conn: &Connection,
+    session_id: &str,
+) -> Result<Option<SessionWorkspaceInfo>, String> {
     super::chat::require_user_session(conn, session_id)?;
     let row: Option<(Option<String>, Option<String>, Option<String>)> = conn
         .query_row(
@@ -310,7 +313,9 @@ fn resolve_session_workspace(conn: &Connection, session_id: &str) -> Result<Opti
             return Ok(Some(SessionWorkspaceInfo {
                 project_id,
                 workspace_root: wp,
-                source_root: source_opt.map(PathBuf::from).or_else(|| Some(PathBuf::from(&root_uri))),
+                source_root: source_opt
+                    .map(PathBuf::from)
+                    .or_else(|| Some(PathBuf::from(&root_uri))),
                 base_commit,
                 is_worktree: true,
             }));
@@ -341,7 +346,11 @@ fn new_git_cmd(cwd: &Path) -> Command {
     cmd
 }
 
-fn git_stdout(cwd: &Path, args: &[&str], extra_env: Option<(&str, &Path)>) -> Result<String, String> {
+fn git_stdout(
+    cwd: &Path,
+    args: &[&str],
+    extra_env: Option<(&str, &Path)>,
+) -> Result<String, String> {
     let mut cmd = new_git_cmd(cwd);
     cmd.args(args);
     if let Some((k, v)) = extra_env {
@@ -360,7 +369,9 @@ fn git_stdout(cwd: &Path, args: &[&str], extra_env: Option<(&str, &Path)>) -> Re
 }
 
 /// 零污染创建包含未跟踪文件的 Git Tree 对象快照（绝不触碰用户真实 `.git/index`）。
-pub fn capture_git_tree_snapshot(workspace_root: &Path) -> Result<(String, Option<String>, Option<String>, usize), String> {
+pub fn capture_git_tree_snapshot(
+    workspace_root: &Path,
+) -> Result<(String, Option<String>, Option<String>, usize), String> {
     let git_dir_str = git_stdout(workspace_root, &["rev-parse", "--git-dir"], None)?;
     let git_dir = {
         let p = Path::new(&git_dir_str);
@@ -371,13 +382,19 @@ pub fn capture_git_tree_snapshot(workspace_root: &Path) -> Result<(String, Optio
         }
     };
     let head_oid = git_stdout(workspace_root, &["rev-parse", "--verify", "HEAD"], None).ok();
-    let branch = git_stdout(workspace_root, &["symbolic-ref", "--short", "-q", "HEAD"], None)
-        .ok()
-        .filter(|s| !s.is_empty());
-    let porcelain = git_stdout(workspace_root, &["status", "--porcelain"], None).unwrap_or_default();
+    let branch = git_stdout(
+        workspace_root,
+        &["symbolic-ref", "--short", "-q", "HEAD"],
+        None,
+    )
+    .ok()
+    .filter(|s| !s.is_empty());
+    let porcelain =
+        git_stdout(workspace_root, &["status", "--porcelain"], None).unwrap_or_default();
     let changed_count = porcelain.lines().filter(|l| !l.trim().is_empty()).count();
 
-    let temp_index = std::env::temp_dir().join(format!("nestcraft-ckpt-{}.idx", uuid::Uuid::new_v4()));
+    let temp_index =
+        std::env::temp_dir().join(format!("nestcraft-ckpt-{}.idx", uuid::Uuid::new_v4()));
     let real_index = git_dir.join("index");
     if real_index.is_file() {
         let _ = std::fs::copy(&real_index, &temp_index);
@@ -392,7 +409,11 @@ pub fn capture_git_tree_snapshot(workspace_root: &Path) -> Result<(String, Optio
         if !add_out.status.success() {
             return Err(String::from_utf8_lossy(&add_out.stderr).trim().to_string());
         }
-        git_stdout(workspace_root, &["write-tree"], Some(("GIT_INDEX_FILE", &temp_index)))
+        git_stdout(
+            workspace_root,
+            &["write-tree"],
+            Some(("GIT_INDEX_FILE", &temp_index)),
+        )
     })();
 
     let _ = std::fs::remove_file(&temp_index);
@@ -414,7 +435,9 @@ fn create_checkpoint_inner(
     let Some(ws) = ws else {
         return Ok(None);
     };
-    let Ok((tree_oid, head_oid, branch, changed_count)) = capture_git_tree_snapshot(&ws.workspace_root) else {
+    let Ok((tree_oid, head_oid, branch, changed_count)) =
+        capture_git_tree_snapshot(&ws.workspace_root)
+    else {
         return Ok(None);
     };
     let now = crate::models::now_ms();
@@ -530,11 +553,23 @@ pub async fn chat_checkpoint_list(session_id: String) -> Result<Vec<ChatTurnChec
 
 pub fn restore_git_tree_snapshot(workspace_root: &Path, tree_oid: &str) -> Result<(), String> {
     // 1. 读出目标快照树中的所有追踪文件路径集合
-    let tree_files_raw = git_stdout(workspace_root, &["ls-tree", "-r", "--name-only", tree_oid], None)?;
-    let keep_set: std::collections::HashSet<&str> = tree_files_raw.lines().map(str::trim).filter(|s| !s.is_empty()).collect();
+    let tree_files_raw = git_stdout(
+        workspace_root,
+        &["ls-tree", "-r", "--name-only", tree_oid],
+        None,
+    )?;
+    let keep_set: std::collections::HashSet<&str> = tree_files_raw
+        .lines()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
 
     // 2. 清理当前工作区中不在目标快照树里的新增未跟踪（且未被 gitignore 忽略）文件
-    if let Ok(untracked) = git_stdout(workspace_root, &["ls-files", "--others", "--exclude-standard"], None) {
+    if let Ok(untracked) = git_stdout(
+        workspace_root,
+        &["ls-files", "--others", "--exclude-standard"],
+        None,
+    ) {
         for rel in untracked.lines().map(str::trim).filter(|s| !s.is_empty()) {
             if !keep_set.contains(rel) && !rel.contains("..") {
                 let target = workspace_root.join(rel);
@@ -546,7 +581,18 @@ pub fn restore_git_tree_snapshot(workspace_root: &Path, tree_oid: &str) -> Resul
     }
 
     // 3. 将工作区追踪文件与索引重置到 tree_oid（保留 HEAD 指向与原文件换行符不变，仅恢复工作树内容）
-    git_stdout(workspace_root, &["-c", "core.autocrlf=false", "read-tree", "--reset", "-u", tree_oid], None)?;
+    git_stdout(
+        workspace_root,
+        &[
+            "-c",
+            "core.autocrlf=false",
+            "read-tree",
+            "--reset",
+            "-u",
+            tree_oid,
+        ],
+        None,
+    )?;
     Ok(())
 }
 
@@ -746,7 +792,8 @@ pub async fn chat_workspace_file_diff(session_id: String, path: String) -> Resul
             .as_deref()
             .filter(|s| !s.is_empty())
             .unwrap_or("HEAD");
-        let diff = git_stdout(&ws.workspace_root, &["diff", base_ref, "--", &path], None).unwrap_or_default();
+        let diff = git_stdout(&ws.workspace_root, &["diff", base_ref, "--", &path], None)
+            .unwrap_or_default();
         if !diff.trim().is_empty() {
             return Ok(truncate_utf8_safe(&diff, 256 * 1024));
         }
@@ -770,7 +817,9 @@ pub async fn chat_workspace_file_diff(session_id: String, path: String) -> Resul
 }
 
 #[tauri::command]
-pub async fn chat_worktree_apply_to_source(session_id: String) -> Result<WorktreeApplyResult, String> {
+pub async fn chat_worktree_apply_to_source(
+    session_id: String,
+) -> Result<WorktreeApplyResult, String> {
     tauri::async_runtime::spawn_blocking(move || {
         if super::chat::is_running(&session_id) {
             return Err("当前会话正在运行，请等待本轮完成后再合并回主目录".into());
@@ -801,8 +850,10 @@ pub async fn chat_worktree_apply_to_source(session_id: String) -> Result<Worktre
                 ws.workspace_root.join(p)
             }
         };
-        let temp_idx = std::env::temp_dir().join(format!("nestcraft-wt-idx-{}.idx", uuid::Uuid::new_v4()));
-        let temp_patch = std::env::temp_dir().join(format!("nestcraft-wt-{}.patch", uuid::Uuid::new_v4()));
+        let temp_idx =
+            std::env::temp_dir().join(format!("nestcraft-wt-idx-{}.idx", uuid::Uuid::new_v4()));
+        let temp_patch =
+            std::env::temp_dir().join(format!("nestcraft-wt-{}.patch", uuid::Uuid::new_v4()));
         let real_idx = git_dir.join("index");
         if real_idx.is_file() {
             let _ = std::fs::copy(&real_idx, &temp_idx);
@@ -810,7 +861,8 @@ pub async fn chat_worktree_apply_to_source(session_id: String) -> Result<Worktre
 
         let res = (|| {
             let mut add = new_git_cmd(&ws.workspace_root);
-            add.args(["-c", "core.autocrlf=false", "add", "-A"]).env("GIT_INDEX_FILE", &temp_idx);
+            add.args(["-c", "core.autocrlf=false", "add", "-A"])
+                .env("GIT_INDEX_FILE", &temp_idx);
             let add_out = add.output().map_err(|e| e.to_string())?;
             if !add_out.status.success() {
                 return Err(String::from_utf8_lossy(&add_out.stderr).trim().to_string());
@@ -831,18 +883,26 @@ pub async fn chat_worktree_apply_to_source(session_id: String) -> Result<Worktre
 
             // 先在主工作区预检三方合并冲突，确保有冲突时主工作区零脏写
             let mut check_cmd = new_git_cmd(source_root);
-            check_cmd.args(["apply", "--3way", "--check"]).arg(&temp_patch);
+            check_cmd
+                .args(["apply", "--3way", "--check"])
+                .arg(&temp_patch);
             let check_out = check_cmd.output().map_err(|e| e.to_string())?;
             if !check_out.status.success() {
-                let err_msg = String::from_utf8_lossy(&check_out.stderr).trim().to_string();
-                return Err(format!("检测到与主工作区存在修改冲突，已安全中止（主目录未受影响）：{err_msg}"));
+                let err_msg = String::from_utf8_lossy(&check_out.stderr)
+                    .trim()
+                    .to_string();
+                return Err(format!(
+                    "检测到与主工作区存在修改冲突，已安全中止（主目录未受影响）：{err_msg}"
+                ));
             }
 
             let mut apply_cmd = new_git_cmd(source_root);
             apply_cmd.args(["apply", "--3way"]).arg(&temp_patch);
             let apply_out = apply_cmd.output().map_err(|e| e.to_string())?;
             if !apply_out.status.success() {
-                return Err(String::from_utf8_lossy(&apply_out.stderr).trim().to_string());
+                return Err(String::from_utf8_lossy(&apply_out.stderr)
+                    .trim()
+                    .to_string());
             }
 
             let summary = inspect_workspace_changes(&ws)?;
@@ -867,14 +927,24 @@ mod tests {
 
     #[test]
     fn git_tree_checkpoint_captures_and_restores_without_touching_index() {
-        let dir = std::env::temp_dir().join(format!("nestcraft-ckpt-test-{}", uuid::Uuid::new_v4()));
+        let dir =
+            std::env::temp_dir().join(format!("nestcraft-ckpt-test-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let _ = new_git_cmd(&dir).args(["init"]).output().unwrap();
-        let _ = new_git_cmd(&dir).args(["config", "user.email", "test@example.com"]).output().unwrap();
-        let _ = new_git_cmd(&dir).args(["config", "user.name", "Test"]).output().unwrap();
+        let _ = new_git_cmd(&dir)
+            .args(["config", "user.email", "test@example.com"])
+            .output()
+            .unwrap();
+        let _ = new_git_cmd(&dir)
+            .args(["config", "user.name", "Test"])
+            .output()
+            .unwrap();
         std::fs::write(dir.join("a.txt"), "v1\n").unwrap();
         let _ = new_git_cmd(&dir).args(["add", "."]).output().unwrap();
-        let _ = new_git_cmd(&dir).args(["commit", "-m", "init"]).output().unwrap();
+        let _ = new_git_cmd(&dir)
+            .args(["commit", "-m", "init"])
+            .output()
+            .unwrap();
 
         // 在未暂存状态下修改 a.txt 并新建 b.txt，拍摄快照
         std::fs::write(dir.join("a.txt"), "v2-before-ai\n").unwrap();
@@ -890,8 +960,14 @@ mod tests {
         std::fs::write(dir.join("unwanted.txt"), "noise\n").unwrap();
 
         restore_git_tree_snapshot(&dir, &tree_oid).unwrap();
-        assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "v2-before-ai\n");
-        assert_eq!(std::fs::read_to_string(dir.join("b.txt")).unwrap(), "keep-me\n");
+        assert_eq!(
+            std::fs::read_to_string(dir.join("a.txt")).unwrap(),
+            "v2-before-ai\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.join("b.txt")).unwrap(),
+            "keep-me\n"
+        );
         assert!(!dir.join("unwanted.txt").exists());
 
         let _ = std::fs::remove_dir_all(&dir);

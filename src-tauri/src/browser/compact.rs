@@ -52,21 +52,20 @@ pub(super) fn project(tree: &Value) -> Result<(Vec<Value>, HashSet<i64>, bool), 
         }
         // 非密码输入控件附带紧凑当前值摘要，减少 Agent 盲填与重复确认轮次
         if matches!(role, "textbox" | "searchbox" | "combobox" | "spinbutton") {
-            let is_password = node["properties"]
-                .as_array()
-                .is_some_and(|props| {
-                    props.iter().any(|p| {
-                        (p["name"] == "protected" && p["value"]["value"] == true)
-                            || (p["name"] == "inputType" && p["value"]["value"] == "password")
-                    })
-                });
+            let is_password = node["properties"].as_array().is_some_and(|props| {
+                props.iter().any(|p| {
+                    (p["name"] == "protected" && p["value"]["value"] == true)
+                        || (p["name"] == "inputType" && p["value"]["value"] == "password")
+                })
+            });
             if !is_password {
                 if let Some(val) = node
                     .pointer("/value/value")
                     .and_then(Value::as_str)
                     .filter(|s| !s.is_empty())
                 {
-                    row["value"] = json!(compact_whitespace(val).chars().take(64).collect::<String>());
+                    row["value"] =
+                        json!(compact_whitespace(val).chars().take(64).collect::<String>());
                 }
             }
         }

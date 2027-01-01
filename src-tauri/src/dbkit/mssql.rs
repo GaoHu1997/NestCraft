@@ -6,12 +6,13 @@
 use std::time::Duration;
 
 use anyhow::{anyhow, Context, Result};
-use tiberius::{AuthMethod, Client, Config, EncryptionLevel};
 use futures::TryStreamExt;
+use tiberius::{AuthMethod, Client, Config, EncryptionLevel};
 use tokio_util::compat::TokioAsyncWriteCompatExt;
 
 use crate::dbkit::models::{ConnectionRequest, DbKind};
-#[path = "transfer_mssql_export.rs"] mod export_adapter;
+#[path = "transfer_mssql_export.rs"]
+mod export_adapter;
 
 pub struct MssqlDb {
     /// tiberius 查询接口需要 &mut，而连接以 Arc 共享，用 tokio Mutex 包裹。
@@ -29,21 +30,68 @@ pub struct MssqlResult {
 fn tls_options(input: &str) -> Result<(bool, bool)> {
     let trimmed = input.trim();
     let pairs = if trimmed.starts_with('{') || trimmed.starts_with('[') {
-        let value: serde_json::Value = serde_json::from_str(trimmed).context("SQL Server 参数 JSON 无效")?;
-        value.as_object().ok_or_else(||anyhow!("SQL Server 参数必须是 JSON 对象"))?.iter().map(|(k,v)|(k.clone(),v.as_str().map(str::to_owned).unwrap_or_else(||v.to_string()))).collect::<Vec<_>>()
-    } else { crate::dbkit::db::extra_params(input) };
-    let mut requested=None;let mut trust=false;let mut verify_required=false;
-    for (key,value) in pairs {
-        let key=key.trim().to_ascii_lowercase();let value=value.trim().to_ascii_lowercase();
-        if matches!(key.as_str(),"ssl"|"tls"|"sslmode"|"ssl-mode"|"encrypt") {
-            let mode=match value.as_str(){"disable"|"disabled"|"off"|"false"|"no"|"0"=>false,"require"|"required"|"on"|"true"|"yes"|"1"=>true,"strict"|"verify-ca"|"verify-full"=>{verify_required=true;true},_=>return Err(anyhow!("SQL Server TLS 参数值无效；不会降级到明文"))};
-            if requested.is_some_and(|old|old!=mode){return Err(anyhow!("SQL Server TLS 参数冲突；不会降级到明文"));}requested=Some(mode);
-        } else if matches!(key.as_str(),"trustservercertificate"|"trust-server-certificate"|"trust_server_certificate") {
-            trust=match value.as_str(){"true"|"yes"|"1"=>true,"false"|"no"|"0"=>false,_=>return Err(anyhow!("SQL Server trust-server-certificate 参数必须为布尔值"))};
+        let value: serde_json::Value =
+            serde_json::from_str(trimmed).context("SQL Server 参数 JSON 无效")?;
+        value
+            .as_object()
+            .ok_or_else(|| anyhow!("SQL Server 参数必须是 JSON 对象"))?
+            .iter()
+            .map(|(k, v)| {
+                (
+                    k.clone(),
+                    v.as_str()
+                        .map(str::to_owned)
+                        .unwrap_or_else(|| v.to_string()),
+                )
+            })
+            .collect::<Vec<_>>()
+    } else {
+        crate::dbkit::db::extra_params(input)
+    };
+    let mut requested = None;
+    let mut trust = false;
+    let mut verify_required = false;
+    for (key, value) in pairs {
+        let key = key.trim().to_ascii_lowercase();
+        let value = value.trim().to_ascii_lowercase();
+        if matches!(
+            key.as_str(),
+            "ssl" | "tls" | "sslmode" | "ssl-mode" | "encrypt"
+        ) {
+            let mode = match value.as_str() {
+                "disable" | "disabled" | "off" | "false" | "no" | "0" => false,
+                "require" | "required" | "on" | "true" | "yes" | "1" => true,
+                "strict" | "verify-ca" | "verify-full" => {
+                    verify_required = true;
+                    true
+                }
+                _ => return Err(anyhow!("SQL Server TLS 参数值无效；不会降级到明文")),
+            };
+            if requested.is_some_and(|old| old != mode) {
+                return Err(anyhow!("SQL Server TLS 参数冲突；不会降级到明文"));
+            }
+            requested = Some(mode);
+        } else if matches!(
+            key.as_str(),
+            "trustservercertificate" | "trust-server-certificate" | "trust_server_certificate"
+        ) {
+            trust = match value.as_str() {
+                "true" | "yes" | "1" => true,
+                "false" | "no" | "0" => false,
+                _ => {
+                    return Err(anyhow!(
+                        "SQL Server trust-server-certificate 参数必须为布尔值"
+                    ))
+                }
+            };
         }
     }
-    if trust&&verify_required{return Err(anyhow!("严格证书验证不能同时 trust-server-certificate=true"));}
-    Ok((requested.unwrap_or(false),trust))
+    if trust && verify_required {
+        return Err(anyhow!(
+            "严格证书验证不能同时 trust-server-certificate=true"
+        ));
+    }
+    Ok((requested.unwrap_or(false), trust))
 }
 
 impl MssqlDb {
@@ -62,7 +110,9 @@ impl MssqlDb {
             cfg.database(&req.database);
         }
         let (ssl_required, trust_server_certificate) = tls_options(&req.params)?;
-        if trust_server_certificate { cfg.trust_cert(); }
+        if trust_server_certificate {
+            cfg.trust_cert();
+        }
         cfg.encryption(if ssl_required {
             EncryptionLevel::Required
         } else {
@@ -91,58 +141,62 @@ impl MssqlDb {
 
     /// 执行查询，返回列名 + 文本化数据行。
     pub async fn query_rows(&self, sql: &str) -> Result<MssqlResult> {
-        let mut sql_history=crate::dbkit::sql_history::Guard::new(sql,Vec::new());
+        let mut sql_history = crate::dbkit::sql_history::Guard::new(sql, Vec::new());
         let result: Result<MssqlResult> = async {
-        let mut client = self.client.lock().await;
-        let mut stream = client
-            .simple_query(sql)
-            .await
-            .map_err(|e| anyhow!("SQL Server 查询失败: {e}"))?;
-        // QueryStream 可能 !Unpin，固定后才能 try_next
-        let mut stream = std::pin::pin!(stream);
-        let mut columns: Vec<String> = Vec::new();
-        let mut rows: Vec<Vec<Option<String>>> = Vec::new();
-        while let Some(item) = stream
-            .try_next()
-            .await
-            .map_err(|e| anyhow!("SQL Server 查询失败: {e}"))?
-        {
-            use tiberius::QueryItem;
-            if let QueryItem::Metadata(metadata) = &item {
-                columns = metadata.columns().iter().map(|c|c.name().to_string()).collect();
-            }
-            if let QueryItem::Row(row) = item {
-                if columns.is_empty() {
-                    columns = row.columns().iter().map(|c| c.name().to_string()).collect();
+            let mut client = self.client.lock().await;
+            let mut stream = client
+                .simple_query(sql)
+                .await
+                .map_err(|e| anyhow!("SQL Server 查询失败: {e}"))?;
+            // QueryStream 可能 !Unpin，固定后才能 try_next
+            let mut stream = std::pin::pin!(stream);
+            let mut columns: Vec<String> = Vec::new();
+            let mut rows: Vec<Vec<Option<String>>> = Vec::new();
+            while let Some(item) = stream
+                .try_next()
+                .await
+                .map_err(|e| anyhow!("SQL Server 查询失败: {e}"))?
+            {
+                use tiberius::QueryItem;
+                if let QueryItem::Metadata(metadata) = &item {
+                    columns = metadata
+                        .columns()
+                        .iter()
+                        .map(|c| c.name().to_string())
+                        .collect();
                 }
-                let n = row.columns().len();
-                let mut vals = Vec::with_capacity(n);
-                for i in 0..n {
-                    vals.push(cell_text(&row, i));
+                if let QueryItem::Row(row) = item {
+                    if columns.is_empty() {
+                        columns = row.columns().iter().map(|c| c.name().to_string()).collect();
+                    }
+                    let n = row.columns().len();
+                    let mut vals = Vec::with_capacity(n);
+                    for i in 0..n {
+                        vals.push(cell_text(&row, i));
+                    }
+                    rows.push(vals);
                 }
-                rows.push(vals);
             }
+            Ok(MssqlResult { columns, rows })
         }
-        Ok(MssqlResult { columns, rows })
-    
-        }.await;
-        sql_history.result(&result,|r|r.rows.len() as i64);
+        .await;
+        sql_history.result(&result, |r| r.rows.len() as i64);
         result
     }
 
     /// 执行语句，返回影响行数。
     pub async fn execute(&self, sql: &str) -> Result<u64> {
-        let mut sql_history=crate::dbkit::sql_history::Guard::new(sql,Vec::new());
+        let mut sql_history = crate::dbkit::sql_history::Guard::new(sql, Vec::new());
         let result: Result<u64> = async {
-        let mut client = self.client.lock().await;
-        let result = client
-            .execute(sql, &[])
-            .await
-            .map_err(|e| anyhow!("SQL Server 执行失败: {e}"))?;
-        Ok(result.total())
-    
-        }.await;
-        sql_history.result(&result,|n|*n as i64);
+            let mut client = self.client.lock().await;
+            let result = client
+                .execute(sql, &[])
+                .await
+                .map_err(|e| anyhow!("SQL Server 执行失败: {e}"))?;
+            Ok(result.total())
+        }
+        .await;
+        sql_history.result(&result, |n| *n as i64);
         result
     }
 
@@ -177,7 +231,15 @@ fn cell_text(row: &tiberius::Row, idx: usize) -> Option<String> {
     try_type!(uuid::Uuid);
     // 与其他同步读取通道一致：二进制为 0xHEX，不能经 UTF-8 替换而丢失字节。
     if let Ok(v) = row.try_get::<&[u8], _>(idx) {
-        return v.map(|bytes| format!("0x{}", bytes.iter().map(|byte| format!("{:02X}", byte)).collect::<String>()));
+        return v.map(|bytes| {
+            format!(
+                "0x{}",
+                bytes
+                    .iter()
+                    .map(|byte| format!("{:02X}", byte))
+                    .collect::<String>()
+            )
+        });
     }
     None
 }

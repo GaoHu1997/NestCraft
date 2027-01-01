@@ -299,15 +299,7 @@ fn progress(app: &tauri::AppHandle, phase: &str, done: u64, total: u64) {
     progress_at(app, phase, done, total, "", 0);
 }
 
-
-fn progress_at(
-    app: &tauri::AppHandle,
-    phase: &str,
-    done: u64,
-    total: u64,
-    url: &str,
-    speed: u64,
-) {
+fn progress_at(app: &tauri::AppHandle, phase: &str, done: u64, total: u64, url: &str, speed: u64) {
     let file = progress_file_for(url);
     let snapshot = ProgressSnapshot {
         phase: phase.to_string(),
@@ -326,7 +318,13 @@ fn progress_at(
     );
 }
 fn progress_file_for(url: &str) -> String {
-    url.split(['?', '#']).next().unwrap_or("").rsplit('/').next().unwrap_or("").to_string()
+    url.split(['?', '#'])
+        .next()
+        .unwrap_or("")
+        .rsplit('/')
+        .next()
+        .unwrap_or("")
+        .to_string()
 }
 fn download(
     app: &tauri::AppHandle,
@@ -468,7 +466,10 @@ pub async fn kb_onlyoffice_prepare(app: tauri::AppHandle) -> Result<State, Strin
             let _lease = super::plugins::lease("onlyoffice")?;
             clear_progress();
             if let Ok(mut value) = startup().lock() {
-                *value = Startup { phase: "downloading".into(), error: String::new() };
+                *value = Startup {
+                    phase: "downloading".into(),
+                    error: String::new(),
+                };
             }
             prepare(&app)?;
             start()?;
@@ -478,7 +479,10 @@ pub async fn kb_onlyoffice_prepare(app: tauri::AppHandle) -> Result<State, Strin
             clear_progress();
             if let Ok(mut value) = startup().lock() {
                 let message = result.as_ref().err().cloned().unwrap_or_default();
-                *value = Startup { phase: "error".into(), error: message };
+                *value = Startup {
+                    phase: "error".into(),
+                    error: message,
+                };
             }
         }
         result
@@ -763,10 +767,15 @@ fn install_scroll_adapter(root: &Path) -> Result<(), String> {
         }
         Some(map)
     })();
-    fs::write(stamp_path, json!({
-        "version":"UI-CR112-v3", "runtime":VERSION,
-        "adapterSha256":adapter_sha, "vendorSha256":sources, "bundleStamps":updated_stamps
-    }).to_string()).map_err(|e|e.to_string())
+    fs::write(
+        stamp_path,
+        json!({
+            "version":"UI-CR112-v3", "runtime":VERSION,
+            "adapterSha256":adapter_sha, "vendorSha256":sources, "bundleStamps":updated_stamps
+        })
+        .to_string(),
+    )
+    .map_err(|e| e.to_string())
 }
 fn scroll_adapter_tag() -> String {
     use sha2::Digest;

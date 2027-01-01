@@ -18,7 +18,14 @@ use std::{
 /// (java 路径, java mtime, jar 路径, jar 大小, jar mtime, 探针标识)。
 /// java 经 PATH 解析时 mtime 为 None；PATH 在会话中途变化属可忽略的边缘情况，
 /// 应用重启即清空缓存。
-type Key = (PathBuf, Option<(u64, u32)>, PathBuf, u64, Option<(u64, u32)>, String);
+type Key = (
+    PathBuf,
+    Option<(u64, u32)>,
+    PathBuf,
+    u64,
+    Option<(u64, u32)>,
+    String,
+);
 
 fn stamp(path: &Path) -> Option<(u64, u32)> {
     let metadata = std::fs::metadata(path).ok()?;
@@ -63,7 +70,8 @@ mod tests {
     use std::cell::Cell;
 
     fn temporary_jar() -> std::path::PathBuf {
-        let path = std::env::temp_dir().join(format!("navkit-probe-cache-{}", uuid::Uuid::new_v4()));
+        let path =
+            std::env::temp_dir().join(format!("navkit-probe-cache-{}", uuid::Uuid::new_v4()));
         std::fs::write(&path, b"jar-bytes").unwrap();
         path
     }
@@ -85,7 +93,10 @@ mod tests {
         assert_eq!(cached(java, &jar, "p", || run(&calls)).unwrap(), "probe-ok");
         assert_eq!(calls.get(), 2);
         // 不同探针标识互不命中。
-        assert_eq!(cached(java, &jar, "other", || run(&calls)).unwrap(), "probe-ok");
+        assert_eq!(
+            cached(java, &jar, "other", || run(&calls)).unwrap(),
+            "probe-ok"
+        );
         assert_eq!(calls.get(), 3);
         std::fs::remove_file(&jar).unwrap();
     }
@@ -98,13 +109,25 @@ mod tests {
         for expected in ["bad-1", "bad-2", "good"] {
             let result = cached(java, &jar, "err", || {
                 attempts += 1;
-                if expected == "good" { Ok("good".to_string()) } else { Err(anyhow::anyhow!("{expected}")) }
+                if expected == "good" {
+                    Ok("good".to_string())
+                } else {
+                    Err(anyhow::anyhow!("{expected}"))
+                }
             });
-            if expected == "good" { assert_eq!(result.unwrap(), "good"); } else { assert!(result.is_err()); }
+            if expected == "good" {
+                assert_eq!(result.unwrap(), "good");
+            } else {
+                assert!(result.is_err());
+            }
         }
         assert_eq!(attempts, 3, "失败不能被缓存；恢复后下一次应成功");
         // 成功后开始命中。
-        assert!(cached(java, &jar, "err", || { attempts += 1; unreachable!() }).is_ok());
+        assert!(cached(java, &jar, "err", || {
+            attempts += 1;
+            unreachable!()
+        })
+        .is_ok());
         std::fs::remove_file(&jar).unwrap();
     }
 }

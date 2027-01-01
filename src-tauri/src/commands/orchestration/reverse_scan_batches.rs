@@ -205,8 +205,21 @@ fn is_repomap_code_path(path: &str) -> bool {
             .unwrap_or("")
             .to_ascii_lowercase()
             .as_str(),
-        "rs" | "ts" | "tsx" | "js" | "jsx" | "mjs" | "cjs" | "vue" | "svelte"
-            | "py" | "java" | "kt" | "kts" | "cs" | "go" | "sql"
+        "rs" | "ts"
+            | "tsx"
+            | "js"
+            | "jsx"
+            | "mjs"
+            | "cjs"
+            | "vue"
+            | "svelte"
+            | "py"
+            | "java"
+            | "kt"
+            | "kts"
+            | "cs"
+            | "go"
+            | "sql"
     )
 }
 
@@ -380,10 +393,11 @@ pub(super) fn plan_with_strategy(
                         (p.clone(), sz)
                     })
                     .collect();
-                *paths = super::repomap::order_paths_by_cohesion(rows, repo_map, source_file_weight)
-                    .into_iter()
-                    .map(|(p, _)| p)
-                    .collect();
+                *paths =
+                    super::repomap::order_paths_by_cohesion(rows, repo_map, source_file_weight)
+                        .into_iter()
+                        .map(|(p, _)| p)
+                        .collect();
             }
         }
     }

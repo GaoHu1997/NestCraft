@@ -7,7 +7,10 @@ async fn pool() -> SqlitePool {
         .unwrap()
 }
 async fn exec(p: &SqlitePool, sql: &str) {
-    crate::dbkit::sql_history::query(sql).execute(p).await.unwrap();
+    crate::dbkit::sql_history::query(sql)
+        .execute(p)
+        .await
+        .unwrap();
 }
 fn table<'a>(metadata: &'a DiagramMetadata, name: &str) -> &'a TableSchema {
     metadata.tables.iter().find(|t| t.table == name).unwrap()
@@ -303,6 +306,9 @@ fn native_queries_are_namespace_bounded_without_count_or_mysql_catalog_join() {
 #[test]
 fn postgres_index_query_avoids_to_jsonb_for_opengauss() {
     // openGauss 7.0（9.2.4 内核）没有 to_jsonb(record)（42883）；to_json 在 PG 9.x/10/11+/openGauss 均可用。
-    assert!(!PG_INDEXES.contains("to_jsonb"), "openGauss 不支持 to_jsonb");
+    assert!(
+        !PG_INDEXES.contains("to_jsonb"),
+        "openGauss 不支持 to_jsonb"
+    );
     assert!(PG_INDEXES.contains("to_json(x)->>'indnkeyatts'"));
 }

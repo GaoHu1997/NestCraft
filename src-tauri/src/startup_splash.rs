@@ -3,7 +3,9 @@
 
 #[cfg(not(windows))]
 mod imp {
-    pub(crate) fn start() -> bool { false }
+    pub(crate) fn start() -> bool {
+        false
+    }
     pub(crate) fn finish() {}
 }
 
@@ -18,24 +20,24 @@ mod imp {
     use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
     use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
     use windows_sys::Win32::Graphics::Gdi::{
-        AlphaBlend, BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateDIBSection,
-        CreateFontW, CreatePen, CreateSolidBrush, DeleteDC, DeleteObject, DrawTextW, Ellipse, EndPaint,
-        FillRect, IntersectClipRect, InvalidateRect, RestoreDC, SaveDC, SelectObject, SetBkMode, SetTextColor,
-        UpdateWindow,
-        AC_SRC_ALPHA, AC_SRC_OVER, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION, CLEARTYPE_QUALITY,
-        DEFAULT_CHARSET, DIB_RGB_COLORS, DT_CENTER, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, FW_NORMAL,
-        PAINTSTRUCT, PS_SOLID, SRCCOPY, TRANSPARENT,
+        AlphaBlend, BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC,
+        CreateDIBSection, CreateFontW, CreatePen, CreateSolidBrush, DeleteDC, DeleteObject,
+        DrawTextW, Ellipse, EndPaint, FillRect, IntersectClipRect, InvalidateRect, RestoreDC,
+        SaveDC, SelectObject, SetBkMode, SetTextColor, UpdateWindow, AC_SRC_ALPHA, AC_SRC_OVER,
+        BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION, CLEARTYPE_QUALITY, DEFAULT_CHARSET,
+        DIB_RGB_COLORS, DT_CENTER, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, FW_NORMAL, PAINTSTRUCT,
+        PS_SOLID, SRCCOPY, TRANSPARENT,
     };
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows_sys::Win32::UI::HiDpi::{
         GetDpiForSystem, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect, GetMessageW,
-        GetSystemMetrics, KillTimer, LoadCursorW, PostMessageW, PostQuitMessage,
-        RegisterClassExW, SetTimer, ShowWindow, SystemParametersInfoW, TranslateMessage, IDC_ARROW, SM_CXSCREEN,
-        SM_CYSCREEN, SPI_GETCLIENTAREAANIMATION, SPI_GETWORKAREA, SW_SHOWNA, WM_APP, WM_CLOSE,
-        WM_DESTROY, WM_PAINT, WM_TIMER, WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+        CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect,
+        GetMessageW, GetSystemMetrics, KillTimer, LoadCursorW, PostMessageW, PostQuitMessage,
+        RegisterClassExW, SetTimer, ShowWindow, SystemParametersInfoW, TranslateMessage, IDC_ARROW,
+        SM_CXSCREEN, SM_CYSCREEN, SPI_GETCLIENTAREAANIMATION, SPI_GETWORKAREA, SW_SHOWNA, WM_APP,
+        WM_CLOSE, WM_DESTROY, WM_PAINT, WM_TIMER, WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
         WS_POPUP,
     };
 
@@ -50,26 +52,72 @@ mod imp {
     const INNER_LINE: u32 = colour(0xcc, 0xe6, 0xe5);
     const ACCENT: u32 = colour(0x0f, 0x9f, 0x8f);
     const CLASS_NAME: &[u16] = &[
-        b'N' as u16, b'e' as u16, b's' as u16, b't' as u16, b'C' as u16, b'r' as u16, b'a' as u16,
-        b'f' as u16, b't' as u16, b'S' as u16, b't' as u16, b'a' as u16, b'r' as u16, b't' as u16,
-        b'u' as u16, b'p' as u16, 0,
+        b'N' as u16,
+        b'e' as u16,
+        b's' as u16,
+        b't' as u16,
+        b'C' as u16,
+        b'r' as u16,
+        b'a' as u16,
+        b'f' as u16,
+        b't' as u16,
+        b'S' as u16,
+        b't' as u16,
+        b'a' as u16,
+        b'r' as u16,
+        b't' as u16,
+        b'u' as u16,
+        b'p' as u16,
+        0,
     ];
     const TITLE: &[u16] = &[
-        0x6816, 0x9020, b' ' as u16, b'N' as u16, b'e' as u16, b's' as u16, b't' as u16,
-        b'C' as u16, b'r' as u16, b'a' as u16, b'f' as u16, b't' as u16, 0,
+        0x6816,
+        0x9020,
+        b' ' as u16,
+        b'N' as u16,
+        b'e' as u16,
+        b's' as u16,
+        b't' as u16,
+        b'C' as u16,
+        b'r' as u16,
+        b'a' as u16,
+        b'f' as u16,
+        b't' as u16,
+        0,
     ];
     const FONT: &[u16] = &[
-        b'M' as u16, b'i' as u16, b'c' as u16, b'r' as u16, b'o' as u16, b's' as u16, b'o' as u16,
-        b'f' as u16, b't' as u16, b' ' as u16, b'Y' as u16, b'a' as u16, b'H' as u16, b'e' as u16,
-        b'i' as u16, b' ' as u16, b'U' as u16, b'I' as u16, 0,
+        b'M' as u16,
+        b'i' as u16,
+        b'c' as u16,
+        b'r' as u16,
+        b'o' as u16,
+        b's' as u16,
+        b'o' as u16,
+        b'f' as u16,
+        b't' as u16,
+        b' ' as u16,
+        b'Y' as u16,
+        b'a' as u16,
+        b'H' as u16,
+        b'e' as u16,
+        b'i' as u16,
+        b' ' as u16,
+        b'U' as u16,
+        b'I' as u16,
+        0,
     ];
     const FALLBACK_FONT: &[u16] = &[
-        b'S' as u16, b'e' as u16, b'g' as u16, b'o' as u16, b'e' as u16, b' ' as u16,
-        b'U' as u16, b'I' as u16, 0,
+        b'S' as u16,
+        b'e' as u16,
+        b'g' as u16,
+        b'o' as u16,
+        b'e' as u16,
+        b' ' as u16,
+        b'U' as u16,
+        b'I' as u16,
+        0,
     ];
-    const MESSAGE: &[u16] = &[
-        0x6b63, 0x5728, 0x51c6, 0x5907, 0x5de5, 0x4f5c, 0x53f0, 0,
-    ];
+    const MESSAGE: &[u16] = &[0x6b63, 0x5728, 0x51c6, 0x5907, 0x5de5, 0x4f5c, 0x53f0, 0];
 
     static STARTED: OnceLock<Instant> = OnceLock::new();
     static MOTION: OnceLock<bool> = OnceLock::new();
@@ -98,7 +146,11 @@ mod imp {
         {
             return Err(());
         }
-        Ok(Logo { pixels, width: frame.width, height: frame.height })
+        Ok(Logo {
+            pixels,
+            width: frame.width,
+            height: frame.height,
+        })
     }
 
     const LOGO_TAPS: f32 = 3.0;
@@ -186,9 +238,7 @@ mod imp {
                 // AlphaBlend requires premultiplied BGRA; ringing cannot make RGB exceed alpha.
                 for (channel, output) in bgra[destination..destination + 3].iter_mut().enumerate() {
                     let source_channel = 2 - channel;
-                    *output = (acc[source_channel] / total)
-                        .clamp(0.0, alpha)
-                        .round() as u8;
+                    *output = (acc[source_channel] / total).clamp(0.0, alpha).round() as u8;
                 }
                 bgra[destination + 3] = alpha.round() as u8;
             }
@@ -216,7 +266,9 @@ mod imp {
         {
             return false;
         }
-        created.recv_timeout(Duration::from_millis(1200)).unwrap_or(false)
+        created
+            .recv_timeout(Duration::from_millis(1200))
+            .unwrap_or(false)
     }
 
     /// Called only by the main webview once its static startup layer has painted.
@@ -279,9 +331,19 @@ mod imp {
             0,
         ) != 0;
         let (left, top, screen_w, screen_h) = if has_work {
-            (work.left, work.top, work.right - work.left, work.bottom - work.top)
+            (
+                work.left,
+                work.top,
+                work.right - work.left,
+                work.bottom - work.top,
+            )
         } else {
-            (0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN))
+            (
+                0,
+                0,
+                GetSystemMetrics(SM_CXSCREEN),
+                GetSystemMetrics(SM_CYSCREEN),
+            )
         };
         let dpi = GetDpiForSystem().max(96);
         let scale = |value: i32| -> i32 { ((value as i64 * dpi as i64 + 48) / 96) as i32 };
@@ -346,7 +408,12 @@ mod imp {
         DestroyWindow(hwnd);
     }
 
-    unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    unsafe extern "system" fn window_proc(
+        hwnd: HWND,
+        message: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
         match message {
             PRESENT => {
                 // Keep the native frame alive briefly while WebView's already-painted surface is composed.
@@ -414,7 +481,16 @@ mod imp {
 
     unsafe fn draw_screen(dc: windows_sys::Win32::Graphics::Gdi::HDC, width: i32, height: i32) {
         let fill = CreateSolidBrush(BG);
-        FillRect(dc, &RECT { left: 0, top: 0, right: width, bottom: height }, fill);
+        FillRect(
+            dc,
+            &RECT {
+                left: 0,
+                top: 0,
+                right: width,
+                bottom: height,
+            },
+            fill,
+        );
         DeleteObject(fill);
 
         let dpi = GetDpiForSystem().max(96) as f64 / 96.0;
@@ -443,11 +519,18 @@ mod imp {
 
         let elapsed = STARTED.get_or_init(Instant::now).elapsed().as_secs_f64();
         let motion = MOTION.get().copied().unwrap_or(true);
-        let phase = if motion { elapsed * std::f64::consts::TAU / 1.6 } else { 0.0 };
+        let phase = if motion {
+            elapsed * std::f64::consts::TAU / 1.6
+        } else {
+            0.0
+        };
         let radius = px(38.0) as f64;
         let dot = px(3.0).max(2);
         let dot_x = centre_x as f64 + radius * (phase - std::f64::consts::FRAC_PI_2).cos();
-        let dot_y = emblem_rect.top as f64 + radius + 0.5 + radius * (phase - std::f64::consts::FRAC_PI_2).sin();
+        let dot_y = emblem_rect.top as f64
+            + radius
+            + 0.5
+            + radius * (phase - std::f64::consts::FRAC_PI_2).sin();
         let dot_rect = RECT {
             left: (dot_x - dot as f64 / 2.0).round() as i32,
             top: (dot_y - dot as f64 / 2.0).round() as i32,
@@ -456,9 +539,24 @@ mod imp {
         };
         draw_ellipse(dc, &dot_rect, ACCENT, 1, ACCENT);
         let logo_side = px(54.0);
-        draw_logo(dc, centre_x - logo_side / 2, emblem_rect.top + (outer - logo_side) / 2, logo_side);
+        draw_logo(
+            dc,
+            centre_x - logo_side / 2,
+            emblem_rect.top + (outer - logo_side) / 2,
+            logo_side,
+        );
 
-        draw_centered_text(dc, MESSAGE, centre_x, top + px(100.0), px(320.0), px(21.0), px(13.0), FW_NORMAL, MUTED);
+        draw_centered_text(
+            dc,
+            MESSAGE,
+            centre_x,
+            top + px(100.0),
+            px(320.0),
+            px(21.0),
+            px(13.0),
+            FW_NORMAL,
+            MUTED,
+        );
 
         // Indeterminate sweep: clipped to the track, with no numeric progress or invented phase.
         let track_w = px(128.0);
@@ -466,7 +564,16 @@ mod imp {
         let track_x = centre_x - track_w / 2;
         let track_y = top + px(134.0);
         let line = CreateSolidBrush(LINE);
-        FillRect(dc, &RECT { left: track_x, top: track_y, right: track_x + track_w, bottom: track_y + track_h }, line);
+        FillRect(
+            dc,
+            &RECT {
+                left: track_x,
+                top: track_y,
+                right: track_x + track_w,
+                bottom: track_y + track_h,
+            },
+            line,
+        );
         DeleteObject(line);
         let cycle = if motion { (elapsed % 1.45) / 1.45 } else { 0.0 };
         let eased = cycle * cycle * (3.0 - 2.0 * cycle);
@@ -477,24 +584,35 @@ mod imp {
         if saved != 0 {
             IntersectClipRect(dc, track_x, track_y, track_x + track_w, track_y + track_h);
             let accent = CreateSolidBrush(ACCENT);
-            FillRect(dc, &RECT {
-                left: segment_x,
-                top: track_y,
-                right: segment_x + segment_w,
-                bottom: track_y + track_h,
-            }, accent);
+            FillRect(
+                dc,
+                &RECT {
+                    left: segment_x,
+                    top: track_y,
+                    right: segment_x + segment_w,
+                    bottom: track_y + track_h,
+                },
+                accent,
+            );
             DeleteObject(accent);
             RestoreDC(dc, saved);
         }
     }
 
-    unsafe fn draw_logo(dc: windows_sys::Win32::Graphics::Gdi::HDC, left: i32, top: i32, side: i32) {
+    unsafe fn draw_logo(
+        dc: windows_sys::Win32::Graphics::Gdi::HDC,
+        left: i32,
+        top: i32,
+        side: i32,
+    ) {
         if side <= 1 {
             return;
         }
         let side_px = side as usize;
         let (cached_side, bgra) = LOGO_RASTER.get_or_init(|| {
-            let raster = logo().map(|source| resample_logo(source, side_px)).unwrap_or_default();
+            let raster = logo()
+                .map(|source| resample_logo(source, side_px))
+                .unwrap_or_default();
             (side_px, raster)
         });
         if *cached_side != side_px || bgra.len() != side_px * side_px * 4 {
@@ -513,7 +631,14 @@ mod imp {
             ..Default::default()
         };
         let mut bits: *mut c_void = std::ptr::null_mut();
-        let bitmap = CreateDIBSection(dc, &mut bitmap_info, DIB_RGB_COLORS, &mut bits, std::ptr::null_mut(), 0);
+        let bitmap = CreateDIBSection(
+            dc,
+            &mut bitmap_info,
+            DIB_RGB_COLORS,
+            &mut bits,
+            std::ptr::null_mut(),
+            0,
+        );
         if bitmap.is_null() || bits.is_null() {
             return;
         }
@@ -536,7 +661,13 @@ mod imp {
         DeleteDC(source);
     }
 
-    unsafe fn draw_ellipse(dc: windows_sys::Win32::Graphics::Gdi::HDC, bounds: &RECT, stroke: u32, stroke_width: i32, fill: u32) {
+    unsafe fn draw_ellipse(
+        dc: windows_sys::Win32::Graphics::Gdi::HDC,
+        bounds: &RECT,
+        stroke: u32,
+        stroke_width: i32,
+        fill: u32,
+    ) {
         let pen = CreatePen(PS_SOLID, stroke_width, stroke);
         let brush = CreateSolidBrush(fill);
         let old_pen = SelectObject(dc, pen);
@@ -561,13 +692,37 @@ mod imp {
         color: u32,
     ) {
         let mut font = CreateFontW(
-            -size.max(1), 0, 0, 0, weight as i32, 0, 0, 0, DEFAULT_CHARSET as u32, 0, 0,
-            CLEARTYPE_QUALITY as u32, 0, FONT.as_ptr(),
+            -size.max(1),
+            0,
+            0,
+            0,
+            weight as i32,
+            0,
+            0,
+            0,
+            DEFAULT_CHARSET as u32,
+            0,
+            0,
+            CLEARTYPE_QUALITY as u32,
+            0,
+            FONT.as_ptr(),
         );
         if font.is_null() {
             font = CreateFontW(
-                -size.max(1), 0, 0, 0, weight as i32, 0, 0, 0, DEFAULT_CHARSET as u32, 0, 0,
-                CLEARTYPE_QUALITY as u32, 0, FALLBACK_FONT.as_ptr(),
+                -size.max(1),
+                0,
+                0,
+                0,
+                weight as i32,
+                0,
+                0,
+                0,
+                DEFAULT_CHARSET as u32,
+                0,
+                0,
+                CLEARTYPE_QUALITY as u32,
+                0,
+                FALLBACK_FONT.as_ptr(),
             );
         }
         if font.is_null() {
@@ -576,8 +731,19 @@ mod imp {
         let old_font = SelectObject(dc, font);
         SetBkMode(dc, TRANSPARENT as i32);
         SetTextColor(dc, color);
-        let mut bounds = RECT { left: centre_x - width / 2, top, right: centre_x + width / 2, bottom: top + height + 1 };
-        DrawTextW(dc, text.as_ptr(), -1, &mut bounds, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+        let mut bounds = RECT {
+            left: centre_x - width / 2,
+            top,
+            right: centre_x + width / 2,
+            bottom: top + height + 1,
+        };
+        DrawTextW(
+            dc,
+            text.as_ptr(),
+            -1,
+            &mut bounds,
+            DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+        );
         SelectObject(dc, old_font);
         DeleteObject(font);
     }
@@ -586,16 +752,18 @@ mod imp {
     mod tests {
         use super::*;
         use windows_sys::Win32::UI::WindowsAndMessaging::{
-            GetForegroundWindow, GetWindow, GetWindowLongPtrW, SetWindowPos,
-            GWL_EXSTYLE, GW_HWNDPREV, HWND_TOP, WS_EX_TOPMOST,
-            SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW,
+            GetForegroundWindow, GetWindow, GetWindowLongPtrW, SetWindowPos, GWL_EXSTYLE,
+            GW_HWNDPREV, HWND_TOP, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW,
+            WS_EX_TOPMOST,
         };
 
         struct TestWindow(HWND);
 
         impl Drop for TestWindow {
             fn drop(&mut self) {
-                unsafe { DestroyWindow(self.0); }
+                unsafe {
+                    DestroyWindow(self.0);
+                }
             }
         }
 
@@ -616,19 +784,41 @@ mod imp {
                 let foreground = GetForegroundWindow();
                 let splash = TestWindow(create_window());
                 assert!(!splash.0.is_null());
-                assert_eq!(GetWindowLongPtrW(splash.0, GWL_EXSTYLE) & WS_EX_TOPMOST as isize, 0);
+                assert_eq!(
+                    GetWindowLongPtrW(splash.0, GWL_EXSTYLE) & WS_EX_TOPMOST as isize,
+                    0
+                );
                 let make_window = || {
                     let window = TestWindow(CreateWindowExW(
-                        WS_EX_TOOLWINDOW, CLASS_NAME.as_ptr(), TITLE.as_ptr(), WS_POPUP,
-                        20, 20, 80, 60, std::ptr::null_mut(), std::ptr::null_mut(),
-                        GetModuleHandleW(std::ptr::null()), std::ptr::null(),
+                        WS_EX_TOOLWINDOW,
+                        CLASS_NAME.as_ptr(),
+                        TITLE.as_ptr(),
+                        WS_POPUP,
+                        20,
+                        20,
+                        80,
+                        60,
+                        std::ptr::null_mut(),
+                        std::ptr::null_mut(),
+                        GetModuleHandleW(std::ptr::null()),
+                        std::ptr::null(),
                     ));
                     assert!(!window.0.is_null());
                     window
                 };
                 let other = make_window();
-                assert_ne!(SetWindowPos(other.0, HWND_TOP, 0, 0, 0, 0,
-                    SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW), 0);
+                assert_ne!(
+                    SetWindowPos(
+                        other.0,
+                        HWND_TOP,
+                        0,
+                        0,
+                        0,
+                        0,
+                        SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW
+                    ),
+                    0
+                );
                 assert!(is_above(other.0, splash.0));
                 assert_eq!(GetForegroundWindow(), foreground);
                 drop(splash);

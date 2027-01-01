@@ -80,8 +80,7 @@ async fn perf_sqlite_phase_breakdown() {
     {
         let mut c = f.observer.acquire().await.unwrap();
         let t = Instant::now();
-        let all: Vec<sqlx::sqlite::SqliteRow> =
-            sqlx::query(SQL).fetch_all(&mut *c).await.unwrap();
+        let all: Vec<sqlx::sqlite::SqliteRow> = sqlx::query(SQL).fetch_all(&mut *c).await.unwrap();
         fetch_all_ms = ms(t.elapsed());
         let t = Instant::now();
         let mut a = 0usize;
@@ -107,7 +106,12 @@ async fn perf_sqlite_phase_breakdown() {
     let t = Instant::now();
     let outcome = f.execute(SQL, 0).await;
     let full_ms = ms(t.elapsed());
-    assert_eq!(outcome.state, ExecutionState::Succeeded, "{:?}", outcome.error);
+    assert_eq!(
+        outcome.state,
+        ExecutionState::Succeeded,
+        "{:?}",
+        outcome.error
+    );
     let total;
     {
         let result = outcome.result.as_ref().unwrap();
@@ -119,7 +123,10 @@ async fn perf_sqlite_phase_breakdown() {
 
     eprintln!("\n==== navkit SQLite 热路径基准 rows={n} cols={COLS} ====");
     eprintln!("describe(prepare)     : {describe_ms:>9.1} ms  (cols={described_cols})");
-    eprintln!("fetch-only            : {fetch_ms:>9.1} ms  ({:.0} ns/row)", fetch_ms * 1e6 / fetched as f64);
+    eprintln!(
+        "fetch-only            : {fetch_ms:>9.1} ms  ({:.0} ns/row)",
+        fetch_ms * 1e6 / fetched as f64
+    );
     eprintln!(
         "fetch+convert         : {fetch_convert_ms:>9.1} ms  ({:.0} ns/row, n={converted})",
         fetch_convert_ms * 1e6 / fetched.max(1) as f64
@@ -129,7 +136,10 @@ async fn perf_sqlite_phase_breakdown() {
         "convert-only(内存行)  : {convert_only_ms:>9.1} ms  ({:.0} ns/row, n={acc})",
         convert_only_ms * 1e6 / n as f64
     );
-    eprintln!("serde to_writer x n   : {serde_ms:>9.1} ms  ({:.0} ns/row)", serde_ms * 1e6 / n as f64);
+    eprintln!(
+        "serde to_writer x n   : {serde_ms:>9.1} ms  ({:.0} ns/row)",
+        serde_ms * 1e6 / n as f64
+    );
     eprintln!("FULL production       : {full_ms:>9.1} ms  (total={total})");
     eprintln!(
         "分工估算: raw fetch {:.0}% · convert {:.0}% · serde {:.0}% · 其它(spool/预览/编排) {:.0}%",

@@ -160,7 +160,12 @@ fn column_defs(kind: Kind) -> Vec<Vec<u8>> {
             column_def("id", TYPE_VARSTRING, 0, 1024),
             column_def("name", TYPE_VARSTRING, 0, 1024),
         ],
-        Kind::ConnId => vec![column_def("CONNECTION_ID()", TYPE_LONGLONG, FLAG_UNSIGNED, 20)],
+        Kind::ConnId => vec![column_def(
+            "CONNECTION_ID()",
+            TYPE_LONGLONG,
+            FLAG_UNSIGNED,
+            20,
+        )],
         Kind::Kill | Kind::Noop => Vec::new(),
     }
 }
@@ -208,7 +213,7 @@ fn handshake() -> Vec<u8> {
     out.extend_from_slice(&((capabilities >> 16) as u16).to_le_bytes());
     out.push(21); // auth plugin data length
     out.extend_from_slice(&[0u8; 6]); // reserved
-    // The MYSQL compatibility bit is set, so sqlx advances these 4 bytes.
+                                      // The MYSQL compatibility bit is set, so sqlx advances these 4 bytes.
     out.extend_from_slice(&[0u8; 4]);
     out.extend_from_slice(b"ijklmnopqrst"); // auth plugin data, part 2 (12 bytes)
     out.push(0); // NUL terminator
@@ -274,7 +279,8 @@ async fn data_stream(out: &mut Out<'_>, gate: &Arc<Gate>) -> io::Result<()> {
     for index in 0..page {
         let id = index.to_string();
         let name = format!("row{index}");
-        out.packet(&binary_str_row(&[id.as_str(), name.as_str()])).await?;
+        out.packet(&binary_str_row(&[id.as_str(), name.as_str()]))
+            .await?;
     }
 
     // Hold the tail until the test releases it, or until a KILL arrives.
@@ -291,18 +297,29 @@ async fn data_stream(out: &mut Out<'_>, gate: &Arc<Gate>) -> io::Result<()> {
         }
     }
     if gate.killed.load(Ordering::SeqCst) {
-        return out.packet(&err(1317, b"70100", "Query execution was interrupted")).await;
+        return out
+            .packet(&err(1317, b"70100", "Query execution was interrupted"))
+            .await;
     }
     if gate.tail == Tail::Error {
-        return out.packet(&err(2013, b"HY000", "Lost connection to MySQL server during query")).await;
+        return out
+            .packet(&err(
+                2013,
+                b"HY000",
+                "Lost connection to MySQL server during query",
+            ))
+            .await;
     }
     for index in page..total {
         if gate.killed.load(Ordering::SeqCst) {
-            return out.packet(&err(1317, b"70100", "Query execution was interrupted")).await;
+            return out
+                .packet(&err(1317, b"70100", "Query execution was interrupted"))
+                .await;
         }
         let id = index.to_string();
         let name = format!("row{index}");
-        out.packet(&binary_str_row(&[id.as_str(), name.as_str()])).await?;
+        out.packet(&binary_str_row(&[id.as_str(), name.as_str()]))
+            .await?;
     }
     out.packet(&eof()).await
 }
@@ -383,7 +400,8 @@ async fn handle_conn(mut stream: TcpStream, gate: Arc<Gate>) -> io::Result<()> {
                 next_statement_id = next_statement_id.wrapping_add(1);
                 statements.insert(statement_id, kind);
                 let mut out = Out::new(&mut stream, client_sequence.wrapping_add(1));
-                out.packet(&prepare_ok(statement_id, kind.columns())).await?;
+                out.packet(&prepare_ok(statement_id, kind.columns()))
+                    .await?;
                 if kind.columns() > 0 {
                     for def in column_defs(kind) {
                         out.packet(&def).await?;
@@ -521,15 +539,15 @@ fn spawn_worker(
     tokio::spawn(async move {
         let db = Db::Mysql(pool);
         let kind = DbKind::of("mysql");
-        let (result, confirmed) = crate::dbkit::execution::run(&db, &kind, SQL, &entry, false).await;
+        let (result, confirmed) =
+            crate::dbkit::execution::run(&db, &kind, SQL, &entry, false).await;
         entry.finish(result, confirmed, false)
     })
 }
 
 #[tokio::test]
 async fn stream_first_page_then_full_spool_last_row_is_exact() {
-    let (port, server, _gate, release_tx) =
-        start_mock(TOTAL_ROWS, PAGE_ROWS, Tail::Complete).await;
+    let (port, server, _gate, release_tx) = start_mock(TOTAL_ROWS, PAGE_ROWS, Tail::Complete).await;
     let pool = connect_pool(port).await;
     let (_registry, entry, progress, spool) = make_entry(PAGE_ROWS, SQL);
     let worker = spawn_worker(entry.clone(), pool.clone());
@@ -538,15 +556,15 @@ async fn stream_first_page_then_full_spool_last_row_is_exact() {
         .await
         .expect("preview did not arrive before the timeout");
     assert_eq!(first.status.state, ExecutionState::Running);
-    assert!(first.outcome.is_none(), "preview must arrive before the receipt");
+    assert!(
+        first.outcome.is_none(),
+        "preview must arrive before the receipt"
+    );
     let preview = first.preview.expect("preview at the page boundary");
     assert!(preview.provisional);
     assert_eq!(preview.rows.len(), PAGE_ROWS);
     assert_eq!(preview.observed_rows, PAGE_ROWS as u64);
-    assert_eq!(
-        preview.rows[0],
-        vec![Some("0".into()), Some("row0".into())]
-    );
+    assert_eq!(preview.rows[0], vec![Some("0".into()), Some("row0".into())]);
     assert!(preview.spool_id.is_some(), "preview names the same spool");
 
     release_tx.send(()).expect("release the mock tail");
@@ -554,14 +572,21 @@ async fn stream_first_page_then_full_spool_last_row_is_exact() {
         .await
         .expect("streaming worker did not settle")
         .expect("streaming worker panicked");
-    assert_eq!(outcome.state, ExecutionState::Succeeded, "{:?}", outcome.error);
+    assert_eq!(
+        outcome.state,
+        ExecutionState::Succeeded,
+        "{:?}",
+        outcome.error
+    );
     assert!(!outcome.resources_pending);
 
     let snapshot = progress.snapshot(&entry);
     assert!(snapshot.preview.is_none());
     let receipt = snapshot.outcome.expect("final receipt");
     assert!(
-        receipt.result.expect("receipt result").sets[0].rows.is_empty(),
+        receipt.result.expect("receipt result").sets[0]
+            .rows
+            .is_empty(),
         "the published receipt must not retain preview rows"
     );
 
@@ -605,15 +630,23 @@ async fn stream_late_server_error_fails_and_revokes_spool() {
     assert!(!outcome.resources_pending);
 
     let snapshot = progress.snapshot(&entry);
-    assert!(snapshot.preview.is_none(), "failure revokes the provisional preview");
+    assert!(
+        snapshot.preview.is_none(),
+        "failure revokes the provisional preview"
+    );
     assert!(snapshot.outcome.is_some());
     assert!(
         !crate::dbkit::query_spool::exists(&spool.id),
         "failed execution must drop the spool"
     );
 
-    let set = spool.set(0).expect("set is still reachable through this arc");
-    assert!(set.ensure_complete().is_err(), "failed spool cannot be exported");
+    let set = spool
+        .set(0)
+        .expect("set is still reachable through this arc");
+    assert!(
+        set.ensure_complete().is_err(),
+        "failed spool cannot be exported"
+    );
     assert!(set.fetch(0, 1).is_err(), "failed spool cannot be paged");
 
     pool.close().await;
@@ -639,7 +672,12 @@ async fn stream_cancel_after_preview_uses_targeted_kill_query() {
         .await
         .expect("cancelled worker did not settle")
         .expect("cancelled worker panicked");
-    assert_eq!(outcome.state, ExecutionState::Cancelled, "{:?}", outcome.error);
+    assert_eq!(
+        outcome.state,
+        ExecutionState::Cancelled,
+        "{:?}",
+        outcome.error
+    );
     assert!(
         !crate::dbkit::query_spool::exists(&spool.id),
         "cancelled execution must drop the spool"
@@ -658,7 +696,8 @@ async fn stream_cancel_after_preview_uses_targeted_kill_query() {
 #[tokio::test]
 #[ignore = "requires dedicated NAVKIT_EXECUTION_MYSQL_URL; never counted as offline coverage"]
 async fn live_mysql_streaming_is_env_gated_and_read_only() {
-    let url = std::env::var("NAVKIT_EXECUTION_MYSQL_URL").expect("dedicated NAVKIT_EXECUTION_MYSQL_URL is required");
+    let url = std::env::var("NAVKIT_EXECUTION_MYSQL_URL")
+        .expect("dedicated NAVKIT_EXECUTION_MYSQL_URL is required");
     let options: MySqlConnectOptions = url
         .parse()
         .expect("NAVKIT_EXECUTION_MYSQL_URL must be a valid MySQL URL");
@@ -676,7 +715,9 @@ async fn live_mysql_streaming_is_env_gated_and_read_only() {
     let snapshot = tokio::time::timeout(Duration::from_secs(30), progress.wait_first(&entry))
         .await
         .expect("live stream did not settle");
-    let settled = snapshot.outcome.or_else(|| progress.snapshot(&entry).outcome);
+    let settled = snapshot
+        .outcome
+        .or_else(|| progress.snapshot(&entry).outcome);
     assert!(
         settled.is_some(),
         "live streaming must reach a terminal receipt, not a provisional preview"

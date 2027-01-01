@@ -4,8 +4,8 @@ use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{BufRead, BufReader, BufWriter, Write};
 use std::path::Path;
-use std::sync::{Arc, OnceLock};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
 
 use anyhow::{anyhow, bail, Context, Result};
 use serde::{Deserialize, Serialize};
@@ -15,23 +15,37 @@ use crate::dbkit::models::Protocol;
 use crate::dbkit::transfer_stream::{CsvStream, JsonStream, TransferLimits};
 use futures::TryStreamExt;
 
-#[path = "transfer_output.rs"] mod transfer_output;
-#[path = "transfer_sql_batch.rs"] mod transfer_sql_batch;
-#[path = "transfer_export_cursor.rs"] mod transfer_export_cursor;
-#[path = "transfer_archery_query.rs"] mod transfer_archery_query;
+#[path = "transfer_archery_query.rs"]
+mod transfer_archery_query;
+#[path = "transfer_export_cursor.rs"]
+mod transfer_export_cursor;
+#[path = "transfer_output.rs"]
+mod transfer_output;
+#[path = "transfer_sql_batch.rs"]
+mod transfer_sql_batch;
 pub(crate) use transfer_archery_query::export as export_archery_query;
-#[path = "transfer_json_row.rs"] mod transfer_json_row;
-#[path = "transfer_sql_reader.rs"] mod transfer_sql_reader;
-#[path = "transfer_restore_stream.rs"] mod transfer_restore_stream;
-#[path = "transfer_import_batch.rs"] mod transfer_import_batch;
-#[path = "transfer_pg_copy.rs"] mod transfer_pg_copy;
-#[path = "transfer_preview.rs"] mod transfer_preview;
-#[path = "transfer_backup_snapshot.rs"] mod transfer_backup_snapshot;
-#[path = "transfer_backup_native.rs"] mod transfer_backup_native;
-#[path = "transfer_admission.rs"] mod transfer_admission;
+#[path = "transfer_admission.rs"]
+mod transfer_admission;
+#[path = "transfer_backup_native.rs"]
+mod transfer_backup_native;
+#[path = "transfer_backup_snapshot.rs"]
+mod transfer_backup_snapshot;
+#[path = "transfer_import_batch.rs"]
+mod transfer_import_batch;
+#[path = "transfer_json_row.rs"]
+mod transfer_json_row;
+#[path = "transfer_pg_copy.rs"]
+mod transfer_pg_copy;
+#[path = "transfer_preview.rs"]
+mod transfer_preview;
+#[path = "transfer_restore_stream.rs"]
+mod transfer_restore_stream;
+#[path = "transfer_sql_reader.rs"]
+mod transfer_sql_reader;
 pub use transfer_admission::TransferAdmissionProfile;
 #[cfg(test)]
-#[path = "transfer_admission_task_tests.rs"] mod transfer_admission_task_tests;
+#[path = "transfer_admission_task_tests.rs"]
+mod transfer_admission_task_tests;
 use transfer_output::{FileEncoder, StagedOutput};
 use transfer_sql_reader::PreparedScript;
 
@@ -45,7 +59,11 @@ pub(super) struct UnsupportedExportValue {
 }
 impl std::fmt::Display for UnsupportedExportValue {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(formatter, "导出列 {}（{}）尚不能无损解码，未将非 NULL 值伪造为 NULL", self.column, self.data_type)
+        write!(
+            formatter,
+            "导出列 {}（{}）尚不能无损解码，未将非 NULL 值伪造为 NULL",
+            self.column, self.data_type
+        )
     }
 }
 impl std::error::Error for UnsupportedExportValue {}
@@ -60,14 +78,18 @@ pub struct DumpDatabaseReport {
 /// 按编码解码文件内容（支持 utf-8 / gbk / latin1）。
 fn read_text(path: &str, encoding: &str) -> Result<String> {
     let meta = std::fs::metadata(path).with_context(|| format!("无法打开文件: {}", path))?;
-    if !meta.is_file() || meta.len() > 256 * 1024 * 1024 { bail!("导入文件必须是普通文件且不超过 256 MiB"); }
+    if !meta.is_file() || meta.len() > 256 * 1024 * 1024 {
+        bail!("导入文件必须是普通文件且不超过 256 MiB");
+    }
     let bytes = std::fs::read(path)?;
     let enc = text_encoding(encoding)?;
     if encoding.eq_ignore_ascii_case("latin1") || encoding.eq_ignore_ascii_case("iso-8859-1") {
         return Ok(bytes.iter().map(|b| char::from(*b)).collect());
     }
     let (text, _, errors) = enc.decode(&bytes);
-    if errors { bail!("文件包含无效的 {} 字节，请选择正确编码", encoding); }
+    if errors {
+        bail!("文件包含无效的 {} 字节，请选择正确编码", encoding);
+    }
     Ok(text.trim_start_matches('\u{feff}').to_string())
 }
 
@@ -84,9 +106,11 @@ fn text_encoding(encoding: &str) -> Result<&'static encoding_rs::Encoding> {
 
 fn write_text(path: &str, encoding: &str, content: &str) -> Result<()> {
     ensure_writable(path)?;
-    let stage=StagedOutput::new(path)?;let mut writer=stage.encoder(encoding)?;
-    writer.write_all(content.as_bytes())?;writer.finish()?.get_ref().sync_all()?;
-    stage.publish(||Ok(()))
+    let stage = StagedOutput::new(path)?;
+    let mut writer = stage.encoder(encoding)?;
+    writer.write_all(content.as_bytes())?;
+    writer.finish()?.get_ref().sync_all()?;
+    stage.publish(|| Ok(()))
 }
 
 /// CSV 字段转义。
@@ -112,9 +136,13 @@ fn csv_cell(value: Option<&str>, delimiter: char) -> String {
 }
 
 fn csv_value(value: String) -> Option<String> {
-    if value == "\\N" { None }
-    else if value.starts_with("\\\\") { Some(value[1..].to_owned()) }
-    else { Some(value) }
+    if value == "\\N" {
+        None
+    } else if value.starts_with("\\\\") {
+        Some(value[1..].to_owned())
+    } else {
+        Some(value)
+    }
 }
 
 /// 导出表数据为 CSV。
@@ -127,7 +155,9 @@ pub fn export_csv(
     has_header: bool,
 ) -> Result<u64> {
     validate_names(names)?;
-    if rows.iter().any(|r| r.len() != names.len()) { bail!("导出行的列数与表头不一致"); }
+    if rows.iter().any(|r| r.len() != names.len()) {
+        bail!("导出行的列数与表头不一致");
+    }
     let delim = validate_delimiter(delimiter)?;
     let mut out = String::new();
     if has_header {
@@ -137,10 +167,7 @@ pub fn export_csv(
     }
     let mut count = 0u64;
     for row in rows {
-        let cells: Vec<String> = row
-            .iter()
-            .map(|v| csv_cell(v.as_deref(), delim))
-            .collect();
+        let cells: Vec<String> = row.iter().map(|v| csv_cell(v.as_deref(), delim)).collect();
         out.push_str(&cells.join(&delim.to_string()));
         out.push_str("\r\n");
         count += 1;
@@ -182,18 +209,42 @@ pub fn export_sql(
 ) -> Result<u64> {
     export_sql_typed(path, &kind, schema, table, names, rows, &[], encoding)
 }
-pub fn export_sql_typed(path: &str, kind: &DbKind, schema: &str, table: &str, names: &[String], rows: &[Vec<Option<String>>], types: &[String], encoding: &str) -> Result<u64> {
+pub fn export_sql_typed(
+    path: &str,
+    kind: &DbKind,
+    schema: &str,
+    table: &str,
+    names: &[String],
+    rows: &[Vec<Option<String>>],
+    types: &[String],
+    encoding: &str,
+) -> Result<u64> {
     validate_names(names)?;
-    if rows.iter().any(|r| r.len() != names.len()) { bail!("导出行列数不一致"); }
+    if rows.iter().any(|r| r.len() != names.len()) {
+        bail!("导出行列数不一致");
+    }
     let full = qualified(kind, schema, table);
-    let cols = names.iter().map(|n| quote_ident(kind, n)).collect::<Vec<_>>().join(", ");
+    let cols = names
+        .iter()
+        .map(|n| quote_ident(kind, n))
+        .collect::<Vec<_>>()
+        .join(", ");
     let mut out = String::new();
     for row in rows {
-        let vals = row.iter().enumerate().map(|(i, v)| {
-            let ty = types.get(i).map(String::as_str).unwrap_or("TEXT");
-            crate::dbkit::sync::value_sql(v.as_deref(), kind, ty, ty)
-        }).collect::<Result<Vec<_>>>()?;
-        out.push_str(&format!("INSERT INTO {} ({}) VALUES ({});\r\n", full, cols, vals.join(", ")));
+        let vals = row
+            .iter()
+            .enumerate()
+            .map(|(i, v)| {
+                let ty = types.get(i).map(String::as_str).unwrap_or("TEXT");
+                crate::dbkit::sync::value_sql(v.as_deref(), kind, ty, ty)
+            })
+            .collect::<Result<Vec<_>>>()?;
+        out.push_str(&format!(
+            "INSERT INTO {} ({}) VALUES ({});\r\n",
+            full,
+            cols,
+            vals.join(", ")
+        ));
     }
     write_text(path, encoding, &out)?;
     Ok(rows.len() as u64)
@@ -203,23 +254,23 @@ pub fn export_sql_typed(path: &str, kind: &DbKind, schema: &str, table: &str, na
 pub async fn import_csv(db: &Db, kind: DbKind, opts: &ImportOptions) -> Result<u64> {
     let __sql_history_context = crate::dbkit::sql_history::db_context(db);
     crate::dbkit::sql_history::scope(__sql_history_context, async {
-    run_import_data(db, &kind, opts, &[], None).await
-
-    }).await
+        run_import_data(db, &kind, opts, &[], None).await
+    })
+    .await
 }
 pub async fn import_json(db: &Db, kind: DbKind, opts: &ImportOptions) -> Result<u64> {
     let __sql_history_context = crate::dbkit::sql_history::db_context(db);
     crate::dbkit::sql_history::scope(__sql_history_context, async {
-    run_import_data(db, &kind, opts, &[], None).await
-
-    }).await
+        run_import_data(db, &kind, opts, &[], None).await
+    })
+    .await
 }
 pub async fn import_sql(db: &Db, kind: DbKind, opts: &ImportOptions) -> Result<u64> {
     let __sql_history_context = crate::dbkit::sql_history::db_context(db);
     crate::dbkit::sql_history::scope(__sql_history_context, async {
-    run_import_data(db, &kind, opts, &[], None).await
-
-    }).await
+        run_import_data(db, &kind, opts, &[], None).await
+    })
+    .await
 }
 
 /// 数据传输：把源表的结构与数据复制到目标。
@@ -231,28 +282,43 @@ pub async fn transfer(
     opts: &TransferOptions,
 ) -> Result<u64> {
     let mode = match (opts.copy_structure, opts.copy_data) {
-        (true, true) => "both", (true, false) => "structure", (false, true) => "data",
+        (true, true) => "both",
+        (true, false) => "structure",
+        (false, true) => "data",
         _ => bail!("至少选择同步结构或同步数据"),
     };
     let sync_opts = crate::dbkit::sync::SyncOptions {
-        task_id: None, source_connection: opts.source_connection.clone(),
-        source_schema: opts.source_schema.clone(), source_table: opts.source_table.clone(),
-        target_connection: opts.target_connection.clone(), target_schema: opts.target_schema.clone(),
-        target_table: opts.target_table.clone(), mode: mode.into(),
-        write_mode: if opts.drop_existing { "recreate" } else { "append" }.into(),
-        sync_mode: "full".into(), incremental_update: false,
-        create_target: opts.create_target, columns: vec![], key_columns: Vec::new(), delete_missing: false,
+        task_id: None,
+        source_connection: opts.source_connection.clone(),
+        source_schema: opts.source_schema.clone(),
+        source_table: opts.source_table.clone(),
+        target_connection: opts.target_connection.clone(),
+        target_schema: opts.target_schema.clone(),
+        target_table: opts.target_table.clone(),
+        mode: mode.into(),
+        write_mode: if opts.drop_existing {
+            "recreate"
+        } else {
+            "append"
+        }
+        .into(),
+        sync_mode: "full".into(),
+        incremental_update: false,
+        create_target: opts.create_target,
+        columns: vec![],
+        key_columns: Vec::new(),
+        delete_missing: false,
         where_clause: opts.where_clause.clone(),
     };
-    Ok(crate::dbkit::sync::synchronize(source, source_kind, target, target_kind, &sync_opts).await?.rows)
+    Ok(
+        crate::dbkit::sync::synchronize(source, source_kind, target, target_kind, &sync_opts)
+            .await?
+            .rows,
+    )
 }
 
 /// 生成 SQL 转储文件。
-pub async fn dump(
-    db: &Db,
-    kind: &DbKind,
-    opts: &DumpOptions,
-) -> Result<u64> {
+pub async fn dump(db: &Db, kind: &DbKind, opts: &DumpOptions) -> Result<u64> {
     let __sql_history_context = crate::dbkit::sql_history::db_context(db);
     crate::dbkit::sql_history::scope(__sql_history_context, async {
     if opts.structure_only && opts.data_only { bail!("仅结构与仅数据不能同时选择"); }
@@ -378,7 +444,19 @@ pub async fn dump_database(
     path: &str,
     comment: &str,
 ) -> Result<(u64, u64)> {
-    let report = dump_database_with_policy(db, kind, schema, tables, routines, include_structure, include_data, path, comment, false).await?;
+    let report = dump_database_with_policy(
+        db,
+        kind,
+        schema,
+        tables,
+        routines,
+        include_structure,
+        include_data,
+        path,
+        comment,
+        false,
+    )
+    .await?;
     Ok((report.rows, report.bytes))
 }
 
@@ -396,54 +474,129 @@ pub async fn dump_database_with_policy(
 ) -> Result<DumpDatabaseReport> {
     let __sql_history_context = crate::dbkit::sql_history::db_context(db);
     crate::dbkit::sql_history::scope(__sql_history_context, async {
-    if let Db::Sqlite(pool) = db {
-        // Explicit main namespace only; preserve other existing protocol/options
-        // rather than pretending their per-table sessions share this snapshot.
-        if matches!(schema,""|"main") && routines.is_empty() {
-            let file: String = crate::dbkit::sql_history::query_scalar("SELECT file FROM pragma_database_list WHERE name='main'").fetch_one(pool).await?;
-            // A private memory DB cannot be reopened as a dedicated snapshot.
-            // Keep its existing path instead of publishing an empty second DB.
-            if !file.is_empty() {
-                protect_database_path(db,path).await?;
-                return transfer_backup_snapshot::run(pool,kind,schema,tables,include_structure,include_data,path,comment,skip_incompatible_tables).await;
+        if let Db::Sqlite(pool) = db {
+            // Explicit main namespace only; preserve other existing protocol/options
+            // rather than pretending their per-table sessions share this snapshot.
+            if matches!(schema, "" | "main") && routines.is_empty() {
+                let file: String = crate::dbkit::sql_history::query_scalar(
+                    "SELECT file FROM pragma_database_list WHERE name='main'",
+                )
+                .fetch_one(pool)
+                .await?;
+                // A private memory DB cannot be reopened as a dedicated snapshot.
+                // Keep its existing path instead of publishing an empty second DB.
+                if !file.is_empty() {
+                    protect_database_path(db, path).await?;
+                    return transfer_backup_snapshot::run(
+                        pool,
+                        kind,
+                        schema,
+                        tables,
+                        include_structure,
+                        include_data,
+                        path,
+                        comment,
+                        skip_incompatible_tables,
+                    )
+                    .await;
+                }
             }
         }
-    }
-    ensure_writable(path)?;
-    let stage = StagedOutput::new(path)?;
-    let report = dump_database_to_stage(db,kind,schema,tables,routines,include_structure,include_data,comment,skip_incompatible_tables,&stage).await?;
-    stage.publish(||Ok(()))?;
-    Ok(report)
-    }).await
+        ensure_writable(path)?;
+        let stage = StagedOutput::new(path)?;
+        let report = dump_database_to_stage(
+            db,
+            kind,
+            schema,
+            tables,
+            routines,
+            include_structure,
+            include_data,
+            comment,
+            skip_incompatible_tables,
+            &stage,
+        )
+        .await?;
+        stage.publish(|| Ok(()))?;
+        Ok(report)
+    })
+    .await
 }
 
 /// Explicit native task-level consistency; missing/compat preserves the existing public API and SQLite branch.
 pub async fn dump_database_with_consistency(
-    db: &Db, kind: &DbKind, schema: &str, tables: &[String], routines: &[String],
-    include_structure: bool, include_data: bool, path: &str, comment: &str,
-    skip_incompatible_tables: bool, source_consistency: Option<&str>,
+    db: &Db,
+    kind: &DbKind,
+    schema: &str,
+    tables: &[String],
+    routines: &[String],
+    include_structure: bool,
+    include_data: bool,
+    path: &str,
+    comment: &str,
+    skip_incompatible_tables: bool,
+    source_consistency: Option<&str>,
 ) -> Result<DumpDatabaseReport> {
-    let mode = transfer_backup_native::mode(kind,source_consistency)?;
+    let mode = transfer_backup_native::mode(kind, source_consistency)?;
     if mode == transfer_backup_native::Mode::Compat {
-        return dump_database_with_policy(db,kind,schema,tables,routines,include_structure,include_data,path,comment,skip_incompatible_tables).await;
+        return dump_database_with_policy(
+            db,
+            kind,
+            schema,
+            tables,
+            routines,
+            include_structure,
+            include_data,
+            path,
+            comment,
+            skip_incompatible_tables,
+        )
+        .await;
     }
     let context = crate::dbkit::sql_history::db_context(db);
-    crate::dbkit::sql_history::scope(context,transfer_backup_native::run(db,kind,schema,tables,routines,include_structure,include_data,path,comment,skip_incompatible_tables,mode)).await
+    crate::dbkit::sql_history::scope(
+        context,
+        transfer_backup_native::run(
+            db,
+            kind,
+            schema,
+            tables,
+            routines,
+            include_structure,
+            include_data,
+            path,
+            comment,
+            skip_incompatible_tables,
+            mode,
+        ),
+    )
+    .await
 }
 
 /// Common legacy DDL/typed-value writer: write + sync only, never publish a native session's stage.
 async fn dump_database_to_stage(
-    db: &Db, kind: &DbKind, schema: &str, tables: &[String], routines: &[String],
-    include_structure: bool, include_data: bool, comment: &str,
-    skip_incompatible_tables: bool, stage: &StagedOutput,
+    db: &Db,
+    kind: &DbKind,
+    schema: &str,
+    tables: &[String],
+    routines: &[String],
+    include_structure: bool,
+    include_data: bool,
+    comment: &str,
+    skip_incompatible_tables: bool,
+    stage: &StagedOutput,
 ) -> Result<DumpDatabaseReport> {
     let all = crate::dbkit::schema::list_tables(db, kind.clone(), schema).await?;
     let wanted: Vec<&(String, crate::dbkit::models::ObjectType)> = if tables.is_empty() {
         // 表在前、视图在后，保证还原顺序
-        let mut t: Vec<&(String, crate::dbkit::models::ObjectType)> =
-            all.iter().filter(|(_, ty)| *ty == crate::dbkit::models::ObjectType::Table).collect();
-        let v: Vec<&(String, crate::dbkit::models::ObjectType)> =
-            all.iter().filter(|(_, ty)| *ty != crate::dbkit::models::ObjectType::Table).collect();
+        let mut t: Vec<&(String, crate::dbkit::models::ObjectType)> = all
+            .iter()
+            .filter(|(_, ty)| *ty == crate::dbkit::models::ObjectType::Table)
+            .collect();
+        let v: Vec<&(String, crate::dbkit::models::ObjectType)> = all
+            .iter()
+            .filter(|(_, ty)| *ty != crate::dbkit::models::ObjectType::Table)
+            .collect();
         t.extend(v);
         t
     } else {
@@ -452,7 +605,7 @@ async fn dump_database_to_stage(
             .collect()
     };
 
-    let mut w=stage.encoder("utf8")?;
+    let mut w = stage.encoder("utf8")?;
     let mut bytes = 0u64;
     let mut rows_total = 0u64;
     let mut warnings = Vec::new();
@@ -484,7 +637,9 @@ async fn dump_database_to_stage(
         crate::dbkit::models::Protocol::Postgres => {
             head.push_str("SET session_replication_role = replica;\r\n\r\n")
         }
-        crate::dbkit::models::Protocol::Sqlite => head.push_str("PRAGMA foreign_keys = OFF;\r\n\r\n"),
+        crate::dbkit::models::Protocol::Sqlite => {
+            head.push_str("PRAGMA foreign_keys = OFF;\r\n\r\n")
+        }
         // ClickHouse / 达梦 / Hive 无外键守卫语法
         crate::dbkit::models::Protocol::Clickhouse | crate::dbkit::models::Protocol::Odbc => {}
     }
@@ -511,17 +666,35 @@ async fn dump_database_to_stage(
                     if is_view { "视图" } else { "表" },
                     name
                 ));
-                if is_view {chunk.push_str("-- 真实视图定义：还原前请先具备依赖对象；不向视图生成 INSERT。\r\n");}
-                if is_view && kind.protocol()==Protocol::Mssql {
-                    let identity=crate::dbkit::object_identity::SqlServerObject::parse(schema,name)?;
-                    chunk.push_str(&format!("USE {};\r\nGO\r\nDROP VIEW IF EXISTS {}.{};\r\nGO\r\n",quote_ident(kind,&identity.catalog),quote_ident(kind,&identity.schema),quote_ident(kind,&identity.name)));
-                }else{chunk.push_str(&format!("DROP {} IF EXISTS {};\r\n",if is_view{"VIEW"}else{"TABLE"},full));}
+                if is_view {
+                    chunk.push_str(
+                        "-- 真实视图定义：还原前请先具备依赖对象；不向视图生成 INSERT。\r\n",
+                    );
+                }
+                if is_view && kind.protocol() == Protocol::Mssql {
+                    let identity =
+                        crate::dbkit::object_identity::SqlServerObject::parse(schema, name)?;
+                    chunk.push_str(&format!(
+                        "USE {};\r\nGO\r\nDROP VIEW IF EXISTS {}.{};\r\nGO\r\n",
+                        quote_ident(kind, &identity.catalog),
+                        quote_ident(kind, &identity.schema),
+                        quote_ident(kind, &identity.name)
+                    ));
+                } else {
+                    chunk.push_str(&format!(
+                        "DROP {} IF EXISTS {};\r\n",
+                        if is_view { "VIEW" } else { "TABLE" },
+                        full
+                    ));
+                }
                 chunk.push_str(&sql);
                 if !sql.trim_end().ends_with(';') {
                     chunk.push(';');
                 }
                 chunk.push_str("\r\n\r\n");
-                if is_view && kind.protocol()==Protocol::Mssql {chunk.push_str("GO\r\n");}
+                if is_view && kind.protocol() == Protocol::Mssql {
+                    chunk.push_str("GO\r\n");
+                }
                 w.write_all(chunk.as_bytes())?;
                 bytes += chunk.len() as u64;
             }
@@ -531,15 +704,33 @@ async fn dump_database_to_stage(
             // try_clone 与原 writer 共享文件位置；先排空结构缓冲，再由游标接续写入。
             w.flush()?;
             let before = stage.file_clone()?.metadata()?.len();
-            let rows = match transfer_export_cursor::append_dump_data_to_schema(db, kind, schema, name, &stage, if kind.is_mysql_family() { Some("") } else { None }).await {
+            let rows = match transfer_export_cursor::append_dump_data_to_schema(
+                db,
+                kind,
+                schema,
+                name,
+                &stage,
+                if kind.is_mysql_family() {
+                    Some("")
+                } else {
+                    None
+                },
+            )
+            .await
+            {
                 Ok(rows) => rows,
-                Err(error) if skip_incompatible_tables
-                    && error.downcast_ref::<UnsupportedExportValue>().is_some()
-                    && !format!("{error:#}").contains("TRANSFER_EFFECTS_UNKNOWN") => {
+                Err(error)
+                    if skip_incompatible_tables
+                        && error.downcast_ref::<UnsupportedExportValue>().is_some()
+                        && !format!("{error:#}").contains("TRANSFER_EFFECTS_UNKNOWN") =>
+                {
                     // 撤回本表已写入的结构和数据，避免留下无数据的半表；之后由本 writer 续写警告。
                     rollback_dump_table(&stage, table_start)?;
                     bytes = table_start;
-                    let warning = format!("已跳过表 {}：{}。其依赖的视图、例程和外键可能需要手动调整", name, error);
+                    let warning = format!(
+                        "已跳过表 {}：{}。其依赖的视图、例程和外键可能需要手动调整",
+                        name, error
+                    );
                     let line = format!("-- 警告：{}\r\n", warning.replace(['\r', '\n'], " "));
                     w.write_all(line.as_bytes())?;
                     bytes += line.len() as u64;
@@ -548,9 +739,18 @@ async fn dump_database_to_stage(
                 }
                 Err(error) => return Err(error),
             };
-            let added = stage.file_clone()?.metadata()?.len().checked_sub(before).ok_or_else(|| anyhow!("转储 stage 长度发生倒退"))?;
-            bytes = bytes.checked_add(added).ok_or_else(|| anyhow!("转储文件长度溢出"))?;
-            rows_total = rows_total.checked_add(rows).ok_or_else(|| anyhow!("转储行数溢出"))?;
+            let added = stage
+                .file_clone()?
+                .metadata()?
+                .len()
+                .checked_sub(before)
+                .ok_or_else(|| anyhow!("转储 stage 长度发生倒退"))?;
+            bytes = bytes
+                .checked_add(added)
+                .ok_or_else(|| anyhow!("转储文件长度溢出"))?;
+            rows_total = rows_total
+                .checked_add(rows)
+                .ok_or_else(|| anyhow!("转储行数溢出"))?;
             w.write_all(b"\r\n")?;
             bytes += 2;
         }
@@ -559,8 +759,12 @@ async fn dump_database_to_stage(
     // 例程身份先查真实目录；重复的名字只导出一次，同名函数/过程各自导出。
     let mut exported_routines = HashSet::new();
     for name in routines {
-        if name.is_empty() { bail!("ROUTINE_NAME_INVALID: 备份选择包含空例程名"); }
-        if !exported_routines.insert(name) { continue; }
+        if name.is_empty() {
+            bail!("ROUTINE_NAME_INVALID: 备份选择包含空例程名");
+        }
+        if !exported_routines.insert(name) {
+            continue;
+        }
         for (keyword, ddl) in routine_ddls(db, kind, schema, name).await? {
             let chunk = routine_dump_chunk(kind, schema, name, &keyword, &ddl)?;
             w.write_all(chunk.as_bytes())?;
@@ -586,7 +790,11 @@ async fn dump_database_to_stage(
     bytes += tail.len() as u64;
     w.finish()?.get_ref().sync_all()?;
 
-    Ok(DumpDatabaseReport { rows: rows_total, bytes, warnings })
+    Ok(DumpDatabaseReport {
+        rows: rows_total,
+        bytes,
+        warnings,
+    })
 }
 
 fn rollback_dump_table(stage: &StagedOutput, start: u64) -> Result<()> {
@@ -598,7 +806,12 @@ fn rollback_dump_table(stage: &StagedOutput, start: u64) -> Result<()> {
 }
 
 /// 取例程真实类型与定义；不存在/权限错误绝不当成成功的空备份。
-async fn routine_ddls(db: &Db, kind: &DbKind, schema: &str, name: &str) -> Result<Vec<(String, String)>> {
+async fn routine_ddls(
+    db: &Db,
+    kind: &DbKind,
+    schema: &str,
+    name: &str,
+) -> Result<Vec<(String, String)>> {
     let __sql_history_context = crate::dbkit::sql_history::db_context(db);
     crate::dbkit::sql_history::scope(__sql_history_context, async {
     match db {
@@ -619,25 +832,55 @@ async fn routine_ddls(db: &Db, kind: &DbKind, schema: &str, name: &str) -> Resul
     }).await
 }
 
-fn routine_dump_chunk(kind: &DbKind, schema: &str, name: &str, keyword: &str, ddl: &str) -> Result<String> {
+fn routine_dump_chunk(
+    kind: &DbKind,
+    schema: &str,
+    name: &str,
+    keyword: &str,
+    ddl: &str,
+) -> Result<String> {
     let routine = crate::dbkit::mysql_routines::RoutineKind::parse(keyword)?;
-    if ddl.trim().is_empty() { bail!("ROUTINE_DEFINITION_UNREADABLE: 不允许生成空例程备份"); }
-    let mut chunk = format!("-- ---------------- 例程 {} ----------------\r\nDROP {} IF EXISTS {};\r\n", name.replace(['\r','\n'], " "), routine.keyword(), qualified(kind, schema, name));
+    if ddl.trim().is_empty() {
+        bail!("ROUTINE_DEFINITION_UNREADABLE: 不允许生成空例程备份");
+    }
+    let mut chunk = format!(
+        "-- ---------------- 例程 {} ----------------\r\nDROP {} IF EXISTS {};\r\n",
+        name.replace(['\r', '\n'], " "),
+        routine.keyword(),
+        qualified(kind, schema, name)
+    );
     if kind.is_mysql_family() {
         // BEGIN/END 的内部分号不是分句边界；只用不出现在正文中的标点 delimiter，兼容客户端与还原词法器。
         let mut n = 0u64;
         let delimiter = loop {
-            let alphabet = b"!$%&?@^"; let mut ordinal = n; let mut suffix = String::new();
-            loop { suffix.push(alphabet[(ordinal % alphabet.len() as u64) as usize] as char); ordinal /= alphabet.len() as u64; if ordinal == 0 { break; } }
+            let alphabet = b"!$%&?@^";
+            let mut ordinal = n;
+            let mut suffix = String::new();
+            loop {
+                suffix.push(alphabet[(ordinal % alphabet.len() as u64) as usize] as char);
+                ordinal /= alphabet.len() as u64;
+                if ordinal == 0 {
+                    break;
+                }
+            }
             let value = format!("$${suffix}$$");
-            if value.len() > 16 { bail!("ROUTINE_DELIMITER_UNAVAILABLE: 无法生成有界、无冲突的例程分隔符"); }
-            if !ddl.contains(&value) { break value; } n += 1;
+            if value.len() > 16 {
+                bail!("ROUTINE_DELIMITER_UNAVAILABLE: 无法生成有界、无冲突的例程分隔符");
+            }
+            if !ddl.contains(&value) {
+                break value;
+            }
+            n += 1;
         };
         let statement = ddl.trim_end().strip_suffix(';').unwrap_or(ddl.trim_end());
-        chunk.push_str(&format!("DELIMITER {delimiter}\r\n{statement}{delimiter}\r\nDELIMITER ;\r\n\r\n"));
+        chunk.push_str(&format!(
+            "DELIMITER {delimiter}\r\n{statement}{delimiter}\r\nDELIMITER ;\r\n\r\n"
+        ));
     } else {
         chunk.push_str(ddl);
-        if !ddl.trim_end().ends_with(';') { chunk.push(';'); }
+        if !ddl.trim_end().ends_with(';') {
+            chunk.push(';');
+        }
         chunk.push_str("\r\n\r\n");
     }
     Ok(chunk)
@@ -645,15 +888,37 @@ fn routine_dump_chunk(kind: &DbKind, schema: &str, name: &str, keyword: &str, dd
 
 #[cfg(test)]
 mod routine_dump_tests {
-    use super::*;
     use super::transfer_sql_reader::{ScriptDialect, SqlStatementReader};
+    use super::*;
     #[test]
     fn mysql_function_and_compound_procedure_are_complete_restore_statements() {
-        for (word, ddl) in [("FUNCTION", "CREATE FUNCTION fn_add10(x INT) RETURNS INT DETERMINISTIC RETURN x + 10"), ("PROCEDURE", "CREATE PROCEDURE p() BEGIN SELECT 'a;b'; SELECT 2; END;")] {
-            let text = routine_dump_chunk(&DbKind::of("mysql"), "test", "fixture", word, ddl).unwrap();
-            let mut parser = SqlStatementReader::new(std::io::Cursor::new(text), ScriptDialect::Mysql, 1024 * 1024);
+        for (word, ddl) in [
+            (
+                "FUNCTION",
+                "CREATE FUNCTION fn_add10(x INT) RETURNS INT DETERMINISTIC RETURN x + 10",
+            ),
+            (
+                "PROCEDURE",
+                "CREATE PROCEDURE p() BEGIN SELECT 'a;b'; SELECT 2; END;",
+            ),
+        ] {
+            let text =
+                routine_dump_chunk(&DbKind::of("mysql"), "test", "fixture", word, ddl).unwrap();
+            let mut parser = SqlStatementReader::new(
+                std::io::Cursor::new(text),
+                ScriptDialect::Mysql,
+                1024 * 1024,
+            );
             let mut statements = Vec::new();
-            while let Some(statement) = parser.next_statement().unwrap() { statements.push(crate::dbkit::db::strip_leading_comments(&statement.sql).trim().trim_end_matches(';').trim().to_string()); }
+            while let Some(statement) = parser.next_statement().unwrap() {
+                statements.push(
+                    crate::dbkit::db::strip_leading_comments(&statement.sql)
+                        .trim()
+                        .trim_end_matches(';')
+                        .trim()
+                        .to_string(),
+                );
+            }
             assert_eq!(statements.len(), 2);
             assert!(statements[0].starts_with(&format!("DROP {word} IF EXISTS")));
             assert_eq!(statements[1], ddl.trim_end_matches(';'));
@@ -661,24 +926,63 @@ mod routine_dump_tests {
     }
     #[tokio::test]
     async fn routine_restore_parser_keeps_compound_ddl_and_rejects_invalid_input_before_send() {
-        let pool = sqlx::mysql::MySqlPoolOptions::new().connect_lazy("mysql://localhost/regression").unwrap();
+        let pool = sqlx::mysql::MySqlPoolOptions::new()
+            .connect_lazy("mysql://localhost/regression")
+            .unwrap();
         let database = Db::Mysql(pool);
-        let text = routine_dump_chunk(&DbKind::of("mysql"), "regression", "p", "PROCEDURE", "CREATE PROCEDURE p() BEGIN SELECT 'a;b'; SELECT 2; END").unwrap();
+        let text = routine_dump_chunk(
+            &DbKind::of("mysql"),
+            "regression",
+            "p",
+            "PROCEDURE",
+            "CREATE PROCEDURE p() BEGIN SELECT 'a;b'; SELECT 2; END",
+        )
+        .unwrap();
         let statements = script_statements(&database, &text).unwrap();
         assert_eq!(statements.len(), 2);
         assert!(statements[1].contains("SELECT 'a;b'; SELECT 2; END"));
         assert!(!statements.iter().any(|sql| sql.starts_with("DELIMITER")));
-        assert!(script_statements(&database, "DELIMITER INVALID
-CREATE PROCEDURE p() BEGIN ENDINVALID").is_err());
-        assert_eq!(script_statements(&database, "SET NAMES utf8mb4; SET FOREIGN_KEY_CHECKS = 0; SET FOREIGN_KEY_CHECKS = 1;").unwrap().len(), 3);
-        for sql in ["SET autocommit=1", "USE other", "SET FOREIGN_KEY_CHECKS = 0; COMMIT", "SET NAMES utf8mb4 COLLATE evil"] { assert!(script_statements(&database, sql).is_err()); }
-        if let Db::Mysql(pool) = database { pool.close().await; }
+        assert!(script_statements(
+            &database,
+            "DELIMITER INVALID
+CREATE PROCEDURE p() BEGIN ENDINVALID"
+        )
+        .is_err());
+        assert_eq!(
+            script_statements(
+                &database,
+                "SET NAMES utf8mb4; SET FOREIGN_KEY_CHECKS = 0; SET FOREIGN_KEY_CHECKS = 1;"
+            )
+            .unwrap()
+            .len(),
+            3
+        );
+        for sql in [
+            "SET autocommit=1",
+            "USE other",
+            "SET FOREIGN_KEY_CHECKS = 0; COMMIT",
+            "SET NAMES utf8mb4 COLLATE evil",
+        ] {
+            assert!(script_statements(&database, sql).is_err());
+        }
+        if let Db::Mysql(pool) = database {
+            pool.close().await;
+        }
     }
     #[test]
     fn routine_delimiter_cannot_split_a_literal_or_emit_invalid_kind() {
-        let text = routine_dump_chunk(&DbKind::of("mariadb"), "test", "p", "PROCEDURE", "CREATE PROCEDURE p() BEGIN SELECT '$$!$$'; END").unwrap();
+        let text = routine_dump_chunk(
+            &DbKind::of("mariadb"),
+            "test",
+            "p",
+            "PROCEDURE",
+            "CREATE PROCEDURE p() BEGIN SELECT '$$!$$'; END",
+        )
+        .unwrap();
         assert!(text.contains("DELIMITER $$$$$"));
-        assert!(routine_dump_chunk(&DbKind::of("mysql"), "test", "x", "TRIGGER", "SELECT 1").is_err());
+        assert!(
+            routine_dump_chunk(&DbKind::of("mysql"), "test", "x", "TRIGGER", "SELECT 1").is_err()
+        );
         assert!(routine_dump_chunk(&DbKind::of("mysql"), "test", "x", "FUNCTION", " ").is_err());
     }
 }
@@ -693,169 +997,195 @@ async fn table_ddl(
 ) -> Result<Option<String>> {
     let __sql_history_context = crate::dbkit::sql_history::db_context(db);
     crate::dbkit::sql_history::scope(__sql_history_context, async {
-    match db {
-        Db::Mssql(_) => {
-            if is_view {return transfer_export_cursor::view_definition(db,kind,schema,name).await;}
-            let needle = name.replace("'", "''");
-            let (_, rows) = db
-                .generic_rows(&format!(
-                    "SELECT OBJECT_DEFINITION(OBJECT_ID('{}'))",
-                    needle
-                ))
-                .await?;
-            return Ok(rows
-                .first()
-                .and_then(|r| r.first().cloned().flatten())
-                .filter(|x| !x.trim().is_empty()));
-        }
-        Db::Sqlite(pool) => {
-            let rows = crate::dbkit::sql_history::query(
-                "SELECT sql FROM sqlite_master WHERE name = ? AND sql IS NOT NULL",
-            )
-            .bind(name)
-            .fetch_all(pool)
-            .await?;
-            Ok(rows
-                .first()
-                .and_then(|r| crate::dbkit::values::sqlite_row_values(r, 1).first().cloned().flatten()))
-        }
-        Db::Mysql(pool) => {
-            let full = qualified(&kind, schema, name);
-            let sql = if is_view {
-                format!("SHOW CREATE VIEW {}", full)
-            } else {
-                format!("SHOW CREATE TABLE {}", full)
-            };
-            let rows = crate::dbkit::sql_history::query(&sql).fetch_all(pool).await?;
-            let Some(r) = rows.first() else {
-                return Ok(None);
-            };
-            let cols = r.columns();
-            let vals = crate::dbkit::values::my_row_values(r, cols.len());
-            // SHOW CREATE TABLE: 第 2 列 "Create Table"；SHOW CREATE VIEW: 第 2 列 "Create View"
-            let mut ddl = vals.get(1).cloned().flatten().unwrap_or_default();
-            if ddl.is_empty() {
-                return Ok(None);
-            }
-            if is_view {
-                // 去掉 DEFINER 子句，避免还原时因用户不存在而失败
-                ddl = strip_definer(&ddl);
-            }
-            Ok(Some(ddl))
-        }
-        Db::ClickHouse(client) => {
-            let full = qualified(&kind, schema, name);
-            // SHOW CREATE TABLE 对表与视图均适用
-            let res = client.query_rows(&format!("SHOW CREATE TABLE {}", full)).await?;
-            Ok(res
-                .rows
-                .first()
-                .and_then(|r| r.first().cloned().flatten())
-                .filter(|s| !s.is_empty()))
-        }
-        Db::Odbc(o) => {
-            let ddl: Option<String> = match o.kind.id() {
-            "hive" | "inceptor" | "argodb" => {
-                let full = qualified(&kind, schema, name);
-                let res = o.query_rows(&format!("SHOW CREATE TABLE {}", full)).await?;
-                // SHOW CREATE TABLE 每行一段文本
-                let text = res
-                    .rows
-                    .iter()
-                    .filter_map(|r| r.first().cloned().flatten())
-                    .collect::<Vec<_>>()
-                    .join("\r\n");
-                if text.is_empty() { None } else { Some(text) }
-            }
-            "dameng" => {
-                let upper = name.to_uppercase();
+        match db {
+            Db::Mssql(_) => {
                 if is_view {
-                    let res = o
-                        .query_rows(&format!(
-                            "SELECT TEXT FROM ALL_VIEWS WHERE VIEW_NAME = '{}'",
-                            upper.replace('\'', "''")
-                        ))
-                        .await?;
-                    let text = res
-                        .rows
-                        .first()
-                        .and_then(|r| r.first().cloned().flatten())
-                        .unwrap_or_default();
-                    if text.is_empty() {
-                        None
-                    } else {
-                        Some(format!("CREATE VIEW {} AS {}", quote_ident(&kind, name), text))
-                    }
-                } else {
-                    let res = o
-                        .query_rows(&format!(
-                            "SELECT DBMS_METADATA.GET_DDL('TABLE', '{}') AS DDL FROM DUAL",
-                            upper.replace('\'', "''")
-                        ))
-                        .await?;
-                    res.rows
-                        .first()
-                        .and_then(|r| r.first().cloned().flatten())
-                        .filter(|s| !s.trim().is_empty())
+                    return transfer_export_cursor::view_definition(db, kind, schema, name).await;
                 }
+                let needle = name.replace("'", "''");
+                let (_, rows) = db
+                    .generic_rows(&format!(
+                        "SELECT OBJECT_DEFINITION(OBJECT_ID('{}'))",
+                        needle
+                    ))
+                    .await?;
+                return Ok(rows
+                    .first()
+                    .and_then(|r| r.first().cloned().flatten())
+                    .filter(|x| !x.trim().is_empty()));
             }
-            _ => None,
-            };
-            Ok(ddl)
-        }
-        Db::Postgres(pool) => {
-            if is_view {
-                // pg_get_viewdef 返回裸 SELECT，需要包上 CREATE VIEW；
-                // regclass 字面量里用双引号标识符，兼容带 schema / 大小写的名字
+            Db::Sqlite(pool) => {
+                let rows = crate::dbkit::sql_history::query(
+                    "SELECT sql FROM sqlite_master WHERE name = ? AND sql IS NOT NULL",
+                )
+                .bind(name)
+                .fetch_all(pool)
+                .await?;
+                Ok(rows.first().and_then(|r| {
+                    crate::dbkit::values::sqlite_row_values(r, 1)
+                        .first()
+                        .cloned()
+                        .flatten()
+                }))
+            }
+            Db::Mysql(pool) => {
                 let full = qualified(&kind, schema, name);
-                let sql = format!(
-                    "SELECT pg_get_viewdef('{}'::regclass, true) AS def",
-                    full.replace('\'', "''")
+                let sql = if is_view {
+                    format!("SHOW CREATE VIEW {}", full)
+                } else {
+                    format!("SHOW CREATE TABLE {}", full)
+                };
+                let rows = crate::dbkit::sql_history::query(&sql)
+                    .fetch_all(pool)
+                    .await?;
+                let Some(r) = rows.first() else {
+                    return Ok(None);
+                };
+                let cols = r.columns();
+                let vals = crate::dbkit::values::my_row_values(r, cols.len());
+                // SHOW CREATE TABLE: 第 2 列 "Create Table"；SHOW CREATE VIEW: 第 2 列 "Create View"
+                let mut ddl = vals.get(1).cloned().flatten().unwrap_or_default();
+                if ddl.is_empty() {
+                    return Ok(None);
+                }
+                if is_view {
+                    // 去掉 DEFINER 子句，避免还原时因用户不存在而失败
+                    ddl = strip_definer(&ddl);
+                }
+                Ok(Some(ddl))
+            }
+            Db::ClickHouse(client) => {
+                let full = qualified(&kind, schema, name);
+                // SHOW CREATE TABLE 对表与视图均适用
+                let res = client
+                    .query_rows(&format!("SHOW CREATE TABLE {}", full))
+                    .await?;
+                Ok(res
+                    .rows
+                    .first()
+                    .and_then(|r| r.first().cloned().flatten())
+                    .filter(|s| !s.is_empty()))
+            }
+            Db::Odbc(o) => {
+                let ddl: Option<String> = match o.kind.id() {
+                    "hive" | "inceptor" | "argodb" => {
+                        let full = qualified(&kind, schema, name);
+                        let res = o.query_rows(&format!("SHOW CREATE TABLE {}", full)).await?;
+                        // SHOW CREATE TABLE 每行一段文本
+                        let text = res
+                            .rows
+                            .iter()
+                            .filter_map(|r| r.first().cloned().flatten())
+                            .collect::<Vec<_>>()
+                            .join("\r\n");
+                        if text.is_empty() {
+                            None
+                        } else {
+                            Some(text)
+                        }
+                    }
+                    "dameng" => {
+                        let upper = name.to_uppercase();
+                        if is_view {
+                            let res = o
+                                .query_rows(&format!(
+                                    "SELECT TEXT FROM ALL_VIEWS WHERE VIEW_NAME = '{}'",
+                                    upper.replace('\'', "''")
+                                ))
+                                .await?;
+                            let text = res
+                                .rows
+                                .first()
+                                .and_then(|r| r.first().cloned().flatten())
+                                .unwrap_or_default();
+                            if text.is_empty() {
+                                None
+                            } else {
+                                Some(format!(
+                                    "CREATE VIEW {} AS {}",
+                                    quote_ident(&kind, name),
+                                    text
+                                ))
+                            }
+                        } else {
+                            let res = o
+                                .query_rows(&format!(
+                                    "SELECT DBMS_METADATA.GET_DDL('TABLE', '{}') AS DDL FROM DUAL",
+                                    upper.replace('\'', "''")
+                                ))
+                                .await?;
+                            res.rows
+                                .first()
+                                .and_then(|r| r.first().cloned().flatten())
+                                .filter(|s| !s.trim().is_empty())
+                        }
+                    }
+                    _ => None,
+                };
+                Ok(ddl)
+            }
+            Db::Postgres(pool) => {
+                if is_view {
+                    // pg_get_viewdef 返回裸 SELECT，需要包上 CREATE VIEW；
+                    // regclass 字面量里用双引号标识符，兼容带 schema / 大小写的名字
+                    let full = qualified(&kind, schema, name);
+                    let sql = format!(
+                        "SELECT pg_get_viewdef('{}'::regclass, true) AS def",
+                        full.replace('\'', "''")
+                    );
+                    let rows = crate::dbkit::sql_history::query(&sql)
+                        .fetch_all(pool)
+                        .await?;
+                    let def = rows.first().and_then(|r| {
+                        crate::dbkit::values::pg_row_values(r, 1)
+                            .first()
+                            .cloned()
+                            .flatten()
+                    });
+                    return Ok(def.map(|d| {
+                        format!(
+                            "CREATE OR REPLACE VIEW {} AS {}",
+                            full,
+                            d.trim_end_matches(';').trim()
+                        )
+                    }));
+                }
+                let s = crate::dbkit::schema::table_schema(db, kind.clone(), schema, name).await?;
+                let mut cols_sql = Vec::new();
+                for c in &s.columns {
+                    let mut seg = format!("{} {}", quote_ident(&kind, &c.name), c.data_type);
+                    if !c.nullable {
+                        seg.push_str(" NOT NULL");
+                    }
+                    if let Some(d) = &c.default {
+                        seg.push_str(&format!(" DEFAULT {}", d));
+                    }
+                    cols_sql.push(seg);
+                }
+                if cols_sql.is_empty() {
+                    return Ok(None);
+                }
+                let pks: Vec<String> = s
+                    .columns
+                    .iter()
+                    .filter(|c| c.primary_key)
+                    .map(|c| quote_ident(&kind, &c.name))
+                    .collect();
+                // 主键必须写在列定义括号内。
+                if !pks.is_empty() {
+                    cols_sql.push(format!("PRIMARY KEY ({})", pks.join(", ")));
+                }
+                let ddl = format!(
+                    "CREATE TABLE {} (\r\n  {}\r\n)",
+                    qualified(&kind, schema, name),
+                    cols_sql.join(",\r\n  ")
                 );
-                let rows = crate::dbkit::sql_history::query(&sql).fetch_all(pool).await?;
-                let def = rows.first().and_then(|r| {
-                    crate::dbkit::values::pg_row_values(r, 1).first().cloned().flatten()
-                });
-                return Ok(def.map(|d| {
-                    format!("CREATE OR REPLACE VIEW {} AS {}", full, d.trim_end_matches(';').trim())
-                }));
+                Ok(Some(ddl))
             }
-            let s = crate::dbkit::schema::table_schema(db, kind.clone(), schema, name).await?;
-            let mut cols_sql = Vec::new();
-            for c in &s.columns {
-                let mut seg = format!("{} {}", quote_ident(&kind, &c.name), c.data_type);
-                if !c.nullable {
-                    seg.push_str(" NOT NULL");
-                }
-                if let Some(d) = &c.default {
-                    seg.push_str(&format!(" DEFAULT {}", d));
-                }
-                cols_sql.push(seg);
-            }
-            if cols_sql.is_empty() {
-                return Ok(None);
-            }
-            let pks: Vec<String> = s
-                .columns
-                .iter()
-                .filter(|c| c.primary_key)
-                .map(|c| quote_ident(&kind, &c.name))
-                .collect();
-            // 主键必须写在列定义括号内。
-            if !pks.is_empty() {
-                cols_sql.push(format!("PRIMARY KEY ({})", pks.join(", ")));
-            }
-            let ddl = format!(
-                "CREATE TABLE {} (\r\n  {}\r\n)",
-                qualified(&kind, schema, name),
-                cols_sql.join(",\r\n  ")
-            );
-            Ok(Some(ddl))
+            Db::Redis(_) | Db::Mongo(_) | Db::Http(_) => Ok(None),
         }
-        Db::Redis(_) | Db::Mongo(_) | Db::Http(_) => Ok(None),
-    }
-
-    }).await
+    })
+    .await
 }
 
 /// 去掉 MySQL 视图 DDL 中的 DEFINER 子句。
@@ -926,13 +1256,22 @@ const SCRIPT_BATCH_BYTES: usize = 8 * 1024 * 1024;
 /// 只有连续 DML 进入批事务；DDL/SET/事务控制语句保持逐条自动提交，
 /// 这样「每条 DDL 立即生效」的既有可见语义不变，而大文件里成片的 INSERT 不再逐条刷盘。
 fn batchable_dml(sql: &str) -> bool {
-    let head: String = sql.trim_start().chars().take(8).collect::<String>().to_ascii_uppercase();
-    ["INSERT ", "INSERT(", "UPDATE ", "DELETE ", "REPLACE "].iter().any(|prefix| head.starts_with(prefix))
+    let head: String = sql
+        .trim_start()
+        .chars()
+        .take(8)
+        .collect::<String>()
+        .to_ascii_uppercase();
+    ["INSERT ", "INSERT(", "UPDATE ", "DELETE ", "REPLACE "]
+        .iter()
+        .any(|prefix| head.starts_with(prefix))
 }
 
 fn step_sql_short(statement: &str) -> String {
     let mut short: String = statement.chars().take(500).collect();
-    if statement.chars().nth(500).is_some() { short.push_str(" …"); }
+    if statement.chars().nth(500).is_some() {
+        short.push_str(" …");
+    }
     short.trim().to_string()
 }
 
@@ -1020,25 +1359,54 @@ macro_rules! script_loop_serial {
         let mut stopped = false;
         for (i, statement) in $stmts.iter().enumerate() {
             if stopped {
-                $steps.push(RestoreStep { index: i + 1, sql: String::new(), ok: false, affected: None, error: Some("前序语句失败，已终止".into()), skipped: true });
+                $steps.push(RestoreStep {
+                    index: i + 1,
+                    sql: String::new(),
+                    ok: false,
+                    affected: None,
+                    error: Some("前序语句失败，已终止".into()),
+                    skipped: true,
+                });
                 continue;
             }
             let short = step_sql_short(statement);
             match execute_one($db, statement).await {
-                Ok(affected) => $steps.push(RestoreStep { index: i + 1, sql: short, ok: true, affected, error: None, skipped: false }),
+                Ok(affected) => $steps.push(RestoreStep {
+                    index: i + 1,
+                    sql: short,
+                    ok: true,
+                    affected,
+                    error: None,
+                    skipped: false,
+                }),
                 Err(err) => {
                     if is_fk_guard_stmt(statement) {
-                        $steps.push(RestoreStep { index: i + 1, sql: short, ok: true, affected: None, error: Some(format!("守卫语句已跳过：{err}")), skipped: true });
+                        $steps.push(RestoreStep {
+                            index: i + 1,
+                            sql: short,
+                            ok: true,
+                            affected: None,
+                            error: Some(format!("守卫语句已跳过：{err}")),
+                            skipped: true,
+                        });
                         continue;
                     }
-                    $steps.push(RestoreStep { index: i + 1, sql: short, ok: false, affected: None, error: Some(err.to_string()), skipped: false });
-                    if $on_error { stopped = true; }
+                    $steps.push(RestoreStep {
+                        index: i + 1,
+                        sql: short,
+                        ok: false,
+                        affected: None,
+                        error: Some(err.to_string()),
+                        skipped: false,
+                    });
+                    if $on_error {
+                        stopped = true;
+                    }
                 }
             }
         }
     }};
 }
-
 
 /// 逐条执行 SQL 文件并收集每条语句结果（还原备份的详细版）。
 ///
@@ -1052,9 +1420,9 @@ pub async fn restore_sql_file_detailed(
 ) -> Result<RestoreReport> {
     let __sql_history_context = crate::dbkit::sql_history::db_context(db);
     crate::dbkit::sql_history::scope(__sql_history_context, async {
-    transfer_restore_stream::run(db, path, true).await
-
-    }).await
+        transfer_restore_stream::run(db, path, true).await
+    })
+    .await
 }
 
 /// Detailed restore task with explicit between-statement cancellation. The task
@@ -1062,18 +1430,35 @@ pub async fn restore_sql_file_detailed(
 pub async fn restore_sql_file_task(db: &Db, path: &str, task_id: &str) -> Result<RestoreReport> {
     let context = crate::dbkit::sql_history::db_context(db);
     crate::dbkit::sql_history::scope(context, async {
-    let task = TaskControl::begin(task_id)?;
-    let result = transfer_restore_stream::run_with_control(db,path,true,Some(&task)).await;
-    let terminal: Result<()> = match &result {
-        Ok(report) if report.effects_unknown => Err(anyhow!("TRANSFER_EFFECTS_UNKNOWN: {}",report.error.as_deref().unwrap_or("还原结果未确认"))),
-        Ok(report) if report.failed > 0 || report.error.is_some() || report.cleanup_error.is_some() => Err(anyhow!("{}", report.error.as_deref().or(report.cleanup_error.as_deref()).unwrap_or("还原部分失败"))),
-        // A late cancellation after a confirmed COMMIT is not a cancelled write.
-        Ok(_) => Ok(()),
-        Err(error) => Err(anyhow!("{error:#}")),
-    };
-    task.finish(&terminal);
-    result
-    }).await
+        let task = TaskControl::begin(task_id)?;
+        let result = transfer_restore_stream::run_with_control(db, path, true, Some(&task)).await;
+        let terminal: Result<()> = match &result {
+            Ok(report) if report.effects_unknown => Err(anyhow!(
+                "TRANSFER_EFFECTS_UNKNOWN: {}",
+                report.error.as_deref().unwrap_or("还原结果未确认")
+            )),
+            Ok(report)
+                if report.failed > 0
+                    || report.error.is_some()
+                    || report.cleanup_error.is_some() =>
+            {
+                Err(anyhow!(
+                    "{}",
+                    report
+                        .error
+                        .as_deref()
+                        .or(report.cleanup_error.as_deref())
+                        .unwrap_or("还原部分失败")
+                ))
+            }
+            // A late cancellation after a confirmed COMMIT is not a cancelled write.
+            Ok(_) => Ok(()),
+            Err(error) => Err(anyhow!("{error:#}")),
+        };
+        task.finish(&terminal);
+        result
+    })
+    .await
 }
 
 /// 运行 SQL 文件（任意路径，数据库右键「运行 SQL 文件」入口）。
@@ -1087,50 +1472,73 @@ pub async fn run_sql_file_detailed(
 ) -> Result<RestoreReport> {
     let __sql_history_context = crate::dbkit::sql_history::db_context(db);
     crate::dbkit::sql_history::scope(__sql_history_context, async {
-    transfer_restore_stream::run(db, path, stop_on_error).await
-
-    }).await
+        transfer_restore_stream::run(db, path, stop_on_error).await
+    })
+    .await
 }
 
 /// MySQL 客户端 DELIMITER 只控制本地分句，绝不发送给服务器。预读完整脚本，失败不发送 SQL。
 fn script_statements(db: &Db, content: &str) -> Result<Vec<String>> {
     if matches!(db, Db::Mysql(_)) {
         use transfer_sql_reader::{ScriptDialect, SqlStatementReader};
-        let mut reader = SqlStatementReader::for_backup_restore(std::io::Cursor::new(content), ScriptDialect::Mysql, 50 * 1024 * 1024);
+        let mut reader = SqlStatementReader::for_backup_restore(
+            std::io::Cursor::new(content),
+            ScriptDialect::Mysql,
+            50 * 1024 * 1024,
+        );
         let mut statements = Vec::new();
-        while let Some(statement) = reader.next_statement()? { statements.push(crate::dbkit::db::strip_leading_comments(&statement.sql).trim().trim_end_matches(';').trim().to_string()); }
+        while let Some(statement) = reader.next_statement()? {
+            statements.push(
+                crate::dbkit::db::strip_leading_comments(&statement.sql)
+                    .trim()
+                    .trim_end_matches(';')
+                    .trim()
+                    .to_string(),
+            );
+        }
         Ok(statements)
     } else {
-        Ok(crate::dbkit::db::split_statements(content).into_iter().map(|s| crate::dbkit::db::strip_leading_comments(&s)).filter(|s| !s.is_empty()).collect())
+        Ok(crate::dbkit::db::split_statements(content)
+            .into_iter()
+            .map(|s| crate::dbkit::db::strip_leading_comments(&s))
+            .filter(|s| !s.is_empty())
+            .collect())
     }
 }
 
 /// 单条语句执行（按数据源选择驱动），返回影响行数。
 async fn execute_one(db: &Db, sql: &str) -> Result<Option<u64>> {
     let __sql_history_context = crate::dbkit::sql_history::db_context(db);
-    crate::dbkit::sql_history::scope(__sql_history_context, async {    match db {
-        Db::Sqlite(pool) => {
-            let mut conn = pool.acquire().await?;
-            let r = crate::dbkit::sql_history::query(sql).execute(&mut *conn).await?;
-            Ok(Some(r.rows_affected()))
+    crate::dbkit::sql_history::scope(__sql_history_context, async {
+        match db {
+            Db::Sqlite(pool) => {
+                let mut conn = pool.acquire().await?;
+                let r = crate::dbkit::sql_history::query(sql)
+                    .execute(&mut *conn)
+                    .await?;
+                Ok(Some(r.rows_affected()))
+            }
+            Db::Mysql(pool) => {
+                // 没有绑定参数的完整脚本使用 COM_QUERY，例程 DDL 不支持 prepared protocol。
+                let r = crate::dbkit::sql_history::raw_sql(sql)
+                    .execute(pool)
+                    .await?;
+                Ok(Some(r.rows_affected()))
+            }
+            Db::Postgres(pool) => {
+                let mut conn = pool.acquire().await?;
+                let r = crate::dbkit::sql_history::query(sql)
+                    .execute(&mut *conn)
+                    .await?;
+                Ok(Some(r.rows_affected()))
+            }
+            Db::Mssql(_) | Db::ClickHouse(_) | Db::Odbc(_) => Ok(Some(db.generic_exec(sql).await?)),
+            Db::Redis(_) | Db::Mongo(_) | Db::Http(_) => {
+                Err(anyhow!("该数据源类型不支持 SQL 脚本还原"))
+            }
         }
-        Db::Mysql(pool) => {
-            // 没有绑定参数的完整脚本使用 COM_QUERY，例程 DDL 不支持 prepared protocol。
-            let r = crate::dbkit::sql_history::raw_sql(sql).execute(pool).await?;
-            Ok(Some(r.rows_affected()))
-        }
-        Db::Postgres(pool) => {
-            let mut conn = pool.acquire().await?;
-            let r = crate::dbkit::sql_history::query(sql).execute(&mut *conn).await?;
-            Ok(Some(r.rows_affected()))
-        }
-        Db::Mssql(_) | Db::ClickHouse(_) | Db::Odbc(_) => Ok(Some(db.generic_exec(sql).await?)),
-        Db::Redis(_) | Db::Mongo(_) | Db::Http(_) => {
-            Err(anyhow!("该数据源类型不支持 SQL 脚本还原"))
-        }
-    }
-
-    }).await
+    })
+    .await
 }
 
 /// 执行 SQL 文件中的全部语句（还原备份的共用实现），返回执行的语句数。
@@ -1142,96 +1550,123 @@ async fn execute_one(db: &Db, sql: &str) -> Result<Option<u64>> {
 pub async fn restore_sql_file(db: &Db, _kind: &DbKind, path: &str) -> Result<u64> {
     let __sql_history_context = crate::dbkit::sql_history::db_context(db);
     crate::dbkit::sql_history::scope(__sql_history_context, async {
-    let content = std::fs::read_to_string(path)
-        .with_context(|| format!("无法读取备份文件: {}", path))?;
-    // 剥离纯注释块并过滤空语句
-    let stmts = script_statements(db, &content)?;
+        let content =
+            std::fs::read_to_string(path).with_context(|| format!("无法读取备份文件: {}", path))?;
+        // 剥离纯注释块并过滤空语句
+        let stmts = script_statements(db, &content)?;
 
-    let mut count = 0u64;
-    match db {
-        Db::Sqlite(pool) => {
-            let mut conn = pool.acquire().await?;
-            let _ = crate::dbkit::sql_history::query("PRAGMA foreign_keys = OFF").execute(&mut *conn).await;
-            for t in &stmts {
-                match crate::dbkit::sql_history::query(t).execute(&mut *conn).await {
-                    Ok(_) => count += 1,
-                    Err(e) => {
-                        if is_fk_guard_stmt(t) {
-                            continue;
+        let mut count = 0u64;
+        match db {
+            Db::Sqlite(pool) => {
+                let mut conn = pool.acquire().await?;
+                let _ = crate::dbkit::sql_history::query("PRAGMA foreign_keys = OFF")
+                    .execute(&mut *conn)
+                    .await;
+                for t in &stmts {
+                    match crate::dbkit::sql_history::query(t)
+                        .execute(&mut *conn)
+                        .await
+                    {
+                        Ok(_) => count += 1,
+                        Err(e) => {
+                            if is_fk_guard_stmt(t) {
+                                continue;
+                            }
+                            let _ = crate::dbkit::sql_history::query("PRAGMA foreign_keys = ON")
+                                .execute(&mut *conn)
+                                .await;
+                            return Err(anyhow::Error::from(e)
+                                .context(format!("还原在第 {} 条语句失败", count + 1)));
                         }
-                        let _ = crate::dbkit::sql_history::query("PRAGMA foreign_keys = ON").execute(&mut *conn).await;
-                        return Err(anyhow::Error::from(e).context(format!("还原在第 {} 条语句失败", count + 1)));
+                    }
+                }
+                let _ = crate::dbkit::sql_history::query("PRAGMA foreign_keys = ON")
+                    .execute(&mut *conn)
+                    .await;
+            }
+            Db::Mysql(pool) => {
+                let mut conn = pool.acquire().await?;
+                let _ = crate::dbkit::sql_history::query("SET FOREIGN_KEY_CHECKS = 0")
+                    .execute(&mut *conn)
+                    .await;
+                for t in &stmts {
+                    match {
+                        let mut history = crate::dbkit::sql_history::Guard::new(t, Vec::new());
+                        let result = sqlx::Executor::execute(&mut *conn, t.as_str()).await;
+                        history.result(&result, |r| r.rows_affected() as i64);
+                        result
+                    } {
+                        Ok(_) => count += 1,
+                        Err(e) => {
+                            if is_fk_guard_stmt(t) {
+                                continue;
+                            }
+                            let _ = crate::dbkit::sql_history::query("SET FOREIGN_KEY_CHECKS = 1")
+                                .execute(&mut *conn)
+                                .await;
+                            return Err(anyhow::Error::from(e)
+                                .context(format!("还原在第 {} 条语句失败", count + 1)));
+                        }
+                    }
+                }
+                let _ = crate::dbkit::sql_history::query("SET FOREIGN_KEY_CHECKS = 1")
+                    .execute(&mut *conn)
+                    .await;
+            }
+            Db::Mssql(_) => {
+                // 无会话级外键守卫语法，逐条执行；守卫语句失败跳过
+                for t in &stmts {
+                    match db.generic_exec(t).await {
+                        Ok(_) => count += 1,
+                        Err(e) => {
+                            if is_fk_guard_stmt(t) {
+                                continue;
+                            }
+                            return Err(anyhow::Error::from(e)
+                                .context(format!("还原在第 {} 条语句失败", count + 1)));
+                        }
                     }
                 }
             }
-            let _ = crate::dbkit::sql_history::query("PRAGMA foreign_keys = ON").execute(&mut *conn).await;
-        }
-        Db::Mysql(pool) => {
-            let mut conn = pool.acquire().await?;
-            let _ = crate::dbkit::sql_history::query("SET FOREIGN_KEY_CHECKS = 0").execute(&mut *conn).await;
-            for t in &stmts {
-                match {let mut history=crate::dbkit::sql_history::Guard::new(t,Vec::new());let result=sqlx::Executor::execute(&mut *conn,t.as_str()).await;history.result(&result,|r|r.rows_affected() as i64);result} {
-                    Ok(_) => count += 1,
-                    Err(e) => {
-                        if is_fk_guard_stmt(t) {
-                            continue;
+            Db::Redis(_) | Db::Mongo(_) | Db::Http(_) => {
+                return Err(anyhow!("该数据源类型不支持 SQL 脚本还原"));
+            }
+            Db::ClickHouse(_) | Db::Odbc(_) => {
+                // 无会话级外键守卫语法，逐条执行；守卫语句失败跳过
+                for t in &stmts {
+                    match db.generic_exec(t).await {
+                        Ok(_) => count += 1,
+                        Err(e) => {
+                            if is_fk_guard_stmt(t) {
+                                continue;
+                            }
+                            return Err(e.context(format!("还原在第 {} 条语句失败", count + 1)));
                         }
-                        let _ = crate::dbkit::sql_history::query("SET FOREIGN_KEY_CHECKS = 1").execute(&mut *conn).await;
-                        return Err(anyhow::Error::from(e).context(format!("还原在第 {} 条语句失败", count + 1)));
                     }
                 }
             }
-            let _ = crate::dbkit::sql_history::query("SET FOREIGN_KEY_CHECKS = 1").execute(&mut *conn).await;
-        }
-        Db::Mssql(_) => {
-            // 无会话级外键守卫语法，逐条执行；守卫语句失败跳过
-            for t in &stmts {
-                match db.generic_exec(t).await {
-                    Ok(_) => count += 1,
-                    Err(e) => {
-                        if is_fk_guard_stmt(t) {
-                            continue;
+            Db::Postgres(pool) => {
+                let mut conn = pool.acquire().await?;
+                for t in &stmts {
+                    match crate::dbkit::sql_history::query(t)
+                        .execute(&mut *conn)
+                        .await
+                    {
+                        Ok(_) => count += 1,
+                        Err(e) => {
+                            if is_fk_guard_stmt(t) {
+                                continue;
+                            }
+                            return Err(anyhow::Error::from(e)
+                                .context(format!("还原在第 {} 条语句失败", count + 1)));
                         }
-                        return Err(anyhow::Error::from(e).context(format!("还原在第 {} 条语句失败", count + 1)));
-                    }
-                }
-            }
-        }
-        Db::Redis(_) | Db::Mongo(_) | Db::Http(_) => {
-            return Err(anyhow!("该数据源类型不支持 SQL 脚本还原"));
-        }
-        Db::ClickHouse(_) | Db::Odbc(_) => {
-            // 无会话级外键守卫语法，逐条执行；守卫语句失败跳过
-            for t in &stmts {
-                match db.generic_exec(t).await {
-                    Ok(_) => count += 1,
-                    Err(e) => {
-                        if is_fk_guard_stmt(t) {
-                            continue;
-                        }
-                        return Err(e.context(format!("还原在第 {} 条语句失败", count + 1)));
                     }
                 }
             }
         }
-        Db::Postgres(pool) => {
-            let mut conn = pool.acquire().await?;
-            for t in &stmts {
-                match crate::dbkit::sql_history::query(t).execute(&mut *conn).await {
-                    Ok(_) => count += 1,
-                    Err(e) => {
-                        if is_fk_guard_stmt(t) {
-                            continue;
-                        }
-                        return Err(anyhow::Error::from(e).context(format!("还原在第 {} 条语句失败", count + 1)));
-                    }
-                }
-            }
-        }
-    }
-    Ok(count)
-
-    }).await
+        Ok(count)
+    })
+    .await
 }
 
 /// 导出整个查询结果为 CSV（查询页导出）。
@@ -1246,15 +1681,27 @@ pub fn export_query_csv(
 }
 
 /// 读取有界 CSV 样本；在解析器分配记录前限制解码字节，达到样本上限即停止。
-pub fn preview_csv(path: &str, delimiter: &str, encoding: &str, limit: usize) -> Result<(Vec<String>, Vec<Vec<String>>)> {
+pub fn preview_csv(
+    path: &str,
+    delimiter: &str,
+    encoding: &str,
+    limit: usize,
+) -> Result<(Vec<String>, Vec<Vec<String>>)> {
     transfer_preview::read(path, delimiter, encoding, limit)
 }
 
 /// 检查路径可写。
 pub fn ensure_writable(path: &str) -> Result<()> {
     let p = Path::new(path);
-    if path.trim().is_empty() || path.contains('\0') || !p.is_absolute() || path.ends_with('/') || path.ends_with('\\')
-        || p.file_name().is_none() || p.components().any(|part| matches!(part, std::path::Component::ParentDir)) {
+    if path.trim().is_empty()
+        || path.contains('\0')
+        || !p.is_absolute()
+        || path.ends_with('/')
+        || path.ends_with('\\')
+        || p.file_name().is_none()
+        || p.components()
+            .any(|part| matches!(part, std::path::Component::ParentDir))
+    {
         bail!("导出文件必须使用包含目录和完整文件名的绝对路径");
     }
     if let Some(parent) = p.parent() {
@@ -1268,9 +1715,7 @@ pub fn ensure_writable(path: &str) -> Result<()> {
 /// 简单的文本校验，用于导入向导的错误提示。
 pub fn validate_delimiter(delimiter: &str) -> Result<char> {
     let mut chars = delimiter.chars();
-    let c = chars
-        .next()
-        .ok_or_else(|| anyhow!("分隔符不能为空"))?;
+    let c = chars.next().ok_or_else(|| anyhow!("分隔符不能为空"))?;
     if chars.next().is_some() || !c.is_ascii() || matches!(c, '\n' | '\r' | '\0' | '"') {
         return Err(anyhow!("分隔符必须是一个非换行、非引号的 ASCII 字符"));
     }
@@ -1278,113 +1723,254 @@ pub fn validate_delimiter(delimiter: &str) -> Result<char> {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ImportColumnMapping { pub source: String, pub target: String }
+pub struct ImportColumnMapping {
+    pub source: String,
+    pub target: String,
+}
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ImportTaskOptions {
-    #[serde(flatten)] pub options: ImportOptions,
+    #[serde(flatten)]
+    pub options: ImportOptions,
     pub task_id: String,
-    #[serde(default)] pub column_mapping: Vec<ImportColumnMapping>,
-    #[serde(default)] pub write_strategy: ImportWriteStrategy,
+    #[serde(default)]
+    pub column_mapping: Vec<ImportColumnMapping>,
+    #[serde(default)]
+    pub write_strategy: ImportWriteStrategy,
 }
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
-pub enum ImportWriteStrategy { #[default] Row, PgCopy }
+pub enum ImportWriteStrategy {
+    #[default]
+    Row,
+    PgCopy,
+}
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ExportTaskOptions { #[serde(flatten)] pub options: ExportOptions, pub task_id: String, #[serde(default)] pub sql_batch_rows: u32, #[serde(default)] pub sql_batch_bytes: u64 }
+pub struct ExportTaskOptions {
+    #[serde(flatten)]
+    pub options: ExportOptions,
+    pub task_id: String,
+    #[serde(default)]
+    pub sql_batch_rows: u32,
+    #[serde(default)]
+    pub sql_batch_bytes: u64,
+}
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TaskProgress {
-    pub task_id: String, pub status: String, pub phase: String,
-    pub processed: u64, pub total: u64, pub message: String,
+    pub task_id: String,
+    pub status: String,
+    pub phase: String,
+    pub processed: u64,
+    pub total: u64,
+    pub message: String,
 }
-struct TaskEntry { cancel: Arc<AtomicBool>, progress: TaskProgress, owner: Arc<()>, admission: Option<transfer_admission::AdmissionPermit> }
+struct TaskEntry {
+    cancel: Arc<AtomicBool>,
+    progress: TaskProgress,
+    owner: Arc<()>,
+    admission: Option<transfer_admission::AdmissionPermit>,
+}
 fn tasks() -> &'static parking_lot::Mutex<HashMap<String, TaskEntry>> {
     static TASKS: OnceLock<parking_lot::Mutex<HashMap<String, TaskEntry>>> = OnceLock::new();
     TASKS.get_or_init(|| parking_lot::Mutex::new(HashMap::new()))
 }
 #[derive(Clone)]
-pub struct TaskControl { id: String, cancel: Arc<AtomicBool>, owner: Arc<()>, admission: Option<transfer_admission::AdmissionPermit> }
+pub struct TaskControl {
+    id: String,
+    cancel: Arc<AtomicBool>,
+    owner: Arc<()>,
+    admission: Option<transfer_admission::AdmissionPermit>,
+}
 impl TaskControl {
     /// Compatibility: the 128 retained task records are logs, not a resource budget.
     /// Coordinators/legacy callers remain unclassified; never guess from task id.
-    pub fn begin(id: &str) -> Result<Self> { Self::register(id, || Ok(None)) }
+    pub fn begin(id: &str) -> Result<Self> {
+        Self::register(id, || Ok(None))
+    }
     /// Explicit import/export producer only. Busy means immediate rejection, not
     /// queueing under a database lock. Call before acquiring database resources.
     pub fn begin_transfer(id: &str, profile: TransferAdmissionProfile) -> Result<Self> {
-        Self::register(id, || Ok(Some(transfer_admission::global().try_begin(id, profile.reserved_bytes)?)))
+        Self::register(id, || {
+            Ok(Some(
+                transfer_admission::global().try_begin(id, profile.reserved_bytes)?,
+            ))
+        })
     }
     /// Serial sub-operation/cursor of the SAME bounded producer; not free parallel
     /// work. Root bytes remain charged until parent and every child have finished.
     pub fn begin_nested(id: &str, parent: &Self) -> Result<Self> {
         parent.check()?;
-        let permit = parent.admission.as_ref().ok_or_else(|| anyhow!("父任务没有传输生产者准入配额"))?;
+        let permit = parent
+            .admission
+            .as_ref()
+            .ok_or_else(|| anyhow!("父任务没有传输生产者准入配额"))?;
         Self::register(id, || Ok(Some(permit.nested(id)?)))
     }
-    fn register(id: &str, reserve: impl FnOnce() -> Result<Option<transfer_admission::AdmissionPermit>>) -> Result<Self> {
-        if id.is_empty() || id.len() > 128 || !id.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_')) { bail!("任务标识无效"); }
+    fn register(
+        id: &str,
+        reserve: impl FnOnce() -> Result<Option<transfer_admission::AdmissionPermit>>,
+    ) -> Result<Self> {
+        if id.is_empty()
+            || id.len() > 128
+            || !id
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+        {
+            bail!("任务标识无效");
+        }
         let mut all = tasks().lock();
-        if all.contains_key(id) { bail!("任务标识已使用，请创建新的任务"); }
-        if all.len() >= 128 { all.retain(|_, t| t.progress.status == "running"); }
-        if all.len() >= 128 { bail!("同时执行的任务过多"); }
+        if all.contains_key(id) {
+            bail!("任务标识已使用，请创建新的任务");
+        }
+        if all.len() >= 128 {
+            all.retain(|_, t| t.progress.status == "running");
+        }
+        if all.len() >= 128 {
+            bail!("同时执行的任务过多");
+        }
         let admission = reserve()?;
-        let cancel = Arc::new(AtomicBool::new(false)); let owner = Arc::new(());
-        all.insert(id.into(), TaskEntry { cancel: cancel.clone(), owner: owner.clone(), admission: admission.clone(), progress: TaskProgress {
-            task_id: id.into(), status: "running".into(), phase: "validate".into(), processed: 0, total: 0, message: "正在校验参数".into(),
-        }});
-        Ok(Self { id: id.into(), cancel, owner, admission })
+        let cancel = Arc::new(AtomicBool::new(false));
+        let owner = Arc::new(());
+        all.insert(
+            id.into(),
+            TaskEntry {
+                cancel: cancel.clone(),
+                owner: owner.clone(),
+                admission: admission.clone(),
+                progress: TaskProgress {
+                    task_id: id.into(),
+                    status: "running".into(),
+                    phase: "validate".into(),
+                    processed: 0,
+                    total: 0,
+                    message: "正在校验参数".into(),
+                },
+            },
+        );
+        Ok(Self {
+            id: id.into(),
+            cancel,
+            owner,
+            admission,
+        })
     }
     // 取消本身不承诺回滚：是否回滚由执行通道（事务/逐条提交）说明。
-    pub fn check(&self) -> Result<()> { if self.cancel.load(Ordering::Relaxed) { bail!("任务已取消"); } Ok(()) }
+    pub fn check(&self) -> Result<()> {
+        if self.cancel.load(Ordering::Relaxed) {
+            bail!("任务已取消");
+        }
+        Ok(())
+    }
     pub fn update(&self, phase: &str, processed: u64, total: u64, message: &str) {
-        if let Some(t) = tasks().lock().get_mut(&self.id).filter(|t| Arc::ptr_eq(&t.owner, &self.owner)) {
-            t.progress.phase = phase.into(); t.progress.processed = processed; t.progress.total = total; t.progress.message = message.into();
+        if let Some(t) = tasks()
+            .lock()
+            .get_mut(&self.id)
+            .filter(|t| Arc::ptr_eq(&t.owner, &self.owner))
+        {
+            t.progress.phase = phase.into();
+            t.progress.processed = processed;
+            t.progress.total = total;
+            t.progress.message = message.into();
         }
     }
     /// Caller must finish only AFTER actual work and background workers settle,
     /// including error cleanup/join. Cancellation and dropping clones do not
     /// release anything; unfinished Drop deliberately leaves admission fail-closed.
     pub fn finish<T>(&self, result: &Result<T>) {
-        if let Some(t) = tasks().lock().get_mut(&self.id).filter(|t| Arc::ptr_eq(&t.owner, &self.owner) && t.progress.status == "running") {
-            let unknown = result.as_ref().err().is_some_and(|error| format!("{error:#}").contains("TRANSFER_EFFECTS_UNKNOWN"));
-            t.progress.status = if result.is_ok() { "completed" } else if unknown { "unknown" } else if self.cancel.load(Ordering::Relaxed) { "cancelled" } else { "failed" }.into();
-            t.progress.message = result.as_ref().err().map(|e| format!("{:#}", e)).unwrap_or_else(|| "执行完成".into());
-            if let Some(permit) = t.admission.take() { permit.finish(); }
+        if let Some(t) = tasks()
+            .lock()
+            .get_mut(&self.id)
+            .filter(|t| Arc::ptr_eq(&t.owner, &self.owner) && t.progress.status == "running")
+        {
+            let unknown = result
+                .as_ref()
+                .err()
+                .is_some_and(|error| format!("{error:#}").contains("TRANSFER_EFFECTS_UNKNOWN"));
+            t.progress.status = if result.is_ok() {
+                "completed"
+            } else if unknown {
+                "unknown"
+            } else if self.cancel.load(Ordering::Relaxed) {
+                "cancelled"
+            } else {
+                "failed"
+            }
+            .into();
+            t.progress.message = result
+                .as_ref()
+                .err()
+                .map(|e| format!("{:#}", e))
+                .unwrap_or_else(|| "执行完成".into());
+            if let Some(permit) = t.admission.take() {
+                permit.finish();
+            }
         }
     }
 }
 pub fn task_progress(id: &str) -> Result<TaskProgress> {
-    tasks().lock().get(id).map(|t| t.progress.clone()).ok_or_else(|| anyhow!("任务尚未启动或已过期"))
+    tasks()
+        .lock()
+        .get(id)
+        .map(|t| t.progress.clone())
+        .ok_or_else(|| anyhow!("任务尚未启动或已过期"))
 }
 pub fn cancel_task(id: &str) -> Result<()> {
     let mut all = tasks().lock();
     let entry = all.get_mut(id).ok_or_else(|| anyhow!("任务不存在"))?;
-    if entry.progress.status == "running" { entry.cancel.store(true, Ordering::Relaxed); entry.progress.message = "正在取消，等待当前数据库操作返回".into(); }
+    if entry.progress.status == "running" {
+        entry.cancel.store(true, Ordering::Relaxed);
+        entry.progress.message = "正在取消，等待当前数据库操作返回".into();
+    }
     Ok(())
 }
 pub fn validate_names(names: &[String]) -> Result<()> {
     let mut set = HashSet::new();
     for n in names {
-        if n.trim().is_empty() || n.contains('\0') || n.len() > 256 { bail!("列名/表名不能为空、包含空字符或超过 256 字节"); }
-        if !set.insert(n.to_ascii_lowercase()) { bail!("重复列名: {}", n); }
+        if n.trim().is_empty() || n.contains('\0') || n.len() > 256 {
+            bail!("列名/表名不能为空、包含空字符或超过 256 字节");
+        }
+        if !set.insert(n.to_ascii_lowercase()) {
+            bail!("重复列名: {}", n);
+        }
     }
     Ok(())
 }
 pub fn validate_where(clause: Option<&str>) -> Result<()> {
     if let Some(c) = clause {
-        if c.len() > 16_384 || c.contains(';') || c.contains('\0') || c.contains("--") || c.contains("/*") || c.contains("*/") { bail!("筛选条件只能是单个 WHERE 表达式，不能包含分号或注释"); }
+        if c.len() > 16_384
+            || c.contains(';')
+            || c.contains('\0')
+            || c.contains("--")
+            || c.contains("/*")
+            || c.contains("*/")
+        {
+            bail!("筛选条件只能是单个 WHERE 表达式，不能包含分号或注释");
+        }
     }
     Ok(())
 }
 pub fn validate_export(opts: &ExportOptions) -> Result<()> {
-    validate_names(&[opts.table.clone()])?; validate_where(opts.where_clause.as_deref())?;
+    validate_names(&[opts.table.clone()])?;
+    validate_where(opts.where_clause.as_deref())?;
     text_encoding(&opts.encoding)?;
-    if !matches!(opts.format.to_ascii_lowercase().as_str(), "csv" | "json" | "sql") { bail!("不支持的导出格式"); }
-    if opts.format.eq_ignore_ascii_case("csv") { validate_delimiter(&opts.delimiter)?; }
+    if !matches!(
+        opts.format.to_ascii_lowercase().as_str(),
+        "csv" | "json" | "sql"
+    ) {
+        bail!("不支持的导出格式");
+    }
+    if opts.format.eq_ignore_ascii_case("csv") {
+        validate_delimiter(&opts.delimiter)?;
+    }
     ensure_writable(&opts.file)
 }
 
 /// Dedicated transaction: BEGIN/INSERT must not go through different pool sessions.
 /// MySQL DDL commits implicitly; cancellation/errors still roll back pending DML.
-pub async fn execute_atomic(db: &Db, statements: &[(String, bool)], task: Option<&TaskControl>) -> Result<u64> {
+pub async fn execute_atomic(
+    db: &Db,
+    statements: &[(String, bool)],
+    task: Option<&TaskControl>,
+) -> Result<u64> {
     let __sql_history_context = crate::dbkit::sql_history::db_context(db);
     crate::dbkit::sql_history::scope(__sql_history_context, async {
     let total = statements.iter().filter(|(_, row)| *row).count() as u64;
@@ -1432,11 +2018,21 @@ pub async fn execute_atomic(db: &Db, statements: &[(String, bool)], task: Option
 pub async fn run_import_task(db: &Db, kind: &DbKind, opts: &ImportTaskOptions) -> Result<u64> {
     let __sql_history_context = crate::dbkit::sql_history::db_context(db);
     crate::dbkit::sql_history::scope(__sql_history_context, async {
-    let task = TaskControl::begin_transfer(&opts.task_id, TransferAdmissionProfile::default())?;
-    let result = run_import_data_with_strategy(db, kind, &opts.options, &opts.column_mapping, Some(&task), true, opts.write_strategy).await;
-    task.finish(&result); result
-
-    }).await
+        let task = TaskControl::begin_transfer(&opts.task_id, TransferAdmissionProfile::default())?;
+        let result = run_import_data_with_strategy(
+            db,
+            kind,
+            &opts.options,
+            &opts.column_mapping,
+            Some(&task),
+            true,
+            opts.write_strategy,
+        )
+        .await;
+        task.finish(&result);
+        result
+    })
+    .await
 }
 /// 生成单行导入 INSERT 语句。`strategy` 为 error/skip/update；
 /// 非事务方言（SQL Server/ClickHouse/ODBC）不支持冲突策略，由调用方提前拒绝。
@@ -1449,11 +2045,21 @@ fn import_insert_statement(
     conflict_cols: &[String],
     all_cols: &[String],
 ) -> Result<String> {
-    let qconflict = conflict_cols.iter().map(|c| quote_ident(kind, c)).collect::<Vec<_>>().join(", ");
+    let qconflict = conflict_cols
+        .iter()
+        .map(|c| quote_ident(kind, c))
+        .collect::<Vec<_>>()
+        .join(", ");
     match strategy {
-        "error" => Ok(format!("INSERT INTO {} ({}) VALUES ({})", full, quoted_cols, values)),
+        "error" => Ok(format!(
+            "INSERT INTO {} ({}) VALUES ({})",
+            full, quoted_cols, values
+        )),
         "skip" => match kind.protocol() {
-            Protocol::Mysql => Ok(format!("INSERT IGNORE INTO {} ({}) VALUES ({})", full, quoted_cols, values)),
+            Protocol::Mysql => Ok(format!(
+                "INSERT IGNORE INTO {} ({}) VALUES ({})",
+                full, quoted_cols, values
+            )),
             Protocol::Sqlite | Protocol::Postgres => Ok(format!(
                 "INSERT INTO {} ({}) VALUES ({}) ON CONFLICT ({}) DO NOTHING",
                 full, quoted_cols, values, qconflict
@@ -1461,21 +2067,35 @@ fn import_insert_statement(
             _ => bail!("当前目标通道尚未接入导入冲突处理"),
         },
         "update" => {
-            let non_key: Vec<&String> = all_cols.iter().filter(|c| !conflict_cols.iter().any(|k| k == *c)).collect();
-            if non_key.is_empty() { bail!("更新冲突需要至少一个非键列用于更新"); }
+            let non_key: Vec<&String> = all_cols
+                .iter()
+                .filter(|c| !conflict_cols.iter().any(|k| k == *c))
+                .collect();
+            if non_key.is_empty() {
+                bail!("更新冲突需要至少一个非键列用于更新");
+            }
             match kind.protocol() {
                 Protocol::Mysql => {
                     let assigns = non_key
                         .iter()
-                        .map(|c| { let q = quote_ident(kind, c); format!("{} = VALUES({})", q, q) })
+                        .map(|c| {
+                            let q = quote_ident(kind, c);
+                            format!("{} = VALUES({})", q, q)
+                        })
                         .collect::<Vec<_>>()
                         .join(", ");
-                    Ok(format!("INSERT INTO {} ({}) VALUES ({}) ON DUPLICATE KEY UPDATE {}", full, quoted_cols, values, assigns))
+                    Ok(format!(
+                        "INSERT INTO {} ({}) VALUES ({}) ON DUPLICATE KEY UPDATE {}",
+                        full, quoted_cols, values, assigns
+                    ))
                 }
                 Protocol::Sqlite | Protocol::Postgres => {
                     let assigns = non_key
                         .iter()
-                        .map(|c| { let q = quote_ident(kind, c); format!("{} = excluded.{}", q, q) })
+                        .map(|c| {
+                            let q = quote_ident(kind, c);
+                            format!("{} = excluded.{}", q, q)
+                        })
                         .collect::<Vec<_>>()
                         .join(", ");
                     Ok(format!(
@@ -1509,11 +2129,7 @@ impl RowFeeder {
             RowFeeder::Csv(s) => Ok(s.next_batch(limits)?.map(|b| {
                 b.rows
                     .into_iter()
-                    .map(|r| {
-                        r.into_iter()
-                            .map(csv_value)
-                            .collect()
-                    })
+                    .map(|r| r.into_iter().map(csv_value).collect())
                     .collect()
             })),
             RowFeeder::Json(s) => s.next_batch(limits),
@@ -1542,9 +2158,27 @@ impl ImportMapper {
                 .pairs
                 .iter()
                 .zip(self.types.iter())
-                .map(|((i, _), ty)| crate::dbkit::sync::value_sql(row.get(*i).and_then(Option::as_deref), &self.kind, ty, ty))
+                .map(|((i, _), ty)| {
+                    crate::dbkit::sync::value_sql(
+                        row.get(*i).and_then(Option::as_deref),
+                        &self.kind,
+                        ty,
+                        ty,
+                    )
+                })
                 .collect::<Result<Vec<_>>>()?;
-            out.push((import_insert_statement(&self.full, &self.quoted, &vals.join(", "), &self.kind, &self.strategy, &self.conflict_cols, &self.cols)?, true));
+            out.push((
+                import_insert_statement(
+                    &self.full,
+                    &self.quoted,
+                    &vals.join(", "),
+                    &self.kind,
+                    &self.strategy,
+                    &self.conflict_cols,
+                    &self.cols,
+                )?,
+                true,
+            ));
         }
         Ok(out)
     }
@@ -1552,7 +2186,16 @@ impl ImportMapper {
 
 /// 分批执行导入语句：事务型通道整批一个事务，非事务通道逐条自动提交。
 /// 每批之间检查取消信号并更新进度，保证大文件不会先全部读入再假装分批。
-async fn execute_import_batches(db: &Db, prefix: &[(String, bool)], feeder: &mut RowFeeder, mapper: &ImportMapper, limits: &TransferLimits, task: Option<&TaskControl>, enable_batch: bool, write_strategy: ImportWriteStrategy) -> Result<u64> {
+async fn execute_import_batches(
+    db: &Db,
+    prefix: &[(String, bool)],
+    feeder: &mut RowFeeder,
+    mapper: &ImportMapper,
+    limits: &TransferLimits,
+    task: Option<&TaskControl>,
+    enable_batch: bool,
+    write_strategy: ImportWriteStrategy,
+) -> Result<u64> {
     let __sql_history_context = crate::dbkit::sql_history::db_context(db);
     crate::dbkit::sql_history::scope(__sql_history_context, async {
     if write_strategy == ImportWriteStrategy::PgCopy {
@@ -1649,7 +2292,11 @@ async fn execute_import_batches(db: &Db, prefix: &[(String, bool)], feeder: &mut
     }).await
 }
 
-async fn execute_prepared_script(db: &Db, script: &mut PreparedScript, task: Option<&TaskControl>) -> Result<u64> {
+async fn execute_prepared_script(
+    db: &Db,
+    script: &mut PreparedScript,
+    task: Option<&TaskControl>,
+) -> Result<u64> {
     let __sql_history_context = crate::dbkit::sql_history::db_context(db);
     crate::dbkit::sql_history::scope(__sql_history_context, async {
     macro_rules! run {
@@ -1689,278 +2336,726 @@ async fn execute_prepared_script(db: &Db, script: &mut PreparedScript, task: Opt
     }).await
 }
 
-async fn run_import_data(db: &Db, kind: &DbKind, opts: &ImportOptions, mapping: &[ImportColumnMapping], task: Option<&TaskControl>) -> Result<u64> {
+async fn run_import_data(
+    db: &Db,
+    kind: &DbKind,
+    opts: &ImportOptions,
+    mapping: &[ImportColumnMapping],
+    task: Option<&TaskControl>,
+) -> Result<u64> {
     // Each native protocol gate must prove exact target metadata and semantics;
     // ineligible tables retain row execution without replaying a failed batch.
     run_import_data_with_policy(db, kind, opts, mapping, task, true).await
 }
 
 // Private policy seam for same-entry A/B tests; no mutable process-wide tuning or error replay.
-async fn run_import_data_with_policy(db: &Db, kind: &DbKind, opts: &ImportOptions, mapping: &[ImportColumnMapping], task: Option<&TaskControl>, enable_batch: bool) -> Result<u64> {
-    run_import_data_with_strategy(db, kind, opts, mapping, task, enable_batch, ImportWriteStrategy::Row).await
+async fn run_import_data_with_policy(
+    db: &Db,
+    kind: &DbKind,
+    opts: &ImportOptions,
+    mapping: &[ImportColumnMapping],
+    task: Option<&TaskControl>,
+    enable_batch: bool,
+) -> Result<u64> {
+    run_import_data_with_strategy(
+        db,
+        kind,
+        opts,
+        mapping,
+        task,
+        enable_batch,
+        ImportWriteStrategy::Row,
+    )
+    .await
 }
 
-async fn run_import_data_with_strategy(db: &Db, kind: &DbKind, opts: &ImportOptions, mapping: &[ImportColumnMapping], task: Option<&TaskControl>, enable_batch: bool, write_strategy: ImportWriteStrategy) -> Result<u64> {
+async fn run_import_data_with_strategy(
+    db: &Db,
+    kind: &DbKind,
+    opts: &ImportOptions,
+    mapping: &[ImportColumnMapping],
+    task: Option<&TaskControl>,
+    enable_batch: bool,
+    write_strategy: ImportWriteStrategy,
+) -> Result<u64> {
     let __sql_history_context = crate::dbkit::sql_history::db_context(db);
     crate::dbkit::sql_history::scope(__sql_history_context, async {
-    if write_strategy == ImportWriteStrategy::PgCopy && (kind.id() != "postgresql" || !matches!(db, Db::Postgres(_)) || !matches!(opts.format.to_ascii_lowercase().as_str(), "csv" | "json") || opts.create_table || !matches!(opts.on_conflict.as_str(), "" | "error") || !opts.conflict_columns.is_empty()) {
-        bail!("COPY 仅支持原生 PostgreSQL、CSV/JSON、已有表及遇冲突报错模式；未修改目标");
-    }
-    validate_names(&[opts.table.clone()])?;
-    if opts.sheet.as_deref().is_some_and(|s| !s.is_empty()) { bail!("CSV/JSON/SQL 导入不支持工作表参数"); }
-    let limits = TransferLimits::default();
-    if opts.format.eq_ignore_ascii_case("sql") {
-        if opts.truncate || opts.create_table || !mapping.is_empty() || !opts.on_conflict.is_empty() && opts.on_conflict != "error" || !opts.conflict_columns.is_empty() {
-            bail!("SQL 脚本按原语句执行，不支持清空、自动建表、列映射或 CSV/JSON 冲突选项");
+        if write_strategy == ImportWriteStrategy::PgCopy
+            && (kind.id() != "postgresql"
+                || !matches!(db, Db::Postgres(_))
+                || !matches!(opts.format.to_ascii_lowercase().as_str(), "csv" | "json")
+                || opts.create_table
+                || !matches!(opts.on_conflict.as_str(), "" | "error")
+                || !opts.conflict_columns.is_empty())
+        {
+            bail!("COPY 仅支持原生 PostgreSQL、CSV/JSON、已有表及遇冲突报错模式；未修改目标");
         }
-        if let Some(t) = task { t.check()?; t.update("parse", 0, 0, "正在完整预扫描 SQL（成功前不会修改目标）"); }
-        let file = opts.file.clone(); let encoding = opts.encoding.clone(); let kind = kind.clone(); let control = task.cloned();
-        let mut script = tokio::task::spawn_blocking(move || PreparedScript::prepare(&file, &encoding, &kind,
-            usize::try_from(limits.max_record_bytes).context("SQL 单条语句上限超过当前平台可表示的内存范围")?, limits.spill_budget_bytes.as_deref(), || control.as_ref().map_or(Ok(()), TaskControl::check))).await??;
-        return execute_prepared_script(db, &mut script, task).await;
-    }
-    if let Some(t) = task { t.check()?; t.update("parse", 0, 0, "正在打开并解析文件"); }
-    let mut feeder = match opts.format.to_ascii_lowercase().as_str() {
-        "csv" => {
-            let delim = validate_delimiter(&opts.delimiter)?;
-            RowFeeder::Csv(CsvStream::open(&opts.file, &opts.encoding, delim, opts.has_header)?)
+        validate_names(&[opts.table.clone()])?;
+        if opts.sheet.as_deref().is_some_and(|s| !s.is_empty()) {
+            bail!("CSV/JSON/SQL 导入不支持工作表参数");
         }
-        "json" => {
-            let names = JsonStream::scan_names(&opts.file, &opts.encoding, limits.max_record_bytes)?;
-            validate_names(&names)?;
-            let mut s = JsonStream::open(&opts.file, &opts.encoding, limits.max_record_bytes)?;
-            s.names = names;
-            RowFeeder::Json(s)
+        let limits = TransferLimits::default();
+        if opts.format.eq_ignore_ascii_case("sql") {
+            if opts.truncate
+                || opts.create_table
+                || !mapping.is_empty()
+                || !opts.on_conflict.is_empty() && opts.on_conflict != "error"
+                || !opts.conflict_columns.is_empty()
+            {
+                bail!("SQL 脚本按原语句执行，不支持清空、自动建表、列映射或 CSV/JSON 冲突选项");
+            }
+            if let Some(t) = task {
+                t.check()?;
+                t.update("parse", 0, 0, "正在完整预扫描 SQL（成功前不会修改目标）");
+            }
+            let file = opts.file.clone();
+            let encoding = opts.encoding.clone();
+            let kind = kind.clone();
+            let control = task.cloned();
+            let mut script = tokio::task::spawn_blocking(move || {
+                PreparedScript::prepare(
+                    &file,
+                    &encoding,
+                    &kind,
+                    usize::try_from(limits.max_record_bytes)
+                        .context("SQL 单条语句上限超过当前平台可表示的内存范围")?,
+                    limits.spill_budget_bytes.as_deref(),
+                    || control.as_ref().map_or(Ok(()), TaskControl::check),
+                )
+            })
+            .await??;
+            return execute_prepared_script(db, &mut script, task).await;
         }
-        _ => bail!("不支持的导入格式: {}", opts.format),
-    };
-    let names = feeder.names().to_vec();
-    if names.is_empty() { bail!("导入文件没有列，未修改目标"); }
-    validate_names(&names)?;
-    let exists = crate::dbkit::schema::list_tables(db, kind.clone(), &opts.schema).await?.iter().any(|(n, _)| n == &opts.table);
-    if !exists && !opts.create_table { bail!("目标表不存在，请启用自动建表"); }
-    let target_meta = if exists { Some(crate::dbkit::schema::table_schema(db, kind.clone(), &opts.schema, &opts.table).await?) } else { None };
-    let target_cols = target_meta.as_ref().map(|s| s.columns.iter().map(|c| c.name.clone()).collect::<Vec<_>>()).unwrap_or_else(|| names.clone());
-    let pairs: Vec<(usize, String)> = if !mapping.is_empty() {
-        mapping.iter().map(|m| {
-            let i = names.iter().position(|n| n == &m.source).ok_or_else(|| anyhow!("源列不存在: {}", m.source))?;
-            if exists && !target_cols.contains(&m.target) { bail!("目标列不存在: {}", m.target); }
-            Ok((i, m.target.clone()))
-        }).collect::<Result<_>>()?
-    } else if opts.format.eq_ignore_ascii_case("csv") && !opts.has_header && exists {
-        if names.len() > target_cols.len() { bail!("无表头 CSV 列数超过目标表列数"); }
-        target_cols.iter().take(names.len()).enumerate().map(|(i, c)| (i, c.clone())).collect()
-    } else {
-        names.iter().enumerate().filter_map(|(i, n)| target_cols.iter().find(|c| c.eq_ignore_ascii_case(n)).map(|c| (i, c.clone()))).collect()
-    };
-    let cols = pairs.iter().map(|(_, c)| c.clone()).collect::<Vec<_>>();
-    validate_names(&cols)?;
-    if pairs.is_empty() { bail!("没有匹配的列，未修改目标"); }
-    if write_strategy == ImportWriteStrategy::PgCopy && (!exists || cols.len() != target_cols.len() || pairs.len() != names.len() || pairs.iter().map(|(i,_)| *i).collect::<HashSet<_>>().len() != names.len()) { bail!("COPY 必须完整映射源列和已有目标表全部列；未修改目标"); }
-    let full = qualified(kind, &opts.schema, &opts.table);
-    let strategy = { let v = opts.on_conflict.to_ascii_lowercase(); if v.is_empty() { "error".to_string() } else { v } };
-    if !matches!(strategy.as_str(), "error" | "skip" | "update") { bail!("导入冲突策略无效：仅支持 error/skip/update"); }
-    let conflict_cols: Vec<String> = if strategy == "error" {
-        Vec::new()
-    } else {
-        if !exists { bail!("目标表不存在：自动建表不支持冲突处理"); }
-        if !matches!(kind.protocol(), Protocol::Sqlite | Protocol::Mysql | Protocol::Postgres) { bail!("当前目标通道尚未接入导入冲突处理；请在 SQLite/MySQL/PostgreSQL 使用"); }
-        let keys: Vec<String> = if opts.conflict_columns.is_empty() {
-            target_meta.as_ref().map(|m| m.columns.iter().filter(|c| c.primary_key).map(|c| c.name.clone()).collect()).unwrap_or_default()
-        } else { opts.conflict_columns.clone() };
-        if keys.is_empty() { bail!("冲突处理需要目标表主键或显式指定冲突键列"); }
-        for k in &keys {
-            if !cols.contains(k) { bail!("冲突键列必须参与导入列映射: {}", k); }
-            if exists && !target_cols.contains(k) { bail!("目标表不存在冲突键列: {}", k); }
+        if let Some(t) = task {
+            t.check()?;
+            t.update("parse", 0, 0, "正在打开并解析文件");
         }
-        keys
-    };
-    let mut prefix: Vec<(String, bool)> = Vec::new();
-    if !exists { prefix.push((format!("CREATE TABLE {} ({})", full, cols.iter().map(|c| format!("{} TEXT", quote_ident(kind, c))).collect::<Vec<_>>().join(", ")), false)); }
-    if opts.truncate { prefix.push((format!("DELETE FROM {}", full), false)); }
-    let quoted = cols.iter().map(|c| quote_ident(kind, c)).collect::<Vec<_>>().join(", ");
-    let types = pairs.iter().map(|(_, name)| target_meta.as_ref().and_then(|s| s.columns.iter().find(|c| c.name == *name)).map(|c| c.data_type.clone()).unwrap_or_else(|| "TEXT".to_string())).collect::<Vec<_>>();
-    let mapper = ImportMapper { pairs, kind: kind.clone(), full, quoted, strategy, conflict_cols, cols, types,
-        schema: opts.schema.clone(), table: opts.table.clone() };
-    execute_import_batches(db, &prefix, &mut feeder, &mapper, &limits, task, enable_batch, write_strategy).await
-
-    }).await
+        let mut feeder = match opts.format.to_ascii_lowercase().as_str() {
+            "csv" => {
+                let delim = validate_delimiter(&opts.delimiter)?;
+                RowFeeder::Csv(CsvStream::open(
+                    &opts.file,
+                    &opts.encoding,
+                    delim,
+                    opts.has_header,
+                )?)
+            }
+            "json" => {
+                let names =
+                    JsonStream::scan_names(&opts.file, &opts.encoding, limits.max_record_bytes)?;
+                validate_names(&names)?;
+                let mut s = JsonStream::open(&opts.file, &opts.encoding, limits.max_record_bytes)?;
+                s.names = names;
+                RowFeeder::Json(s)
+            }
+            _ => bail!("不支持的导入格式: {}", opts.format),
+        };
+        let names = feeder.names().to_vec();
+        if names.is_empty() {
+            bail!("导入文件没有列，未修改目标");
+        }
+        validate_names(&names)?;
+        let exists = crate::dbkit::schema::list_tables(db, kind.clone(), &opts.schema)
+            .await?
+            .iter()
+            .any(|(n, _)| n == &opts.table);
+        if !exists && !opts.create_table {
+            bail!("目标表不存在，请启用自动建表");
+        }
+        let target_meta = if exists {
+            Some(
+                crate::dbkit::schema::table_schema(db, kind.clone(), &opts.schema, &opts.table)
+                    .await?,
+            )
+        } else {
+            None
+        };
+        let target_cols = target_meta
+            .as_ref()
+            .map(|s| s.columns.iter().map(|c| c.name.clone()).collect::<Vec<_>>())
+            .unwrap_or_else(|| names.clone());
+        let pairs: Vec<(usize, String)> = if !mapping.is_empty() {
+            mapping
+                .iter()
+                .map(|m| {
+                    let i = names
+                        .iter()
+                        .position(|n| n == &m.source)
+                        .ok_or_else(|| anyhow!("源列不存在: {}", m.source))?;
+                    if exists && !target_cols.contains(&m.target) {
+                        bail!("目标列不存在: {}", m.target);
+                    }
+                    Ok((i, m.target.clone()))
+                })
+                .collect::<Result<_>>()?
+        } else if opts.format.eq_ignore_ascii_case("csv") && !opts.has_header && exists {
+            if names.len() > target_cols.len() {
+                bail!("无表头 CSV 列数超过目标表列数");
+            }
+            target_cols
+                .iter()
+                .take(names.len())
+                .enumerate()
+                .map(|(i, c)| (i, c.clone()))
+                .collect()
+        } else {
+            names
+                .iter()
+                .enumerate()
+                .filter_map(|(i, n)| {
+                    target_cols
+                        .iter()
+                        .find(|c| c.eq_ignore_ascii_case(n))
+                        .map(|c| (i, c.clone()))
+                })
+                .collect()
+        };
+        let cols = pairs.iter().map(|(_, c)| c.clone()).collect::<Vec<_>>();
+        validate_names(&cols)?;
+        if pairs.is_empty() {
+            bail!("没有匹配的列，未修改目标");
+        }
+        if write_strategy == ImportWriteStrategy::PgCopy
+            && (!exists
+                || cols.len() != target_cols.len()
+                || pairs.len() != names.len()
+                || pairs.iter().map(|(i, _)| *i).collect::<HashSet<_>>().len() != names.len())
+        {
+            bail!("COPY 必须完整映射源列和已有目标表全部列；未修改目标");
+        }
+        let full = qualified(kind, &opts.schema, &opts.table);
+        let strategy = {
+            let v = opts.on_conflict.to_ascii_lowercase();
+            if v.is_empty() {
+                "error".to_string()
+            } else {
+                v
+            }
+        };
+        if !matches!(strategy.as_str(), "error" | "skip" | "update") {
+            bail!("导入冲突策略无效：仅支持 error/skip/update");
+        }
+        let conflict_cols: Vec<String> = if strategy == "error" {
+            Vec::new()
+        } else {
+            if !exists {
+                bail!("目标表不存在：自动建表不支持冲突处理");
+            }
+            if !matches!(
+                kind.protocol(),
+                Protocol::Sqlite | Protocol::Mysql | Protocol::Postgres
+            ) {
+                bail!("当前目标通道尚未接入导入冲突处理；请在 SQLite/MySQL/PostgreSQL 使用");
+            }
+            let keys: Vec<String> = if opts.conflict_columns.is_empty() {
+                target_meta
+                    .as_ref()
+                    .map(|m| {
+                        m.columns
+                            .iter()
+                            .filter(|c| c.primary_key)
+                            .map(|c| c.name.clone())
+                            .collect()
+                    })
+                    .unwrap_or_default()
+            } else {
+                opts.conflict_columns.clone()
+            };
+            if keys.is_empty() {
+                bail!("冲突处理需要目标表主键或显式指定冲突键列");
+            }
+            for k in &keys {
+                if !cols.contains(k) {
+                    bail!("冲突键列必须参与导入列映射: {}", k);
+                }
+                if exists && !target_cols.contains(k) {
+                    bail!("目标表不存在冲突键列: {}", k);
+                }
+            }
+            keys
+        };
+        let mut prefix: Vec<(String, bool)> = Vec::new();
+        if !exists {
+            prefix.push((
+                format!(
+                    "CREATE TABLE {} ({})",
+                    full,
+                    cols.iter()
+                        .map(|c| format!("{} TEXT", quote_ident(kind, c)))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
+                false,
+            ));
+        }
+        if opts.truncate {
+            prefix.push((format!("DELETE FROM {}", full), false));
+        }
+        let quoted = cols
+            .iter()
+            .map(|c| quote_ident(kind, c))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let types = pairs
+            .iter()
+            .map(|(_, name)| {
+                target_meta
+                    .as_ref()
+                    .and_then(|s| s.columns.iter().find(|c| c.name == *name))
+                    .map(|c| c.data_type.clone())
+                    .unwrap_or_else(|| "TEXT".to_string())
+            })
+            .collect::<Vec<_>>();
+        let mapper = ImportMapper {
+            pairs,
+            kind: kind.clone(),
+            full,
+            quoted,
+            strategy,
+            conflict_cols,
+            cols,
+            types,
+            schema: opts.schema.clone(),
+            table: opts.table.clone(),
+        };
+        execute_import_batches(
+            db,
+            &prefix,
+            &mut feeder,
+            &mapper,
+            &limits,
+            task,
+            enable_batch,
+            write_strategy,
+        )
+        .await
+    })
+    .await
 }
 
 /// Keep empty table headers and binary values, unlike schema::fetch_all_rows.
-pub async fn fetch_transfer_rows(db: &Db, kind: &DbKind, schema: &str, table: &str, clause: Option<&str>, limit: Option<u64>) -> Result<(Vec<String>, Vec<Vec<Option<String>>>)> {
+pub async fn fetch_transfer_rows(
+    db: &Db,
+    kind: &DbKind,
+    schema: &str,
+    table: &str,
+    clause: Option<&str>,
+    limit: Option<u64>,
+) -> Result<(Vec<String>, Vec<Vec<Option<String>>>)> {
     let __sql_history_context = crate::dbkit::sql_history::db_context(db);
     crate::dbkit::sql_history::scope(__sql_history_context, async {
-    validate_where(clause)?; validate_names(&[table.to_string()])?;
-    let sql = format!("SELECT * FROM {}{}{}", qualified(kind, schema, table), clause.filter(|s| !s.trim().is_empty()).map(|s| format!(" WHERE {}", s)).unwrap_or_default(), limit.map(|l| format!(" LIMIT {}", l)).unwrap_or_default());
-    let names = crate::dbkit::schema::table_schema(db, kind.clone(), schema, table).await?.columns.into_iter().map(|c| c.name).collect::<Vec<_>>();
-    fetch_rows_sql(db, kind, schema, table, &sql, names).await
-
-    }).await
+        validate_where(clause)?;
+        validate_names(&[table.to_string()])?;
+        let sql = format!(
+            "SELECT * FROM {}{}{}",
+            qualified(kind, schema, table),
+            clause
+                .filter(|s| !s.trim().is_empty())
+                .map(|s| format!(" WHERE {}", s))
+                .unwrap_or_default(),
+            limit.map(|l| format!(" LIMIT {}", l)).unwrap_or_default()
+        );
+        let names = crate::dbkit::schema::table_schema(db, kind.clone(), schema, table)
+            .await?
+            .columns
+            .into_iter()
+            .map(|c| c.name)
+            .collect::<Vec<_>>();
+        fetch_rows_sql(db, kind, schema, table, &sql, names).await
+    })
+    .await
 }
 
 /// 键集分页读取：与 OFFSET 分页等价，但用 (k1,k2) > (上一页末行键) 定位，
 /// 深页不再需要扫描并丢弃前 offset 行（OFFSET 在大表上是 O(n²)）。
 pub async fn fetch_transfer_page_after(
-    db: &Db, kind: &DbKind, schema: &str, table: &str, clause: Option<&str>,
-    key_cols: &[String], key_types: &[String], after: Option<&[Option<String>]>, limit: u64,
+    db: &Db,
+    kind: &DbKind,
+    schema: &str,
+    table: &str,
+    clause: Option<&str>,
+    key_cols: &[String],
+    key_types: &[String],
+    after: Option<&[Option<String>]>,
+    limit: u64,
 ) -> Result<(Vec<String>, Vec<Vec<Option<String>>>)> {
     let __sql_history_context = crate::dbkit::sql_history::db_context(db);
     crate::dbkit::sql_history::scope(__sql_history_context, async {
-    validate_where(clause)?; validate_names(&[table.to_string()])?;
-    for c in key_cols { validate_names(&[c.clone()])?; }
-    if key_cols.is_empty() || key_cols.len() != key_types.len() { bail!("键集分页需要键列及其类型"); }
-    let quoted = key_cols.iter().map(|c| quote_ident(kind, c)).collect::<Vec<_>>().join(", ");
-    let mut predicates: Vec<String> = Vec::new();
-    if let Some(c) = clause.filter(|s| !s.trim().is_empty()) { predicates.push(format!("({})", c)); }
-    if let Some(values) = after {
-        if values.len() != key_cols.len() { bail!("键集分页的续页键列数量不一致"); }
-        let literals = values.iter().zip(key_types.iter())
-            .map(|(value, ty)| crate::dbkit::sync::value_sql(value.as_deref(), kind, ty, ty))
-            .collect::<Result<Vec<_>>>()?;
-        if values.iter().any(|value| value.is_none()) { bail!("键集分页键值为 NULL，无法安全续页"); }
-        predicates.push(format!("({}) > ({})", quoted, literals.join(", ")));
-    }
-    let mut sql = format!("SELECT * FROM {}", qualified(kind, schema, table));
-    if !predicates.is_empty() { sql.push_str(&format!(" WHERE {}", predicates.join(" AND "))); }
-    sql.push_str(&format!(" ORDER BY {} LIMIT {}", quoted, limit));
-    let names = crate::dbkit::schema::table_schema(db, kind.clone(), schema, table).await?.columns.into_iter().map(|c| c.name).collect::<Vec<_>>();
-    fetch_rows_sql(db, kind, schema, table, &sql, names).await
-
-    }).await
+        validate_where(clause)?;
+        validate_names(&[table.to_string()])?;
+        for c in key_cols {
+            validate_names(&[c.clone()])?;
+        }
+        if key_cols.is_empty() || key_cols.len() != key_types.len() {
+            bail!("键集分页需要键列及其类型");
+        }
+        let quoted = key_cols
+            .iter()
+            .map(|c| quote_ident(kind, c))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let mut predicates: Vec<String> = Vec::new();
+        if let Some(c) = clause.filter(|s| !s.trim().is_empty()) {
+            predicates.push(format!("({})", c));
+        }
+        if let Some(values) = after {
+            if values.len() != key_cols.len() {
+                bail!("键集分页的续页键列数量不一致");
+            }
+            let literals = values
+                .iter()
+                .zip(key_types.iter())
+                .map(|(value, ty)| crate::dbkit::sync::value_sql(value.as_deref(), kind, ty, ty))
+                .collect::<Result<Vec<_>>>()?;
+            if values.iter().any(|value| value.is_none()) {
+                bail!("键集分页键值为 NULL，无法安全续页");
+            }
+            predicates.push(format!("({}) > ({})", quoted, literals.join(", ")));
+        }
+        let mut sql = format!("SELECT * FROM {}", qualified(kind, schema, table));
+        if !predicates.is_empty() {
+            sql.push_str(&format!(" WHERE {}", predicates.join(" AND ")));
+        }
+        sql.push_str(&format!(" ORDER BY {} LIMIT {}", quoted, limit));
+        let names = crate::dbkit::schema::table_schema(db, kind.clone(), schema, table)
+            .await?
+            .columns
+            .into_iter()
+            .map(|c| c.name)
+            .collect::<Vec<_>>();
+        fetch_rows_sql(db, kind, schema, table, &sql, names).await
+    })
+    .await
 }
 
 /// 分页读取：只用于只读导出与快照读取，不作为镜像删除的完整性依据。
-pub async fn fetch_transfer_page(db: &Db, kind: &DbKind, schema: &str, table: &str, clause: Option<&str>, order_cols: &[String], offset: u64, limit: u64) -> Result<(Vec<String>, Vec<Vec<Option<String>>>)> {
+pub async fn fetch_transfer_page(
+    db: &Db,
+    kind: &DbKind,
+    schema: &str,
+    table: &str,
+    clause: Option<&str>,
+    order_cols: &[String],
+    offset: u64,
+    limit: u64,
+) -> Result<(Vec<String>, Vec<Vec<Option<String>>>)> {
     let __sql_history_context = crate::dbkit::sql_history::db_context(db);
     crate::dbkit::sql_history::scope(__sql_history_context, async {
-    validate_where(clause)?; validate_names(&[table.to_string()])?;
-    for c in order_cols { validate_names(&[c.clone()])?; }
-    let mut sql = format!("SELECT * FROM {}", qualified(kind, schema, table));
-    if let Some(c) = clause.filter(|s| !s.trim().is_empty()) { sql.push_str(&format!(" WHERE {}", c)); }
-    if !order_cols.is_empty() {
-        sql.push_str(" ORDER BY ");
-        sql.push_str(&order_cols.iter().map(|c| quote_ident(kind, c)).collect::<Vec<_>>().join(", "));
-    }
-    sql.push_str(&format!(" LIMIT {} OFFSET {}", limit, offset));
-    let names = crate::dbkit::schema::table_schema(db, kind.clone(), schema, table).await?.columns.into_iter().map(|c| c.name).collect::<Vec<_>>();
-    fetch_rows_sql(db, kind, schema, table, &sql, names).await
-
-    }).await
+        validate_where(clause)?;
+        validate_names(&[table.to_string()])?;
+        for c in order_cols {
+            validate_names(&[c.clone()])?;
+        }
+        let mut sql = format!("SELECT * FROM {}", qualified(kind, schema, table));
+        if let Some(c) = clause.filter(|s| !s.trim().is_empty()) {
+            sql.push_str(&format!(" WHERE {}", c));
+        }
+        if !order_cols.is_empty() {
+            sql.push_str(" ORDER BY ");
+            sql.push_str(
+                &order_cols
+                    .iter()
+                    .map(|c| quote_ident(kind, c))
+                    .collect::<Vec<_>>()
+                    .join(", "),
+            );
+        }
+        sql.push_str(&format!(" LIMIT {} OFFSET {}", limit, offset));
+        let names = crate::dbkit::schema::table_schema(db, kind.clone(), schema, table)
+            .await?
+            .columns
+            .into_iter()
+            .map(|c| c.name)
+            .collect::<Vec<_>>();
+        fetch_rows_sql(db, kind, schema, table, &sql, names).await
+    })
+    .await
 }
 
-async fn fetch_rows_sql(db: &Db, kind: &DbKind, schema: &str, table: &str, sql: &str, names: Vec<String>) -> Result<(Vec<String>, Vec<Vec<Option<String>>>)> {
+async fn fetch_rows_sql(
+    db: &Db,
+    kind: &DbKind,
+    schema: &str,
+    table: &str,
+    sql: &str,
+    names: Vec<String>,
+) -> Result<(Vec<String>, Vec<Vec<Option<String>>>)> {
     let __sql_history_context = crate::dbkit::sql_history::db_context(db);
     crate::dbkit::sql_history::scope(__sql_history_context, async {
-    macro_rules! fetch {
-        ($pool:expr, $convert:path) => {{
-            let fetched = crate::dbkit::sql_history::query(sql).fetch_all($pool).await?;
-            let names = fetched.first().map(|r| r.columns().iter().map(|c| c.name().to_string()).collect::<Vec<_>>()).unwrap_or(names);
-            let mut rows = Vec::with_capacity(fetched.len());
-            for row in fetched {
-                let mut vals = $convert(&row, names.len());
-                for i in 0..names.len() {
-                    let ty = row.try_get_raw(i)?.type_info().name().to_ascii_uppercase();
-                    if ty.contains("BLOB") || ty.contains("BINARY") || ty == "BYTEA" {
-                        vals[i] = row.try_get::<Option<Vec<u8>>, _>(i)?.map(|b| format!("0x{}", b.iter().map(|b| format!("{:02X}", b)).collect::<String>()));
+        macro_rules! fetch {
+            ($pool:expr, $convert:path) => {{
+                let fetched = crate::dbkit::sql_history::query(sql)
+                    .fetch_all($pool)
+                    .await?;
+                let names = fetched
+                    .first()
+                    .map(|r| {
+                        r.columns()
+                            .iter()
+                            .map(|c| c.name().to_string())
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or(names);
+                let mut rows = Vec::with_capacity(fetched.len());
+                for row in fetched {
+                    let mut vals = $convert(&row, names.len());
+                    for i in 0..names.len() {
+                        let ty = row.try_get_raw(i)?.type_info().name().to_ascii_uppercase();
+                        if ty.contains("BLOB") || ty.contains("BINARY") || ty == "BYTEA" {
+                            vals[i] = row.try_get::<Option<Vec<u8>>, _>(i)?.map(|b| {
+                                format!(
+                                    "0x{}",
+                                    b.iter().map(|b| format!("{:02X}", b)).collect::<String>()
+                                )
+                            });
+                        }
                     }
+                    rows.push(vals);
                 }
-                rows.push(vals);
-            }
-            Ok((names, rows))
-        }};
-    }
-    match db { Db::Sqlite(p) => fetch!(p, crate::dbkit::values::sqlite_row_values), Db::Mysql(p) => fetch!(p, crate::dbkit::values::my_row_values),
-        Db::Postgres(p) => {
-            // MONEY 必须在真实会话中解析；fetch_all 完成后同一连接才可再次借用。
-            let mut connection = p.acquire().await?;
-            let fetched = crate::dbkit::sql_history::query(sql).fetch_all(&mut *connection).await?;
-            let names = fetched.first().map(|row| row.columns().iter().map(|c| c.name().to_string()).collect::<Vec<_>>()).unwrap_or(names);
-            let mut rows = Vec::with_capacity(fetched.len());
-            for row in fetched {
-                let mut vals = crate::dbkit::values::pg_row_values(&row, names.len());
-                crate::dbkit::values::pg_resolve_money_values(&mut connection, &row, &mut vals).await?;
-                for i in 0..names.len() {
-                    let ty = row.try_get_raw(i)?.type_info().name().to_ascii_uppercase();
-                    if ty.contains("BLOB") || ty.contains("BINARY") || ty == "BYTEA" {
-                        vals[i] = row.try_get::<Option<Vec<u8>>, _>(i)?.map(|bytes| format!("0x{}", bytes.iter().map(|b| format!("{b:02X}")).collect::<String>()));
-                    }
-                }
-                rows.push(vals);
-            }
-            Ok((names, rows))
-        },
-        Db::Mssql(_) | Db::ClickHouse(_) | Db::Odbc(_) => {
-            let (mut names, rows) = db.generic_rows(sql).await?;
-            if names.is_empty() {
-                names = crate::dbkit::schema::table_schema(db, kind.clone(), schema, table).await?.columns.into_iter().map(|c| c.name).collect();
-            }
-            Ok((names, rows))
+                Ok((names, rows))
+            }};
         }
-        _ => bail!("该数据源不支持导入导出") }
-
-    }).await
+        match db {
+            Db::Sqlite(p) => fetch!(p, crate::dbkit::values::sqlite_row_values),
+            Db::Mysql(p) => fetch!(p, crate::dbkit::values::my_row_values),
+            Db::Postgres(p) => {
+                // MONEY 必须在真实会话中解析；fetch_all 完成后同一连接才可再次借用。
+                let mut connection = p.acquire().await?;
+                let fetched = crate::dbkit::sql_history::query(sql)
+                    .fetch_all(&mut *connection)
+                    .await?;
+                let names = fetched
+                    .first()
+                    .map(|row| {
+                        row.columns()
+                            .iter()
+                            .map(|c| c.name().to_string())
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or(names);
+                let mut rows = Vec::with_capacity(fetched.len());
+                for row in fetched {
+                    let mut vals = crate::dbkit::values::pg_row_values(&row, names.len());
+                    crate::dbkit::values::pg_resolve_money_values(&mut connection, &row, &mut vals)
+                        .await?;
+                    for i in 0..names.len() {
+                        let ty = row.try_get_raw(i)?.type_info().name().to_ascii_uppercase();
+                        if ty.contains("BLOB") || ty.contains("BINARY") || ty == "BYTEA" {
+                            vals[i] = row.try_get::<Option<Vec<u8>>, _>(i)?.map(|bytes| {
+                                format!(
+                                    "0x{}",
+                                    bytes.iter().map(|b| format!("{b:02X}")).collect::<String>()
+                                )
+                            });
+                        }
+                    }
+                    rows.push(vals);
+                }
+                Ok((names, rows))
+            }
+            Db::Mssql(_) | Db::ClickHouse(_) | Db::Odbc(_) => {
+                let (mut names, rows) = db.generic_rows(sql).await?;
+                if names.is_empty() {
+                    names = crate::dbkit::schema::table_schema(db, kind.clone(), schema, table)
+                        .await?
+                        .columns
+                        .into_iter()
+                        .map(|c| c.name)
+                        .collect();
+                }
+                Ok((names, rows))
+            }
+            _ => bail!("该数据源不支持导入导出"),
+        }
+    })
+    .await
 }
 
 /// 流式导出写入器：有界序列化写入临时文件，完整成功后无覆盖发布目标。
 pub(crate) enum ExportSink {
-    Csv { out: FileEncoder, delim: char, columns: usize },
-    Json { out: FileEncoder, first: bool, names: Vec<String>, order: Vec<usize> },
-    Sql { out: FileEncoder, kind: DbKind, prefix: String, types: Vec<String>, buffer: Vec<u8>, batch: Option<transfer_sql_batch::Assembler> },
+    Csv {
+        out: FileEncoder,
+        delim: char,
+        columns: usize,
+    },
+    Json {
+        out: FileEncoder,
+        first: bool,
+        names: Vec<String>,
+        order: Vec<usize>,
+    },
+    Sql {
+        out: FileEncoder,
+        kind: DbKind,
+        prefix: String,
+        types: Vec<String>,
+        buffer: Vec<u8>,
+        batch: Option<transfer_sql_batch::Assembler>,
+    },
 }
 
 impl ExportSink {
-    fn view(stage: &StagedOutput, kind: &DbKind, schema: &str, definition: &str, encoding: &str) -> Result<()> {
-        if definition.trim().is_empty() || definition.len() > TransferLimits::default().max_record_bytes as usize { bail!("真实视图定义为空或超过导出上限"); }
+    fn view(
+        stage: &StagedOutput,
+        kind: &DbKind,
+        schema: &str,
+        definition: &str,
+        encoding: &str,
+    ) -> Result<()> {
+        if definition.trim().is_empty()
+            || definition.len() > TransferLimits::default().max_record_bytes as usize
+        {
+            bail!("真实视图定义为空或超过导出上限");
+        }
         let mut out = stage.encoder(encoding)?;
         out.write_all("-- 视图只导出真实定义，不向视图写入 INSERT。请先创建其依赖对象；本文件的表部分仅包含数据。\r\n".as_bytes())?;
-        if kind.protocol() == crate::dbkit::models::Protocol::Mssql { write!(&mut out, "USE {};\r\nGO\r\n", quote_ident(kind, schema))?; }
+        if kind.protocol() == crate::dbkit::models::Protocol::Mssql {
+            write!(&mut out, "USE {};\r\nGO\r\n", quote_ident(kind, schema))?;
+        }
         out.write_all(definition.trim().trim_end_matches(';').as_bytes())?;
         out.write_all(b";\r\n")?;
-        if kind.protocol() == crate::dbkit::models::Protocol::Mssql { out.write_all(b"GO\r\n")?; }
+        if kind.protocol() == crate::dbkit::models::Protocol::Mssql {
+            out.write_all(b"GO\r\n")?;
+        }
         out.finish()?.get_ref().sync_all()?;
         Ok(())
     }
 
-    fn create(stage: &StagedOutput, format: &str, kind: &DbKind, schema: &str, table: &str, names: &[String], types: &[String], delimiter: &str, has_header: bool, encoding: &str) -> Result<Self> {
-        Self::create_with_sql_schema(stage, format, kind, schema, table, names, types, delimiter, has_header, encoding, None)
+    fn create(
+        stage: &StagedOutput,
+        format: &str,
+        kind: &DbKind,
+        schema: &str,
+        table: &str,
+        names: &[String],
+        types: &[String],
+        delimiter: &str,
+        has_header: bool,
+        encoding: &str,
+    ) -> Result<Self> {
+        Self::create_with_sql_schema(
+            stage, format, kind, schema, table, names, types, delimiter, has_header, encoding, None,
+        )
     }
 
-    fn create_with_sql_schema(stage: &StagedOutput, format: &str, kind: &DbKind, schema: &str, table: &str, names: &[String], types: &[String], delimiter: &str, has_header: bool, encoding: &str, sql_schema: Option<&str>) -> Result<Self> {
+    fn create_with_sql_schema(
+        stage: &StagedOutput,
+        format: &str,
+        kind: &DbKind,
+        schema: &str,
+        table: &str,
+        names: &[String],
+        types: &[String],
+        delimiter: &str,
+        has_header: bool,
+        encoding: &str,
+        sql_schema: Option<&str>,
+    ) -> Result<Self> {
         validate_names(names)?;
-        if !types.is_empty() && types.len() != names.len() { bail!("导出类型与列数不一致"); }
-        if !names.iter().try_fold(0u64, |sum, name| u64::try_from(name.len()).ok().and_then(|bytes| sum.checked_add(bytes))).is_some_and(|bytes| bytes <= TransferLimits::default().max_record_bytes) { bail!("导出表头超过单条记录上限"); }
+        if !types.is_empty() && types.len() != names.len() {
+            bail!("导出类型与列数不一致");
+        }
+        if !names
+            .iter()
+            .try_fold(0u64, |sum, name| {
+                u64::try_from(name.len())
+                    .ok()
+                    .and_then(|bytes| sum.checked_add(bytes))
+            })
+            .is_some_and(|bytes| bytes <= TransferLimits::default().max_record_bytes)
+        {
+            bail!("导出表头超过单条记录上限");
+        }
         let mut out = stage.encoder(encoding)?;
         match format {
             "csv" => {
                 let delim = validate_delimiter(delimiter)?;
                 if has_header {
                     // Before allocating escaped cells/joined header, bound their exact UTF-8 size.
-                    let escaped_bytes = names.iter().enumerate().try_fold(2u64, |sum, (index, name)| {
-                        let quoted = name.contains(delim) || name.bytes().any(|b| matches!(b, 34 | 10 | 13));
-                        let quotes = if quoted { name.bytes().filter(|b| *b == 34).count() as u64 + 2 } else { 0 };
-                        sum.checked_add(name.len() as u64)?.checked_add(quotes)?.checked_add(if index == 0 { 0 } else { delim.len_utf8() as u64 })
-                    });
-                    if !escaped_bytes.is_some_and(|bytes| bytes <= TransferLimits::default().max_record_bytes) { bail!("CSV escaped header exceeds the record limit"); }
+                    let escaped_bytes =
+                        names
+                            .iter()
+                            .enumerate()
+                            .try_fold(2u64, |sum, (index, name)| {
+                                let quoted = name.contains(delim)
+                                    || name.bytes().any(|b| matches!(b, 34 | 10 | 13));
+                                let quotes = if quoted {
+                                    name.bytes().filter(|b| *b == 34).count() as u64 + 2
+                                } else {
+                                    0
+                                };
+                                sum.checked_add(name.len() as u64)?
+                                    .checked_add(quotes)?
+                                    .checked_add(if index == 0 {
+                                        0
+                                    } else {
+                                        delim.len_utf8() as u64
+                                    })
+                            });
+                    if !escaped_bytes
+                        .is_some_and(|bytes| bytes <= TransferLimits::default().max_record_bytes)
+                    {
+                        bail!("CSV escaped header exceeds the record limit");
+                    }
                     let cells: Vec<String> = names.iter().map(|n| csv_escape(n, delim)).collect();
                     out.write_all((cells.join(&delim.to_string()) + "\r\n").as_bytes())?;
                 }
-                Ok(ExportSink::Csv { out, delim, columns: names.len() })
+                Ok(ExportSink::Csv {
+                    out,
+                    delim,
+                    columns: names.len(),
+                })
             }
             "json" => {
                 out.write_all(b"[\n")?;
-                Ok(ExportSink::Json { out, first: true, names: names.to_vec(), order: transfer_json_row::column_order(names) })
+                Ok(ExportSink::Json {
+                    out,
+                    first: true,
+                    names: names.to_vec(),
+                    order: transfer_json_row::column_order(names),
+                })
             }
             "sql" => {
                 let full = qualified(kind, schema, table);
-                let sql_target = sql_schema.map(|target_schema| qualified(kind, target_schema, table)).unwrap_or_else(|| full.clone());
-                let cols = names.iter().map(|n| quote_ident(kind, n)).collect::<Vec<_>>().join(", ");
-                if kind.protocol() == crate::dbkit::models::Protocol::Mssql && types.iter().any(|ty| ty.eq_ignore_ascii_case("rowversion") || ty.eq_ignore_ascii_case("timestamp")) {
+                let sql_target = sql_schema
+                    .map(|target_schema| qualified(kind, target_schema, table))
+                    .unwrap_or_else(|| full.clone());
+                let cols = names
+                    .iter()
+                    .map(|n| quote_ident(kind, n))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                if kind.protocol() == crate::dbkit::models::Protocol::Mssql
+                    && types.iter().any(|ty| {
+                        ty.eq_ignore_ascii_case("rowversion")
+                            || ty.eq_ignore_ascii_case("timestamp")
+                    })
+                {
                     out.write_all("-- SQL Server rowversion 为服务器生成的只读值；下方保留原始 0xHEX，恢复归档数据时该目标列须为 BINARY(8)，不能显式写入真实 rowversion 列。\r\n".as_bytes())?;
                 }
                 let prefix = format!("INSERT INTO {} ({}) VALUES (", sql_target, cols);
-                let batch = transfer_sql_batch::current().map(|(policy, metrics)| transfer_sql_batch::Assembler::new(prefix.trim_end_matches('(').to_owned(), encoding, policy, metrics)).transpose()?;
-                Ok(ExportSink::Sql { out, kind: kind.clone(), prefix, types: if types.is_empty() { vec!["TEXT".into(); names.len()] } else { types.to_vec() }, buffer: Vec::with_capacity(1024), batch })
+                let batch = transfer_sql_batch::current()
+                    .map(|(policy, metrics)| {
+                        transfer_sql_batch::Assembler::new(
+                            prefix.trim_end_matches('(').to_owned(),
+                            encoding,
+                            policy,
+                            metrics,
+                        )
+                    })
+                    .transpose()?;
+                Ok(ExportSink::Sql {
+                    out,
+                    kind: kind.clone(),
+                    prefix,
+                    types: if types.is_empty() {
+                        vec!["TEXT".into(); names.len()]
+                    } else {
+                        types.to_vec()
+                    },
+                    buffer: Vec::with_capacity(1024),
+                    batch,
+                })
             }
             _ => bail!("不支持的导出格式"),
         }
@@ -1968,49 +3063,133 @@ impl ExportSink {
 
     pub(crate) fn write_rows(&mut self, rows: &[Vec<Option<String>>]) -> Result<u64> {
         let limits = TransferLimits::default();
-        let columns = match self { Self::Csv { columns, .. } => *columns, Self::Json { names, .. } => names.len(), Self::Sql { types, .. } => types.len() };
-        if u64::try_from(rows.len()).map_or(true, |rows| rows > limits.batch_rows) { bail!("导出批次行数超过上限"); }
+        let columns = match self {
+            Self::Csv { columns, .. } => *columns,
+            Self::Json { names, .. } => names.len(),
+            Self::Sql { types, .. } => types.len(),
+        };
+        if u64::try_from(rows.len()).map_or(true, |rows| rows > limits.batch_rows) {
+            bail!("导出批次行数超过上限");
+        }
         for row in rows {
-            if row.len() != columns { bail!("导出行列数与实际列元数据不一致"); }
-            if !row.iter().try_fold(0usize, |sum, v| sum.checked_add(v.as_ref().map_or(0, String::len))).is_some_and(|bytes| u64::try_from(bytes).is_ok_and(|bytes| bytes <= limits.max_record_bytes)) { bail!("导出单条记录超过上限"); }
+            if row.len() != columns {
+                bail!("导出行列数与实际列元数据不一致");
+            }
+            if !row
+                .iter()
+                .try_fold(0usize, |sum, v| {
+                    sum.checked_add(v.as_ref().map_or(0, String::len))
+                })
+                .is_some_and(|bytes| {
+                    u64::try_from(bytes).is_ok_and(|bytes| bytes <= limits.max_record_bytes)
+                })
+            {
+                bail!("导出单条记录超过上限");
+            }
         }
         let mut count = 0u64;
         match self {
             ExportSink::Csv { out, delim, .. } => {
                 for row in rows {
-                    let mut record = LimitedRecordWriter { inner: out, bytes: 0, max_bytes: limits.max_record_bytes };
+                    let mut record = LimitedRecordWriter {
+                        inner: out,
+                        bytes: 0,
+                        max_bytes: limits.max_record_bytes,
+                    };
                     for (i, value) in row.iter().enumerate() {
-                        if i > 0 { record.write_all(delim.to_string().as_bytes())?; }
+                        if i > 0 {
+                            record.write_all(delim.to_string().as_bytes())?;
+                        }
                         record.write_all(csv_cell(value.as_deref(), *delim).as_bytes())?;
                     }
                     record.write_all(b"\r\n")?;
                     count += 1;
                 }
             }
-            ExportSink::Json { out, first, names, order } => {
+            ExportSink::Json {
+                out,
+                first,
+                names,
+                order,
+            } => {
                 for row in rows {
-                    if *first { *first = false; } else { out.write_all(b",\n")?; }
-                    let record = LimitedRecordWriter { inner: out, bytes: 0, max_bytes: limits.max_record_bytes };
+                    if *first {
+                        *first = false;
+                    } else {
+                        out.write_all(b",\n")?;
+                    }
+                    let record = LimitedRecordWriter {
+                        inner: out,
+                        bytes: 0,
+                        max_bytes: limits.max_record_bytes,
+                    };
                     transfer_json_row::write(record, names, row, order)?;
                     count += 1;
                 }
             }
-            ExportSink::Sql { out, kind, prefix, types, buffer, batch } => {
+            ExportSink::Sql {
+                out,
+                kind,
+                prefix,
+                types,
+                buffer,
+                batch,
+            } => {
                 for row in rows {
-                    let row_limit = batch.as_ref().map_or(limits.max_record_bytes, |batch| batch.row_limit());
-                    if row.iter().map(|v| v.as_ref().map_or(0, String::len) as u64).sum::<u64>() > row_limit { bail!("SQL 单行原始 UTF-8 超过语句缓冲预算，没有发布文件"); }
+                    let row_limit = batch
+                        .as_ref()
+                        .map_or(limits.max_record_bytes, |batch| batch.row_limit());
+                    if row
+                        .iter()
+                        .map(|v| v.as_ref().map_or(0, String::len) as u64)
+                        .sum::<u64>()
+                        > row_limit
+                    {
+                        bail!("SQL 单行原始 UTF-8 超过语句缓冲预算，没有发布文件");
+                    }
                     buffer.clear();
-                    let mut record = LimitedRecordWriter { inner: &mut *buffer, bytes: 0, max_bytes: row_limit };
-                    if batch.is_some() { record.write_all(b"(")?; } else { record.write_all(prefix.as_bytes())?; }
+                    let mut record = LimitedRecordWriter {
+                        inner: &mut *buffer,
+                        bytes: 0,
+                        max_bytes: row_limit,
+                    };
+                    if batch.is_some() {
+                        record.write_all(b"(")?;
+                    } else {
+                        record.write_all(prefix.as_bytes())?;
+                    }
                     for (i, value) in row.iter().enumerate() {
                         let ty = &types[i];
-                        let literal_type = if kind.protocol() == crate::dbkit::models::Protocol::Mssql && (ty.eq_ignore_ascii_case("rowversion") || ty.eq_ignore_ascii_case("timestamp")) { "BINARY(8)" } else { ty };
-                        let value = crate::dbkit::sync::value_sql(value.as_deref(), kind, literal_type, literal_type)?;
-                        if i > 0 { record.write_all(b", ")?; }
+                        let literal_type = if kind.protocol()
+                            == crate::dbkit::models::Protocol::Mssql
+                            && (ty.eq_ignore_ascii_case("rowversion")
+                                || ty.eq_ignore_ascii_case("timestamp"))
+                        {
+                            "BINARY(8)"
+                        } else {
+                            ty
+                        };
+                        let value = crate::dbkit::sync::value_sql(
+                            value.as_deref(),
+                            kind,
+                            literal_type,
+                            literal_type,
+                        )?;
+                        if i > 0 {
+                            record.write_all(b", ")?;
+                        }
                         record.write_all(value.as_bytes())?;
                     }
-                    if batch.is_some() { record.write_all(b")")?; } else { record.write_all(b");\r\n")?; }
-                    if let Some(batch) = batch { batch.push(out, std::str::from_utf8(buffer)?)?; } else { out.write_all(buffer)?; }
+                    if batch.is_some() {
+                        record.write_all(b")")?;
+                    } else {
+                        record.write_all(b");\r\n")?;
+                    }
+                    if let Some(batch) = batch {
+                        batch.push(out, std::str::from_utf8(buffer)?)?;
+                    } else {
+                        out.write_all(buffer)?;
+                    }
                     count += 1;
                 }
             }
@@ -2021,8 +3200,18 @@ impl ExportSink {
     pub(crate) fn finish(self) -> Result<()> {
         let out = match self {
             ExportSink::Csv { out, .. } => out,
-            ExportSink::Sql { mut out, mut batch, .. } => { if let Some(batch) = &mut batch { batch.flush(&mut out)?; } out },
-            ExportSink::Json { mut out, .. } => { out.write_all(b"\n]\n")?; out },
+            ExportSink::Sql {
+                mut out, mut batch, ..
+            } => {
+                if let Some(batch) = &mut batch {
+                    batch.flush(&mut out)?;
+                }
+                out
+            }
+            ExportSink::Json { mut out, .. } => {
+                out.write_all(b"\n]\n")?;
+                out
+            }
         };
         out.finish()?.get_ref().sync_all()?;
         Ok(())
@@ -2030,33 +3219,73 @@ impl ExportSink {
 }
 
 /// 限制的是序列化后的单条记录字节数；转义扩张也不能突破上限。
-struct LimitedRecordWriter<'a, W: Write> { inner: &'a mut W, bytes: u64, max_bytes: u64 }
+struct LimitedRecordWriter<'a, W: Write> {
+    inner: &'a mut W,
+    bytes: u64,
+    max_bytes: u64,
+}
 impl<W: Write> Write for LimitedRecordWriter<'_, W> {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        if u64::try_from(bytes.len()).map_or(true, |len| len > self.max_bytes.saturating_sub(self.bytes)) { return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "导出序列化记录超过上限")); }
-        let written = self.inner.write(bytes)?; self.bytes += written as u64; Ok(written)
+        if u64::try_from(bytes.len())
+            .map_or(true, |len| len > self.max_bytes.saturating_sub(self.bytes))
+        {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "导出序列化记录超过上限",
+            ));
+        }
+        let written = self.inner.write(bytes)?;
+        self.bytes += written as u64;
+        Ok(written)
     }
-    fn flush(&mut self) -> std::io::Result<()> { self.inner.flush() }
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.inner.flush()
+    }
 }
 
 /// 把一次执行缓存下来的完整结果集流式写成文件。
 ///
 /// 读取的是执行时落盘的行，不会重跑用户 SQL；写入先落在目标旁边的临时文件，
 /// 完整成功后无覆盖原子发布；已有目标保持不变，临时文件由 RAII 回收。
-pub fn export_spool_set(set: &crate::dbkit::query_spool::SpoolSet, opts: &ExportOptions, kind: &DbKind, names: &[String], types: &[String]) -> Result<u64> {
+pub fn export_spool_set(
+    set: &crate::dbkit::query_spool::SpoolSet,
+    opts: &ExportOptions,
+    kind: &DbKind,
+    names: &[String],
+    types: &[String],
+) -> Result<u64> {
     validate_export(opts)?;
-    if names != set.names() || types != set.types() { bail!("导出列元数据与查询快照不一致"); }
+    if names != set.names() || types != set.types() {
+        bail!("导出列元数据与查询快照不一致");
+    }
     set.ensure_complete()?;
-    if opts.limit.is_some_and(|limit| limit < set.total()) { bail!("完整查询快照导出不接受截断行数上限；请清空 limit 后重试"); }
+    if opts.limit.is_some_and(|limit| limit < set.total()) {
+        bail!("完整查询快照导出不接受截断行数上限；请清空 limit 后重试");
+    }
     let stage = StagedOutput::new(&opts.file)?;
-    let mut sink = ExportSink::create(&stage, &opts.format.to_ascii_lowercase(), kind, &opts.schema, &opts.table, names, types, &opts.delimiter, opts.has_header, &opts.encoding)?;
+    let mut sink = ExportSink::create(
+        &stage,
+        &opts.format.to_ascii_lowercase(),
+        kind,
+        &opts.schema,
+        &opts.table,
+        names,
+        types,
+        &opts.delimiter,
+        opts.has_header,
+        &opts.encoding,
+    )?;
     let mut count = 0u64;
     set.stream(256, |rows| {
-        count = count.checked_add(sink.write_rows(&rows)?).ok_or_else(|| anyhow!("导出行数溢出"))?;
+        count = count
+            .checked_add(sink.write_rows(&rows)?)
+            .ok_or_else(|| anyhow!("导出行数溢出"))?;
         Ok(())
     })?;
     sink.finish()?;
-    if count != set.total() { bail!("导出快照行数不一致，没有发布文件"); }
+    if count != set.total() {
+        bail!("导出快照行数不一致，没有发布文件");
+    }
     stage.publish(|| set.ensure_complete())?;
     Ok(count)
 }
@@ -2064,14 +3293,26 @@ pub fn export_spool_set(set: &crate::dbkit::query_spool::SpoolSet, opts: &Export
 /// 转码测试及受控 UTF-8 来源复用同一个严格有界编码器，不允许覆盖既有目标。
 fn transcode_file(src: &Path, dst: &Path, encoding: &str) -> Result<()> {
     let src = transfer_output::checked_absolute(src)?;
-    let mut options = std::fs::OpenOptions::new(); options.read(true);
-    #[cfg(windows)] { use std::os::windows::fs::OpenOptionsExt; options.share_mode(1); }
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.share_mode(1);
+    }
     let mut input = options.open(src)?;
-    if !input.metadata()?.is_file() { bail!("转码来源必须是普通文件"); }
-    let stage = StagedOutput::new(dst.to_str().ok_or_else(|| anyhow!("导出路径必须能无损表示为 UTF-8"))?)?;
+    if !input.metadata()?.is_file() {
+        bail!("转码来源必须是普通文件");
+    }
+    let stage = StagedOutput::new(
+        dst.to_str()
+            .ok_or_else(|| anyhow!("导出路径必须能无损表示为 UTF-8"))?,
+    )?;
     let mut output = stage.encoder(encoding)?;
     std::io::copy(&mut input, &mut output)?;
-    let output = output.finish()?; output.get_ref().sync_all()?; drop(output);
+    let output = output.finish()?;
+    output.get_ref().sync_all()?;
+    drop(output);
     stage.publish(|| Ok(()))
 }
 
@@ -2106,32 +3347,58 @@ pub async fn run_export_task(db: &Db, kind: &DbKind, opts: &ExportTaskOptions) -
 pub async fn export_table_streaming(db: &Db, kind: &DbKind, o: &ExportOptions) -> Result<u64> {
     let __sql_history_context = crate::dbkit::sql_history::db_context(db);
     crate::dbkit::sql_history::scope(__sql_history_context, async {
-    let task = TaskControl::begin_transfer(&format!("export_{}", uuid::Uuid::new_v4().simple()), TransferAdmissionProfile::default())?;
-    let result = async {
-        validate_export(o)?; protect_database_path(db, &o.file).await?; task.check()?;
-        task.update("read", 0, 0, "正在读取源数据");
-        let stage = StagedOutput::new(&o.file)?;
-        let count = transfer_export_cursor::export_cursor(db, kind, o, &task, &stage).await?;
-        stage.publish(|| task.check())?;
-        task.update("export", count, count, "文件已保存"); Ok(count)
-    }.await;
-    task.finish(&result); result
-    }).await
+        let task = TaskControl::begin_transfer(
+            &format!("export_{}", uuid::Uuid::new_v4().simple()),
+            TransferAdmissionProfile::default(),
+        )?;
+        let result = async {
+            validate_export(o)?;
+            protect_database_path(db, &o.file).await?;
+            task.check()?;
+            task.update("read", 0, 0, "正在读取源数据");
+            let stage = StagedOutput::new(&o.file)?;
+            let count = transfer_export_cursor::export_cursor(db, kind, o, &task, &stage).await?;
+            stage.publish(|| task.check())?;
+            task.update("export", count, count, "文件已保存");
+            Ok(count)
+        }
+        .await;
+        task.finish(&result);
+        result
+    })
+    .await
 }
 
 pub async fn protect_database_path(db: &Db, output: &str) -> Result<()> {
     let __sql_history_context = crate::dbkit::sql_history::db_context(db);
     crate::dbkit::sql_history::scope(__sql_history_context, async {
-    if let Db::Sqlite(pool) = db {
-        for row in crate::dbkit::sql_history::query("PRAGMA database_list").fetch_all(pool).await? {
-            let path: String = row.try_get("file")?;
-            if !path.is_empty() && std::fs::canonicalize(&path).ok() == std::fs::canonicalize(output).ok() && Path::new(output).exists() { bail!("输出文件不能覆盖当前 SQLite 数据库"); }
+        if let Db::Sqlite(pool) = db {
+            for row in crate::dbkit::sql_history::query("PRAGMA database_list")
+                .fetch_all(pool)
+                .await?
+            {
+                let path: String = row.try_get("file")?;
+                if !path.is_empty()
+                    && std::fs::canonicalize(&path).ok() == std::fs::canonicalize(output).ok()
+                    && Path::new(output).exists()
+                {
+                    bail!("输出文件不能覆盖当前 SQLite 数据库");
+                }
+            }
         }
-    }
-    if ["db", "sqlite", "sqlite3", "db3"].contains(&Path::new(output).extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase().as_str()) { bail!("导出文件不能使用数据库文件扩展名"); }
-    Ok(())
-
-    }).await
+        if ["db", "sqlite", "sqlite3", "db3"].contains(
+            &Path::new(output)
+                .extension()
+                .and_then(|e| e.to_str())
+                .unwrap_or("")
+                .to_ascii_lowercase()
+                .as_str(),
+        ) {
+            bail!("导出文件不能使用数据库文件扩展名");
+        }
+        Ok(())
+    })
+    .await
 }
 
 #[cfg(test)]
@@ -2139,14 +3406,14 @@ pub async fn protect_database_path(db: &Db, output: &str) -> Result<()> {
 mod transfer_spool_tests;
 
 #[cfg(test)]
-#[path = "transfer_streaming_tests.rs"]
-mod transfer_streaming_tests;
+#[path = "transfer_preview_bench.rs"]
+mod transfer_preview_bench;
 #[cfg(test)]
 #[path = "transfer_sql_cycle_bench.rs"]
 mod transfer_sql_cycle_bench;
 #[cfg(test)]
-#[path = "transfer_preview_bench.rs"]
-mod transfer_preview_bench;
+#[path = "transfer_streaming_tests.rs"]
+mod transfer_streaming_tests;
 
 #[cfg(test)]
 #[path = "transfer_json_bench.rs"]
@@ -2160,37 +3427,102 @@ mod transfer_round4_live_tests;
 mod import_conflict_tests {
     use super::*;
 
-    fn cols() -> Vec<String> { vec!["id".into(), "name".into()] }
+    fn cols() -> Vec<String> {
+        vec!["id".into(), "name".into()]
+    }
 
     #[test]
     fn error_strategy_is_plain_insert() {
-        let sql = import_insert_statement("\"t\"", "\"id\", \"name\"", "1, 'a'", &DbKind::of("sqlite"), "error", &[], &cols()).unwrap();
+        let sql = import_insert_statement(
+            "\"t\"",
+            "\"id\", \"name\"",
+            "1, 'a'",
+            &DbKind::of("sqlite"),
+            "error",
+            &[],
+            &cols(),
+        )
+        .unwrap();
         assert_eq!(sql, "INSERT INTO \"t\" (\"id\", \"name\") VALUES (1, 'a')");
     }
 
     #[test]
     fn sqlite_skip_and_update_use_on_conflict() {
-        let skip = import_insert_statement("\"t\"", "\"id\", \"name\"", "1, 'a'", &DbKind::of("sqlite"), "skip", &["id".into()], &cols()).unwrap();
+        let skip = import_insert_statement(
+            "\"t\"",
+            "\"id\", \"name\"",
+            "1, 'a'",
+            &DbKind::of("sqlite"),
+            "skip",
+            &["id".into()],
+            &cols(),
+        )
+        .unwrap();
         assert!(skip.contains("ON CONFLICT (\"id\") DO NOTHING"));
-        let upd = import_insert_statement("\"t\"", "\"id\", \"name\"", "1, 'a'", &DbKind::of("sqlite"), "update", &["id".into()], &cols()).unwrap();
+        let upd = import_insert_statement(
+            "\"t\"",
+            "\"id\", \"name\"",
+            "1, 'a'",
+            &DbKind::of("sqlite"),
+            "update",
+            &["id".into()],
+            &cols(),
+        )
+        .unwrap();
         assert!(upd.contains("DO UPDATE SET \"name\" = excluded.\"name\""));
     }
 
     #[test]
     fn mysql_uses_ignore_and_duplicate_key() {
-        let skip = import_insert_statement("`t`", "`id`, `name`", "1, 'a'", &DbKind::of("mysql"), "skip", &["id".into()], &cols()).unwrap();
+        let skip = import_insert_statement(
+            "`t`",
+            "`id`, `name`",
+            "1, 'a'",
+            &DbKind::of("mysql"),
+            "skip",
+            &["id".into()],
+            &cols(),
+        )
+        .unwrap();
         assert!(skip.starts_with("INSERT IGNORE INTO"));
-        let upd = import_insert_statement("`t`", "`id`, `name`", "1, 'a'", &DbKind::of("mysql"), "update", &["id".into()], &cols()).unwrap();
+        let upd = import_insert_statement(
+            "`t`",
+            "`id`, `name`",
+            "1, 'a'",
+            &DbKind::of("mysql"),
+            "update",
+            &["id".into()],
+            &cols(),
+        )
+        .unwrap();
         assert!(upd.contains("ON DUPLICATE KEY UPDATE"));
     }
 
     #[test]
     fn update_requires_non_key_column() {
-        assert!(import_insert_statement("\"t\"", "\"id\"", "1", &DbKind::of("sqlite"), "update", &["id".into()], &["id".into()]).is_err());
+        assert!(import_insert_statement(
+            "\"t\"",
+            "\"id\"",
+            "1",
+            &DbKind::of("sqlite"),
+            "update",
+            &["id".into()],
+            &["id".into()]
+        )
+        .is_err());
     }
 
     #[test]
     fn unknown_strategy_rejected() {
-        assert!(import_insert_statement("\"t\"", "\"id\"", "1", &DbKind::of("sqlite"), "merge", &[], &["id".into()]).is_err());
+        assert!(import_insert_statement(
+            "\"t\"",
+            "\"id\"",
+            "1",
+            &DbKind::of("sqlite"),
+            "merge",
+            &[],
+            &["id".into()]
+        )
+        .is_err());
     }
 }

@@ -156,7 +156,10 @@ pub(super) fn validate_selection(conn: &Connection, config: &Value) -> Result<()
     if !known(cli) {
         return Err(format!("unknownExecutor：{cli}"));
     }
-    if config.get("effort").is_some_and(|value| !value.is_null() && !value.is_string()) {
+    if config
+        .get("effort")
+        .is_some_and(|value| !value.is_null() && !value.is_string())
+    {
         return Err("effortInvalid：思考等级必须是字符串".into());
     }
     ensure_available(conn, cli)?;

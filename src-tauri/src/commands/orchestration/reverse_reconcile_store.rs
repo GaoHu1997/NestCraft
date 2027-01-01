@@ -420,28 +420,50 @@ pub(crate) fn automatic_reconcile(
     } else {
         "partial"
     };
-    let requirement_summary = (|| -> Result<Option<String>, String> { if detail.definition.uses_reverse_quality_contract() {
-        let local = engine::local_requirements(&root)?;
-        let local_by_id = local.iter().map(|row| (row.entity_id.as_str(), row)).collect::<BTreeMap<_, _>>();
-        let mut selected = targets.iter().filter(|target| target["state"] == "applied").filter_map(|target| target["entityId"].as_str().map(str::to_owned)).collect::<BTreeSet<_>>();
-        let mut pending = selected.iter().cloned().collect::<Vec<_>>();
-        while let Some(entity_id) = pending.pop() {
-            if let Some(parent) = local_by_id.get(entity_id.as_str()).and_then(|row| row.parent_id.as_ref()) {
-                if selected.insert(parent.clone()) { pending.push(parent.clone()); }
+    let requirement_summary = (|| -> Result<Option<String>, String> {
+        if detail.definition.uses_reverse_quality_contract() {
+            let local = engine::local_requirements(&root)?;
+            let local_by_id = local
+                .iter()
+                .map(|row| (row.entity_id.as_str(), row))
+                .collect::<BTreeMap<_, _>>();
+            let mut selected = targets
+                .iter()
+                .filter(|target| target["state"] == "applied")
+                .filter_map(|target| target["entityId"].as_str().map(str::to_owned))
+                .collect::<BTreeSet<_>>();
+            let mut pending = selected.iter().cloned().collect::<Vec<_>>();
+            while let Some(entity_id) = pending.pop() {
+                if let Some(parent) = local_by_id
+                    .get(entity_id.as_str())
+                    .and_then(|row| row.parent_id.as_ref())
+                {
+                    if selected.insert(parent.clone()) {
+                        pending.push(parent.clone());
+                    }
+                }
             }
-        }
-        let mut summary_rows = Vec::new();
-        for entity_id in selected {
-            let row = local_by_id.get(entity_id.as_str()).ok_or("REVERSE_SUMMARY_REGISTERED_ENTITY_MISSING")?;
-            let mut content = row.fields.content.clone();
-            if !row.fields.acceptance_criteria.is_empty() {
-                content.push_str("\n\n## 验收标准\n\n");
-                for criterion in &row.fields.acceptance_criteria { content.push_str(&format!("- {criterion}\n")); }
+            let mut summary_rows = Vec::new();
+            for entity_id in selected {
+                let row = local_by_id
+                    .get(entity_id.as_str())
+                    .ok_or("REVERSE_SUMMARY_REGISTERED_ENTITY_MISSING")?;
+                let mut content = row.fields.content.clone();
+                if !row.fields.acceptance_criteria.is_empty() {
+                    content.push_str("\n\n## 验收标准\n\n");
+                    for criterion in &row.fields.acceptance_criteria {
+                        content.push_str(&format!("- {criterion}\n"));
+                    }
+                }
+                summary_rows.push(json!({"id":row.entity_id,"kind":row.kind,"parentId":row.parent_id,"title":row.fields.title,"content":content}));
             }
-            summary_rows.push(json!({"id":row.entity_id,"kind":row.kind,"parentId":row.parent_id,"title":row.fields.title,"content":content}));
+            Ok(Some(super::reverse_synthesis::render_registered_summary(
+                &summary_rows,
+            )?))
+        } else {
+            Ok(None)
         }
-        Ok(Some(super::reverse_synthesis::render_registered_summary(&summary_rows)?))
-    } else { Ok(None) } })();
+    })();
     let mut result = json!({
         "projectId":project_id,
         "runId":run_id,
@@ -462,7 +484,7 @@ pub(crate) fn automatic_reconcile(
     });
     match requirement_summary {
         Ok(Some(summary)) => result["requirementSummary"] = json!(summary),
-        Ok(None) => {},
+        Ok(None) => {}
         Err(error) => {
             result["state"] = json!("partial");
             result["automatic"]["partial"] = json!(true);
@@ -1188,7 +1210,10 @@ fn verify_reverse_v5(detail: &RunDetail) -> Result<(), String> {
         .find(|node| node.id == "start")
         .ok_or("REVERSE_RECONCILE_TEMPLATE_MISSING")?;
     if start.config["templateRef"] != "reverse"
-        || !matches!(start.config["templateVersion"].as_u64(), Some(5 | 6 | 7 | 8))
+        || !matches!(
+            start.config["templateVersion"].as_u64(),
+            Some(5 | 6 | 7 | 8)
+        )
         || !supports_reverse_mode(&start.config["reverseMode"])
     {
         return Err("REVERSE_RECONCILE_REQUIRES_REVERSE_V5_OR_V6".into());
@@ -2122,7 +2147,9 @@ fn create_document(
         } else {
             content.push_str("## 子项\n\n待核验：尚无本轮已登记子项。\n\n");
         }
-        content.push_str("## 相关文档\n\n待核验：适用的 PRD／LLD／UI／DB 资料及不适用依据尚未登记。\n");
+        content.push_str(
+            "## 相关文档\n\n待核验：适用的 PRD／LLD／UI／DB 资料及不适用依据尚未登记。\n",
+        );
         return Ok(content);
     }
     let mut content = format!("---\nid: {entity_id}\ntype: {kind}\n");

@@ -99,8 +99,9 @@ struct BoundedVecWriter<'a> {
 
 impl Write for BoundedVecWriter<'_> {
     fn write(&mut self, input: &[u8]) -> std::io::Result<usize> {
-        if u64::try_from(input.len()).map_or(true, |len| len > self.max_bytes.saturating_sub(self.written))
-        {
+        if u64::try_from(input.len()).map_or(true, |len| {
+            len > self.max_bytes.saturating_sub(self.written)
+        }) {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidData,
                 "MongoDB 导出单条记录超过上限",
@@ -186,7 +187,8 @@ impl Drop for CsvSpool {
 impl CsvSpool {
     /// 在指定目录下创建 spool（生产用导出目标文件所在目录；测试用隔离目录）。
     fn new_in(dir: &Path) -> Result<Self> {
-        std::fs::create_dir_all(dir).with_context(|| format!("无法创建 MongoDB spool 目录: {}", dir.display()))?;
+        std::fs::create_dir_all(dir)
+            .with_context(|| format!("无法创建 MongoDB spool 目录: {}", dir.display()))?;
         let target = dir.join(format!("navkit-mongo-spool-{}.bin", uuid::Uuid::new_v4()));
         let target = target
             .to_str()
@@ -214,8 +216,9 @@ impl CsvSpool {
 
     /// 追加一个文档：序列化后按「u32 小端长度 + BSON 字节」写入 spool。
     fn push(&mut self, doc: &Document, max_record_bytes: u64) -> Result<()> {
-        let bytes =
-            doc.to_vec().map_err(|e| anyhow!("MongoDB 文档序列化失败: {e}"))?;
+        let bytes = doc
+            .to_vec()
+            .map_err(|e| anyhow!("MongoDB 文档序列化失败: {e}"))?;
         if u64::try_from(bytes.len()).map_or(true, |n| n > max_record_bytes) {
             bail!(
                 "MongoDB 导出单条记录超过上限（{} 字节，上限 {} 字节）",
@@ -282,9 +285,7 @@ impl CsvSpool {
                     .saturating_mul(options.delimiter.len() as u64),
             );
         if header_bytes > max_record_bytes {
-            bail!(
-                "MongoDB 导出表头超过上限（{header_bytes} 字节，上限 {max_record_bytes} 字节）"
-            );
+            bail!("MongoDB 导出表头超过上限（{header_bytes} 字节，上限 {max_record_bytes} 字节）");
         }
 
         let mut sink = ExportSink::create(
@@ -307,8 +308,11 @@ impl CsvSpool {
         let mut produced = 0u64;
         loop {
             task.check()?;
-            let Some(len) = read_record_len(&mut reader)? else { break };
-            let len = usize::try_from(len).map_err(|_| anyhow!("MongoDB spool 记录长度超出平台范围"))?;
+            let Some(len) = read_record_len(&mut reader)? else {
+                break;
+            };
+            let len =
+                usize::try_from(len).map_err(|_| anyhow!("MongoDB spool 记录长度超出平台范围"))?;
             if u64::try_from(len).map_or(true, |n| n > max_record_bytes) {
                 bail!("MongoDB spool 记录超过单条记录上限");
             }
@@ -435,7 +439,8 @@ mod tests {
 
     impl TempDir {
         fn new() -> Self {
-            let path = std::env::temp_dir().join(format!("navkit-mongo-test-{}", uuid::Uuid::new_v4()));
+            let path =
+                std::env::temp_dir().join(format!("navkit-mongo-test-{}", uuid::Uuid::new_v4()));
             std::fs::create_dir(&path).unwrap();
             Self { path }
         }
@@ -488,9 +493,18 @@ mod tests {
         let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(value["_id"], serde_json::json!({ "$oid": oid.to_hex() }));
         assert_eq!(value["n"], serde_json::json!({ "$numberInt": "7" }));
-        assert_eq!(value["big"], serde_json::json!({ "$numberLong": "9000000000" }));
-        assert_eq!(value["nested"]["a"], serde_json::json!({ "$numberDouble": "1.5" }));
-        assert_eq!(value["nested"]["arr"][0], serde_json::json!({ "$numberInt": "1" }));
+        assert_eq!(
+            value["big"],
+            serde_json::json!({ "$numberLong": "9000000000" })
+        );
+        assert_eq!(
+            value["nested"]["a"],
+            serde_json::json!({ "$numberDouble": "1.5" })
+        );
+        assert_eq!(
+            value["nested"]["arr"][0],
+            serde_json::json!({ "$numberInt": "1" })
+        );
         assert_eq!(value["nested"]["arr"][1], serde_json::json!("x"));
         assert!(value["nil"].is_null());
         // 缺失字段不应出现
@@ -501,7 +515,13 @@ mod tests {
     fn json_stream_keeps_missing_field_absent_from_later_document() {
         let mut buf = Vec::new();
         let mut first = true;
-        write_json_document(&mut buf, &doc! { "a": 1, "b": Bson::Null }, &mut first, 1 << 20).unwrap();
+        write_json_document(
+            &mut buf,
+            &doc! { "a": 1, "b": Bson::Null },
+            &mut first,
+            1 << 20,
+        )
+        .unwrap();
         write_json_document(&mut buf, &doc! { "a": 2, "c": "z" }, &mut first, 1 << 20).unwrap();
         let text = String::from_utf8(buf).unwrap();
         let value: serde_json::Value = serde_json::from_str(&format!("[{text}]")).unwrap();
@@ -526,7 +546,11 @@ mod tests {
         );
         assert_eq!(
             csv_row(&d2, &columns),
-            vec![Some("2".to_string()), Some("y".to_string()), Some("3".to_string())]
+            vec![
+                Some("2".to_string()),
+                Some("y".to_string()),
+                Some("3".to_string())
+            ]
         );
     }
 
@@ -535,7 +559,9 @@ mod tests {
         let dir = TempDir::new();
         let mut spool = CsvSpool::new_in(&dir.path).unwrap();
         spool.push(&doc! { "_id": 1, "a": "x" }, 1 << 20).unwrap();
-        spool.push(&doc! { "_id": 2, "a": "y", "c": 3 }, 1 << 20).unwrap();
+        spool
+            .push(&doc! { "_id": 2, "a": "y", "c": 3 }, 1 << 20)
+            .unwrap();
         let stage = StagedOutput::new(dir.path.join("out.csv").to_str().unwrap()).unwrap();
         let task = test_task();
         let options = test_options();
@@ -605,7 +631,9 @@ mod tests {
             {
                 let mut spool = CsvSpool::new_in(&dir.path).unwrap();
                 spool.push(&doc! { "a": 1 }, 1024).unwrap();
-                if flush { spool.flush().unwrap(); }
+                if flush {
+                    spool.flush().unwrap();
+                }
                 assert_eq!(std::fs::read_dir(&dir.path).unwrap().count(), 1);
             }
             // 正常结束和尚未 flush 的错误/取消路径都必须先关闭 writer 再清理 stage。

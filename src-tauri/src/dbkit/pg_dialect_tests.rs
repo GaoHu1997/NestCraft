@@ -8,7 +8,10 @@ fn opengauss_mysql_compat_modes_are_recognized() {
         assert!(pg_mysql_compat_mode(mode), "{mode} 应识别为 MySQL 兼容模式");
     }
     for mode in ["A", "PG", "ORA", "postgresql", " a ", ""] {
-        assert!(!pg_mysql_compat_mode(mode), "{mode} 不应识别为 MySQL 兼容模式");
+        assert!(
+            !pg_mysql_compat_mode(mode),
+            "{mode} 不应识别为 MySQL 兼容模式"
+        );
     }
 }
 

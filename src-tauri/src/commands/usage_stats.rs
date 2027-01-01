@@ -194,7 +194,9 @@ fn sync_parsed_usage_cache(write_conn: &Connection) -> Result<bool, String> {
         .ok();
     let (mut last_rowid, prev_total) = state.unwrap_or((0, 0));
 
-    let tx = write_conn.unchecked_transaction().map_err(|e| e.to_string())?;
+    let tx = write_conn
+        .unchecked_transaction()
+        .map_err(|e| e.to_string())?;
     if max_rowid < last_rowid || total_rows < prev_total {
         // 发生过会话或消息删除：清理孤立行并全量对齐一次
         tx.execute(
@@ -245,9 +247,15 @@ fn sync_parsed_usage_cache(write_conn: &Connection) -> Result<bool, String> {
                 cli_usage_of(meta)
             };
             if let Some((i, o, c)) = parsed {
-                let src = if runner == "platform" { "platform" } else { "cli" };
+                let src = if runner == "platform" {
+                    "platform"
+                } else {
+                    "cli"
+                };
                 let cli_val = if runner == "platform" { None } else { cli };
-                upserts.push((rid, created, src, provider, model, cli_val, i, o, c, meta_len));
+                upserts.push((
+                    rid, created, src, provider, model, cli_val, i, o, c, meta_len,
+                ));
             }
         }
         for (rid, created, src, provider, model, cli, i, o, c, meta_len) in upserts {
@@ -359,7 +367,8 @@ pub(crate) fn stats(
             })
             .map_err(|e| e.to_string())?;
         for row in mapped {
-            let (created, src_str, model, provider, cli, i, o, c) = row.map_err(|e| e.to_string())?;
+            let (created, src_str, model, provider, cli, i, o, c) =
+                row.map_err(|e| e.to_string())?;
             let local = chrono::Local
                 .timestamp_millis_opt(created)
                 .single()
@@ -373,7 +382,11 @@ pub(crate) fn stats(
                 model,
                 provider,
                 cli,
-                source: if src_str == "platform" { "platform" } else { "cli" },
+                source: if src_str == "platform" {
+                    "platform"
+                } else {
+                    "cli"
+                },
             });
         }
     } else {

@@ -13,7 +13,14 @@ pub(crate) struct CliProjection {
 
 impl Default for CliProjection {
     fn default() -> Self {
-        Self { outcome: StreamOutcome::default(), channel: tauri::ipc::Channel::new(|_| Ok(())), final_text: None, cost: None, truncated: false, observed_tool: false }
+        Self {
+            outcome: StreamOutcome::default(),
+            channel: tauri::ipc::Channel::new(|_| Ok(())),
+            final_text: None,
+            cost: None,
+            truncated: false,
+            observed_tool: false,
+        }
     }
 }
 
@@ -31,15 +38,32 @@ pub(crate) struct Projection {
 
 impl CliProjection {
     pub(crate) fn ingest(&mut self, cli: &str, value: &Value) {
-        self.observed_tool |= cli == "codex" && matches!(value["type"].as_str(), Some("item.started" | "item.completed"))
-            && matches!(value["item"]["type"].as_str(), Some("command_execution" | "mcp_tool_call" | "file_change" | "web_search" | "collab_tool_call"));
+        self.observed_tool |= cli == "codex"
+            && matches!(
+                value["type"].as_str(),
+                Some("item.started" | "item.completed")
+            )
+            && matches!(
+                value["item"]["type"].as_str(),
+                Some(
+                    "command_execution"
+                        | "mcp_tool_call"
+                        | "file_change"
+                        | "web_search"
+                        | "collab_tool_call"
+                )
+            );
         parse_cli_line(value, cli, &mut self.outcome, &self.channel);
         self.truncated |= value["message"]["stop_reason"] == "max_tokens"
-            || value["event"]["delta"]["stop_reason"] == "max_tokens" || value["stop_reason"] == "max_tokens";
+            || value["event"]["delta"]["stop_reason"] == "max_tokens"
+            || value["stop_reason"] == "max_tokens";
         if cli == "claude" && value["type"] == "result" {
             self.final_text = value["result"].as_str().map(str::to_owned);
             self.cost = value["total_cost_usd"].as_f64();
-        } else if cli == "codex" && value["type"] == "item.completed" && value["item"]["type"] == "agent_message" {
+        } else if cli == "codex"
+            && value["type"] == "item.completed"
+            && value["item"]["type"] == "agent_message"
+        {
             self.final_text = value["item"]["text"].as_str().map(str::to_owned);
         }
     }
@@ -49,16 +73,55 @@ impl CliProjection {
     pub(crate) fn ingest_acp(&mut self, value: &Value) {
         let chunk = |kind: &str, text: &str| json!({"type":kind,"data":text});
         match value["sessionUpdate"].as_str().unwrap_or("") {
-            "agent_message_chunk" => self.ingest("grok", &chunk("text", value.pointer("/content/text").and_then(Value::as_str).unwrap_or(""))),
-            "agent_thought_chunk" => self.ingest("grok", &chunk("thought", value.pointer("/content/text").and_then(Value::as_str).unwrap_or(""))),
+            "agent_message_chunk" => self.ingest(
+                "grok",
+                &chunk(
+                    "text",
+                    value
+                        .pointer("/content/text")
+                        .and_then(Value::as_str)
+                        .unwrap_or(""),
+                ),
+            ),
+            "agent_thought_chunk" => self.ingest(
+                "grok",
+                &chunk(
+                    "thought",
+                    value
+                        .pointer("/content/text")
+                        .and_then(Value::as_str)
+                        .unwrap_or(""),
+                ),
+            ),
             "tool_call" => {
                 let id = value["toolCallId"].as_str().unwrap_or("");
                 let name = value["title"].as_str().unwrap_or("tool");
                 let raw = value.get("rawInput").cloned().unwrap_or_else(|| json!({}));
-                self.ingest("grok", &json!({"type":"tool_call","id":id,"name":name,"rawInput":raw}));
+                self.ingest(
+                    "grok",
+                    &json!({"type":"tool_call","id":id,"name":name,"rawInput":raw}),
+                );
             }
-            "tool_call_update" if matches!(value["status"].as_str(), Some("completed" | "failed" | "cancelled")) => {
-                let text = value["content"].as_array().map(|items| items.iter().filter_map(|item| item.pointer("/content/text").and_then(Value::as_str).or_else(|| item["text"].as_str())).collect::<Vec<_>>().join("\n")).unwrap_or_default();
+            "tool_call_update"
+                if matches!(
+                    value["status"].as_str(),
+                    Some("completed" | "failed" | "cancelled")
+                ) =>
+            {
+                let text = value["content"]
+                    .as_array()
+                    .map(|items| {
+                        items
+                            .iter()
+                            .filter_map(|item| {
+                                item.pointer("/content/text")
+                                    .and_then(Value::as_str)
+                                    .or_else(|| item["text"].as_str())
+                            })
+                            .collect::<Vec<_>>()
+                            .join("\n")
+                    })
+                    .unwrap_or_default();
                 self.ingest("grok", &json!({"type":"tool_result","id":value["toolCallId"],"data":text,"isError":value["status"] != "completed"}));
             }
             _ => {}
@@ -86,17 +149,33 @@ impl CliProjection {
                 }),
                 _ => None,
             };
-            if let Some((role, content, meta)) = row { messages.push((role.into(), content, meta)); }
+            if let Some((role, content, meta)) = row {
+                messages.push((role.into(), content, meta));
+            }
         }
-        let text = self.final_text.clone().unwrap_or_else(|| self.outcome.segments.iter().rev().find_map(|segment| match segment {
-            TurnSegment::Text(text) => Some(text.clone()), _ => None,
-        }).unwrap_or_default());
+        let text = self.final_text.clone().unwrap_or_else(|| {
+            self.outcome
+                .segments
+                .iter()
+                .rev()
+                .find_map(|segment| match segment {
+                    TurnSegment::Text(text) => Some(text.clone()),
+                    _ => None,
+                })
+                .unwrap_or_default()
+        });
         Projection {
             text,
             complete: self.outcome.protocol_completed,
             failed: self.outcome.is_error || self.outcome.terminal_error.is_some(),
-            failure: self.outcome.terminal_error_detail.clone().or_else(|| self.outcome.terminal_error.clone()),
-            used_tool: self.observed_tool || !self.outcome.tool_uses.is_empty() || !self.outcome.tool_results.is_empty(),
+            failure: self
+                .outcome
+                .terminal_error_detail
+                .clone()
+                .or_else(|| self.outcome.terminal_error.clone()),
+            used_tool: self.observed_tool
+                || !self.outcome.tool_uses.is_empty()
+                || !self.outcome.tool_results.is_empty(),
             truncated: self.truncated,
             usage: self.outcome.usage,
             cost: self.cost,
@@ -111,9 +190,18 @@ mod tests {
     #[test]
     fn scoped_decode_uses_last_codex_answer_and_common_tool_projection() {
         let mut projection = CliProjection::default();
-        projection.ingest("codex", &json!({"type":"item.completed","item":{"type":"agent_message","text":"working"}}));
-        projection.ingest("codex", &json!({"type":"item.completed","item":{"type":"agent_message","text":"final"}}));
-        projection.ingest("codex", &json!({"type":"turn.completed","usage":{"input_tokens":3,"output_tokens":4}}));
+        projection.ingest(
+            "codex",
+            &json!({"type":"item.completed","item":{"type":"agent_message","text":"working"}}),
+        );
+        projection.ingest(
+            "codex",
+            &json!({"type":"item.completed","item":{"type":"agent_message","text":"final"}}),
+        );
+        projection.ingest(
+            "codex",
+            &json!({"type":"turn.completed","usage":{"input_tokens":3,"output_tokens":4}}),
+        );
         let result = projection.snapshot("codex");
         assert_eq!(result.text, "final");
         assert!(result.complete && !result.failed);
@@ -122,7 +210,9 @@ mod tests {
     #[test]
     fn acp_events_preserve_identity_and_completion_is_host_owned() {
         let mut projection = CliProjection::default();
-        projection.ingest_acp(&json!({"sessionUpdate":"agent_message_chunk","content":{"text":"answer"}}));
+        projection.ingest_acp(
+            &json!({"sessionUpdate":"agent_message_chunk","content":{"text":"answer"}}),
+        );
         assert!(!projection.snapshot("kimi").complete);
         projection.complete_acp(true, false);
         assert_eq!(projection.snapshot("kimi").text, "answer");

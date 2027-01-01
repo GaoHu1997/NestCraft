@@ -144,12 +144,14 @@ impl<'q, DB: Database> Query<'q, DB, DB::Arguments<'q>> {
         self
     }
     pub fn bind_sensitive<T: 'q + Encode<'q, DB> + Type<DB>>(mut self, value: T) -> Self {
-        self.meta.parameters.push(crate::dbkit::models::SqlLogParameter {
-            ordinal: self.meta.parameters.len() + 1,
-            type_name: std::any::type_name::<T>().into(),
-            value: "[REDACTED]".into(),
-            redacted: true,
-        });
+        self.meta
+            .parameters
+            .push(crate::dbkit::models::SqlLogParameter {
+                ordinal: self.meta.parameters.len() + 1,
+                type_name: std::any::type_name::<T>().into(),
+                value: "[REDACTED]".into(),
+                redacted: true,
+            });
         self.inner = self.inner.bind(value);
         self
     }
@@ -270,12 +272,14 @@ impl<'q, DB: Database, O> QueryAs<'q, DB, O, DB::Arguments<'q>> {
         self
     }
     pub fn bind_sensitive<T: 'q + Encode<'q, DB> + Type<DB>>(mut self, value: T) -> Self {
-        self.meta.parameters.push(crate::dbkit::models::SqlLogParameter {
-            ordinal: self.meta.parameters.len() + 1,
-            type_name: std::any::type_name::<T>().into(),
-            value: "[REDACTED]".into(),
-            redacted: true,
-        });
+        self.meta
+            .parameters
+            .push(crate::dbkit::models::SqlLogParameter {
+                ordinal: self.meta.parameters.len() + 1,
+                type_name: std::any::type_name::<T>().into(),
+                value: "[REDACTED]".into(),
+                redacted: true,
+            });
         self.inner = self.inner.bind(value);
         self
     }
@@ -366,12 +370,14 @@ impl<'q, DB: Database, O> QueryScalar<'q, DB, O, DB::Arguments<'q>> {
         self
     }
     pub fn bind_sensitive<T: 'q + Encode<'q, DB> + Type<DB>>(mut self, value: T) -> Self {
-        self.meta.parameters.push(crate::dbkit::models::SqlLogParameter {
-            ordinal: self.meta.parameters.len() + 1,
-            type_name: std::any::type_name::<T>().into(),
-            value: "[REDACTED]".into(),
-            redacted: true,
-        });
+        self.meta
+            .parameters
+            .push(crate::dbkit::models::SqlLogParameter {
+                ordinal: self.meta.parameters.len() + 1,
+                type_name: std::any::type_name::<T>().into(),
+                value: "[REDACTED]".into(),
+                redacted: true,
+            });
         self.inner = self.inner.bind(value);
         self
     }

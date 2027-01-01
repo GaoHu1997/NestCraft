@@ -119,7 +119,9 @@ pub fn file_uri_to_path(uri: &str) -> Option<PathBuf> {
                 tail.replace('/', "\\")
             ))));
         }
-        Some(strip_windows_verbatim(Path::new(&decoded.replace('/', "\\"))))
+        Some(strip_windows_verbatim(Path::new(
+            &decoded.replace('/', "\\"),
+        )))
     }
     #[cfg(not(windows))]
     {
@@ -180,7 +182,10 @@ pub fn is_external_path(root: &Path, candidate: &Path) -> bool {
 
 /// 拒绝敏感凭证/私钥路径，防止外部只读通道被诱导读取私密文件。
 pub fn is_forbidden_sensitive_path(path: &Path) -> bool {
-    let lower = path.to_string_lossy().replace('\\', "/").to_ascii_lowercase();
+    let lower = path
+        .to_string_lossy()
+        .replace('\\', "/")
+        .to_ascii_lowercase();
     const DENIED_SEGMENTS: &[&str] = &[
         "/.ssh/",
         "/.gnupg/",
@@ -308,7 +313,9 @@ pub fn read_archive_entry(uri: &str, language_id: &str) -> Result<ReadonlyDocPay
     }
     let file = std::fs::File::open(&canonical).map_err(|e| format!("打开归档失败：{e}"))?;
     let mut zip = zip::ZipArchive::new(file).map_err(|e| format!("解析 JAR/ZIP 失败：{e}"))?;
-    let entry_name = percent_decode(entry_part).trim_start_matches('/').to_string();
+    let entry_name = percent_decode(entry_part)
+        .trim_start_matches('/')
+        .to_string();
     let mut entry = zip
         .by_name(&entry_name)
         .map_err(|e| format!("归档中未找到条目 {entry_name}：{e}"))?;
@@ -355,9 +362,15 @@ mod tests {
 
     #[test]
     fn blocks_sensitive_paths() {
-        assert!(is_forbidden_sensitive_path(Path::new("/home/u/.ssh/id_rsa")));
-        assert!(is_forbidden_sensitive_path(Path::new("C:\\Users\\a\\.aws\\credentials")));
-        assert!(!is_forbidden_sensitive_path(Path::new("C:\\Users\\a\\.m2\\repository\\org\\demo\\a.jar")));
+        assert!(is_forbidden_sensitive_path(Path::new(
+            "/home/u/.ssh/id_rsa"
+        )));
+        assert!(is_forbidden_sensitive_path(Path::new(
+            "C:\\Users\\a\\.aws\\credentials"
+        )));
+        assert!(!is_forbidden_sensitive_path(Path::new(
+            "C:\\Users\\a\\.m2\\repository\\org\\demo\\a.jar"
+        )));
     }
 
     #[test]
@@ -371,7 +384,9 @@ mod tests {
             "PyPI: httpx"
         );
         assert_eq!(
-            infer_package_label("jdt://contents/spring-web-6.1.3.jar/org/springframework/RestTemplate.class"),
+            infer_package_label(
+                "jdt://contents/spring-web-6.1.3.jar/org/springframework/RestTemplate.class"
+            ),
             "JAR: spring-web-6.1.3.jar"
         );
     }
@@ -401,7 +416,8 @@ mod tests {
             let mut z = zip::ZipWriter::new(f);
             let opts = zip::write::SimpleFileOptions::default();
             z.start_file("com/demo/Foo.java", opts).unwrap();
-            z.write_all(b"package com.demo;\npublic class Foo {}\n").unwrap();
+            z.write_all(b"package com.demo;\npublic class Foo {}\n")
+                .unwrap();
             z.finish().unwrap();
         }
         let uri = format!("jar:{}!/com/demo/Foo.java", path_to_file_uri(&jar_path));

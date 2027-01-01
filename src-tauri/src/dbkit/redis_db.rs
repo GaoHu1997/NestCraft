@@ -210,7 +210,11 @@ impl RedisDb {
                 v.iter()
                     .take(MAX_PREVIEW_ITEMS)
                     .map(|(m, s)| {
-                        format!("{}（{}）", preview_text(m), crate::dbkit::values::format_float(*s))
+                        format!(
+                            "{}（{}）",
+                            preview_text(m),
+                            crate::dbkit::values::format_float(*s)
+                        )
                     })
                     .collect::<Vec<_>>()
                     .join("\n")
@@ -527,13 +531,23 @@ fn login_timeout(seconds: u64) -> Duration {
 fn connection_params(input: &str) -> Result<Vec<(String, String)>> {
     let text = input.trim();
     if text.starts_with('{') || text.starts_with('[') {
-        let value: serde_json::Value = serde_json::from_str(text)
-            .context("Redis JSON 连接参数格式无效")?;
-        let object = value.as_object().ok_or_else(|| anyhow!("Redis JSON 连接参数必须是对象"))?;
-        Ok(object.iter().map(|(name, value)| (
-            name.trim().to_string(),
-            value.as_str().map(str::to_owned).unwrap_or_else(|| value.to_string()),
-        )).collect())
+        let value: serde_json::Value =
+            serde_json::from_str(text).context("Redis JSON 连接参数格式无效")?;
+        let object = value
+            .as_object()
+            .ok_or_else(|| anyhow!("Redis JSON 连接参数必须是对象"))?;
+        Ok(object
+            .iter()
+            .map(|(name, value)| {
+                (
+                    name.trim().to_string(),
+                    value
+                        .as_str()
+                        .map(str::to_owned)
+                        .unwrap_or_else(|| value.to_string()),
+                )
+            })
+            .collect())
     } else {
         Ok(crate::dbkit::db::extra_params(text))
     }
@@ -552,7 +566,8 @@ fn tls_requested(params: &[(String, String)]) -> Result<bool> {
             },
             "sslmode" | "ssl-mode" => match value.as_str() {
                 "disable" | "disabled" => false,
-                "require" | "required" | "verify-ca" | "verify-full" | "prefer" | "preferred" | "allow" => true,
+                "require" | "required" | "verify-ca" | "verify-full" | "prefer" | "preferred"
+                | "allow" => true,
                 _ => return Err(anyhow!("Redis {name} 是无效 TLS 模式")),
             },
             _ => continue,

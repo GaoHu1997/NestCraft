@@ -1591,7 +1591,8 @@ mod live_host_regression_tests {
         assert!(error.contains("stage=live_host_transport"), "{error}");
         assert!(!error.contains("dummy-token"), "{error}");
         // 身份不匹配是确定性拒绝，不会进入重试。
-        let identity = verify_live_host("dummy-token", std::process::id(), started + 1, port).unwrap_err();
+        let identity =
+            verify_live_host("dummy-token", std::process::id(), started + 1, port).unwrap_err();
         assert_eq!(identity, scope_denied("live_host_identity"));
         // 宿主已退出（PID 不存在）属于瞬断前必须拒绝的确定性条件。
         let missing = verify_live_host("dummy-token", u32::MAX, 1, port).unwrap_err();

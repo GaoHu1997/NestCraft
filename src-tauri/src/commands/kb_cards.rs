@@ -135,10 +135,7 @@ fn card_file_hash_cache() -> &'static Mutex<HashMap<PathBuf, (u64, SystemTime, S
 }
 
 fn ensure_schema(conn: &Connection) -> Result<(), String> {
-    let db_path = conn
-        .path()
-        .filter(|p| !p.is_empty())
-        .map(|p| p.to_string());
+    let db_path = conn.path().filter(|p| !p.is_empty()).map(|p| p.to_string());
     if let Some(ref path) = db_path {
         if let Ok(ready) = SCHEMA_READY_PATHS
             .get_or_init(|| Mutex::new(HashSet::new()))
@@ -826,7 +823,9 @@ fn hydrate(conn: &Connection, mut cards: Vec<Card>) -> Result<Vec<Card>, String>
                 .prepare("SELECT entityLabel FROM kb_card_entity WHERE libraryId=?1 AND cardId=?2 ORDER BY entityLabel")
                 .map_err(|e| e.to_string())?;
             let rows = stmt
-                .query_map(params![&library_id, &card.card_id], |row| row.get::<_, String>(0))
+                .query_map(params![&library_id, &card.card_id], |row| {
+                    row.get::<_, String>(0)
+                })
                 .map_err(|e| e.to_string())?;
             card.entities = rows
                 .collect::<Result<Vec<_>, _>>()
@@ -837,7 +836,9 @@ fn hydrate(conn: &Connection, mut cards: Vec<Card>) -> Result<Vec<Card>, String>
                 .prepare("SELECT hubCardId FROM kb_card_hub WHERE libraryId=?1 AND cardId=?2")
                 .map_err(|e| e.to_string())?;
             let rows = stmt
-                .query_map(params![&library_id, &card.card_id], |row| row.get::<_, String>(0))
+                .query_map(params![&library_id, &card.card_id], |row| {
+                    row.get::<_, String>(0)
+                })
                 .map_err(|e| e.to_string())?;
             card.hub_ids = rows
                 .collect::<Result<Vec<_>, _>>()
@@ -1676,12 +1677,24 @@ fn rule_candidates(chunk: &ChunkRow) -> Vec<Candidate> {
                 _ => ("claim", "claim/document", "要点"),
             };
             let clean_line = line
-                .trim_start_matches(|c: char| c == '-' || c == '>' || c.is_ascii_digit() || c == '.')
+                .trim_start_matches(|c: char| {
+                    c == '-' || c == '>' || c.is_ascii_digit() || c == '.'
+                })
                 .trim();
             out.push(Candidate {
                 card_type,
                 subtype,
-                title: format!("{prefix}：{}", clip_chars(if clean_line.is_empty() { &topic } else { clean_line }, 28)),
+                title: format!(
+                    "{prefix}：{}",
+                    clip_chars(
+                        if clean_line.is_empty() {
+                            &topic
+                        } else {
+                            clean_line
+                        },
+                        28
+                    )
+                ),
                 body: clip_chars(&chunk.text, 600),
                 quote,
             });
@@ -3004,7 +3017,12 @@ fn source_documents(conn: &Connection, library: &str) -> Result<Vec<SourceDocume
     if let Ok(raw_root) = root_path(conn, library) {
         if let Ok(canonical_root) = raw_root.canonicalize() {
             let mut unindexed = Vec::new();
-            collect_unindexed_non_md_sources(&canonical_root, &canonical_root, &seen_uris, &mut unindexed);
+            collect_unindexed_non_md_sources(
+                &canonical_root,
+                &canonical_root,
+                &seen_uris,
+                &mut unindexed,
+            );
             unindexed.sort();
             for rel_uri in unindexed {
                 let full = canonical_root.join(&rel_uri);
@@ -3064,7 +3082,10 @@ fn collect_unindexed_non_md_sources(
             continue;
         }
         let name = entry.file_name().to_string_lossy().to_string();
-        if name.starts_with('.') || super::files::is_card_namespace_component(&name) || name == "generated" {
+        if name.starts_with('.')
+            || super::files::is_card_namespace_component(&name)
+            || name == "generated"
+        {
             continue;
         }
         let path = entry.path();
@@ -3077,7 +3098,9 @@ fn collect_unindexed_non_md_sources(
                     .map(|c| c.as_os_str().to_string_lossy().into_owned())
                     .collect::<Vec<_>>()
                     .join("/");
-                if !seen_uris.contains(&rel_uri) && super::ai_markdown::is_translatable_non_md(&rel_uri) {
+                if !seen_uris.contains(&rel_uri)
+                    && super::ai_markdown::is_translatable_non_md(&rel_uri)
+                {
                     out.push(rel_uri);
                 }
             }
@@ -3847,7 +3870,8 @@ fn recheck_scoped(
         let active_ids: BTreeSet<String> = docs_by_id.keys().cloned().collect();
         let _ = super::ai_markdown::cleanup_orphan_ai_md(conn, library, root, &active_ids);
     }
-    let mut verified_chunks: HashMap<String, Option<Result<Vec<ChunkRow>, String>>> = HashMap::new();
+    let mut verified_chunks: HashMap<String, Option<Result<Vec<ChunkRow>, String>>> =
+        HashMap::new();
     let mut summary = RecheckSummary::default();
     for mut card in cards
         .into_iter()
@@ -4092,14 +4116,28 @@ pub async fn kb_card_recheck(
 // ==================== CR-169：确定性术语实体抽取与四维跨格式自动连线引擎 ====================
 
 const GENERIC_HEADINGS: &[&str] = &[
-    "概述", "简介", "总结", "背景", "目录", "附录", "前言", "引言", "结论", "说明", "备注",
-    "演讲者备注", "overview", "summary", "introduction", "notes",
+    "概述",
+    "简介",
+    "总结",
+    "背景",
+    "目录",
+    "附录",
+    "前言",
+    "引言",
+    "结论",
+    "说明",
+    "备注",
+    "演讲者备注",
+    "overview",
+    "summary",
+    "introduction",
+    "notes",
 ];
 
 const ASCII_STOPWORDS: &[&str] = &[
-    "the", "and", "for", "with", "from", "this", "that", "into", "http", "https", "true",
-    "false", "null", "none", "some", "item", "data", "file", "path", "line", "page", "row",
-    "rows", "col", "cols", "test", "todo", "note", "card", "list", "type", "name", "text",
+    "the", "and", "for", "with", "from", "this", "that", "into", "http", "https", "true", "false",
+    "null", "none", "some", "item", "data", "file", "path", "line", "page", "row", "rows", "col",
+    "cols", "test", "todo", "note", "card", "list", "type", "name", "text",
 ];
 
 fn clean_entity_candidate(raw: &str) -> Option<(String, String)> {
@@ -4108,9 +4146,33 @@ fn clean_entity_candidate(raw: &str) -> Option<(String, String)> {
         .trim_matches(|c: char| {
             matches!(
                 c,
-                '"' | '\'' | '`' | '“' | '”' | '‘' | '’' | '《' | '》' | '「' | '」' | '【' | '】'
-                    | '(' | ')' | '（' | '）' | '[' | ']' | ':' | '：' | ';' | '；' | ',' | '，'
-                    | '.' | '。' | '|'
+                '"' | '\''
+                    | '`'
+                    | '“'
+                    | '”'
+                    | '‘'
+                    | '’'
+                    | '《'
+                    | '》'
+                    | '「'
+                    | '」'
+                    | '【'
+                    | '】'
+                    | '('
+                    | ')'
+                    | '（'
+                    | '）'
+                    | '['
+                    | ']'
+                    | ':'
+                    | '：'
+                    | ';'
+                    | '；'
+                    | ','
+                    | '，'
+                    | '.'
+                    | '。'
+                    | '|'
             ) || c.is_whitespace()
         })
         .trim();
@@ -4118,7 +4180,10 @@ fn clean_entity_candidate(raw: &str) -> Option<(String, String)> {
     if !(2..=26).contains(&char_count) {
         return None;
     }
-    if trimmed.chars().all(|c| c.is_ascii_digit() || c.is_ascii_punctuation()) {
+    if trimmed
+        .chars()
+        .all(|c| c.is_ascii_digit() || c.is_ascii_punctuation())
+    {
         return None;
     }
     if trimmed.contains(['\n', '\r', '。', '！', '？', '；']) {
@@ -4148,7 +4213,15 @@ fn extract_delimited_spans(text: &str, open: &str, close: &str, out: &mut Vec<St
 
 fn strip_card_title_prefix(title: &str) -> &str {
     for prefix in [
-        "概念：", "方法：", "结论：", "数据：", "案例：", "问题：", "要点：", "流程：", "图示：",
+        "概念：",
+        "方法：",
+        "结论：",
+        "数据：",
+        "案例：",
+        "问题：",
+        "要点：",
+        "流程：",
+        "图示：",
     ] {
         if let Some(rest) = title.strip_prefix(prefix) {
             return rest.trim();
@@ -4175,7 +4248,10 @@ fn extract_card_entities(
 
     // 1. 保留文档原名标签（兼容既有实体查询与提升契约）
     if !doc_title.trim().is_empty() {
-        push(doc_title.trim().to_lowercase(), doc_title.trim().to_string());
+        push(
+            doc_title.trim().to_lowercase(),
+            doc_title.trim().to_string(),
+        );
         if let Some((stem, _)) = doc_title.trim().rsplit_once('.') {
             if let Some((k, l)) = clean_entity_candidate(stem) {
                 push(k, l);
@@ -4216,17 +4292,17 @@ fn extract_card_entities(
     // 4. 定义主语（“X是指…” / “X定义为…”）与章节核心主题
     let core_title = strip_card_title_prefix(card_title);
     for marker in ["是指", "定义为", "称为"] {
-        if let Some((subject, _)) = core_title.split_once(marker).or_else(|| quote.split_once(marker)) {
+        if let Some((subject, _)) = core_title
+            .split_once(marker)
+            .or_else(|| quote.split_once(marker))
+        {
             if let Some((k, l)) = clean_entity_candidate(subject) {
                 push(k, l);
             }
         }
     }
 
-    let clean_sec = section_heading
-        .trim()
-        .trim_start_matches('#')
-        .trim();
+    let clean_sec = section_heading.trim().trim_start_matches('#').trim();
     let clean_sec = clean_sec
         .split_once('：')
         .map(|(_, r)| r)
@@ -4239,7 +4315,10 @@ fn extract_card_entities(
     let tech_source = format!("{core_title} {quote}");
     let mut token = String::new();
     for ch in tech_source.chars().chain(std::iter::once(' ')) {
-        if ch.is_ascii_alphanumeric() || (ch == '-' && !token.is_empty()) || (ch == '_' && !token.is_empty()) {
+        if ch.is_ascii_alphanumeric()
+            || (ch == '-' && !token.is_empty())
+            || (ch == '_' && !token.is_empty())
+        {
             token.push(ch);
         } else {
             if (3..=26).contains(&token.len()) && token.chars().any(|c| c.is_ascii_alphabetic()) {
@@ -4299,7 +4378,11 @@ fn extract_markdown_file_refs(text: &str) -> Vec<String> {
             .next()
             .unwrap_or("")
             .trim();
-        if !target.is_empty() && !target.starts_with("http://") && !target.starts_with("https://") && !target.starts_with("data:") {
+        if !target.is_empty()
+            && !target.starts_with("http://")
+            && !target.starts_with("https://")
+            && !target.starts_with("data:")
+        {
             refs.push(target.trim_start_matches("./").to_string());
         }
         rest = &after[end + 1..];
@@ -4337,7 +4420,9 @@ pub fn sync_auto_links(conn: &Connection, library_id: &str) -> Result<usize, Str
                 true
             } else if c.status == "stale" {
                 // 若源文档仍存在于知识库中则保留参与；若源文档已被移入回收站/删除则排除自动连线
-                c.anchors.iter().any(|a| active_note_ids.contains(&a.note_id))
+                c.anchors
+                    .iter()
+                    .any(|a| active_note_ids.contains(&a.note_id))
             } else {
                 false
             }
@@ -4497,7 +4582,10 @@ pub fn sync_auto_links(conn: &Connection, library_id: &str) -> Result<usize, Str
                 &win[1].card_id,
                 "supports",
                 &win[0].card_id,
-                format!("同文档《{doc_label}》相邻核心{}演进关联", card_type_cn(&win[1].card_type)),
+                format!(
+                    "同文档《{doc_label}》相邻核心{}演进关联",
+                    card_type_cn(&win[1].card_type)
+                ),
                 "intra",
                 Some(&win[0].card_id),
             )?;
@@ -4641,9 +4729,10 @@ pub fn sync_auto_links(conn: &Connection, library_id: &str) -> Result<usize, Str
             if from_note == to_note {
                 continue;
             }
-            if let (Some(c_from), Some(c_to)) =
-                (rep_card_by_note.get(&from_note), rep_card_by_note.get(&to_note))
-            {
+            if let (Some(c_from), Some(c_to)) = (
+                rep_card_by_note.get(&from_note),
+                rep_card_by_note.get(&to_note),
+            ) {
                 let target_doc = doc_name_by_id
                     .get(&to_note)
                     .map(String::as_str)
@@ -4684,7 +4773,9 @@ pub fn sync_auto_links(conn: &Connection, library_id: &str) -> Result<usize, Str
         note_lookup.insert(file_name.clone(), d.note_id.clone());
         if let Some((stem, _)) = file_name.rsplit_once('.') {
             if stem.chars().count() >= 2 {
-                note_lookup.entry(stem.to_string()).or_insert_with(|| d.note_id.clone());
+                note_lookup
+                    .entry(stem.to_string())
+                    .or_insert_with(|| d.note_id.clone());
             }
         }
     }
@@ -4777,7 +4868,11 @@ pub fn sync_auto_links(conn: &Connection, library_id: &str) -> Result<usize, Str
         .filter(|c| matches!(c.card_type.as_str(), "method" | "concept"))
         .collect();
     for hub in &all_hubs {
-        let hub_note = hub.anchors.first().map(|a| a.note_id.as_str()).unwrap_or("");
+        let hub_note = hub
+            .anchors
+            .first()
+            .map(|a| a.note_id.as_str())
+            .unwrap_or("");
         let hub_core = strip_card_title_prefix(&hub.title)
             .split(['：', ':', '，', ',', '。', ' '])
             .next()
@@ -4800,20 +4895,27 @@ pub fn sync_auto_links(conn: &Connection, library_id: &str) -> Result<usize, Str
             if bridged >= 18 || other.card_id == hub.card_id {
                 continue;
             }
-            let other_note = other.anchors.first().map(|a| a.note_id.as_str()).unwrap_or("");
+            let other_note = other
+                .anchors
+                .first()
+                .map(|a| a.note_id.as_str())
+                .unwrap_or("");
             if other_note == hub_note {
                 continue;
             }
             let other_ents = entity_map.get(&other.card_id);
-            let shared_label = hub_ents.iter().find_map(|(hk, hl)| {
-                other_ents
-                    .and_then(|list| list.iter().find(|(ok, _)| ok == hk))
-                    .map(|_| hl.clone())
-            }).or_else(|| {
-                (hub_core.chars().count() >= 3
-                    && (other.title.contains(hub_core) || other.body.contains(hub_core)))
-                .then(|| hub_core.to_string())
-            });
+            let shared_label = hub_ents
+                .iter()
+                .find_map(|(hk, hl)| {
+                    other_ents
+                        .and_then(|list| list.iter().find(|(ok, _)| ok == hk))
+                        .map(|_| hl.clone())
+                })
+                .or_else(|| {
+                    (hub_core.chars().count() >= 3
+                        && (other.title.contains(hub_core) || other.body.contains(hub_core)))
+                    .then(|| hub_core.to_string())
+                });
 
             if let Some(term) = shared_label {
                 let _ = tx.execute(
@@ -4842,7 +4944,11 @@ pub fn sync_auto_links(conn: &Connection, library_id: &str) -> Result<usize, Str
                     &hub.card_id,
                     format!(
                         "跨文档共享核心{}「{term}」",
-                        if hub.card_type == "method" { "方法" } else { "概念" }
+                        if hub.card_type == "method" {
+                            "方法"
+                        } else {
+                            "概念"
+                        }
                     ),
                     "bridge",
                     Some(&hub.card_id),
@@ -4882,7 +4988,11 @@ pub fn sync_auto_links(conn: &Connection, library_id: &str) -> Result<usize, Str
         }) else {
             continue;
         };
-        let center_note = center.anchors.first().map(|a| a.note_id.as_str()).unwrap_or("");
+        let center_note = center
+            .anchors
+            .first()
+            .map(|a| a.note_id.as_str())
+            .unwrap_or("");
         let hub_opt = matches!(center.card_type.as_str(), "method" | "concept")
             .then_some(center.card_id.as_str());
 
@@ -4891,7 +5001,11 @@ pub fn sync_auto_links(conn: &Connection, library_id: &str) -> Result<usize, Str
             if spokes >= 10 || member.card_id == center.card_id {
                 continue;
             }
-            let member_note = member.anchors.first().map(|a| a.note_id.as_str()).unwrap_or("");
+            let member_note = member
+                .anchors
+                .first()
+                .map(|a| a.note_id.as_str())
+                .unwrap_or("");
             if member_note == center_note {
                 continue;
             }

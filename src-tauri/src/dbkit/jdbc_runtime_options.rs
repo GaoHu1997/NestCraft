@@ -9,7 +9,8 @@ const IGNITE_11: &[&str] = &[
     "--add-exports=jdk.internal.jvmstat/sun.jvmstat.monitor=ALL-UNNAMED",
     "--add-exports=java.base/sun.reflect.generics.reflectiveObjects=ALL-UNNAMED",
     "--add-opens=jdk.management/com.sun.management.internal=ALL-UNNAMED",
-    "--add-opens=java.base/java.nio=ALL-UNNAMED", "--illegal-access=permit",
+    "--add-opens=java.base/java.nio=ALL-UNNAMED",
+    "--illegal-access=permit",
 ];
 const IGNITE_17: &[&str] = &[
     "--add-opens=java.base/jdk.internal.access=ALL-UNNAMED",
@@ -38,13 +39,24 @@ const IGNITE_17: &[&str] = &[
     "--add-opens=java.desktop/java.awt.font=ALL-UNNAMED",
 ];
 pub(super) fn for_driver(class: &str, java_version: &str) -> Result<&'static [&'static str]> {
-    if !matches!(class, "com.dremio.jdbc.Driver" | "org.apache.ignite.IgniteJdbcThinDriver") { return Ok(&[]); }
-    let major = java_version.split('"').nth(1).and_then(|v| v.split('.').next()).and_then(|v| v.parse::<u32>().ok());
+    if !matches!(
+        class,
+        "com.dremio.jdbc.Driver" | "org.apache.ignite.IgniteJdbcThinDriver"
+    ) {
+        return Ok(&[]);
+    }
+    let major = java_version
+        .split('"')
+        .nth(1)
+        .and_then(|v| v.split('.').next())
+        .and_then(|v| v.parse::<u32>().ok());
     match (class, major) {
         ("com.dremio.jdbc.Driver", Some(11 | 17)) => Ok(DREMIO),
         ("org.apache.ignite.IgniteJdbcThinDriver", Some(11)) => Ok(IGNITE_11),
         ("org.apache.ignite.IgniteJdbcThinDriver", Some(17)) => Ok(IGNITE_17),
-        _ => bail!("Dremio legacy / Ignite 2 托管驱动仅核验 Java 11 和 17，不能猜测其它版本的模块参数"),
+        _ => bail!(
+            "Dremio legacy / Ignite 2 托管驱动仅核验 Java 11 和 17，不能猜测其它版本的模块参数"
+        ),
     }
 }
 #[cfg(test)]
@@ -52,12 +64,37 @@ mod tests {
     use super::*;
     #[test]
     fn exact_driver_and_jdk_choose_the_entire_verified_option_set() {
-        assert_eq!(for_driver("org.apache.ignite.IgniteJdbcThinDriver", "openjdk version \"11.0.28\"").unwrap(), IGNITE_11);
-        assert_eq!(for_driver("org.apache.ignite.IgniteJdbcThinDriver", "openjdk version \"17.0.16\"").unwrap(), IGNITE_17);
-        assert_eq!(IGNITE_11.len(), 8); assert_eq!(IGNITE_17.len(), 24);
-        assert_eq!(for_driver("com.dremio.jdbc.Driver", "openjdk version \"17.0.16\"").unwrap(), DREMIO);
+        assert_eq!(
+            for_driver(
+                "org.apache.ignite.IgniteJdbcThinDriver",
+                "openjdk version \"11.0.28\""
+            )
+            .unwrap(),
+            IGNITE_11
+        );
+        assert_eq!(
+            for_driver(
+                "org.apache.ignite.IgniteJdbcThinDriver",
+                "openjdk version \"17.0.16\""
+            )
+            .unwrap(),
+            IGNITE_17
+        );
+        assert_eq!(IGNITE_11.len(), 8);
+        assert_eq!(IGNITE_17.len(), 24);
+        assert_eq!(
+            for_driver("com.dremio.jdbc.Driver", "openjdk version \"17.0.16\"").unwrap(),
+            DREMIO
+        );
         assert!(for_driver("com.dremio.jdbc.Driver", "openjdk version \"21.0.1\"").is_err());
-        assert!(for_driver("org.apache.ignite.jdbc.IgniteJdbcDriver", "openjdk version \"17.0.16\"").unwrap().is_empty());
-        assert!(for_driver("org.h2.Driver", "openjdk version \"21.0.1\"").unwrap().is_empty());
+        assert!(for_driver(
+            "org.apache.ignite.jdbc.IgniteJdbcDriver",
+            "openjdk version \"17.0.16\""
+        )
+        .unwrap()
+        .is_empty());
+        assert!(for_driver("org.h2.Driver", "openjdk version \"21.0.1\"")
+            .unwrap()
+            .is_empty());
     }
 }

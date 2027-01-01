@@ -31,7 +31,11 @@ impl Temp {
             store: self.store(),
             registry: Arc::new(DbRegistry::default()),
             manual_transactions: Default::default(),
-            executions: Default::default(), mutations: Default::default(), connection_runtime: Default::default(), activity: Default::default(), query_results: Default::default(),
+            executions: Default::default(),
+            mutations: Default::default(),
+            connection_runtime: Default::default(),
+            activity: Default::default(),
+            query_results: Default::default(),
         }
     }
 }
@@ -858,7 +862,10 @@ fn local_config_is_encrypted_and_view_returns_headers_but_not_password_or_passph
     assert_eq!(view["headers_set"], true);
     assert!(view.get("password").is_none());
     assert!(view.get("passphrase").is_none());
-    assert_eq!(view["headers"].as_str(), Some(loaded.config.headers.as_str()));
+    assert_eq!(
+        view["headers"].as_str(),
+        Some(loaded.config.headers.as_str())
+    );
     assert_eq!(
         Service::new(&store).get_config().unwrap().headers,
         loaded.config.headers
@@ -1578,7 +1585,11 @@ async fn remote_written_local_atomic_failure_preserves_baseline_and_recovers_on_
         store: Store::load_at(&temp.0),
         registry: Arc::new(DbRegistry::default()),
         manual_transactions: Default::default(),
-        executions: Default::default(), mutations: Default::default(), connection_runtime: Default::default(), activity: Default::default(), query_results: Default::default(),
+        executions: Default::default(),
+        mutations: Default::default(),
+        connection_runtime: Default::default(),
+        activity: Default::default(),
+        query_results: Default::default(),
     };
     let service = Service::new(&state.store);
     let view = service.preview(&state.store).await.unwrap();
@@ -2003,12 +2014,22 @@ async fn network_stage_timeout_after_put_does_not_retry_or_report_success() {
 #[test]
 fn authorization_identity_uses_effective_header_and_ignores_ordinary_headers() {
     let fingerprint = |password: &str, headers: &str| {
-        webdav::identity_fingerprint("https://synthetic.example/dav/", "u", password, headers).unwrap()
+        webdav::identity_fingerprint("https://synthetic.example/dav/", "u", password, headers)
+            .unwrap()
     };
     assert_ne!(fingerprint("one", ""), fingerprint("two", ""));
-    assert_eq!(fingerprint("one", "X-Tag: first"), fingerprint("one", "X-Tag: second\n# comment"));
-    assert_eq!(fingerprint("one", "Authorization: Bearer account-one"), fingerprint("two", "authorization: Bearer account-one"));
-    assert_ne!(fingerprint("one", "Authorization: Bearer account-one"), fingerprint("one", "Authorization: Bearer account-two"));
+    assert_eq!(
+        fingerprint("one", "X-Tag: first"),
+        fingerprint("one", "X-Tag: second\n# comment")
+    );
+    assert_eq!(
+        fingerprint("one", "Authorization: Bearer account-one"),
+        fingerprint("two", "authorization: Bearer account-one")
+    );
+    assert_ne!(
+        fingerprint("one", "Authorization: Bearer account-one"),
+        fingerprint("one", "Authorization: Bearer account-two")
+    );
 }
 
 #[test]
@@ -2016,7 +2037,13 @@ fn changing_effective_authentication_resets_baseline_pending_and_success_time() 
     let temp = Temp::new();
     let store = temp.store();
     let service = configured(&store, "https://synthetic.example/dav/");
-    for (before, after) in [("", ""), ("Authorization: Bearer account-one", "Authorization: Bearer account-two")] {
+    for (before, after) in [
+        ("", ""),
+        (
+            "Authorization: Bearer account-one",
+            "Authorization: Bearer account-two",
+        ),
+    ] {
         let mut initial = input("https://synthetic.example/dav/", true);
         initial.headers = Some(before.into());
         service.set_config(&store, initial).unwrap();
@@ -2026,7 +2053,9 @@ fn changing_effective_authentication_resets_baseline_pending_and_success_time() 
             runtime.stored.config.last_sync = Some("previous-success".into());
             runtime.stored.pending = Some(Recovery {
                 identity: runtime.stored.config.identity().unwrap(),
-                original_local: fixture(), target: fixture(), written_hash: "a".repeat(64),
+                original_local: fixture(),
+                target: fixture(),
+                written_hash: "a".repeat(64),
             });
         }
         let mut changed = input("https://synthetic.example/dav/", true);
@@ -2087,10 +2116,16 @@ async fn switching_bearer_account_consumes_preview_and_requires_first_remote_con
     let mut changed = input(&mock.url, true);
     changed.headers = Some("Authorization: Bearer account-two".into());
     service.set_config(&state.store, changed).unwrap();
-    assert!(service.commit(&state, &old_view.plan_id, BTreeMap::new(), false).await.is_err());
+    assert!(service
+        .commit(&state, &old_view.plan_id, BTreeMap::new(), false)
+        .await
+        .is_err());
     let view = service.preview(&state.store).await.unwrap();
     assert!(view.requires_confirmation);
-    assert!(service.commit(&state, &view.plan_id, BTreeMap::new(), true).await.is_err());
+    assert!(service
+        .commit(&state, &view.plan_id, BTreeMap::new(), true)
+        .await
+        .is_err());
     assert!(mock.requests().iter().all(|r| r.method != "PUT"));
 }
 
@@ -2099,13 +2134,26 @@ async fn commit_rechecks_driver_dependencies_after_preview() {
     let mock = Mock::new(Some(sealed_fixture())).await;
     let temp = Temp::new();
     let state = temp.state();
-    fs::write(temp.0.join("drivers.json"), br#"[{"id":"synthetic-driver","source":"url","target":"synthetic"}]"#).unwrap();
+    fs::write(
+        temp.0.join("drivers.json"),
+        br#"[{"id":"synthetic-driver","source":"url","target":"synthetic"}]"#,
+    )
+    .unwrap();
     let service = configured(&state.store, &mock.url);
     let view = service.preview(&state.store).await.unwrap();
-    assert!(view.warnings.iter().all(|w| !w.contains("缺少本机自定义驱动")));
+    assert!(view
+        .warnings
+        .iter()
+        .all(|w| !w.contains("缺少本机自定义驱动")));
     fs::write(temp.0.join("drivers.json"), b"[]").unwrap();
-    let result = service.commit(&state, &view.plan_id, BTreeMap::new(), false).await.unwrap();
-    assert!(result.warnings.iter().any(|w| w.contains("缺少本机自定义驱动")));
+    let result = service
+        .commit(&state, &view.plan_id, BTreeMap::new(), false)
+        .await
+        .unwrap();
+    assert!(result
+        .warnings
+        .iter()
+        .any(|w| w.contains("缺少本机自定义驱动")));
     assert!(!result.recovery_required);
 }
 

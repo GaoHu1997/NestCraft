@@ -97,10 +97,7 @@ async fn sql_scalar_handles_float_and_negative_values() {
         .expect("AVG 应可解码");
     assert_eq!(avg.as_deref(), Some("4"), "AVG(1..7) = 4");
 
-    let negative = db
-        .sql_scalar("SELECT 0 - 5")
-        .await
-        .expect("负整数应可解码");
+    let negative = db.sql_scalar("SELECT 0 - 5").await.expect("负整数应可解码");
     assert_eq!(negative.as_deref(), Some("-5"));
 
     if let Db::Sqlite(pool) = &db {

@@ -1,12 +1,12 @@
 //! PL-20 adapter-side DTOs. This is not a second authorization/plan registry.
 //! Values are the C2 `DbValue`; only the application's already-authorized plan calls this API.
 
-use std::collections::BTreeMap;
+use crate::dbkit::mutation::DbValue;
 use anyhow::{anyhow, bail, Context, Result};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use crate::dbkit::mutation::DbValue;
+use std::collections::BTreeMap;
 
 pub const PROTOCOL_VERSION: u32 = 2;
 pub const FRAME_LIMIT: usize = 48 * 1024 * 1024;
@@ -126,21 +126,36 @@ pub fn request(action: &str, session: &str, payload: Value) -> Result<(String, S
         "protocol": PROTOCOL_VERSION, "request_id": request_id,
         "session_id": session, "action": action, "payload": payload,
     }))?;
-    if bytes.len() > PAYLOAD_LIMIT { bail!("JDBC v2 request exceeds 32 MiB; no SQL sent"); }
+    if bytes.len() > PAYLOAD_LIMIT {
+        bail!("JDBC v2 request exceeds 32 MiB; no SQL sent");
+    }
     let line = format!("v2\t{}\n", STANDARD.encode(bytes));
-    if line.len() > FRAME_LIMIT { bail!("JDBC v2 frame exceeds 48 MiB; no SQL sent"); }
+    if line.len() > FRAME_LIMIT {
+        bail!("JDBC v2 frame exceeds 48 MiB; no SQL sent");
+    }
     Ok((request_id, line))
 }
 
 /// Validate every envelope BEFORE inspecting results. A protocol/ID mismatch is
 /// transport corruption: the caller must poison/kill the sidecar, never reuse it.
 pub fn decode_envelope(line: &str, request_id: &str, session: &str) -> Result<Value> {
-    if line.len() > FRAME_LIMIT { bail!("JDBC v2 response exceeds frame limit"); }
+    if line.len() > FRAME_LIMIT {
+        bail!("JDBC v2 response exceeds frame limit");
+    }
     let value = decode_json(line).context("JDBC v2 invalid response JSON")?;
     if value.get("protocol").and_then(Value::as_u64) != Some(PROTOCOL_VERSION as u64)
         || value.get("request_id").and_then(Value::as_str) != Some(request_id)
-        || value.get("session_id").and_then(Value::as_str).map_or(true, |id|
-            if session.is_empty() { uuid::Uuid::parse_str(id).is_err() } else { id != session }) {
+        || value
+            .get("session_id")
+            .and_then(Value::as_str)
+            .map_or(true, |id| {
+                if session.is_empty() {
+                    uuid::Uuid::parse_str(id).is_err()
+                } else {
+                    id != session
+                }
+            })
+    {
         bail!("JDBC v2 protocol/request/session identity mismatch; reconnect required");
     }
     if value.get("result").is_some() == value.get("error").is_some() {
@@ -148,34 +163,76 @@ pub fn decode_envelope(line: &str, request_id: &str, session: &str) -> Result<Va
     }
     if let Some(error) = value.get("error") {
         exact_fields(&value, &["protocol", "request_id", "session_id", "error"])?;
-        exact_fields(error, &["code", "sql_state", "message", "effects", "connection_poisoned"])?;
-        if ["code", "sql_state", "message", "effects"].into_iter().any(|key| !error.get(key).is_some_and(Value::is_string))
-            || !error.get("connection_poisoned").is_some_and(Value::is_boolean)
-            || !matches!(error.get("effects").and_then(Value::as_str), Some("none" | "unknown"))
-            || error.get("effects").and_then(Value::as_str) == Some("unknown") && error.get("connection_poisoned").and_then(Value::as_bool) != Some(true) {
+        exact_fields(
+            error,
+            &[
+                "code",
+                "sql_state",
+                "message",
+                "effects",
+                "connection_poisoned",
+            ],
+        )?;
+        if ["code", "sql_state", "message", "effects"]
+            .into_iter()
+            .any(|key| !error.get(key).is_some_and(Value::is_string))
+            || !error
+                .get("connection_poisoned")
+                .is_some_and(Value::is_boolean)
+            || !matches!(
+                error.get("effects").and_then(Value::as_str),
+                Some("none" | "unknown")
+            )
+            || error.get("effects").and_then(Value::as_str) == Some("unknown")
+                && error.get("connection_poisoned").and_then(Value::as_bool) != Some(true)
+        {
             bail!("JDBC v2 error evidence is malformed or contradictory");
         }
-    } else { exact_fields(&value, &["protocol", "request_id", "session_id", "result"])?; }
+    } else {
+        exact_fields(&value, &["protocol", "request_id", "session_id", "result"])?;
+    }
     Ok(value)
 }
 
 pub fn decode_result<T: for<'de> Deserialize<'de>>(value: Value) -> Result<T> {
     if let Some(error) = value.get("error") {
-        return Err(anyhow!("JDBC {} [{}]: {} (effects={}; reconnect={})",
-            error.get("code").and_then(Value::as_str).unwrap_or("DRIVER_ERROR"),
+        return Err(anyhow!(
+            "JDBC {} [{}]: {} (effects={}; reconnect={})",
+            error
+                .get("code")
+                .and_then(Value::as_str)
+                .unwrap_or("DRIVER_ERROR"),
             error.get("sql_state").and_then(Value::as_str).unwrap_or(""),
-            error.get("message").and_then(Value::as_str).unwrap_or("operation failed"),
-            error.get("effects").and_then(Value::as_str).unwrap_or("unknown"),
-            error.get("connection_poisoned").and_then(Value::as_bool).unwrap_or(true)));
+            error
+                .get("message")
+                .and_then(Value::as_str)
+                .unwrap_or("operation failed"),
+            error
+                .get("effects")
+                .and_then(Value::as_str)
+                .unwrap_or("unknown"),
+            error
+                .get("connection_poisoned")
+                .and_then(Value::as_bool)
+                .unwrap_or(true)
+        ));
     }
-    serde_json::from_value(value.get("result").cloned().ok_or_else(|| anyhow!("JDBC v2 missing result"))?)
-        .context("JDBC v2 result contract mismatch; reconnect required")
+    serde_json::from_value(
+        value
+            .get("result")
+            .cloned()
+            .ok_or_else(|| anyhow!("JDBC v2 missing result"))?,
+    )
+    .context("JDBC v2 result contract mismatch; reconnect required")
 }
 
 pub fn poisoned(value: &Value) -> bool {
-    value.get("error").or_else(|| value.get("result"))
+    value
+        .get("error")
+        .or_else(|| value.get("result"))
         .and_then(|part| part.get("connection_poisoned"))
-        .and_then(Value::as_bool).unwrap_or(false)
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
 }
 
 /// A dropped/timeout transport future destroys the physical sidecar. Its next
@@ -201,8 +258,14 @@ pub async fn exchange_line(
             }
         }
     }
-    if line.len() > FRAME_LIMIT { bail!("JDBC sidecar request exceeds 48 MiB; no SQL sent"); }
-    let mut admission = Admission { child, input, complete: false };
+    if line.len() > FRAME_LIMIT {
+        bail!("JDBC sidecar request exceeds 48 MiB; no SQL sent");
+    }
+    let mut admission = Admission {
+        child,
+        input,
+        complete: false,
+    };
     let response = tokio::time::timeout(timeout, async {
         let input = admission.input.as_mut().ok_or_else(|| anyhow!("JDBC physical sidecar is closed; reconnect required"))?;
         input.write_all(line.as_bytes()).await?;
@@ -240,8 +303,13 @@ mod tests {
         let session_id = uuid::Uuid::new_v4().to_string();
         let valid = serde_json::json!({"protocol":2,"request_id":request_id,"session_id":session_id,"result":{}});
         assert!(decode_envelope(&valid.to_string(), &request_id, &session_id).is_ok());
-        for (key, bad) in [("protocol", serde_json::json!(1)), ("request_id", serde_json::json!("wrong")), ("session_id", serde_json::json!("wrong"))] {
-            let mut value = valid.clone(); value[key] = bad;
+        for (key, bad) in [
+            ("protocol", serde_json::json!(1)),
+            ("request_id", serde_json::json!("wrong")),
+            ("session_id", serde_json::json!("wrong")),
+        ] {
+            let mut value = valid.clone();
+            value[key] = bad;
             assert!(decode_envelope(&value.to_string(), &request_id, &session_id).is_err());
         }
         assert!(decode_envelope(r#"{"columns":[],"rows":[]}"#, &request_id, &session_id).is_err());
@@ -251,9 +319,17 @@ mod tests {
         let result = serde_json::json!({"operation_id":"one","status":"unknown","affected_rows":null,"matched_rows":"1","verified":false,
             "transaction":"unknown","connection_poisoned":true,"mismatches":["commit ack missing"],
             "readback":[["id",{"kind":"integer","value":"9223372036854775807"}],["d",{"kind":"decimal","value":"12345678901234567890.123456789012"}]],"generated_keys":[]});
-        let outcome: JdbcMutationOutcome = decode_result(serde_json::json!({"result": result})).unwrap();
-        assert!(outcome.affected_rows.is_none()); assert!(!outcome.verified);
-        assert_eq!(outcome.readback[0].1, DbValue::Integer("9223372036854775807".into()));
-        assert_eq!(outcome.readback[1].1, DbValue::Decimal("12345678901234567890.123456789012".into()));
+        let outcome: JdbcMutationOutcome =
+            decode_result(serde_json::json!({"result": result})).unwrap();
+        assert!(outcome.affected_rows.is_none());
+        assert!(!outcome.verified);
+        assert_eq!(
+            outcome.readback[0].1,
+            DbValue::Integer("9223372036854775807".into())
+        );
+        assert_eq!(
+            outcome.readback[1].1,
+            DbValue::Decimal("12345678901234567890.123456789012".into())
+        );
     }
 }

@@ -7,7 +7,7 @@
 use anyhow::{anyhow, Result};
 use futures::StreamExt;
 use mongodb::bson::{Bson, Document};
-use mongodb::{Client, options::FindOptions};
+use mongodb::{options::FindOptions, Client};
 
 use crate::dbkit::models::{ConnectionRequest, DbKind};
 
@@ -31,9 +31,7 @@ impl MongoDb {
                 .find(|(k, _)| k.eq_ignore_ascii_case(name))
                 .map(|(_, v)| v.clone())
         };
-        let srv = get("srv")
-            .map(|v| v == "true" || v == "1")
-            .unwrap_or(false);
+        let srv = get("srv").map(|v| v == "true" || v == "1").unwrap_or(false);
         let auth_source = get("auth_source").unwrap_or_else(|| "admin".into());
 
         let mut url = if srv {
@@ -58,10 +56,7 @@ impl MongoDb {
         if !req.user.is_empty() {
             url.push_str(&format!("authSource={}&", urlencode(&auth_source)));
         }
-        if get("ssl")
-            .map(|v| v == "true" || v == "1")
-            .unwrap_or(false)
-        {
+        if get("ssl").map(|v| v == "true" || v == "1").unwrap_or(false) {
             url.push_str("tls=true&");
         }
         url.push_str("serverSelectionTimeoutMS=15000");
@@ -148,7 +143,10 @@ impl MongoDb {
             .iter()
             .map(|d| {
                 cols.iter()
-                    .map(|c| match d.get(c) { Some(Bson::Null) | None => None, Some(value) => Some(bson_to_text(value)) })
+                    .map(|c| match d.get(c) {
+                        Some(Bson::Null) | None => None,
+                        Some(value) => Some(bson_to_text(value)),
+                    })
                     .collect::<Vec<Option<String>>>()
             })
             .collect();
@@ -209,7 +207,10 @@ impl MongoDb {
             .run_command(mongodb::bson::doc! {"buildInfo": 1})
             .await
             .map_err(|e| anyhow!("MongoDB buildInfo 失败: {e}"))?;
-        let v = info.get("version").and_then(bson_as_string).unwrap_or_default();
+        let v = info
+            .get("version")
+            .and_then(bson_as_string)
+            .unwrap_or_default();
         Ok(format!("MongoDB {}", v))
     }
 }
@@ -223,8 +224,8 @@ fn parse_filter(filter_json: &str) -> Result<Option<Document>> {
     let v: serde_json::Value =
         serde_json::from_str(s).map_err(|e| anyhow!("查询条件不是合法 JSON: {e}"))?;
     let bson = json_to_bson(&v).ok_or_else(|| anyhow!("不支持的查询条件类型"))?;
-    let doc: Document = mongodb::bson::deserialize_from_bson(bson)
-        .map_err(|e| anyhow!("查询条件转换失败: {e}"))?;
+    let doc: Document =
+        mongodb::bson::deserialize_from_bson(bson).map_err(|e| anyhow!("查询条件转换失败: {e}"))?;
     Ok(Some(doc))
 }
 
@@ -242,7 +243,11 @@ fn json_to_bson(v: &serde_json::Value) -> Option<Bson> {
         }
         J::String(s) => Bson::String(s.clone()),
         J::Array(items) => Bson::Array(items.iter().map(json_to_bson).collect::<Option<Vec<_>>>()?),
-        J::Object(map) => Bson::Document(map.iter().map(|(k, v)| Some((k.clone(), json_to_bson(v)?))).collect::<Option<Document>>()?),
+        J::Object(map) => Bson::Document(
+            map.iter()
+                .map(|(k, v)| Some((k.clone(), json_to_bson(v)?)))
+                .collect::<Option<Document>>()?,
+        ),
     })
 }
 

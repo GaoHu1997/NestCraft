@@ -1184,10 +1184,16 @@ mod cr216_model_contract_tests {
         let root = std::env::temp_dir();
         let node: NodeRun = serde_json::from_value(json!({"id":"nr","nodeId":"db","title":"资料","type":"execute","status":"running","attempt":1,"reason":null,"failureClass":null,"startedAt":null,"endedAt":null,"executionTaskId":null,"executionAttemptId":null,"output":null,"input":null,"consumed":{},"usage":{},"config":{"documentKind":"db"},"artifact":null,"review":null})).unwrap();
         let legacy = json!({"documents":[{"name":"model.md","content":"Legacy"}]}).to_string();
-        let error = write_design_models("p", "run", &node, &root, &legacy, &mut || panic!("legacy model doc must not write")).unwrap_err();
+        let error = write_design_models("p", "run", &node, &root, &legacy, &mut || {
+            panic!("legacy model doc must not write")
+        })
+        .unwrap_err();
         assert!(error.contains("unknown field `name`"), "{error}");
         let missing = json!({"documents":[{"modelKey":"account"}]}).to_string();
-        let error = write_design_models("p", "run", &node, &root, &missing, &mut || panic!("missing fields must not write")).unwrap_err();
+        let error = write_design_models("p", "run", &node, &root, &missing, &mut || {
+            panic!("missing fields must not write")
+        })
+        .unwrap_err();
         assert!(error.contains("missing field"), "{error}");
     }
 
@@ -1196,7 +1202,10 @@ mod cr216_model_contract_tests {
         let root = std::env::temp_dir();
         let node: NodeRun = serde_json::from_value(json!({"id":"nr","nodeId":"db","title":"资料","type":"execute","status":"running","attempt":1,"reason":null,"failureClass":null,"startedAt":null,"endedAt":null,"executionTaskId":null,"executionAttemptId":null,"output":null,"input":null,"consumed":{},"usage":{},"config":{"documentKind":"db"},"artifact":null,"review":null})).unwrap();
         let output = json!({"documents":[],"notApplicable":"无持久数据设计"}).to_string();
-        let receipt = write_design_models("p", "run", &node, &root, &output, &mut || panic!("not applicable writes nothing")).unwrap();
+        let receipt = write_design_models("p", "run", &node, &root, &output, &mut || {
+            panic!("not applicable writes nothing")
+        })
+        .unwrap();
         let value: Value = serde_json::from_str(&receipt).unwrap();
         assert_eq!(value["documentKind"], "db");
         assert_eq!(value["storage"], "sqlite");

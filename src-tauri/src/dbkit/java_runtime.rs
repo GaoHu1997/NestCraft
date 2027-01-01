@@ -115,9 +115,10 @@ fn system_java() -> Option<PathBuf> {
         }
     }
     if let Some(home) = std::env::var_os("JAVA_HOME") {
-        let path = PathBuf::from(home)
-            .join("bin")
-            .join(if cfg!(windows) { "java.exe" } else { "java" });
+        let path =
+            PathBuf::from(home)
+                .join("bin")
+                .join(if cfg!(windows) { "java.exe" } else { "java" });
         if path.is_file() {
             return Some(path);
         }
@@ -188,7 +189,8 @@ fn safe_entry(name: &str) -> bool {
     if path.is_absolute() {
         return false;
     }
-    path.components().all(|component| matches!(component, std::path::Component::Normal(_)))
+    path.components()
+        .all(|component| matches!(component, std::path::Component::Normal(_)))
 }
 
 /// 解压 JDK zip 到 destination（限制条目数与解压总大小，拒绝穿越路径与符号链接）。
@@ -202,11 +204,18 @@ fn extract_jdk(archive: &Path, destination: &Path) -> Result<()> {
     for index in 0..zip.len() {
         let mut entry = zip.by_index(index)?;
         if entry.enclosed_name().is_none()
-            || !safe_entry(if entry.is_dir() { entry.name().trim_end_matches('/') } else { entry.name() })
+            || !safe_entry(if entry.is_dir() {
+                entry.name().trim_end_matches('/')
+            } else {
+                entry.name()
+            })
         {
             bail!("JDK 压缩包包含不安全路径");
         }
-        if entry.unix_mode().is_some_and(|mode| mode & 0o170000 == 0o120000) {
+        if entry
+            .unix_mode()
+            .is_some_and(|mode| mode & 0o170000 == 0o120000)
+        {
             bail!("JDK 压缩包不得包含符号链接");
         }
         if entry.is_dir() {
@@ -235,11 +244,16 @@ pub async fn install() -> Result<JavaRuntimeStatus, String> {
         .ok_or_else(|| "已有 Java 运行时正在安装，请等待完成后再试".to_string())?;
 
     let runtime_dir = storage::data_dir().join("runtime");
-    std::fs::create_dir_all(&runtime_dir).map_err(|error| format!("创建运行时目录失败：{error}"))?;
+    std::fs::create_dir_all(&runtime_dir)
+        .map_err(|error| format!("创建运行时目录失败：{error}"))?;
     let staging = Staging(runtime_dir.join(format!(".download-{}", uuid::Uuid::new_v4())));
     std::fs::create_dir(&staging.0).map_err(|error| format!("创建临时目录失败：{error}"))?;
 
-    let spec = DownloadSpec { url: JAVA_URL, sha256: JAVA_SHA256, size: JAVA_SIZE };
+    let spec = DownloadSpec {
+        url: JAVA_URL,
+        sha256: JAVA_SHA256,
+        size: JAVA_SIZE,
+    };
     let archive = staging.0.join("jdk.zip.partial");
     tokio::time::timeout(
         std::time::Duration::from_secs(900),
@@ -290,7 +304,10 @@ mod tests {
     #[test]
     fn managed_java_lives_under_data_runtime() {
         let path = managed_java_path().to_string_lossy().replace('\\', "/");
-        assert!(path.contains("/data/runtime/jdk-17.0.21+9/bin/"), "unexpected managed java path: {path}");
+        assert!(
+            path.contains("/data/runtime/jdk-17.0.21+9/bin/"),
+            "unexpected managed java path: {path}"
+        );
     }
 }
 
@@ -302,7 +319,8 @@ fn locate_java_home(package: &Path) -> Result<PathBuf, String> {
         return Ok(preferred);
     }
     let mut found = None;
-    for entry in std::fs::read_dir(package).map_err(|error| format!("读取解压目录失败：{error}"))? {
+    for entry in std::fs::read_dir(package).map_err(|error| format!("读取解压目录失败：{error}"))?
+    {
         let entry = entry.map_err(|error| format!("读取解压目录失败：{error}"))?;
         if entry.path().join("bin").join(exe).is_file() {
             found = Some(entry.path());

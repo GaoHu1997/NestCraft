@@ -22,10 +22,10 @@ use tokio::sync::watch;
 mod approval_history;
 #[path = "chat_codex_dispatch.rs"]
 mod codex_dispatch;
-#[path = "chat_cr130.rs"]
-mod defaults;
 #[path = "chat_cr200.rs"]
 mod cr200;
+#[path = "chat_cr130.rs"]
+mod defaults;
 pub use cr200::NewSessionDraft;
 #[path = "external_chat/bridge.rs"]
 pub(crate) mod external_bridge;
@@ -418,7 +418,11 @@ fn active_session_archive_predicate(conn: &rusqlite::Connection) -> Result<&'sta
     })
 }
 
-pub(crate) fn archive_session_on(conn: &rusqlite::Connection, id: &str, archived_at: i64) -> Result<(), String> {
+pub(crate) fn archive_session_on(
+    conn: &rusqlite::Connection,
+    id: &str,
+    archived_at: i64,
+) -> Result<(), String> {
     ensure_session_archive_table(conn)?;
     conn.execute(
         "INSERT INTO session_archive(sessionId, archivedAt) VALUES(?1, ?2)
@@ -438,7 +442,9 @@ pub(crate) fn restore_session_on(conn: &rusqlite::Connection, id: &str) -> Resul
     Ok(())
 }
 
-pub(crate) fn archived_sessions_query(conn: &rusqlite::Connection) -> Result<Vec<ArchivedSession>, String> {
+pub(crate) fn archived_sessions_query(
+    conn: &rusqlite::Connection,
+) -> Result<Vec<ArchivedSession>, String> {
     if !has_session_archive_table(conn)? {
         return Ok(Vec::new());
     }
@@ -452,7 +458,10 @@ pub(crate) fn archived_sessions_query(conn: &rusqlite::Connection) -> Result<Vec
         .query_map([], |row| {
             let session = session_row(row)?;
             let archived_at: i64 = row.get(25)?;
-            Ok(ArchivedSession { session, archived_at })
+            Ok(ArchivedSession {
+                session,
+                archived_at,
+            })
         })
         .map_err(|e| e.to_string())?;
     Ok(rows.filter_map(|r| r.ok()).collect())
@@ -476,7 +485,10 @@ pub(crate) fn archived_project_counts_query(
         "SELECT s.projectId, COUNT(*) FROM session s JOIN session_archive a ON a.sessionId = s.id WHERE {predicate}"
     );
     let mapper = |row: &rusqlite::Row<'_>| -> rusqlite::Result<ArchivedProjectCount> {
-        Ok(ArchivedProjectCount { project_id: row.get(0)?, count: row.get(1)? })
+        Ok(ArchivedProjectCount {
+            project_id: row.get(0)?,
+            count: row.get(1)?,
+        })
     };
     if let Some(kw) = keyword {
         let sql = format!("{base} AND s.title LIKE ? ESCAPE '\\' GROUP BY s.projectId ORDER BY COUNT(*) DESC, s.projectId ASC");
@@ -503,13 +515,19 @@ pub(crate) fn archived_sessions_page_query(
     limit: Option<i64>,
 ) -> Result<ArchivedSessionPage, String> {
     if !has_session_archive_table(conn)? {
-        return Ok(ArchivedSessionPage { items: Vec::new(), total: 0, has_more: false });
+        return Ok(ArchivedSessionPage {
+            items: Vec::new(),
+            total: 0,
+            has_more: false,
+        });
     }
     use rusqlite::types::Value;
     let predicate = user_session_predicate(conn)?;
     let keyword = keyword.map(str::trim).filter(|k| !k.is_empty());
     let offset = offset.unwrap_or(0).max(0);
-    let limit = limit.unwrap_or(ARCHIVED_PAGE_DEFAULT).clamp(1, ARCHIVED_PAGE_MAX);
+    let limit = limit
+        .unwrap_or(ARCHIVED_PAGE_DEFAULT)
+        .clamp(1, ARCHIVED_PAGE_MAX);
 
     let mut where_sql = predicate.to_string();
     let mut params: Vec<Value> = Vec::new();
@@ -544,14 +562,21 @@ pub(crate) fn archived_sessions_page_query(
         .query_map(rusqlite::params_from_iter(list_params.iter()), |row| {
             let session = session_row(row)?;
             let archived_at: i64 = row.get(25)?;
-            Ok(ArchivedSession { session, archived_at })
+            Ok(ArchivedSession {
+                session,
+                archived_at,
+            })
         })
         .map_err(|e| e.to_string())?
         .filter_map(|r| r.ok())
         .collect();
     let loaded = offset.saturating_add(items.len() as i64);
     let has_more = loaded < total;
-    Ok(ArchivedSessionPage { items, total, has_more })
+    Ok(ArchivedSessionPage {
+        items,
+        total,
+        has_more,
+    })
 }
 
 // ---------- 会话 CRUD ----------
@@ -1564,7 +1589,9 @@ pub fn chat_session_restore(id: String) -> Result<(), String> {
 
 /// CR-196 v1.2：按项目汇总已归档会话数量（可选标题关键字），供设置徽标与归档筛选。
 #[tauri::command]
-pub fn chat_archived_projects(keyword: Option<String>) -> Result<Vec<ArchivedProjectCount>, String> {
+pub fn chat_archived_projects(
+    keyword: Option<String>,
+) -> Result<Vec<ArchivedProjectCount>, String> {
     let guard = db::conn()?;
     let conn = guard.as_ref().ok_or("db not initialized")?;
     archived_project_counts_query(conn, keyword.as_deref())
@@ -3064,17 +3091,28 @@ pub(crate) fn execution_models(
     if super::executor_capabilities::is_external_executor(cli) {
         return super::executor_capabilities::configuration_models(conn, cli);
     }
-    Ok(defaults::candidates(conn)?.into_iter()
-        .filter(|model| defaults::allowed_model(model, "cli", Some(cli))).collect())
+    Ok(defaults::candidates(conn)?
+        .into_iter()
+        .filter(|model| defaults::allowed_model(model, "cli", Some(cli)))
+        .collect())
 }
 
-pub(crate) fn execution_default_permission(conn: &rusqlite::Connection, cli: &str) -> Result<String, String> {
+pub(crate) fn execution_default_permission(
+    conn: &rusqlite::Connection,
+    cli: &str,
+) -> Result<String, String> {
     defaults::default_permission(conn, "cli", Some(cli))
 }
 
-pub(crate) fn validate_execution_effort(model: &crate::models::ModelCandidate, effort: Option<&str>) -> Result<(), String> {
+pub(crate) fn validate_execution_effort(
+    model: &crate::models::ModelCandidate,
+    effort: Option<&str>,
+) -> Result<(), String> {
     defaults::require_usable_efforts(model)?;
-    if effort.filter(|value| !value.is_empty()).is_some_and(|value| !defaults::supports_effort(model, value)) {
+    if effort
+        .filter(|value| !value.is_empty())
+        .is_some_and(|value| !defaults::supports_effort(model, value))
+    {
         return Err("思考档位已失效，请重新选择，原配置已保留".into());
     }
     Ok(())
@@ -4242,8 +4280,8 @@ pub(crate) fn spawn_cli_scoped(
                 _ => "default",
             };
             /* BUG-066：Claude Code 2.1.357 在 Windows 读取 stdin 管道存在竞态，偶发 3 秒后
-               “no stdin data received … Input must be provided” 退出 1；提示词能放进命令行时
-               由调用方用 `-p <prompt>` 直接传入，不再依赖 stdin。 */
+            “no stdin data received … Input must be provided” 退出 1；提示词能放进命令行时
+            由调用方用 `-p <prompt>` 直接传入，不再依赖 stdin。 */
             let prompt_arg = match launch {
                 CliLaunch::Orchestration { prompt_arg, .. }
                 | CliLaunch::OrchestrationBroker { prompt_arg, .. } => prompt_arg,
@@ -4308,7 +4346,13 @@ pub(crate) fn spawn_cli_scoped(
                     "",
                     "--disable-slash-commands",
                 ]);
-            } else if matches!(launch, CliLaunch::Orchestration { file_output: true, .. }) {
+            } else if matches!(
+                launch,
+                CliLaunch::Orchestration {
+                    file_output: true,
+                    ..
+                }
+            ) {
                 c.args([
                     "--tools",
                     "Read,Glob,Grep,Write,Edit",
@@ -4344,8 +4388,14 @@ pub(crate) fn spawn_cli_scoped(
                 // session; all tools are supplied by the strict host config.
                 c.args(["--ignore-rules", "--ephemeral", "--strict-config"]);
             }
-            if let CliLaunch::Orchestration { final_message: Some(path), .. }
-                | CliLaunch::OrchestrationBroker { final_message: Some(path), .. } = launch
+            if let CliLaunch::Orchestration {
+                final_message: Some(path),
+                ..
+            }
+            | CliLaunch::OrchestrationBroker {
+                final_message: Some(path),
+                ..
+            } = launch
             {
                 c.arg("--output-last-message").arg(path);
             }
@@ -4363,7 +4413,10 @@ pub(crate) fn spawn_cli_scoped(
                 c.arg("-c")
                     .arg(format!("model_reasoning_effort=\"{}\"", effort));
             }
-            if !matches!(launch, CliLaunch::Orchestration { .. } | CliLaunch::OrchestrationBroker { .. }) {
+            if !matches!(
+                launch,
+                CliLaunch::Orchestration { .. } | CliLaunch::OrchestrationBroker { .. }
+            ) {
                 c.arg("-c").arg(if review_only {
                     "project_doc_max_bytes=0"
                 } else {
@@ -4379,13 +4432,25 @@ pub(crate) fn spawn_cli_scoped(
         "grok" => {
             let binary = super::grok::launch_binary(&cli_bin)?;
             let mut c = Command::new(binary);
-            if review_only || matches!(launch, CliLaunch::OrchestrationAcp | CliLaunch::OrchestrationBroker { .. }) {
+            if review_only
+                || matches!(
+                    launch,
+                    CliLaunch::OrchestrationAcp | CliLaunch::OrchestrationBroker { .. }
+                )
+            {
                 // Only host-scoped MCP tools are available to this node. Native
                 // filesystem/terminal/web tools are disabled by the CLI itself.
                 c.args(["--tools", ""]);
             }
-            let headless = if let CliLaunch::Orchestration { prompt_file: Some(path), .. }
-                | CliLaunch::OrchestrationBroker { prompt_file: Some(path), .. } = launch {
+            let headless = if let CliLaunch::Orchestration {
+                prompt_file: Some(path),
+                ..
+            }
+            | CliLaunch::OrchestrationBroker {
+                prompt_file: Some(path),
+                ..
+            } = launch
+            {
                 c.arg("--prompt-file")
                     .arg(path)
                     .args(["--output-format", "plain"]);
@@ -4430,7 +4495,12 @@ pub(crate) fn spawn_cli_scoped(
 
     // Review has a fresh profile and a minimal environment, never an inherited
     // execution scope, MCP/plugin configuration, shell hook or resume identity.
-    if restricted_review || matches!(launch, CliLaunch::OrchestrationAcp | CliLaunch::OrchestrationBroker { .. }) {
+    if restricted_review
+        || matches!(
+            launch,
+            CliLaunch::OrchestrationAcp | CliLaunch::OrchestrationBroker { .. }
+        )
+    {
         cmd.env_clear();
         for key in [
             "SystemRoot",
@@ -5113,7 +5183,10 @@ fn parse_cli_line(
             }
             "tool_call" => {
                 if let (Some(id), Some(name)) = (v["id"].as_str(), v["name"].as_str()) {
-                    let input = v.get("rawInput").cloned().unwrap_or_else(|| serde_json::json!({}));
+                    let input = v
+                        .get("rawInput")
+                        .cloned()
+                        .unwrap_or_else(|| serde_json::json!({}));
                     let input_json = input.to_string();
                     out.push_tool_use(id.into(), name.into(), input_json.clone());
                     send(
@@ -6300,10 +6373,12 @@ mod tests {
         });
         tokio::task::yield_now().await;
         cancel.send(true).unwrap();
-        assert!(!tokio::time::timeout(std::time::Duration::from_secs(1), waiting)
-            .await
-            .unwrap()
-            .unwrap());
+        assert!(
+            !tokio::time::timeout(std::time::Duration::from_secs(1), waiting)
+                .await
+                .unwrap()
+                .unwrap()
+        );
     }
 
     #[test]

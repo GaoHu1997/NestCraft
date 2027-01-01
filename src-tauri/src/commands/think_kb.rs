@@ -118,12 +118,16 @@ pub fn normalize(value: &str) -> String {
     for ch in value.chars() {
         let c = ch.to_ascii_lowercase();
         if c.is_ascii_alphanumeric() {
-            if prev_alnum && !prev_digit && c.is_ascii_digit() { out.push(' '); }
+            if prev_alnum && !prev_digit && c.is_ascii_digit() {
+                out.push(' ');
+            }
             out.push(c);
             prev_alnum = true;
             prev_digit = c.is_ascii_digit();
         } else {
-            if !out.ends_with(' ') { out.push(' '); }
+            if !out.ends_with(' ') {
+                out.push(' ');
+            }
             prev_alnum = false;
             prev_digit = false;
         }
@@ -138,7 +142,9 @@ pub fn match_entry(model_id: &str, display_name: &str) -> Option<&'static Entry>
     for entry in KNOWLEDGE {
         for pattern in entry.patterns {
             let needle = normalize(pattern);
-            if needle.is_empty() { continue; }
+            if needle.is_empty() {
+                continue;
+            }
             let mut from = 0;
             while let Some(at) = hay[from..].find(&needle) {
                 let pos = from + at;

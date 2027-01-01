@@ -704,7 +704,10 @@ mod tests {
         assert_eq!(gbase8c.protocol, Protocol::Odbc);
         assert!(!gbase8c.planned);
         assert_eq!(gbase8c.port, 0, "未经核验的厂商端口不得冒充默认值");
-        assert!(gbase8c.driver.is_empty(), "必须显式选择真实厂商驱动，不能猜注册名");
+        assert!(
+            gbase8c.driver.is_empty(),
+            "必须显式选择真实厂商驱动，不能猜注册名"
+        );
         assert!(gbase8c.note.contains("8a") && gbase8c.note.contains("手动获取"));
         assert!(!gbase8a.driver.is_empty());
     }

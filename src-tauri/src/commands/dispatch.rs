@@ -170,9 +170,7 @@ pub(crate) fn sanitize_non_auth_headers(
 }
 
 pub(crate) fn load_provider_custom_headers(provider_id: &str) -> BTreeMap<String, String> {
-    if provider_id.is_empty()
-        || provider_id == crate::commands::model_routing::ROUTE_PROVIDER_ID
-    {
+    if provider_id.is_empty() || provider_id == crate::commands::model_routing::ROUTE_PROVIDER_ID {
         return BTreeMap::new();
     }
     let Ok(guard) = db::conn() else {
@@ -721,18 +719,41 @@ pub(crate) fn subagent_mcp_server_usable(
                 .to_ascii_lowercase();
             let shell_wrapper = matches!(
                 name.as_str(),
-                "cmd" | "cmd.exe" | "powershell" | "powershell.exe" | "pwsh" | "pwsh.exe" | "sh" | "bash" | "bash.exe"
+                "cmd"
+                    | "cmd.exe"
+                    | "powershell"
+                    | "powershell.exe"
+                    | "pwsh"
+                    | "pwsh.exe"
+                    | "sh"
+                    | "bash"
+                    | "bash.exe"
             );
             let package_runner = matches!(
                 name.as_str(),
-                "npx" | "npx.cmd" | "npx.exe" | "npm" | "npm.cmd" | "npm.exe" | "pnpm" | "pnpm.cmd" | "yarn" | "yarn.cmd"
+                "npx"
+                    | "npx.cmd"
+                    | "npx.exe"
+                    | "npm"
+                    | "npm.cmd"
+                    | "npm.exe"
+                    | "pnpm"
+                    | "pnpm.cmd"
+                    | "yarn"
+                    | "yarn.cmd"
             );
             if shell_wrapper || package_runner {
                 return false;
             }
             // `node ... npx-cli.js` 或直接以 npx/npm 作为首个参数的命令同样视为现场拉包。
-            let first_arg = server.args.first().map(|value| value.to_ascii_lowercase()).unwrap_or_default();
-            !(first_arg.contains("npx") || first_arg.contains("npm-cli") || first_arg.contains("npx-cli"))
+            let first_arg = server
+                .args
+                .first()
+                .map(|value| value.to_ascii_lowercase())
+                .unwrap_or_default();
+            !(first_arg.contains("npx")
+                || first_arg.contains("npm-cli")
+                || first_arg.contains("npx-cli"))
         }
         "http" | "sse" => {
             if cli_id == "grok" || server.transport == "sse" {
@@ -1594,41 +1615,101 @@ fn write_grok_config(
 
 /// Reuse the selected provider/model document in a fresh task-owned profile.
 /// No ordinary session configuration or user MCP/skills are copied.
-pub(crate) fn isolate_grok_for_task(cfg: &mut DispatchConfig, root: &std::path::Path) -> Result<(), String> {
+pub(crate) fn isolate_grok_for_task(
+    cfg: &mut DispatchConfig,
+    root: &std::path::Path,
+) -> Result<(), String> {
     let home = root.join("grok-home");
     std::fs::create_dir_all(&home).map_err(|_| "无法创建 Grok 节点配置目录")?;
     cfg.grok_mcp_file = write_grok_config(&home, &[], cfg.grok_model_config.as_deref())?;
-    cfg.env.insert("GROK_HOME".into(), home.to_string_lossy().into_owned());
+    cfg.env
+        .insert("GROK_HOME".into(), home.to_string_lossy().into_owned());
     cfg.profile_dir = Some(home);
     cfg.add_dirs.clear();
     Ok(())
 }
 
-pub(crate) fn configure_grok_task_mcp(cfg: &mut DispatchConfig, servers: &[serde_json::Value]) -> Result<(), String> {
-    let home = cfg.profile_dir.as_ref().ok_or("Grok 节点缺少独立配置目录")?;
+pub(crate) fn configure_grok_task_mcp(
+    cfg: &mut DispatchConfig,
+    servers: &[serde_json::Value],
+) -> Result<(), String> {
+    let home = cfg
+        .profile_dir
+        .as_ref()
+        .ok_or("Grok 节点缺少独立配置目录")?;
     let mut rows = Vec::new();
     for server in servers {
-        let name = server["name"].as_str().filter(|name| name.starts_with("nc-") && name.bytes().all(|b|b.is_ascii_alphanumeric() || b == b'-'))
+        let name = server["name"]
+            .as_str()
+            .filter(|name| {
+                name.starts_with("nc-")
+                    && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            })
             .ok_or("Grok 节点 MCP 标识无效")?;
-        let command = server["command"].as_str().filter(|command|std::path::Path::new(command).is_absolute()).ok_or("Grok 节点 MCP 入口无效")?;
-        let args = server["args"].as_array().ok_or("Grok 节点 MCP 参数无效")?.iter().map(|arg|arg.as_str().map(str::to_owned).ok_or("Grok 节点 MCP 参数无效")).collect::<Result<Vec<_>,_>>()?;
+        let command = server["command"]
+            .as_str()
+            .filter(|command| std::path::Path::new(command).is_absolute())
+            .ok_or("Grok 节点 MCP 入口无效")?;
+        let args = server["args"]
+            .as_array()
+            .ok_or("Grok 节点 MCP 参数无效")?
+            .iter()
+            .map(|arg| {
+                arg.as_str()
+                    .map(str::to_owned)
+                    .ok_or("Grok 节点 MCP 参数无效")
+            })
+            .collect::<Result<Vec<_>, _>>()?;
         let mut env = BTreeMap::new();
         for item in server["env"].as_array().ok_or("Grok 节点 MCP 环境无效")? {
-            env.insert(item["name"].as_str().ok_or("Grok 节点 MCP 环境无效")?.to_owned(), item["value"].as_str().ok_or("Grok 节点 MCP 环境无效")?.to_owned());
+            env.insert(
+                item["name"]
+                    .as_str()
+                    .ok_or("Grok 节点 MCP 环境无效")?
+                    .to_owned(),
+                item["value"]
+                    .as_str()
+                    .ok_or("Grok 节点 MCP 环境无效")?
+                    .to_owned(),
+            );
         }
-        rows.push(McpRow { id:name.into(),builtin:true,name:name.into(),transport:"stdio".into(),command:Some(command.into()),args,env,url:None,auth_mode:"none".into(),auth_status:"unauthenticated".into() });
+        rows.push(McpRow {
+            id: name.into(),
+            builtin: true,
+            name: name.into(),
+            transport: "stdio".into(),
+            command: Some(command.into()),
+            args,
+            env,
+            url: None,
+            auth_mode: "none".into(),
+            auth_status: "unauthenticated".into(),
+        });
     }
-    cfg.grok_mcp_file = write_grok_config(home,&rows,cfg.grok_model_config.as_deref())?;
+    cfg.grok_mcp_file = write_grok_config(home, &rows, cfg.grok_model_config.as_deref())?;
     Ok(())
 }
 
 pub(crate) fn grok_task_endpoint(cfg: &DispatchConfig) -> Result<(String, String), String> {
-    Ok((cfg.env.get("GROK_XAI_API_BASE_URL").cloned().ok_or("Grok 模型端点缺失")?,
-        cfg.env.get("XAI_API_KEY").cloned().ok_or("Grok 模型认证缺失")?))
+    Ok((
+        cfg.env
+            .get("GROK_XAI_API_BASE_URL")
+            .cloned()
+            .ok_or("Grok 模型端点缺失")?,
+        cfg.env
+            .get("XAI_API_KEY")
+            .cloned()
+            .ok_or("Grok 模型认证缺失")?,
+    ))
 }
 
-pub(crate) fn grok_task_api(cfg: &DispatchConfig) -> Result<crate::commands::model_route::ModelApi, String> {
-    let model = cfg.grok_model_config.as_deref().ok_or("Grok 模型声明缺失")?;
+pub(crate) fn grok_task_api(
+    cfg: &DispatchConfig,
+) -> Result<crate::commands::model_route::ModelApi, String> {
+    let model = cfg
+        .grok_model_config
+        .as_deref()
+        .ok_or("Grok 模型声明缺失")?;
     if model.contains("api_backend = \"responses\"") {
         Ok(crate::commands::model_route::ModelApi::OpenaiResponses)
     } else if model.contains("api_backend = \"chat_completions\"") {
@@ -1638,14 +1719,24 @@ pub(crate) fn grok_task_api(cfg: &DispatchConfig) -> Result<crate::commands::mod
     }
 }
 
-pub(crate) fn bind_grok_task_endpoint(cfg: &mut DispatchConfig, base: &str, token: &str) -> Result<(), String> {
-    let prior = cfg.env.get("GROK_XAI_API_BASE_URL").cloned().ok_or("Grok 模型端点缺失")?;
+pub(crate) fn bind_grok_task_endpoint(
+    cfg: &mut DispatchConfig,
+    base: &str,
+    token: &str,
+) -> Result<(), String> {
+    let prior = cfg
+        .env
+        .get("GROK_XAI_API_BASE_URL")
+        .cloned()
+        .ok_or("Grok 模型端点缺失")?;
     let model = cfg.grok_model_config.as_ref().ok_or("Grok 模型声明缺失")?;
-    let before = format!("base_url = {}",toml_str(&prior));
-    if model.matches(&before).count() != 1 { return Err("Grok 模型端点绑定不一致".into()); }
-    cfg.grok_model_config = Some(model.replace(&before,&format!("base_url = {}",toml_str(base))));
-    cfg.env.insert("GROK_XAI_API_BASE_URL".into(),base.into());
-    cfg.env.insert("XAI_API_KEY".into(),token.into());
+    let before = format!("base_url = {}", toml_str(&prior));
+    if model.matches(&before).count() != 1 {
+        return Err("Grok 模型端点绑定不一致".into());
+    }
+    cfg.grok_model_config = Some(model.replace(&before, &format!("base_url = {}", toml_str(base))));
+    cfg.env.insert("GROK_XAI_API_BASE_URL".into(), base.into());
+    cfg.env.insert("XAI_API_KEY".into(), token.into());
     cfg.env.remove("GROK_MODELS_LIST_URL");
     cfg.env.remove("GROK_MODELS_BASE_URL");
     Ok(())
@@ -1792,7 +1883,8 @@ fn apply_mcp_capabilities(
             }
         }
         "codex" => {
-            let mcp = codex_mcp_overrides_with_required(servers, token_of, cfg.builtin_mcp_required)?;
+            let mcp =
+                codex_mcp_overrides_with_required(servers, token_of, cfg.builtin_mcp_required)?;
             for (env_key, token) in mcp.envs {
                 cfg.env.insert(env_key.clone(), token);
                 // 继承环境里同族令牌必须清掉（沿用既有前缀口径，避免串号）。
@@ -1905,7 +1997,13 @@ mod tests {
     #[test]
     fn bug064_subagent_mcp_filter_excludes_shell_wrapper_npx_and_unauthorized_http() {
         let no_token = |_: &McpRow| Ok(None);
-        let row = |name: &str, transport: &str, command: Option<&str>, args: Vec<&str>, url: Option<&str>, auth_mode: &str, auth_status: &str| McpRow {
+        let row = |name: &str,
+                   transport: &str,
+                   command: Option<&str>,
+                   args: Vec<&str>,
+                   url: Option<&str>,
+                   auth_mode: &str,
+                   auth_status: &str| McpRow {
             id: name.into(),
             builtin: false,
             name: name.into(),
@@ -1919,21 +2017,79 @@ mod tests {
         };
         // 直接可执行且存在的 stdio 命令保留
         let exe = std::env::current_exe().unwrap();
-        let ok_stdio = row("direct", "stdio", Some(exe.to_str().unwrap()), vec![], None, "none", "unauthenticated");
+        let ok_stdio = row(
+            "direct",
+            "stdio",
+            Some(exe.to_str().unwrap()),
+            vec![],
+            None,
+            "none",
+            "unauthenticated",
+        );
         assert!(subagent_mcp_server_usable("claude", &ok_stdio, &no_token));
         // cmd /c npx 包装与 npx/npm 包管理器入口不注入子代理（现场超时来源）
-        let wrapper = row("obsidian", "stdio", Some("cmd"), vec!["/c", "npx", "-y", "@huangyihe/obsidian-mcp"], None, "none", "unauthenticated");
+        let wrapper = row(
+            "obsidian",
+            "stdio",
+            Some("cmd"),
+            vec!["/c", "npx", "-y", "@huangyihe/obsidian-mcp"],
+            None,
+            "none",
+            "unauthenticated",
+        );
         assert!(!subagent_mcp_server_usable("grok", &wrapper, &no_token));
-        let npm_direct = row("proceson", "stdio", Some("npx"), vec!["@processon/mcp-server-processon-node@latest"], None, "none", "unauthenticated");
+        let npm_direct = row(
+            "proceson",
+            "stdio",
+            Some("npx"),
+            vec!["@processon/mcp-server-processon-node@latest"],
+            None,
+            "none",
+            "unauthenticated",
+        );
         assert!(!subagent_mcp_server_usable("grok", &npm_direct, &no_token));
         // HTTP MCP：grok 不支持；未授权/缺凭据跳过；已授权且有令牌保留
-        let http_unauthorized = row("remote", "http", None, vec![], Some("http://127.0.0.1:1/mcp"), "oauth", "unauthenticated");
-        assert!(!subagent_mcp_server_usable("claude", &http_unauthorized, &no_token));
-        assert!(!subagent_mcp_server_usable("grok", &http_unauthorized, &|_| Ok(Some("tok".into()))));
-        let http_ok = row("remote-ok", "http", None, vec![], Some("http://127.0.0.1:1/mcp"), "bearer", "authenticated");
-        assert!(subagent_mcp_server_usable("claude", &http_ok, &|_| Ok(Some("tok".into()))));
+        let http_unauthorized = row(
+            "remote",
+            "http",
+            None,
+            vec![],
+            Some("http://127.0.0.1:1/mcp"),
+            "oauth",
+            "unauthenticated",
+        );
+        assert!(!subagent_mcp_server_usable(
+            "claude",
+            &http_unauthorized,
+            &no_token
+        ));
+        assert!(!subagent_mcp_server_usable(
+            "grok",
+            &http_unauthorized,
+            &|_| Ok(Some("tok".into()))
+        ));
+        let http_ok = row(
+            "remote-ok",
+            "http",
+            None,
+            vec![],
+            Some("http://127.0.0.1:1/mcp"),
+            "bearer",
+            "authenticated",
+        );
+        assert!(subagent_mcp_server_usable("claude", &http_ok, &|_| Ok(
+            Some("tok".into())
+        )));
         // 内置 workbench 不受过滤影响
-        let mut builtin = row("workbench", "stdio", Some("x"), vec!["--app-mcp-stdio"], None, "none", "unauthenticated");
+        let mut builtin = row(
+            "workbench",
+            "stdio",
+            Some("x"),
+            vec!["--app-mcp-stdio"],
+            None,
+            "none",
+            "unauthenticated",
+        );
         builtin.builtin = true;
         assert!(subagent_mcp_server_usable("grok", &builtin, &no_token));
     }
@@ -1945,7 +2101,11 @@ mod tests {
         let required = codex_mcp_overrides_with_required(&servers, &|_| Ok(None), true).unwrap();
         assert!(required.overrides[0].contains("required=true"));
         let optional = codex_mcp_overrides_with_required(&servers, &|_| Ok(None), false).unwrap();
-        assert!(!optional.overrides[0].contains("required=true"), "{}", optional.overrides[0]);
+        assert!(
+            !optional.overrides[0].contains("required=true"),
+            "{}",
+            optional.overrides[0]
+        );
         assert!(optional.overrides[0].contains("startup_timeout_sec=30"));
         let root = std::env::temp_dir().join(format!("bug064-grok-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&root).unwrap();
@@ -1956,7 +2116,12 @@ mod tests {
         apply_mcp_capabilities("grok", &servers, &mut cfg, &|_| Ok(None)).unwrap();
         for vendor in ["CLAUDE", "CURSOR", "CODEX"] {
             for surface in ["AGENTS", "MCPS"] {
-                assert_eq!(cfg.env.get(&format!("GROK_{vendor}_{surface}_ENABLED")).map(String::as_str), Some("false"));
+                assert_eq!(
+                    cfg.env
+                        .get(&format!("GROK_{vendor}_{surface}_ENABLED"))
+                        .map(String::as_str),
+                    Some("false")
+                );
             }
         }
         // 普通会话（required=true）保持原有行为，不由子代理修复改变。

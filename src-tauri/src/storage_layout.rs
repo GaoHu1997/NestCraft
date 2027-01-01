@@ -131,7 +131,11 @@ fn legacy_source_fingerprint(legacy: &Path, root: &Path) -> Option<String> {
             .map(|d| d.as_secs())
             .unwrap_or(0)
     };
-    let mut acc = format!("v1|{}|root={}", canon_legacy.display(), stamp_of(&canon_legacy));
+    let mut acc = format!(
+        "v1|{}|root={}",
+        canon_legacy.display(),
+        stamp_of(&canon_legacy)
+    );
     for &cat in CATEGORIES {
         let sub = canon_legacy.join(cat);
         let st = stamp_of(&sub);
@@ -1268,7 +1272,10 @@ mod tests {
         assert!(CATEGORIES.contains(&DEFAULT_PROJECT_CATEGORY));
         // 保持既有分类不缺：至少同时包含 db/knowledge/chat/office 等。
         for existing in ["db", "knowledge", "chat", "office", "browser"] {
-            assert!(CATEGORIES.contains(&existing), "missing category {existing}");
+            assert!(
+                CATEGORIES.contains(&existing),
+                "missing category {existing}"
+            );
         }
     }
 

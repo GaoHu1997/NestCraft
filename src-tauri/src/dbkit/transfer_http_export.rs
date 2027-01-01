@@ -52,7 +52,10 @@ struct TokenChain {
 
 impl TokenChain {
     fn new() -> Self {
-        Self { seen: HashSet::new(), order: VecDeque::new() }
+        Self {
+            seen: HashSet::new(),
+            order: VecDeque::new(),
+        }
     }
 
     /// 登记一个游标；已经出现过即判定回环。历史超过上限时按 FIFO 淘汰最旧的。
@@ -202,8 +205,9 @@ struct BoundedVecWriter<'a> {
 
 impl Write for BoundedVecWriter<'_> {
     fn write(&mut self, input: &[u8]) -> std::io::Result<usize> {
-        if u64::try_from(input.len()).map_or(true, |len| len > self.max_bytes.saturating_sub(self.written))
-        {
+        if u64::try_from(input.len()).map_or(true, |len| {
+            len > self.max_bytes.saturating_sub(self.written)
+        }) {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidData,
                 "HTTP 导出单条记录超过上限",
@@ -220,7 +224,11 @@ impl Write for BoundedVecWriter<'_> {
 }
 
 /// 用该页的列序列化一行为 JSON 对象（值为字符串或 null），超过单条记录上限即拒绝。
-fn json_record_bytes(columns: &[String], values: &[Option<String>], max_record_bytes: u64) -> Result<Vec<u8>> {
+fn json_record_bytes(
+    columns: &[String],
+    values: &[Option<String>],
+    max_record_bytes: u64,
+) -> Result<Vec<u8>> {
     if columns.len() != values.len() {
         bail!("HTTP 导出 JSON 行列数不一致");
     }
@@ -233,7 +241,11 @@ fn json_record_bytes(columns: &[String], values: &[Option<String>], max_record_b
         object.insert(name.clone(), cell);
     }
     let mut bytes = Vec::new();
-    let mut writer = BoundedVecWriter { buf: &mut bytes, written: 0, max_bytes: max_record_bytes };
+    let mut writer = BoundedVecWriter {
+        buf: &mut bytes,
+        written: 0,
+        max_bytes: max_record_bytes,
+    };
     serde_json::to_writer(&mut writer, &serde_json::Value::Object(object))
         .map_err(|e| anyhow!("HTTP 导出 JSON 序列化失败（或超过单条记录上限）: {e}"))?;
     drop(writer);
@@ -251,10 +263,18 @@ struct SpoolRecord {
 }
 
 /// 追加一条 spool 记录：有界序列化后写「u32 小端长度 + JSON 字节」。
-fn write_spool_record<W: Write>(writer: &mut W, record: &SpoolRecord, max_record_bytes: u64) -> Result<()> {
+fn write_spool_record<W: Write>(
+    writer: &mut W,
+    record: &SpoolRecord,
+    max_record_bytes: u64,
+) -> Result<()> {
     let mut bytes = Vec::new();
     {
-        let mut bounded = BoundedVecWriter { buf: &mut bytes, written: 0, max_bytes: max_record_bytes };
+        let mut bounded = BoundedVecWriter {
+            buf: &mut bytes,
+            written: 0,
+            max_bytes: max_record_bytes,
+        };
         serde_json::to_writer(&mut bounded, record)
             .map_err(|e| anyhow!("HTTP 导出 spool 记录序列化失败（或超过单条记录上限）: {e}"))?;
     }
@@ -271,14 +291,22 @@ fn write_spool_record<W: Write>(writer: &mut W, record: &SpoolRecord, max_record
 }
 
 /// 读取一条 spool 记录；到 EOF 返回 `None`。长度与宽度都重新校验。
-fn read_spool_record<R: Read>(reader: &mut R, max_record_bytes: u64) -> Result<Option<SpoolRecord>> {
-    let Some(length) = read_record_len(reader)? else { return Ok(None) };
-    let length = usize::try_from(length).map_err(|_| anyhow!("HTTP 导出 spool 记录长度超出平台范围"))?;
+fn read_spool_record<R: Read>(
+    reader: &mut R,
+    max_record_bytes: u64,
+) -> Result<Option<SpoolRecord>> {
+    let Some(length) = read_record_len(reader)? else {
+        return Ok(None);
+    };
+    let length =
+        usize::try_from(length).map_err(|_| anyhow!("HTTP 导出 spool 记录长度超出平台范围"))?;
     if u64::try_from(length).map_or(true, |len| len > max_record_bytes) {
         bail!("HTTP 导出 spool 记录超过单条记录上限");
     }
     let mut buf = vec![0u8; length];
-    reader.read_exact(&mut buf).context("HTTP 导出 spool 记录被截断")?;
+    reader
+        .read_exact(&mut buf)
+        .context("HTTP 导出 spool 记录被截断")?;
     let record: SpoolRecord =
         serde_json::from_slice(&buf).map_err(|e| anyhow!("HTTP 导出 spool 记录解析失败: {e}"))?;
     if record.columns.len() != record.values.len() {
@@ -332,7 +360,12 @@ impl CsvSpool {
             .ok_or_else(|| anyhow!("HTTP 导出 spool 路径不是合法 UTF-8"))?;
         let spool = StagedOutput::new(target)?;
         let file = spool.file_clone()?;
-        Ok(Self { spool, writer: Some(BufWriter::new(file)), columns: ColumnUnion::default(), records: 0 })
+        Ok(Self {
+            spool,
+            writer: Some(BufWriter::new(file)),
+            columns: ColumnUnion::default(),
+            records: 0,
+        })
     }
 
     /// 仅登记一页的列（不写记录）：即使该页无数据行，也能从列元数据生成表头。
@@ -341,12 +374,26 @@ impl CsvSpool {
     }
 
     /// 追加一条记录（列集 + 值），同时把列并入并集。
-    fn push(&mut self, columns: &[String], values: &[Option<String>], max_record_bytes: u64) -> Result<()> {
-        let record = SpoolRecord { columns: columns.to_vec(), values: values.to_vec() };
-        let writer = self.writer.as_mut().ok_or_else(|| anyhow!("HTTP 导出 spool 已关闭"))?;
+    fn push(
+        &mut self,
+        columns: &[String],
+        values: &[Option<String>],
+        max_record_bytes: u64,
+    ) -> Result<()> {
+        let record = SpoolRecord {
+            columns: columns.to_vec(),
+            values: values.to_vec(),
+        };
+        let writer = self
+            .writer
+            .as_mut()
+            .ok_or_else(|| anyhow!("HTTP 导出 spool 已关闭"))?;
         write_spool_record(writer, &record, max_record_bytes)?;
         self.columns.add_columns(columns, max_record_bytes)?;
-        self.records = self.records.checked_add(1).ok_or_else(|| anyhow!("HTTP 导出行计数溢出"))?;
+        self.records = self
+            .records
+            .checked_add(1)
+            .ok_or_else(|| anyhow!("HTTP 导出行计数溢出"))?;
         Ok(())
     }
 
@@ -379,8 +426,11 @@ impl CsvSpool {
             bail!("HTTP 导出有 {expected} 条记录却没有任何列，无法确定表头");
         }
         let columns = self.columns.columns().to_vec();
-        let index: HashMap<&str, usize> =
-            columns.iter().enumerate().map(|(i, name)| (name.as_str(), i)).collect();
+        let index: HashMap<&str, usize> = columns
+            .iter()
+            .enumerate()
+            .map(|(i, name)| (name.as_str(), i))
+            .collect();
 
         let mut sink = ExportSink::create(
             stage,
@@ -402,7 +452,9 @@ impl CsvSpool {
         let mut produced = 0u64;
         loop {
             task.check()?;
-            let Some(record) = read_spool_record(&mut reader, max_record_bytes)? else { break };
+            let Some(record) = read_spool_record(&mut reader, max_record_bytes)? else {
+                break;
+            };
             let row = map_row_to_union(&record.columns, &record.values, &index, columns.len())?;
             let written = sink.write_rows(std::slice::from_ref(&row))?;
             produced = produced
@@ -461,7 +513,11 @@ pub(super) async fn export(
         bail!("HTTP 数据源导出不支持自定义筛选条件（where_clause）；请清空后重试");
     }
     let format = options.format.trim().to_ascii_lowercase();
-    let format = if format.is_empty() { "csv".to_string() } else { format };
+    let format = if format.is_empty() {
+        "csv".to_string()
+    } else {
+        format
+    };
     match format.as_str() {
         "csv" | "json" => {}
         "sql" => bail!(
@@ -497,8 +553,31 @@ pub(super) async fn export(
     }
 
     match format.as_str() {
-        "json" => export_json(http, options, task, stage, max_record_bytes, container, object).await,
-        _ => export_csv(http, kind, options, task, stage, max_record_bytes, container, object).await,
+        "json" => {
+            export_json(
+                http,
+                options,
+                task,
+                stage,
+                max_record_bytes,
+                container,
+                object,
+            )
+            .await
+        }
+        _ => {
+            export_csv(
+                http,
+                kind,
+                options,
+                task,
+                stage,
+                max_record_bytes,
+                container,
+                object,
+            )
+            .await
+        }
     }
 }
 
@@ -554,55 +633,74 @@ async fn export_json(
     let mut chain = TokenChain::new();
     let mut cleanup_token: Option<String> = None;
     let result: Result<u64> = async {
-    loop {
-        task.check()?;
-        let limit = page_limit(options.limit, produced, TransferLimits::default().batch_rows);
-        if limit == 0 {
-            break;
-        }
-        let page = http.export_page(container, object, token.as_deref(), limit).await?;
-        // 保存最新资源游标，再执行可能失败的取消、验证与写盘。
-        cleanup_token = page.next.clone();
-        task.check()?;
-        validate_page_columns(&page.data.columns)?;
-        let take = match options.limit {
-            Some(total) => usize::try_from(total.saturating_sub(produced))
-                .map_err(|_| anyhow!("HTTP 导出分页行数超出平台范围"))?,
-            None => page.data.rows.len(),
-        };
-        for row in page.data.rows.iter().take(take) {
+        loop {
             task.check()?;
-            validate_row_width(page.data.columns.len(), row)?;
-            let bytes = json_record_bytes(&page.data.columns, row, max_record_bytes)?;
-            if first {
-                first = false;
-            } else {
-                out.write_all(b",\n")?;
+            let limit = page_limit(
+                options.limit,
+                produced,
+                TransferLimits::default().batch_rows,
+            );
+            if limit == 0 {
+                break;
             }
-            out.write_all(&bytes)?;
-            produced = produced.checked_add(1).ok_or_else(|| anyhow!("HTTP 导出行计数溢出"))?;
+            let page = http
+                .export_page(container, object, token.as_deref(), limit)
+                .await?;
+            // 保存最新资源游标，再执行可能失败的取消、验证与写盘。
+            cleanup_token = page.next.clone();
+            task.check()?;
+            validate_page_columns(&page.data.columns)?;
+            let take = match options.limit {
+                Some(total) => usize::try_from(total.saturating_sub(produced))
+                    .map_err(|_| anyhow!("HTTP 导出分页行数超出平台范围"))?,
+                None => page.data.rows.len(),
+            };
+            for row in page.data.rows.iter().take(take) {
+                task.check()?;
+                validate_row_width(page.data.columns.len(), row)?;
+                let bytes = json_record_bytes(&page.data.columns, row, max_record_bytes)?;
+                if first {
+                    first = false;
+                } else {
+                    out.write_all(b",\n")?;
+                }
+                out.write_all(&bytes)?;
+                produced = produced
+                    .checked_add(1)
+                    .ok_or_else(|| anyhow!("HTTP 导出行计数溢出"))?;
+            }
+            task.update(
+                "export",
+                produced,
+                options.limit.unwrap_or(0),
+                "正在导出 HTTP 数据",
+            );
+            if options.limit.map_or(false, |limit| produced >= limit) {
+                break;
+            }
+            match page.next {
+                None => break,
+                Some(next) => token = Some(advance_token(token.as_deref(), &next, &mut chain)?),
+            }
         }
-        task.update("export", produced, options.limit.unwrap_or(0), "正在导出 HTTP 数据");
-        if options.limit.map_or(false, |limit| produced >= limit) {
-            break;
-        }
-        match page.next {
-            None => break,
-            Some(next) => token = Some(advance_token(token.as_deref(), &next, &mut chain)?),
-        }
+        task.check()?;
+        out.write_all(b"]")?;
+        out.finish()?.get_ref().sync_all()?;
+        Ok(produced)
     }
-    task.check()?;
-    out.write_all(b"]")?;
-    out.finish()?.get_ref().sync_all()?;
-    Ok(produced)
-    }.await;
+    .await;
     let cleanup = http.finish_export(cleanup_token.as_deref()).await;
     match result {
         Err(error) => match cleanup {
             Ok(()) => Err(error),
-            Err(cleanup_error) => Err(error.context(format!("导出失败且游标清理失败: {cleanup_error:#}"))),
+            Err(cleanup_error) => {
+                Err(error.context(format!("导出失败且游标清理失败: {cleanup_error:#}")))
+            }
         },
-        Ok(count) => { cleanup?; Ok(count) }
+        Ok(count) => {
+            cleanup?;
+            Ok(count)
+        }
     }
 }
 
@@ -622,46 +720,65 @@ async fn export_csv(
     let mut chain = TokenChain::new();
     let mut cleanup_token: Option<String> = None;
     let result: Result<u64> = async {
-    loop {
-        task.check()?;
-        let limit = page_limit(options.limit, produced, TransferLimits::default().batch_rows);
-        if limit == 0 {
-            break;
-        }
-        let page = http.export_page(container, object, token.as_deref(), limit).await?;
-        cleanup_token = page.next.clone();
-        task.check()?;
-        validate_page_columns(&page.data.columns)?;
-        spool.register_columns(&page.data.columns, max_record_bytes)?;
-        let take = match options.limit {
-            Some(total) => usize::try_from(total.saturating_sub(produced))
-                .map_err(|_| anyhow!("HTTP 导出分页行数超出平台范围"))?,
-            None => page.data.rows.len(),
-        };
-        for row in page.data.rows.iter().take(take) {
+        loop {
             task.check()?;
-            validate_row_width(page.data.columns.len(), row)?;
-            spool.push(&page.data.columns, row, max_record_bytes)?;
-            produced = produced.checked_add(1).ok_or_else(|| anyhow!("HTTP 导出行计数溢出"))?;
+            let limit = page_limit(
+                options.limit,
+                produced,
+                TransferLimits::default().batch_rows,
+            );
+            if limit == 0 {
+                break;
+            }
+            let page = http
+                .export_page(container, object, token.as_deref(), limit)
+                .await?;
+            cleanup_token = page.next.clone();
+            task.check()?;
+            validate_page_columns(&page.data.columns)?;
+            spool.register_columns(&page.data.columns, max_record_bytes)?;
+            let take = match options.limit {
+                Some(total) => usize::try_from(total.saturating_sub(produced))
+                    .map_err(|_| anyhow!("HTTP 导出分页行数超出平台范围"))?,
+                None => page.data.rows.len(),
+            };
+            for row in page.data.rows.iter().take(take) {
+                task.check()?;
+                validate_row_width(page.data.columns.len(), row)?;
+                spool.push(&page.data.columns, row, max_record_bytes)?;
+                produced = produced
+                    .checked_add(1)
+                    .ok_or_else(|| anyhow!("HTTP 导出行计数溢出"))?;
+            }
+            task.update(
+                "export",
+                produced,
+                options.limit.unwrap_or(0),
+                "正在读取 HTTP 数据",
+            );
+            if options.limit.map_or(false, |limit| produced >= limit) {
+                break;
+            }
+            match page.next {
+                None => break,
+                Some(next) => token = Some(advance_token(token.as_deref(), &next, &mut chain)?),
+            }
         }
-        task.update("export", produced, options.limit.unwrap_or(0), "正在读取 HTTP 数据");
-        if options.limit.map_or(false, |limit| produced >= limit) {
-            break;
-        }
-        match page.next {
-            None => break,
-            Some(next) => token = Some(advance_token(token.as_deref(), &next, &mut chain)?),
-        }
+        spool.replay_into(kind, options, task, stage, max_record_bytes)
     }
-    spool.replay_into(kind, options, task, stage, max_record_bytes)
-    }.await;
+    .await;
     let cleanup = http.finish_export(cleanup_token.as_deref()).await;
     match result {
         Err(error) => match cleanup {
             Ok(()) => Err(error),
-            Err(cleanup_error) => Err(error.context(format!("导出失败且游标清理失败: {cleanup_error:#}"))),
+            Err(cleanup_error) => {
+                Err(error.context(format!("导出失败且游标清理失败: {cleanup_error:#}")))
+            }
         },
-        Ok(count) => { cleanup?; Ok(count) }
+        Ok(count) => {
+            cleanup?;
+            Ok(count)
+        }
     }
 }
 
@@ -696,7 +813,8 @@ mod tests {
 
     impl TempDir {
         fn new() -> Self {
-            let path = std::env::temp_dir().join(format!("navkit-http-test-{}", uuid::Uuid::new_v4()));
+            let path =
+                std::env::temp_dir().join(format!("navkit-http-test-{}", uuid::Uuid::new_v4()));
             std::fs::create_dir(&path).unwrap();
             Self { path }
         }
@@ -719,23 +837,55 @@ mod tests {
     #[test]
     fn column_union_includes_columns_from_later_page() {
         let mut union = ColumnUnion::default();
-        union.add_columns(&["a".to_string(), "b".to_string()], 1 << 20).unwrap();
-        union.add_columns(&["a".to_string(), "c".to_string(), "d".to_string()], 1 << 20).unwrap();
-        assert_eq!(union.columns().to_vec(), vec!["a".to_string(), "b".to_string(), "c".to_string(), "d".to_string()]);
+        union
+            .add_columns(&["a".to_string(), "b".to_string()], 1 << 20)
+            .unwrap();
+        union
+            .add_columns(
+                &["a".to_string(), "c".to_string(), "d".to_string()],
+                1 << 20,
+            )
+            .unwrap();
+        assert_eq!(
+            union.columns().to_vec(),
+            vec![
+                "a".to_string(),
+                "b".to_string(),
+                "c".to_string(),
+                "d".to_string()
+            ]
+        );
     }
 
     #[test]
     fn column_union_allows_repeated_columns_and_duplicate_rows() {
         let mut union = ColumnUnion::default();
-        union.add_columns(&["a".to_string(), "b".to_string()], 1 << 20).unwrap();
-        union.add_columns(&["a".to_string(), "b".to_string()], 1 << 20).unwrap();
-        assert_eq!(union.columns().to_vec(), vec!["a".to_string(), "b".to_string()]);
-        let index: HashMap<&str, usize> =
-            union.columns().iter().enumerate().map(|(i, n)| (n.as_str(), i)).collect();
+        union
+            .add_columns(&["a".to_string(), "b".to_string()], 1 << 20)
+            .unwrap();
+        union
+            .add_columns(&["a".to_string(), "b".to_string()], 1 << 20)
+            .unwrap();
+        assert_eq!(
+            union.columns().to_vec(),
+            vec!["a".to_string(), "b".to_string()]
+        );
+        let index: HashMap<&str, usize> = union
+            .columns()
+            .iter()
+            .enumerate()
+            .map(|(i, n)| (n.as_str(), i))
+            .collect();
         let row = vec![Some("x".to_string()), None];
         // 完全相同的行重复映射都成功——重复行是合法数据，不按行内容判重。
-        assert_eq!(map_row_to_union(&["a".to_string(), "b".to_string()], &row, &index, 2).unwrap(), row);
-        assert_eq!(map_row_to_union(&["a".to_string(), "b".to_string()], &row, &index, 2).unwrap(), row);
+        assert_eq!(
+            map_row_to_union(&["a".to_string(), "b".to_string()], &row, &index, 2).unwrap(),
+            row
+        );
+        assert_eq!(
+            map_row_to_union(&["a".to_string(), "b".to_string()], &row, &index, 2).unwrap(),
+            row
+        );
     }
 
     #[test]
@@ -750,10 +900,17 @@ mod tests {
         let dir = TempDir::new();
         let spool = CsvSpool::new_in(&dir.path).unwrap();
         let stage = StagedOutput::new(dir.path.join("out.csv").to_str().unwrap()).unwrap();
-        let task = TaskControl::begin(&format!("http-empty-{}", uuid::Uuid::new_v4().simple())).unwrap();
+        let task =
+            TaskControl::begin(&format!("http-empty-{}", uuid::Uuid::new_v4().simple())).unwrap();
         let options = test_options();
         let written = spool
-            .replay_into(&DbKind::of("elasticsearch"), &options, &task, &stage, 1 << 20)
+            .replay_into(
+                &DbKind::of("elasticsearch"),
+                &options,
+                &task,
+                &stage,
+                1 << 20,
+            )
             .unwrap();
         assert_eq!(written, 0);
         assert!(read_stage(&stage).is_empty());
@@ -837,7 +994,8 @@ mod tests {
         assert_eq!(value["a"], serde_json::json!("x"));
         assert!(value["b"].is_null());
 
-        let other = json_record_bytes(&["c".to_string()], &[Some("y".to_string())], 1 << 20).unwrap();
+        let other =
+            json_record_bytes(&["c".to_string()], &[Some("y".to_string())], 1 << 20).unwrap();
         let value: serde_json::Value = serde_json::from_slice(&other).unwrap();
         assert_eq!(value["c"], serde_json::json!("y"));
         assert!(value.get("a").is_none());
@@ -846,8 +1004,11 @@ mod tests {
     #[test]
     fn map_row_to_union_fills_missing_columns() {
         let union = vec!["a".to_string(), "b".to_string(), "c".to_string()];
-        let index: HashMap<&str, usize> =
-            union.iter().enumerate().map(|(i, n)| (n.as_str(), i)).collect();
+        let index: HashMap<&str, usize> = union
+            .iter()
+            .enumerate()
+            .map(|(i, n)| (n.as_str(), i))
+            .collect();
         let row = map_row_to_union(
             &["a".to_string(), "c".to_string()],
             &[Some("1".into()), Some("3".into())],
@@ -855,7 +1016,10 @@ mod tests {
             union.len(),
         )
         .unwrap();
-        assert_eq!(row, vec![Some("1".to_string()), None, Some("3".to_string())]);
+        assert_eq!(
+            row,
+            vec![Some("1".to_string()), None, Some("3".to_string())]
+        );
     }
 }
 

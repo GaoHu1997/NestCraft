@@ -146,10 +146,15 @@ pub struct ConnectionConfig {
 impl ConnectionConfig {
     /// 展示名、分组、数组位置不影响连接池；其余连接字段改变后需重开。
     pub(crate) fn requires_reopen(&self, other: &Self) -> bool {
-        self.kind != other.kind || self.host != other.host || self.port != other.port
-            || self.user != other.user || self.password != other.password
-            || self.database != other.database || self.file != other.file
-            || self.params != other.params || self.read_only != other.read_only
+        self.kind != other.kind
+            || self.host != other.host
+            || self.port != other.port
+            || self.user != other.user
+            || self.password != other.password
+            || self.database != other.database
+            || self.file != other.file
+            || self.params != other.params
+            || self.read_only != other.read_only
             || self.keep_alive != other.keep_alive
     }
 }
@@ -504,7 +509,8 @@ pub struct AppSettings {
     pub max_recent: u32,
     pub sql_font_family: String,
     pub sql_font_size: u32,
-    #[serde(flatten)] pub extra: std::collections::BTreeMap<String, serde_json::Value>,
+    #[serde(flatten)]
+    pub extra: std::collections::BTreeMap<String, serde_json::Value>,
 }
 
 impl Default for AppSettings {
@@ -533,10 +539,21 @@ impl Default for AppSettings {
 
 impl AppSettings {
     pub fn validate_execution_settings(&self) -> crate::dbkit::error::CmdResult<()> {
-        if self.settings_version > 2 { return Err(crate::dbkit::error::AppError::coded("SETTINGS_VERSION_UNSUPPORTED", "设置来自更新版本，拒绝覆盖")); }
-        if self.query_timeout_secs > 86400 || !(1..=86400).contains(&self.connect_timeout_secs)
-            || !(1..=86400).contains(&self.pool_acquire_timeout_secs) || self.sqlite_busy_timeout_secs > 86400 {
-            return Err(crate::dbkit::error::AppError::coded("EXECUTION_BUDGET_INVALID", "查询/SQLite 锁预算必须为 0..86400 秒；连接与池等待必须为 1..86400 秒"));
+        if self.settings_version > 2 {
+            return Err(crate::dbkit::error::AppError::coded(
+                "SETTINGS_VERSION_UNSUPPORTED",
+                "设置来自更新版本，拒绝覆盖",
+            ));
+        }
+        if self.query_timeout_secs > 86400
+            || !(1..=86400).contains(&self.connect_timeout_secs)
+            || !(1..=86400).contains(&self.pool_acquire_timeout_secs)
+            || self.sqlite_busy_timeout_secs > 86400
+        {
+            return Err(crate::dbkit::error::AppError::coded(
+                "EXECUTION_BUDGET_INVALID",
+                "查询/SQLite 锁预算必须为 0..86400 秒；连接与池等待必须为 1..86400 秒",
+            ));
         }
         Ok(())
     }
@@ -765,7 +782,8 @@ pub struct SqlLogParameter {
     pub ordinal: usize,
     pub type_name: String,
     pub value: String,
-    #[serde(default)] pub redacted: bool,
+    #[serde(default)]
+    pub redacted: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -781,9 +799,11 @@ pub struct SqlLogEntry {
     /// 执行时的完整 SQL 原文；保留换行、注释和字面量，供历史日志查看、搜索和复制。
     pub sql: String,
     /// Physical namespace, separate from the actual connected database/file.
-    #[serde(default)] pub namespace: String,
+    #[serde(default)]
+    pub namespace: String,
     /// Bound parameters, not interpolated into SQL. Values use typed Debug representation.
-    #[serde(default)] pub parameters: Vec<SqlLogParameter>,
+    #[serde(default)]
+    pub parameters: Vec<SqlLogParameter>,
     pub ok: bool,
     pub elapsed_ms: u64,
     /// 受影响行数或返回行数；-1 表示该语句没有行数信息。
@@ -792,8 +812,10 @@ pub struct SqlLogEntry {
     pub message: String,
     /// 调用来源：query（查询页）/ monitor（监控）/ tool（其它工具）。
     pub origin: String,
-    #[serde(default)] pub operation_id: Option<String>,
-    #[serde(default)] pub execution_state: Option<crate::dbkit::execution_contracts::ExecutionState>,
+    #[serde(default)]
+    pub operation_id: Option<String>,
+    #[serde(default)]
+    pub execution_state: Option<crate::dbkit::execution_contracts::ExecutionState>,
 }
 
 /// 一条数据库会话 / 正在执行的查询（数据库监控会话页）。

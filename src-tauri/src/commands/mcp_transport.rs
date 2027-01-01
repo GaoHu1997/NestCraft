@@ -303,7 +303,14 @@ pub(super) async fn mcp_invoke_tracked_gated_until(
         McpInvocation::Stdio { command, args, env } => {
             let _keep_alive = keep_alive;
             invoke_stdio(
-                &command, &args, &env, tool, arguments, abort, &control, gate.as_ref(),
+                &command,
+                &args,
+                &env,
+                tool,
+                arguments,
+                abort,
+                &control,
+                gate.as_ref(),
             )
             .await
         }
@@ -1362,8 +1369,12 @@ mod dsh_dispatch_gate_tests {
             let worker = std::thread::spawn(move || {
                 let deadline = std::time::Instant::now() + Duration::from_secs(8);
                 while !server_done.load(Ordering::SeqCst) {
-                    assert!(std::time::Instant::now() < deadline, "fixture did not settle");
-                    let Some(mut request) = server.recv_timeout(Duration::from_millis(20)).unwrap() else {
+                    assert!(
+                        std::time::Instant::now() < deadline,
+                        "fixture did not settle"
+                    );
+                    let Some(mut request) = server.recv_timeout(Duration::from_millis(20)).unwrap()
+                    else {
                         continue;
                     };
                     assert!(request.headers().iter().any(|header| {
@@ -1390,19 +1401,32 @@ mod dsh_dispatch_gate_tests {
                         }
                         method => panic!("unexpected fixture method: {method}"),
                     };
-                    request.respond(tiny_http::Response::from_string(body.to_string())
-                        .with_header(tiny_http::Header::from_bytes("Content-Type", "application/json").unwrap()))
+                    request
+                        .respond(
+                            tiny_http::Response::from_string(body.to_string()).with_header(
+                                tiny_http::Header::from_bytes("Content-Type", "application/json")
+                                    .unwrap(),
+                            ),
+                        )
                         .unwrap();
                 }
             });
             let claims = Arc::new(AtomicUsize::new(0));
             let (_sender, abort) = watch::channel(false);
             let result = mcp_invoke_tracked_gated_until(
-                McpInvocation::Http { url, bearer: Some("synthetic-fixture-only".into()), allow_insecure_local_tls: false },
-                "fixture", serde_json::json!({}), &abort,
-                Instant::now() + Duration::from_secs(5), None,
+                McpInvocation::Http {
+                    url,
+                    bearer: Some("synthetic-fixture-only".into()),
+                    allow_insecure_local_tls: false,
+                },
+                "fixture",
+                serde_json::json!({}),
+                &abort,
+                Instant::now() + Duration::from_secs(5),
+                None,
                 Some(gate_for(allowed, claims.clone())),
-            ).await;
+            )
+            .await;
             done.store(true, Ordering::SeqCst);
             worker.join().unwrap();
             assert!(initialized.load(Ordering::SeqCst));
@@ -1423,11 +1447,22 @@ mod dsh_dispatch_gate_tests {
         let url = format!("http://{}/mcp", server.server_addr().to_ip().unwrap());
         let (_sender, abort) = watch::channel(false);
         let result = mcp_invoke_tracked_gated_until(
-            McpInvocation::Http { url, bearer: Some("synthetic-fixture-only".into()), allow_insecure_local_tls: false },
-            "fixture", serde_json::json!({}), &abort,
-            Instant::now() + Duration::from_secs(5), None,
-            Some(gate_for(Arc::new(Mutex::new(false)), Arc::new(AtomicUsize::new(0)))),
-        ).await;
+            McpInvocation::Http {
+                url,
+                bearer: Some("synthetic-fixture-only".into()),
+                allow_insecure_local_tls: false,
+            },
+            "fixture",
+            serde_json::json!({}),
+            &abort,
+            Instant::now() + Duration::from_secs(5),
+            None,
+            Some(gate_for(
+                Arc::new(Mutex::new(false)),
+                Arc::new(AtomicUsize::new(0)),
+            )),
+        )
+        .await;
         assert!(result.unwrap_err().contains("DSH_FIXTURE_REVOKED"));
         assert!(server.try_recv().unwrap().is_none());
     }
@@ -1444,8 +1479,12 @@ mod dsh_dispatch_gate_tests {
             let server_thread = std::thread::spawn(move || {
                 let deadline = std::time::Instant::now() + Duration::from_secs(8);
                 while !server_done.load(Ordering::SeqCst) {
-                    assert!(std::time::Instant::now() < deadline, "refresh fixture did not settle");
-                    let Some(mut request) = server.recv_timeout(Duration::from_millis(20)).unwrap() else {
+                    assert!(
+                        std::time::Instant::now() < deadline,
+                        "refresh fixture did not settle"
+                    );
+                    let Some(mut request) = server.recv_timeout(Duration::from_millis(20)).unwrap()
+                    else {
                         continue;
                     };
                     assert_eq!(request.url(), "/token");
@@ -1454,9 +1493,17 @@ mod dsh_dispatch_gate_tests {
                     assert!(form.contains("refresh_token=synthetic-refresh-only"));
                     assert!(form.contains("client_secret=synthetic-secret-only"));
                     server_posts.fetch_add(1, Ordering::SeqCst);
-                    request.respond(tiny_http::Response::from_string(
-                        r#"{"access_token":"synthetic-access-only","expires_in":3600}"#,
-                    ).with_header(tiny_http::Header::from_bytes("Content-Type", "application/json").unwrap())).unwrap();
+                    request
+                        .respond(
+                            tiny_http::Response::from_string(
+                                r#"{"access_token":"synthetic-access-only","expires_in":3600}"#,
+                            )
+                            .with_header(
+                                tiny_http::Header::from_bytes("Content-Type", "application/json")
+                                    .unwrap(),
+                            ),
+                        )
+                        .unwrap();
                 }
             });
             let allowed = Arc::new(Mutex::new(true));
@@ -1468,9 +1515,14 @@ mod dsh_dispatch_gate_tests {
                 // This marker is reached after DNS/pool scheduling but before any
                 // refresh POST. Revoke before releasing the simulated host claim.
                 arrived.send_replace(true);
-                released.lock().map_err(|_| "fixture barrier poisoned")?
-                    .recv_timeout(Duration::from_secs(4)).map_err(|_| "fixture claim timed out")?;
-                let allowed = gate_allowed.lock().map_err(|_| "fixture authority poisoned")?;
+                released
+                    .lock()
+                    .map_err(|_| "fixture barrier poisoned")?
+                    .recv_timeout(Duration::from_secs(4))
+                    .map_err(|_| "fixture claim timed out")?;
+                let allowed = gate_allowed
+                    .lock()
+                    .map_err(|_| "fixture authority poisoned")?;
                 if !*allowed {
                     return Err("DSH_REFRESH_FIXTURE_REVOKED".into());
                 }
@@ -1480,14 +1532,21 @@ mod dsh_dispatch_gate_tests {
             let refresh = tokio::spawn(async move {
                 mcp_refresh_http_until_gated(
                     &endpoint,
-                    &[("grant_type".into(), "refresh_token".into()),
-                      ("refresh_token".into(), "synthetic-refresh-only".into()),
-                      ("client_secret".into(), "synthetic-secret-only".into())],
-                    &abort, Instant::now() + Duration::from_secs(6), Some(gate),
-                ).await
+                    &[
+                        ("grant_type".into(), "refresh_token".into()),
+                        ("refresh_token".into(), "synthetic-refresh-only".into()),
+                        ("client_secret".into(), "synthetic-secret-only".into()),
+                    ],
+                    &abort,
+                    Instant::now() + Duration::from_secs(6),
+                    Some(gate),
+                )
+                .await
             });
             tokio::time::timeout(Duration::from_secs(4), at_claim.wait_for(|value| *value))
-                .await.unwrap().unwrap();
+                .await
+                .unwrap()
+                .unwrap();
             assert_eq!(posts.load(Ordering::SeqCst), 0);
             if revoke {
                 *allowed.lock().unwrap() = false;
@@ -1511,7 +1570,9 @@ mod dsh_dispatch_gate_tests {
     struct StdioFixture(std::path::PathBuf);
     impl StdioFixture {
         fn new() -> Self {
-            let root = std::env::temp_dir().canonicalize().unwrap()
+            let root = std::env::temp_dir()
+                .canonicalize()
+                .unwrap()
                 .join(format!("dsh-mcp-gate-{}", uuid::Uuid::new_v4()));
             std::fs::create_dir(&root).unwrap();
             Self(root)
@@ -1520,7 +1581,10 @@ mod dsh_dispatch_gate_tests {
     impl Drop for StdioFixture {
         fn drop(&mut self) {
             if self.0.is_absolute()
-                && self.0.file_name().is_some_and(|name| name.to_string_lossy().starts_with("dsh-mcp-gate-"))
+                && self
+                    .0
+                    .file_name()
+                    .is_some_and(|name| name.to_string_lossy().starts_with("dsh-mcp-gate-"))
                 && std::env::temp_dir().canonicalize().ok().as_deref() == self.0.parent()
             {
                 let _ = std::fs::remove_dir_all(&self.0);
@@ -1555,14 +1619,29 @@ mod dsh_dispatch_gate_tests {
                 action()
             });
             let mut env = BTreeMap::new();
-            env.insert("DSH_GATE_HANDSHAKE".into(), handshake.to_string_lossy().into_owned());
-            env.insert("DSH_GATE_EFFECT".into(), effect.to_string_lossy().into_owned());
+            env.insert(
+                "DSH_GATE_HANDSHAKE".into(),
+                handshake.to_string_lossy().into_owned(),
+            );
+            env.insert(
+                "DSH_GATE_EFFECT".into(),
+                effect.to_string_lossy().into_owned(),
+            );
             let (_sender, abort) = watch::channel(false);
             let result = mcp_invoke_tracked_gated_until(
-                McpInvocation::Stdio { command: "node".into(), args: vec!["-e".into(), script], env },
-                "fixture", serde_json::json!({}), &abort,
-                Instant::now() + Duration::from_secs(5), None, Some(gate),
-            ).await;
+                McpInvocation::Stdio {
+                    command: "node".into(),
+                    args: vec!["-e".into(), script],
+                    env,
+                },
+                "fixture",
+                serde_json::json!({}),
+                &abort,
+                Instant::now() + Duration::from_secs(5),
+                None,
+                Some(gate),
+            )
+            .await;
             assert!(handshake.exists());
             assert_eq!(gate_checks.load(Ordering::SeqCst), 3);
             if revoke {
@@ -1579,11 +1658,22 @@ mod dsh_dispatch_gate_tests {
     async fn dsh_stdio_revoked_before_spawn_never_launches_child() {
         let (_sender, abort) = watch::channel(false);
         let result = mcp_invoke_tracked_gated_until(
-            McpInvocation::Stdio { command: "nonexistent-dsh-fixture-executable".into(), args: vec![], env: BTreeMap::new() },
-            "fixture", serde_json::json!({}), &abort,
-            Instant::now() + Duration::from_secs(5), None,
-            Some(gate_for(Arc::new(Mutex::new(false)), Arc::new(AtomicUsize::new(0)))),
-        ).await;
+            McpInvocation::Stdio {
+                command: "nonexistent-dsh-fixture-executable".into(),
+                args: vec![],
+                env: BTreeMap::new(),
+            },
+            "fixture",
+            serde_json::json!({}),
+            &abort,
+            Instant::now() + Duration::from_secs(5),
+            None,
+            Some(gate_for(
+                Arc::new(Mutex::new(false)),
+                Arc::new(AtomicUsize::new(0)),
+            )),
+        )
+        .await;
         assert!(result.unwrap_err().contains("DSH_FIXTURE_REVOKED"));
     }
 }

@@ -1,26 +1,49 @@
 //! Round-four live MySQL checks for destructive cross-schema dump restore and YEAR.
 //! Explicit local disposable databases only; no credentials are logged.
 use super::*;
-use anyhow::{Context, ensure, Result};
+use anyhow::{ensure, Context, Result};
 use sqlx::{Connection, Executor};
 
 async fn admin() -> Result<sqlx::MySqlPool> {
-    let password = std::env::var("NAVKIT_IMPORT_MYSQL_PASSWORD").context("explicit local MySQL credentials required")?;
-    let options = sqlx::mysql::MySqlConnectOptions::new().host("127.0.0.1").port(3306).username("root").password(&password)
+    let password = std::env::var("NAVKIT_IMPORT_MYSQL_PASSWORD")
+        .context("explicit local MySQL credentials required")?;
+    let options = sqlx::mysql::MySqlConnectOptions::new()
+        .host("127.0.0.1")
+        .port(3306)
+        .username("root")
+        .password(&password)
         .ssl_mode(sqlx::mysql::MySqlSslMode::Disabled);
-    Ok(sqlx::mysql::MySqlPoolOptions::new().max_connections(2).after_connect(|conn, _| Box::pin(async move {
-        // Same session mode as the product's physical MySQL connections.
-        sqlx::query("SET SESSION sql_mode=CONCAT(@@session.sql_mode,',NO_BACKSLASH_ESCAPES')").execute(conn).await?;
-        Ok(())
-    })).connect_with(options).await?)
+    Ok(sqlx::mysql::MySqlPoolOptions::new()
+        .max_connections(2)
+        .after_connect(|conn, _| {
+            Box::pin(async move {
+                // Same session mode as the product's physical MySQL connections.
+                sqlx::query(
+                    "SET SESSION sql_mode=CONCAT(@@session.sql_mode,',NO_BACKSLASH_ESCAPES')",
+                )
+                .execute(conn)
+                .await?;
+                Ok(())
+            })
+        })
+        .connect_with(options)
+        .await?)
 }
 async fn database(pool: &sqlx::MySqlPool, name: &str) -> Result<sqlx::MySqlPool> {
-    Ok(sqlx::mysql::MySqlPoolOptions::new().max_connections(2)
-        .connect_with(pool.connect_options().as_ref().clone().database(name)).await?)
+    Ok(sqlx::mysql::MySqlPoolOptions::new()
+        .max_connections(2)
+        .connect_with(pool.connect_options().as_ref().clone().database(name))
+        .await?)
 }
-async fn values(pool: &sqlx::MySqlPool, schema: &str) -> Result<Vec<(i32, Option<String>, String)>> {
-    Ok(sqlx::query_as(&format!("SELECT id,CAST(c_year AS CHAR),v FROM `{schema}`.`t_year` ORDER BY id"))
-        .fetch_all(pool).await?)
+async fn values(
+    pool: &sqlx::MySqlPool,
+    schema: &str,
+) -> Result<Vec<(i32, Option<String>, String)>> {
+    Ok(sqlx::query_as(&format!(
+        "SELECT id,CAST(c_year AS CHAR),v FROM `{schema}`.`t_year` ORDER BY id"
+    ))
+    .fetch_all(pool)
+    .await?)
 }
 
 #[tokio::test]
@@ -63,10 +86,17 @@ async fn live_mysql_same_engine_sync_preserves_types_and_values() -> Result<()> 
         Ok(())
     }.await;
     let cleanup = async {
-        sqlx::raw_sql(&format!("DROP DATABASE IF EXISTS `{source}`;DROP DATABASE IF EXISTS `{target}`")).execute(&admin).await?;
+        sqlx::raw_sql(&format!(
+            "DROP DATABASE IF EXISTS `{source}`;DROP DATABASE IF EXISTS `{target}`"
+        ))
+        .execute(&admin)
+        .await?;
         Ok::<(), anyhow::Error>(())
-    }.await;
-    admin.close().await; cleanup?; result
+    }
+    .await;
+    admin.close().await;
+    cleanup?;
+    result
 }
 
 #[tokio::test]
@@ -107,9 +137,16 @@ async fn live_mysql_cross_schema_restore_preserves_source_and_year_values() -> R
         Ok(())
     }.await;
     let cleanup = async {
-        sqlx::raw_sql(&format!("DROP DATABASE IF EXISTS `{source}`;DROP DATABASE IF EXISTS `{target}`")).execute(&admin).await?;
+        sqlx::raw_sql(&format!(
+            "DROP DATABASE IF EXISTS `{source}`;DROP DATABASE IF EXISTS `{target}`"
+        ))
+        .execute(&admin)
+        .await?;
         let _ = std::fs::remove_dir_all(&directory);
         Ok::<(), anyhow::Error>(())
-    }.await;
-    admin.close().await; cleanup?; result
+    }
+    .await;
+    admin.close().await;
+    cleanup?;
+    result
 }

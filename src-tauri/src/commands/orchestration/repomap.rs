@@ -212,35 +212,224 @@ fn is_noise_token(token: &str) -> bool {
     let set = STOPWORDS.get_or_init(|| {
         [
             // Rust
-            "fn", "pub", "mod", "use", "let", "mut", "const", "static", "struct", "enum",
-            "trait", "impl", "for", "in", "if", "else", "match", "while", "loop", "break",
-            "continue", "return", "async", "await", "move", "ref", "where", "type", "crate",
-            "super", "self", "Self", "true", "false", "Some", "None", "Ok", "Err", "Result",
-            "Option", "String", "Vec", "Box", "Arc", "Mutex", "HashMap", "HashSet", "BTreeMap",
-            "BTreeSet", "Path", "PathBuf", "Value", "Default", "Clone", "Copy", "Debug",
-            "Serialize", "Deserialize", "into", "from", "clone", "unwrap", "expect", "map",
-            "and_then", "unwrap_or", "is_some", "is_none", "as_str", "as_ref", "to_string",
-            "to_owned", "format", "vec", "json", "params",
+            "fn",
+            "pub",
+            "mod",
+            "use",
+            "let",
+            "mut",
+            "const",
+            "static",
+            "struct",
+            "enum",
+            "trait",
+            "impl",
+            "for",
+            "in",
+            "if",
+            "else",
+            "match",
+            "while",
+            "loop",
+            "break",
+            "continue",
+            "return",
+            "async",
+            "await",
+            "move",
+            "ref",
+            "where",
+            "type",
+            "crate",
+            "super",
+            "self",
+            "Self",
+            "true",
+            "false",
+            "Some",
+            "None",
+            "Ok",
+            "Err",
+            "Result",
+            "Option",
+            "String",
+            "Vec",
+            "Box",
+            "Arc",
+            "Mutex",
+            "HashMap",
+            "HashSet",
+            "BTreeMap",
+            "BTreeSet",
+            "Path",
+            "PathBuf",
+            "Value",
+            "Default",
+            "Clone",
+            "Copy",
+            "Debug",
+            "Serialize",
+            "Deserialize",
+            "into",
+            "from",
+            "clone",
+            "unwrap",
+            "expect",
+            "map",
+            "and_then",
+            "unwrap_or",
+            "is_some",
+            "is_none",
+            "as_str",
+            "as_ref",
+            "to_string",
+            "to_owned",
+            "format",
+            "vec",
+            "json",
+            "params",
             // TS / JS / React / Vue
-            "export", "import", "default", "function", "class", "interface", "extends",
-            "implements", "var", "void", "null", "undefined", "boolean", "number", "string",
-            "object", "any", "unknown", "never", "readonly", "private", "protected", "public",
-            "new", "this", "try", "catch", "finally", "throw", "typeof", "instanceof", "keyof",
-            "Promise", "Array", "Record", "Partial", "useState", "useEffect", "useMemo",
-            "useCallback", "useRef", "useContext", "React", "props", "state", "window",
-            "document", "console", "invoke",
+            "export",
+            "import",
+            "default",
+            "function",
+            "class",
+            "interface",
+            "extends",
+            "implements",
+            "var",
+            "void",
+            "null",
+            "undefined",
+            "boolean",
+            "number",
+            "string",
+            "object",
+            "any",
+            "unknown",
+            "never",
+            "readonly",
+            "private",
+            "protected",
+            "public",
+            "new",
+            "this",
+            "try",
+            "catch",
+            "finally",
+            "throw",
+            "typeof",
+            "instanceof",
+            "keyof",
+            "Promise",
+            "Array",
+            "Record",
+            "Partial",
+            "useState",
+            "useEffect",
+            "useMemo",
+            "useCallback",
+            "useRef",
+            "useContext",
+            "React",
+            "props",
+            "state",
+            "window",
+            "document",
+            "console",
+            "invoke",
             // Python / Go / Java / C# / SQL
-            "def", "elif", "except", "raise", "with", "pass", "lambda", "yield", "global",
-            "nonlocal", "assert", "del", "not", "and", "or", "is", "cls", "func", "package",
-            "defer", "chan", "go", "select", "case", "switch", "fallthrough", "range", "nil",
-            "final", "abstract", "override", "virtual", "namespace", "using", "internal",
-            "sealed", "suspend", "fun", "val", "create", "table", "exists", "primary", "key",
-            "integer", "text", "real", "blob", "select", "insert", "update", "delete", "where",
+            "def",
+            "elif",
+            "except",
+            "raise",
+            "with",
+            "pass",
+            "lambda",
+            "yield",
+            "global",
+            "nonlocal",
+            "assert",
+            "del",
+            "not",
+            "and",
+            "or",
+            "is",
+            "cls",
+            "func",
+            "package",
+            "defer",
+            "chan",
+            "go",
+            "select",
+            "case",
+            "switch",
+            "fallthrough",
+            "range",
+            "nil",
+            "final",
+            "abstract",
+            "override",
+            "virtual",
+            "namespace",
+            "using",
+            "internal",
+            "sealed",
+            "suspend",
+            "fun",
+            "val",
+            "create",
+            "table",
+            "exists",
+            "primary",
+            "key",
+            "integer",
+            "text",
+            "real",
+            "blob",
+            "select",
+            "insert",
+            "update",
+            "delete",
+            "where",
             // Common generic identifiers
-            "get", "set", "run", "add", "remove", "list", "item", "items", "data", "info",
-            "name", "path", "file", "files", "root", "node", "nodes", "error", "errors",
-            "result", "value", "values", "config", "status", "title", "kind", "mode", "test",
-            "tests", "index", "main", "init", "open", "close", "read", "write", "check",
+            "get",
+            "set",
+            "run",
+            "add",
+            "remove",
+            "list",
+            "item",
+            "items",
+            "data",
+            "info",
+            "name",
+            "path",
+            "file",
+            "files",
+            "root",
+            "node",
+            "nodes",
+            "error",
+            "errors",
+            "result",
+            "value",
+            "values",
+            "config",
+            "status",
+            "title",
+            "kind",
+            "mode",
+            "test",
+            "tests",
+            "index",
+            "main",
+            "init",
+            "open",
+            "close",
+            "read",
+            "write",
+            "check",
         ]
         .into_iter()
         .collect()
@@ -388,13 +577,23 @@ fn compact_signature(line: &str, max_chars: usize) -> String {
     if collapsed.chars().count() <= max_chars {
         collapsed
     } else {
-        let mut s: String = collapsed.chars().take(max_chars.saturating_sub(1)).collect();
+        let mut s: String = collapsed
+            .chars()
+            .take(max_chars.saturating_sub(1))
+            .collect();
         s.push('…');
         s
     }
 }
 
-fn push_def(defs: &mut Vec<SymbolDef>, seen: &mut HashSet<(String, SymbolKind)>, name: &str, kind: SymbolKind, line: usize, raw_line: &str) {
+fn push_def(
+    defs: &mut Vec<SymbolDef>,
+    seen: &mut HashSet<(String, SymbolKind)>,
+    name: &str,
+    kind: SymbolKind,
+    line: usize,
+    raw_line: &str,
+) {
     if name.len() < 2 || !seen.insert((name.to_owned(), kind)) {
         return;
     }
@@ -420,7 +619,11 @@ fn extract_file(path: &str, language: &'static str, content: &str) -> ExtractedF
     for (idx, line) in content.lines().enumerate() {
         let line_no = idx + 1;
         let trimmed = line.trim();
-        if trimmed.is_empty() || trimmed.starts_with("//") || trimmed.starts_with('#') && language == "python" || trimmed.starts_with("--") && language == "sql" {
+        if trimmed.is_empty()
+            || trimmed.starts_with("//")
+            || trimmed.starts_with('#') && language == "python"
+            || trimmed.starts_with("--") && language == "sql"
+        {
             continue;
         }
 
@@ -436,10 +639,24 @@ fn extract_file(path: &str, language: &'static str, content: &str) -> ExtractedF
                     let is_pub = cap.get(1).is_some();
                     let fn_name = &cap[2];
                     if pending_tauri_cmd {
-                        push_def(&mut definitions, &mut seen_defs, fn_name, SymbolKind::TauriCommand, line_no, line);
+                        push_def(
+                            &mut definitions,
+                            &mut seen_defs,
+                            fn_name,
+                            SymbolKind::TauriCommand,
+                            line_no,
+                            line,
+                        );
                         pending_tauri_cmd = false;
                     } else if is_pub && !in_rust_test_mod {
-                        push_def(&mut definitions, &mut seen_defs, fn_name, SymbolKind::Function, line_no, line);
+                        push_def(
+                            &mut definitions,
+                            &mut seen_defs,
+                            fn_name,
+                            SymbolKind::Function,
+                            line_no,
+                            line,
+                        );
                     }
                 } else if !trimmed.starts_with("#[") {
                     pending_tauri_cmd = false;
@@ -453,33 +670,68 @@ fn extract_file(path: &str, language: &'static str, content: &str) -> ExtractedF
                             "type" => SymbolKind::TypeAlias,
                             _ => SymbolKind::Const,
                         };
-                        push_def(&mut definitions, &mut seen_defs, &cap[2], kind, line_no, line);
+                        push_def(
+                            &mut definitions,
+                            &mut seen_defs,
+                            &cap[2],
+                            kind,
+                            line_no,
+                            line,
+                        );
                     }
                 }
                 if let Some(cap) = m.rs_use.captures(line) {
                     import_specs.push(cap[1].trim().to_owned());
                 }
                 for cap in m.sql_table.captures_iter(line) {
-                    push_def(&mut definitions, &mut seen_defs, &cap[1], SymbolKind::Table, line_no, line);
+                    push_def(
+                        &mut definitions,
+                        &mut seen_defs,
+                        &cap[1],
+                        SymbolKind::Table,
+                        line_no,
+                        line,
+                    );
                 }
             }
             "ts" => {
                 if let Some(cap) = m.ts_fn.captures(line) {
-                    push_def(&mut definitions, &mut seen_defs, &cap[1], SymbolKind::Function, line_no, line);
+                    push_def(
+                        &mut definitions,
+                        &mut seen_defs,
+                        &cap[1],
+                        SymbolKind::Function,
+                        line_no,
+                        line,
+                    );
                 } else if let Some(cap) = m.ts_class_iface.captures(line) {
                     let kind = match &cap[1] {
                         "class" => SymbolKind::Class,
                         "interface" => SymbolKind::Interface,
                         _ => SymbolKind::Enum,
                     };
-                    push_def(&mut definitions, &mut seen_defs, &cap[2], kind, line_no, line);
+                    push_def(
+                        &mut definitions,
+                        &mut seen_defs,
+                        &cap[2],
+                        kind,
+                        line_no,
+                        line,
+                    );
                 } else if let Some(cap) = m.ts_type_const.captures(line) {
                     let kind = if &cap[1] == "type" {
                         SymbolKind::TypeAlias
                     } else {
                         SymbolKind::Const
                     };
-                    push_def(&mut definitions, &mut seen_defs, &cap[2], kind, line_no, line);
+                    push_def(
+                        &mut definitions,
+                        &mut seen_defs,
+                        &cap[2],
+                        kind,
+                        line_no,
+                        line,
+                    );
                 }
                 for cap in m.ts_import.captures_iter(line) {
                     import_specs.push(cap[1].to_owned());
@@ -515,18 +767,44 @@ fn extract_file(path: &str, language: &'static str, content: &str) -> ExtractedF
                         "enum" => SymbolKind::Enum,
                         _ => SymbolKind::Class,
                     };
-                    push_def(&mut definitions, &mut seen_defs, &cap[2], kind, line_no, line);
+                    push_def(
+                        &mut definitions,
+                        &mut seen_defs,
+                        &cap[2],
+                        kind,
+                        line_no,
+                        line,
+                    );
                 } else if let Some(cap) = m.jvm_cs_method.captures(line) {
                     if let Some(name) = cap.get(1).or_else(|| cap.get(2)) {
-                        push_def(&mut definitions, &mut seen_defs, name.as_str(), SymbolKind::Function, line_no, line);
+                        push_def(
+                            &mut definitions,
+                            &mut seen_defs,
+                            name.as_str(),
+                            SymbolKind::Function,
+                            line_no,
+                            line,
+                        );
                     }
                 }
             }
             "go" => {
                 if let Some(cap) = m.go_def.captures(line) {
                     if let Some(fn_name) = cap.get(1) {
-                        if fn_name.as_str().chars().next().is_some_and(|c| c.is_ascii_uppercase()) {
-                            push_def(&mut definitions, &mut seen_defs, fn_name.as_str(), SymbolKind::Function, line_no, line);
+                        if fn_name
+                            .as_str()
+                            .chars()
+                            .next()
+                            .is_some_and(|c| c.is_ascii_uppercase())
+                        {
+                            push_def(
+                                &mut definitions,
+                                &mut seen_defs,
+                                fn_name.as_str(),
+                                SymbolKind::Function,
+                                line_no,
+                                line,
+                            );
                         }
                     } else if let (Some(type_name), Some(kind_str)) = (cap.get(2), cap.get(3)) {
                         let kind = if kind_str.as_str() == "interface" {
@@ -534,7 +812,14 @@ fn extract_file(path: &str, language: &'static str, content: &str) -> ExtractedF
                         } else {
                             SymbolKind::Struct
                         };
-                        push_def(&mut definitions, &mut seen_defs, type_name.as_str(), kind, line_no, line);
+                        push_def(
+                            &mut definitions,
+                            &mut seen_defs,
+                            type_name.as_str(),
+                            kind,
+                            line_no,
+                            line,
+                        );
                     }
                 }
                 if let Some(cap) = m.go_import.captures(line) {
@@ -543,7 +828,14 @@ fn extract_file(path: &str, language: &'static str, content: &str) -> ExtractedF
             }
             "sql" => {
                 for cap in m.sql_table.captures_iter(line) {
-                    push_def(&mut definitions, &mut seen_defs, &cap[1], SymbolKind::Table, line_no, line);
+                    push_def(
+                        &mut definitions,
+                        &mut seen_defs,
+                        &cap[1],
+                        SymbolKind::Table,
+                        line_no,
+                        line,
+                    );
                 }
             }
             _ => {}
@@ -647,10 +939,16 @@ fn resolve_import_targets(
             } else if segs[0] == "super" {
                 let mut cur_dir = parent_dir;
                 // In Rust, `super::` inside `foo.rs` (not `mod.rs`) already refers to `parent_dir` or its parent depending on module nesting; check both safely.
-                bases.push(normalize_posix_path(cur_dir, segs.get(1).copied().unwrap_or("")));
+                bases.push(normalize_posix_path(
+                    cur_dir,
+                    segs.get(1).copied().unwrap_or(""),
+                ));
                 if let Some((up, _)) = cur_dir.rsplit_once('/') {
                     cur_dir = up;
-                    bases.push(normalize_posix_path(cur_dir, segs.get(1).copied().unwrap_or("")));
+                    bases.push(normalize_posix_path(
+                        cur_dir,
+                        segs.get(1).copied().unwrap_or(""),
+                    ));
                 }
             } else {
                 for seg in segs.iter().take(2) {
@@ -789,32 +1087,30 @@ fn build_from_entries_with_cluster_cap(
 
     // 构建有向边 (from_idx, to_idx) -> (weight, best_kind, symbols)
     let mut edge_acc: BTreeMap<(usize, usize), (f64, EdgeKind, BTreeSet<String>)> = BTreeMap::new();
-    let mut record_edge = |from: usize, to: usize, weight: f64, kind: EdgeKind, sym: Option<&str>| {
-        if from == to {
-            return;
-        }
-        let entry = edge_acc
-            .entry((from, to))
-            .or_insert_with(|| (0.0, kind, BTreeSet::new()));
-        entry.0 += weight;
-        // EdgeKind 定义顺序：IpcInvoke < ImportAndCall < Import < SymbolRef（越小优先级越高）
-        if kind < entry.1 {
-            entry.1 = kind;
-        }
-        if let Some(s) = sym {
-            if entry.2.len() < 8 {
-                entry.2.insert(s.to_owned());
+    let mut record_edge =
+        |from: usize, to: usize, weight: f64, kind: EdgeKind, sym: Option<&str>| {
+            if from == to {
+                return;
             }
-        }
-    };
+            let entry = edge_acc
+                .entry((from, to))
+                .or_insert_with(|| (0.0, kind, BTreeSet::new()));
+            entry.0 += weight;
+            // EdgeKind 定义顺序：IpcInvoke < ImportAndCall < Import < SymbolRef（越小优先级越高）
+            if kind < entry.1 {
+                entry.1 = kind;
+            }
+            if let Some(s) = sym {
+                if entry.2.len() < 8 {
+                    entry.2.insert(s.to_owned());
+                }
+            }
+        };
 
     for (from_idx, f) in extracted.iter().enumerate() {
         // 1) 跨前后端 Tauri IPC 桥接边：前端 invoke("cmd") -> 后端 #[tauri::command] fn cmd
         for cmd in &f.ipc_invokes {
-            if let Some(targets) = tauri_commands
-                .get(cmd)
-                .or_else(|| symbol_definers.get(cmd))
-            {
+            if let Some(targets) = tauri_commands.get(cmd).or_else(|| symbol_definers.get(cmd)) {
                 for &to_idx in targets {
                     if extracted[to_idx].language == "rust" {
                         record_edge(from_idx, to_idx, 6.0, EdgeKind::IpcInvoke, Some(cmd));
@@ -826,7 +1122,9 @@ fn build_from_entries_with_cluster_cap(
         // 2) 显式 Import / Use 边（若同时调用了目标文件导出符号则升级为 ImportAndCall）
         let mut imported_targets = BTreeSet::new();
         for spec in &f.import_specs {
-            for target_path in resolve_import_targets(&f.path, f.language, spec, &known_paths, &stem_index) {
+            for target_path in
+                resolve_import_targets(&f.path, f.language, spec, &known_paths, &stem_index)
+            {
                 if let Some(&to_idx) = path_to_idx.get(&target_path) {
                     imported_targets.insert(to_idx);
                 }
@@ -1396,7 +1694,13 @@ pub fn render_markdown_map(repo_map: &RepoMap, max_bytes: usize) -> String {
                         if e.symbols.is_empty() {
                             format!("`{}`({})", e.to, e.kind.label())
                         } else {
-                            let syms = e.symbols.iter().take(2).cloned().collect::<Vec<_>>().join(",");
+                            let syms = e
+                                .symbols
+                                .iter()
+                                .take(2)
+                                .cloned()
+                                .collect::<Vec<_>>()
+                                .join(",");
                             format!("`{}`({}:{})", e.to, e.kind.label(), syms)
                         }
                     })
@@ -1528,7 +1832,9 @@ mod tests {
         assert!(backend_cmd
             .definitions
             .iter()
-            .any(|d| d.name == "order_create" && d.kind == SymbolKind::TauriCommand && d.line == 3));
+            .any(|d| d.name == "order_create"
+                && d.kind == SymbolKind::TauriCommand
+                && d.line == 3));
         assert!(backend_cmd
             .definitions
             .iter()
@@ -1572,7 +1878,9 @@ mod tests {
 
         // 被调用链汇聚的核心服务与 DB 得分显著高于孤立脚本与测试文件
         assert!(score_of("src-tauri/src/db.rs") > score_of("scripts/orphan_helper.py"));
-        assert!(score_of("src-tauri/src/commands/orders.rs") > score_of("tests/order_page.test.ts"));
+        assert!(
+            score_of("src-tauri/src/commands/orders.rs") > score_of("tests/order_page.test.ts")
+        );
         assert!(score_of("src/api/orders.ts") > score_of("scripts/orphan_helper.py"));
 
         let total_pr: f64 = map1.files.iter().map(|f| f.pagerank_score).sum();
@@ -1660,7 +1968,11 @@ mod tests {
         .unwrap();
         std::fs::write(dir.join(".env"), "SECRET_KEY=do_not_read").unwrap();
         std::fs::write(dir.join("secrets/key.ts"), "export const secret = 1;").unwrap();
-        std::fs::write(dir.join("node_modules/pkg/index.js"), "export function nm() {}").unwrap();
+        std::fs::write(
+            dir.join("node_modules/pkg/index.js"),
+            "export function nm() {}",
+        )
+        .unwrap();
 
         let map = build_from_root(&dir, &BuildOptions::default()).unwrap();
         assert_eq!(map.scanned_files, 3);
@@ -1676,7 +1988,10 @@ mod tests {
         ];
         let ordered = order_paths_by_cohesion(input_rows, &map, |_| 1);
         assert_eq!(ordered.len(), 3);
-        let pos_alpha = ordered.iter().position(|(p, _)| p == "src/api/alpha.ts").unwrap();
+        let pos_alpha = ordered
+            .iter()
+            .position(|(p, _)| p == "src/api/alpha.ts")
+            .unwrap();
         let pos_zeta = ordered
             .iter()
             .position(|(p, _)| p == "src-tauri/src/commands/zeta.rs")

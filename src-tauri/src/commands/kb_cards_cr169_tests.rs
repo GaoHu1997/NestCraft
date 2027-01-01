@@ -177,9 +177,8 @@ fn non_md_formats_translate_via_hidden_ai_md_trace_to_originals_and_auto_link_ac
     .unwrap();
 
     // 5. 图片 (.png)：经隐藏 .ai-md 中转入图，关联仍回指原 PNG
-    let png_bytes = synthetic_png_with_text(
-        "架构框图表明「增量指纹」驱动隐藏转换层并在重命名后保持原件溯源。",
-    );
+    let png_bytes =
+        synthetic_png_with_text("架构框图表明「增量指纹」驱动隐藏转换层并在重命名后保持原件溯源。");
     fs::write(f.root.join("01-架构/系统拓扑图.png"), png_bytes).unwrap();
 
     // 执行一轮全自动同步
@@ -195,7 +194,10 @@ fn non_md_formats_translate_via_hidden_ai_md_trace_to_originals_and_auto_link_ac
         .filter_map(Result::ok)
         .filter(|e| e.file_name().to_string_lossy().ends_with(".ai.md"))
         .count();
-    assert_eq!(ai_md_count, 4, "4 份非 MD 原件应各生成 1 份隐藏 .ai.md，原生 .md 不重复生成");
+    assert_eq!(
+        ai_md_count, 4,
+        "4 份非 MD 原件应各生成 1 份隐藏 .ai.md，原生 .md 不重复生成"
+    );
 
     let discovered_docs = source_documents(&f.conn, "lib").unwrap();
     assert!(
@@ -206,7 +208,11 @@ fn non_md_formats_translate_via_hidden_ai_md_trace_to_originals_and_auto_link_ac
     );
 
     let g = graph(&f.conn, "lib", None).unwrap();
-    assert!(g.cards.len() >= 6, "5 份跨格式文档应产出 >=6 张有效节点: {:?}", g.cards.len());
+    assert!(
+        g.cards.len() >= 6,
+        "5 份跨格式文档应产出 >=6 张有效节点: {:?}",
+        g.cards.len()
+    );
 
     // 验证所有卡片锚点 100% 绑定原文档，且覆盖全部 5 种格式原件，绝不指向 .ai-md
     let mut anchor_uris = BTreeSet::new();
@@ -236,7 +242,10 @@ fn non_md_formats_translate_via_hidden_ai_md_trace_to_originals_and_auto_link_ac
         "跨格式相关节点间应自动产出多条生效连线，实际: {:?}",
         g.links
     );
-    assert!(g.links.iter().all(|l| l.status == "asserted" && !l.rationale.trim().is_empty()));
+    assert!(g
+        .links
+        .iter()
+        .all(|l| l.status == "asserted" && !l.rationale.trim().is_empty()));
     // 包含同文档连线（intra）与跨文档/跨格式桥接连线（bridge），以及冲突边（contradicts）
     assert!(g.links.iter().any(|l| l.scope == "intra"));
     assert!(g.links.iter().any(|l| l.scope == "bridge"));
@@ -268,7 +277,10 @@ fn non_md_formats_translate_via_hidden_ai_md_trace_to_originals_and_auto_link_ac
         .filter_map(Result::ok)
         .filter(|e| e.file_name().to_string_lossy().ends_with(".ai.md"))
         .count();
-    assert_eq!(remaining_ai_md, 3, "原 PNG 删除后对应的隐藏 .ai.md 应自动物理清理");
+    assert_eq!(
+        remaining_ai_md, 3,
+        "原 PNG 删除后对应的隐藏 .ai.md 应自动物理清理"
+    );
 
     let g_after_del = graph(&f.conn, "lib", None).unwrap();
     let stale_png_ids: BTreeSet<&str> = g_after_del

@@ -32,9 +32,15 @@ fn story176_broker_envelope_is_strict_and_bounded() {
 
 #[test]
 fn story176_broker_preserves_structured_and_protocol_error_receipts() {
-    assert!(validate_external_mcp_outcome(&json!({"structuredContent":{"ok":true}}), false).is_ok());
+    assert!(
+        validate_external_mcp_outcome(&json!({"structuredContent":{"ok":true}}), false).is_ok()
+    );
     assert!(validate_external_mcp_outcome(&json!({"content":[],"isError":true}), true).is_ok());
-    assert!(validate_external_mcp_outcome(&json!({"protocolError":{"code":-32603,"message":"fixture"}}), true).is_ok());
+    assert!(validate_external_mcp_outcome(
+        &json!({"protocolError":{"code":-32603,"message":"fixture"}}),
+        true
+    )
+    .is_ok());
     assert!(validate_external_mcp_outcome(&json!({"other":true}), false).is_err());
 }
 

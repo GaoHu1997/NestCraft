@@ -225,8 +225,12 @@ fn equality_assertion(schema: &Value) -> bool {
 fn numeric_type(schema: &Value) -> bool {
     match schema {
         Value::Object(fields) => fields.iter().any(|(key, value)| {
-            (key == "type" && (value == "number" || value == "integer"
-                || value.as_array().is_some_and(|types| types.iter().any(|v| v == "number" || v == "integer"))))
+            (key == "type"
+                && (value == "number"
+                    || value == "integer"
+                    || value.as_array().is_some_and(|types| {
+                        types.iter().any(|v| v == "number" || v == "integer")
+                    })))
                 || numeric_type(value)
         }),
         Value::Array(items) => items.iter().any(numeric_type),
@@ -238,7 +242,8 @@ fn schema_supported(schema: &Value, depth: usize) -> Result<(), String> {
     let fail = || "DSH MCP schema 未支持或格式无效；工具不可用".to_string();
     // Conservative by design: also reject numeric samples/annotations in a schema
     // with equality assertions, rather than silently approximate their semantics.
-    if depth == 0 && equality_assertion(schema) && (contains_number(schema) || numeric_type(schema)) {
+    if depth == 0 && equality_assertion(schema) && (contains_number(schema) || numeric_type(schema))
+    {
         return Err("DSH MCP schema 数值相等断言未支持；工具不可用".into());
     }
     if depth > 24 {
@@ -550,10 +555,13 @@ mod tests {
         tool.input_schema = json!({"type":"object","properties":{"x":{"type":"array","uniqueItems":true,"items":{}}}});
         assert!(schema_supported(&tool.input_schema, 0).is_ok());
         for args in [
-            json!({"x":[1,1.0]}), json!({"x":[0,-0.0]}),
+            json!({"x":[1,1.0]}),
+            json!({"x":[0,-0.0]}),
             json!({"x":[{"nested":[1]},{"nested":[1.0]}]}),
         ] {
-            assert!(validate_arguments(&tool, &args).unwrap_err().contains("数值相等"));
+            assert!(validate_arguments(&tool, &args)
+                .unwrap_err()
+                .contains("数值相等"));
         }
         assert!(validate_arguments(&tool, &json!({"x":["a","b"]})).is_ok());
         assert!(validate_arguments(&tool, &json!({"x":["a","a"]})).is_err());

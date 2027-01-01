@@ -25,7 +25,9 @@ pub async fn list_db_processes(
         .ok_or_else(|| AppError::new("连接不存在"))?;
     let namespace = database.as_deref().map(str::trim).unwrap_or("");
     let conn = scoped_db(&state, &id, namespace).await?;
-    list_processes(conn.as_ref(), &cfg.kind).await.map_err(AppError::from)
+    list_processes(conn.as_ref(), &cfg.kind)
+        .await
+        .map_err(AppError::from)
 }
 
 /// 结束一个会话 / 正在执行的 SQL。只读连接明确拒绝。
@@ -51,7 +53,11 @@ pub async fn kill_db_process(
     let message = kill_process(conn.as_ref(), &cfg.kind, &process_id).await?;
     crate::dbkit::storage::log_line(
         "db-monitor",
-        &format!("connection={} kill session={}", cfg.name.replace(['\n', '\r'], " "), process_id),
+        &format!(
+            "connection={} kill session={}",
+            cfg.name.replace(['\n', '\r'], " "),
+            process_id
+        ),
     );
     Ok(message)
 }
@@ -63,19 +69,23 @@ fn digits_only(value: &str) -> bool {
 async fn list_processes(db: &Db, kind: &crate::dbkit::models::DbKind) -> Result<Vec<ProcessInfo>> {
     let __sql_history_context = crate::dbkit::sql_history::db_context(db);
     crate::dbkit::sql_history::scope(__sql_history_context, async {
-    match db {
-        Db::Mysql(pool) => mysql_processes(pool).await,
-        Db::Postgres(pool) => pg_processes(pool).await,
-        Db::Mssql(_) | Db::ClickHouse(_) | Db::Odbc(_) => generic_processes(db, kind).await,
-        _ => bail!("该数据源没有服务器会话概念，无法列出连接（SQLite 为嵌入式数据库）"),
-    }
-
-    }).await
+        match db {
+            Db::Mysql(pool) => mysql_processes(pool).await,
+            Db::Postgres(pool) => pg_processes(pool).await,
+            Db::Mssql(_) | Db::ClickHouse(_) | Db::Odbc(_) => generic_processes(db, kind).await,
+            _ => bail!("该数据源没有服务器会话概念，无法列出连接（SQLite 为嵌入式数据库）"),
+        }
+    })
+    .await
 }
 
 async fn mysql_processes(pool: &sqlx::MySqlPool) -> Result<Vec<ProcessInfo>> {
-    let own: u64 = crate::dbkit::sql_history::query_scalar("SELECT CONNECTION_ID()").fetch_one(pool).await?;
-    let rows = crate::dbkit::sql_history::query("SHOW FULL PROCESSLIST").fetch_all(pool).await?;
+    let own: u64 = crate::dbkit::sql_history::query_scalar("SELECT CONNECTION_ID()")
+        .fetch_one(pool)
+        .await?;
+    let rows = crate::dbkit::sql_history::query("SHOW FULL PROCESSLIST")
+        .fetch_all(pool)
+        .await?;
     let mut out = Vec::with_capacity(rows.len());
     for row in &rows {
         // PROCESSLIST 列在部分兼容协议服务端（TiDB/OceanBase 等）可能以 binary 字符集返回，
@@ -122,14 +132,30 @@ async fn pg_processes(pool: &sqlx::PgPool) -> Result<Vec<ProcessInfo>> {
         let wait_event: String = row.try_get("wait_event")?;
         let mut state_label = state_text.clone();
         if !wait_type.is_empty() {
-            state_label = format!("{}（等待 {}）", if state_label.is_empty() { "-" } else { &state_label }, wait_event);
+            state_label = format!(
+                "{}（等待 {}）",
+                if state_label.is_empty() {
+                    "-"
+                } else {
+                    &state_label
+                },
+                wait_event
+            );
         }
         out.push(ProcessInfo {
             id: id.to_string(),
             user: row.try_get("usename")?,
             host: row.try_get("client_addr")?,
             db: row.try_get("datname")?,
-            command: if state_text == "active" { "正在执行".into() } else if state_text == "idle in transaction" { "事务中空闲".into() } else if state_text == "idle" { "空闲".into() } else { state_text },
+            command: if state_text == "active" {
+                "正在执行".into()
+            } else if state_text == "idle in transaction" {
+                "事务中空闲".into()
+            } else if state_text == "idle" {
+                "空闲".into()
+            } else {
+                state_text
+            },
             state: state_label,
             elapsed_secs: Some(elapsed),
             sql: row.try_get("query")?,
@@ -140,7 +166,10 @@ async fn pg_processes(pool: &sqlx::PgPool) -> Result<Vec<ProcessInfo>> {
 }
 
 /// MSSQL / ClickHouse 走 generic_rows 文本行查询；按列名宽容取值。
-async fn generic_processes(db: &Db, kind: &crate::dbkit::models::DbKind) -> Result<Vec<ProcessInfo>> {
+async fn generic_processes(
+    db: &Db,
+    kind: &crate::dbkit::models::DbKind,
+) -> Result<Vec<ProcessInfo>> {
     let __sql_history_context = crate::dbkit::sql_history::db_context(db);
     crate::dbkit::sql_history::scope(__sql_history_context, async {
     let sql = if kind.id() == "sqlserver" || matches!(db, Db::Mssql(_)) {
@@ -201,58 +230,71 @@ async fn generic_processes(db: &Db, kind: &crate::dbkit::models::DbKind) -> Resu
     }).await
 }
 
-async fn kill_process(db: &Db, kind: &crate::dbkit::models::DbKind, process_id: &str) -> Result<String> {
+async fn kill_process(
+    db: &Db,
+    kind: &crate::dbkit::models::DbKind,
+    process_id: &str,
+) -> Result<String> {
     let __sql_history_context = crate::dbkit::sql_history::db_context(db);
     crate::dbkit::sql_history::scope(__sql_history_context, async {
-    let pid = process_id.trim();
-    if pid.is_empty() {
-        bail!("缺少会话 ID");
-    }
-    match db {
-        Db::Mysql(pool) => {
-            if !digits_only(pid) {
-                bail!("MySQL 会话 ID 必须是数字");
-            }
-            crate::dbkit::sql_history::query(&format!("KILL {}", pid)).execute(pool).await?;
-            Ok(format!("已结束 MySQL 会话 {}", pid))
+        let pid = process_id.trim();
+        if pid.is_empty() {
+            bail!("缺少会话 ID");
         }
-        Db::Postgres(pool) => {
-            if !digits_only(pid) {
-                bail!("PostgreSQL 会话 ID 必须是数字");
+        match db {
+            Db::Mysql(pool) => {
+                if !digits_only(pid) {
+                    bail!("MySQL 会话 ID 必须是数字");
+                }
+                crate::dbkit::sql_history::query(&format!("KILL {}", pid))
+                    .execute(pool)
+                    .await?;
+                Ok(format!("已结束 MySQL 会话 {}", pid))
             }
-            let id: i64 = pid.parse()?;
-            let terminated: bool = crate::dbkit::sql_history::query_scalar("SELECT pg_terminate_backend($1)")
-                .bind(id)
-                .fetch_one(pool)
+            Db::Postgres(pool) => {
+                if !digits_only(pid) {
+                    bail!("PostgreSQL 会话 ID 必须是数字");
+                }
+                let id: i64 = pid.parse()?;
+                let terminated: bool =
+                    crate::dbkit::sql_history::query_scalar("SELECT pg_terminate_backend($1)")
+                        .bind(id)
+                        .fetch_one(pool)
+                        .await?;
+                Ok(if terminated {
+                    format!("已结束 PostgreSQL 会话 {}", pid)
+                } else {
+                    format!("会话 {} 不存在或已退出（可能已自行结束）", pid)
+                })
+            }
+            Db::Mssql(_) => {
+                if !digits_only(pid) {
+                    bail!("SQL Server 会话 ID 必须是数字");
+                }
+                db.generic_exec(&format!("KILL {}", pid)).await?;
+                Ok(format!("已结束 SQL Server 会话 {}", pid))
+            }
+            Db::ClickHouse(_) => {
+                if !pid
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+                {
+                    bail!("ClickHouse query_id 只允许字母、数字、下划线和连字符");
+                }
+                db.generic_exec(&format!(
+                    "KILL QUERY WHERE query_id = {}",
+                    crate::dbkit::db::quote_literal(pid)
+                ))
                 .await?;
-            Ok(if terminated {
-                format!("已结束 PostgreSQL 会话 {}", pid)
-            } else {
-                format!("会话 {} 不存在或已退出（可能已自行结束）", pid)
-            })
-        }
-        Db::Mssql(_) => {
-            if !digits_only(pid) {
-                bail!("SQL Server 会话 ID 必须是数字");
+                Ok(format!("已对 ClickHouse 查询 {} 发送 KILL QUERY", pid))
             }
-            db.generic_exec(&format!("KILL {}", pid)).await?;
-            Ok(format!("已结束 SQL Server 会话 {}", pid))
+            _ => bail!(
+                "该数据源没有服务器会话概念，无法结束会话（当前类型：{}）",
+                kind.0
+            ),
         }
-        Db::ClickHouse(_) => {
-            if !pid.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-') {
-                bail!("ClickHouse query_id 只允许字母、数字、下划线和连字符");
-            }
-            db.generic_exec(&format!("KILL QUERY WHERE query_id = {}", crate::dbkit::db::quote_literal(pid)))
-                .await?;
-            Ok(format!("已对 ClickHouse 查询 {} 发送 KILL QUERY", pid))
-        }
-        _ => bail!(
-            "该数据源没有服务器会话概念，无法结束会话（当前类型：{}）",
-            kind.0
-        ),
-    }
-
-    }).await
+    })
+    .await
 }
 
 #[cfg(test)]

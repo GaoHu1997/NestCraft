@@ -117,7 +117,9 @@ pub fn detect_node_binary() -> Option<PathBuf> {
                 }
                 if let Ok(sub) = std::fs::read_dir(&p) {
                     for s in sub.flatten() {
-                        let exe = s.path().join(if cfg!(windows) { "node.exe" } else { "node" });
+                        let exe = s
+                            .path()
+                            .join(if cfg!(windows) { "node.exe" } else { "node" });
                         if exe.is_file() {
                             return Some(exe);
                         }
@@ -131,9 +133,16 @@ pub fn detect_node_binary() -> Option<PathBuf> {
 
 fn detect_npm_cli(node_exe: &Path) -> Option<(PathBuf, Vec<String>)> {
     let dir = node_exe.parent()?;
-    let npm_cli = dir.join("node_modules").join("npm").join("bin").join("npm-cli.js");
+    let npm_cli = dir
+        .join("node_modules")
+        .join("npm")
+        .join("bin")
+        .join("npm-cli.js");
     if npm_cli.is_file() {
-        return Some((node_exe.to_path_buf(), vec![npm_cli.to_string_lossy().into_owned()]));
+        return Some((
+            node_exe.to_path_buf(),
+            vec![npm_cli.to_string_lossy().into_owned()],
+        ));
     }
     if let Some(npm) = find_on_path(if cfg!(windows) { "npm.cmd" } else { "npm" }) {
         return Some((npm, Vec::new()));
@@ -208,7 +217,11 @@ pub fn is_plugin_binary_installed(plugin_id: &str, dir: &Path) -> (bool, bool) {
             (false, true)
         }
         "lsp-dotnet" => {
-            let exe = if cfg!(windows) { "csharp-ls.exe" } else { "csharp-ls" };
+            let exe = if cfg!(windows) {
+                "csharp-ls.exe"
+            } else {
+                "csharp-ls"
+            };
             if dir.join("bin").join(exe).is_file() {
                 (true, true)
             } else if find_on_path(exe).is_some() {
@@ -253,7 +266,11 @@ pub fn is_plugin_binary_installed(plugin_id: &str, dir: &Path) -> (bool, bool) {
             true,
         ),
         "lsp-clangd" => {
-            let exe = if cfg!(windows) { "clangd.exe" } else { "clangd" };
+            let exe = if cfg!(windows) {
+                "clangd.exe"
+            } else {
+                "clangd"
+            };
             if find_clangd_in(dir).is_some() {
                 (true, true)
             } else if find_on_path(exe).is_some() {
@@ -277,9 +294,7 @@ pub fn resolve_launch(
             let launcher = find_first_matching_file(&dir.join("plugins"), &|name| {
                 name.starts_with("org.eclipse.equinox.launcher_") && name.ends_with(".jar")
             })
-            .or_else(|| {
-                find_on_path(if cfg!(windows) { "jdtls.bat" } else { "jdtls" })
-            });
+            .or_else(|| find_on_path(if cfg!(windows) { "jdtls.bat" } else { "jdtls" }));
             let Some(launcher_path) = launcher else {
                 return Err((
                     "uninstalled".into(),
@@ -305,15 +320,12 @@ pub fn resolve_launch(
                 return Err(("needs_config".into(), detail));
             }
 
-            let jdk_raw = stored
-                .values
-                .get("jdkHome")
-                .cloned()
-                .unwrap_or_default();
+            let jdk_raw = stored.values.get("jdkHome").cloned().unwrap_or_default();
             let (jdk_home, java) = resolve_jdk_paths(&jdk_raw).ok_or_else(|| {
                 (
                     "needs_config".to_string(),
-                    "配置的 JDK 目录无效，请在「设置 → 插件 → Java → 配置」重新指定 JDK 17+ 主目录".to_string(),
+                    "配置的 JDK 目录无效，请在「设置 → 插件 → Java → 配置」重新指定 JDK 17+ 主目录"
+                        .to_string(),
                 )
             })?;
             let jdk_major = probe_java_binary_version(&java)
@@ -417,7 +429,11 @@ pub fn resolve_launch(
             })
         }
         "lsp-dotnet" => {
-            let exe_name = if cfg!(windows) { "csharp-ls.exe" } else { "csharp-ls" };
+            let exe_name = if cfg!(windows) {
+                "csharp-ls.exe"
+            } else {
+                "csharp-ls"
+            };
             let managed_bin = dir.join("bin").join(exe_name);
             let bin = if managed_bin.is_file() {
                 managed_bin
@@ -435,10 +451,20 @@ pub fn resolve_launch(
                 return Err(("needs_config".into(), cfg_eval.summary));
             }
             let mut extra_env = vec![("DOTNET_CLI_TELEMETRY_OPTOUT".into(), "1".into())];
-            if let Some(dr) = stored.values.get("dotnetRoot").map(|s| s.trim()).filter(|s| !s.is_empty()) {
+            if let Some(dr) = stored
+                .values
+                .get("dotnetRoot")
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+            {
                 extra_env.push(("DOTNET_ROOT".into(), dr.to_string()));
             }
-            if let Some(np) = stored.values.get("nugetPackagesDir").map(|s| s.trim()).filter(|s| !s.is_empty()) {
+            if let Some(np) = stored
+                .values
+                .get("nugetPackagesDir")
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+            {
                 extra_env.push(("NUGET_PACKAGES".into(), np.to_string()));
             }
             Ok(ResolvedLaunch {
@@ -450,8 +476,12 @@ pub fn resolve_launch(
             })
         }
         "lsp-web-ts" => {
-            let node = detect_node_binary()
-                .ok_or_else(|| ("degraded".to_string(), "未找到应用私有 Node 运行时，无法启动 TS/JS/Vue 静态分析".to_string()))?;
+            let node = detect_node_binary().ok_or_else(|| {
+                (
+                    "degraded".to_string(),
+                    "未找到应用私有 Node 运行时，无法启动 TS/JS/Vue 静态分析".to_string(),
+                )
+            })?;
             let entry = dir.join("node_modules/@vtsls/language-server/bin/vtsls.js");
             if entry.is_file() {
                 return Ok(ResolvedLaunch {
@@ -477,8 +507,12 @@ pub fn resolve_launch(
             ))
         }
         "lsp-python" => {
-            let node = detect_node_binary()
-                .ok_or_else(|| ("degraded".to_string(), "未找到应用私有 Node 运行时，无法启动 Python 静态分析".to_string()))?;
+            let node = detect_node_binary().ok_or_else(|| {
+                (
+                    "degraded".to_string(),
+                    "未找到应用私有 Node 运行时，无法启动 Python 静态分析".to_string(),
+                )
+            })?;
             let stored = load_stored_config("lsp-python");
             let cfg_eval = evaluate_plugin_config("lsp-python", &stored);
             if !cfg_eval.valid {
@@ -531,8 +565,12 @@ pub fn resolve_launch(
             ))
         }
         "lsp-web-markup" => {
-            let node = detect_node_binary()
-                .ok_or_else(|| ("degraded".to_string(), "未找到应用私有 Node 运行时，无法启动 HTML/CSS 静态分析".to_string()))?;
+            let node = detect_node_binary().ok_or_else(|| {
+                (
+                    "degraded".to_string(),
+                    "未找到应用私有 Node 运行时，无法启动 HTML/CSS 静态分析".to_string(),
+                )
+            })?;
             let entry = dir
                 .join("node_modules/vscode-langservers-extracted/bin/vscode-html-language-server");
             if entry.is_file() {
@@ -550,14 +588,21 @@ pub fn resolve_launch(
             ))
         }
         "lsp-clangd" => {
-            let exe_name = if cfg!(windows) { "clangd.exe" } else { "clangd" };
+            let exe_name = if cfg!(windows) {
+                "clangd.exe"
+            } else {
+                "clangd"
+            };
             let managed_bin = find_clangd_in(&dir);
-            let bin = managed_bin.or_else(|| find_on_path(exe_name)).ok_or_else(|| {
-                (
-                    "uninstalled".to_string(),
-                    "C / C++ 语言分析插件 (clangd) 尚未安装，请在「设置 → 插件」一键安装".to_string(),
-                )
-            })?;
+            let bin = managed_bin
+                .or_else(|| find_on_path(exe_name))
+                .ok_or_else(|| {
+                    (
+                        "uninstalled".to_string(),
+                        "C / C++ 语言分析插件 (clangd) 尚未安装，请在「设置 → 插件」一键安装"
+                            .to_string(),
+                    )
+                })?;
             let stored = load_stored_config("lsp-clangd");
             let cfg_eval = evaluate_plugin_config("lsp-clangd", &stored);
             if !cfg_eval.valid {
@@ -592,12 +637,19 @@ pub fn resolve_launch(
                 settings_ctx: LspLaunchSettingsContext::default(),
             })
         }
-        _ => Err(("unsupported".into(), format!("不支持的语言插件：{plugin_id}"))),
+        _ => Err((
+            "unsupported".into(),
+            format!("不支持的语言插件：{plugin_id}"),
+        )),
     }
 }
 
 fn find_clangd_in(dir: &Path) -> Option<PathBuf> {
-    let exe_name = if cfg!(windows) { "clangd.exe" } else { "clangd" };
+    let exe_name = if cfg!(windows) {
+        "clangd.exe"
+    } else {
+        "clangd"
+    };
     let direct = dir.join("bin").join(exe_name);
     if direct.is_file() {
         return Some(direct);
@@ -619,7 +671,13 @@ fn env_summary_for(spec: &LspPluginSpec, _dir: &Path, cfg_summary: &str) -> Stri
         "lsp-dotnet" => {
             if !cfg_summary.is_empty() && !cfg_summary.starts_with("可选") {
                 cfg_summary.to_string()
-            } else if find_on_path(if cfg!(windows) { "dotnet.exe" } else { "dotnet" }).is_some() {
+            } else if find_on_path(if cfg!(windows) {
+                "dotnet.exe"
+            } else {
+                "dotnet"
+            })
+            .is_some()
+            {
                 "已检测到本机 .NET CLI，仅作静态元数据与反编译读取".into()
             } else {
                 "支持受管 csharp-ls 静态分析，不执行 dotnet run".into()
@@ -688,7 +746,11 @@ fn emit_progress(app: &AppHandle, progress: LspInstallProgress) {
     if let Ok(mut g) = tracker().lock() {
         g.active.insert(
             progress.plugin_id.clone(),
-            (progress.phase.clone(), Some(progress.clone()), String::new()),
+            (
+                progress.phase.clone(),
+                Some(progress.clone()),
+                String::new(),
+            ),
         );
     }
     let _ = app.emit("lsp-plugin-progress", &progress);
@@ -696,7 +758,8 @@ fn emit_progress(app: &AppHandle, progress: LspInstallProgress) {
 
 fn set_install_error(plugin_id: &str, err: String) {
     if let Ok(mut g) = tracker().lock() {
-        g.active.insert(plugin_id.to_string(), ("error".into(), None, err));
+        g.active
+            .insert(plugin_id.to_string(), ("error".into(), None, err));
     }
 }
 
@@ -707,7 +770,10 @@ fn clear_install_tracker(plugin_id: &str) {
 }
 
 /// 受管安装语言分析插件（npm 族走私有 Node + 镜像；GitHub 二进制/归档复用 updater::accelerated_fetch）。
-pub async fn install_plugin(app: AppHandle, plugin_id: String) -> Result<LspPluginRuntimeState, String> {
+pub async fn install_plugin(
+    app: AppHandle,
+    plugin_id: String,
+) -> Result<LspPluginRuntimeState, String> {
     let spec = spec_by_id(&plugin_id).ok_or_else(|| format!("未知语言分析插件：{plugin_id}"))?;
     let dir = plugin_dir(&plugin_id)?;
     let app_clone = app.clone();
@@ -790,16 +856,23 @@ fn install_npm_packages(
     dir: &Path,
     packages: &[&str],
 ) -> Result<(), String> {
-    let node = detect_node_binary()
-        .ok_or_else(|| "未检测到应用私有 Node 运行时，请先在「设置 → SDK 与 CLI」初始化私有 Node".to_string())?;
+    let node = detect_node_binary().ok_or_else(|| {
+        "未检测到应用私有 Node 运行时，请先在「设置 → SDK 与 CLI」初始化私有 Node".to_string()
+    })?;
     let (npm_prog, npm_prefix) = detect_npm_cli(&node)
         .ok_or_else(|| "未找到 npm 入口，无法安装受管语言分析包".to_string())?;
     let pkg_json = dir.join("package.json");
     if !pkg_json.exists() {
-        std::fs::write(&pkg_json, r#"{"name":"nestcraft-lsp-managed","private":true}"#)
-            .map_err(|e| format!("初始化受管 package.json 失败：{e}"))?;
+        std::fs::write(
+            &pkg_json,
+            r#"{"name":"nestcraft-lsp-managed","private":true}"#,
+        )
+        .map_err(|e| format!("初始化受管 package.json 失败：{e}"))?;
     }
-    let registries = ["https://registry.npmmirror.com", "https://registry.npmjs.org"];
+    let registries = [
+        "https://registry.npmmirror.com",
+        "https://registry.npmjs.org",
+    ];
     let mut last_err = String::new();
     for reg in registries {
         emit_progress(
@@ -967,7 +1040,9 @@ fn install_dotnet_tool(app: &AppHandle, plugin_id: &str, dir: &Path) -> Result<(
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x0800_0000);
     }
-    let out = cmd.output().map_err(|e| format!("执行 dotnet tool install 失败：{e}"))?;
+    let out = cmd
+        .output()
+        .map_err(|e| format!("执行 dotnet tool install 失败：{e}"))?;
     if !out.status.success() {
         return Err(format!(
             "安装 csharp-ls 失败：{}",
@@ -981,7 +1056,9 @@ fn extract_zip_safely(zip_path: &Path, dest: &Path) -> Result<(), String> {
     let file = std::fs::File::open(zip_path).map_err(|e| format!("打开压缩包失败：{e}"))?;
     let mut archive = zip::ZipArchive::new(file).map_err(|e| format!("解析压缩包失败：{e}"))?;
     for i in 0..archive.len() {
-        let mut entry = archive.by_index(i).map_err(|e| format!("读取压缩条目失败：{e}"))?;
+        let mut entry = archive
+            .by_index(i)
+            .map_err(|e| format!("读取压缩条目失败：{e}"))?;
         let Some(rel) = entry.enclosed_name().map(|p| p.to_path_buf()) else {
             return Err("压缩包包含非法越界路径，已拒绝解包".into());
         };
@@ -1024,7 +1101,11 @@ pub fn append_java_lombok_agent(launch: &mut ResolvedLaunch, project_root: &Path
         .get("gradleUserHome")
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
-        .or_else(|| std::env::var("GRADLE_USER_HOME").ok().filter(|s| !s.trim().is_empty()));
+        .or_else(|| {
+            std::env::var("GRADLE_USER_HOME")
+                .ok()
+                .filter(|s| !s.trim().is_empty())
+        });
     if let Some(gh) = gradle_home {
         collect_lombok_jars(
             &Path::new(&gh)
@@ -1132,7 +1213,10 @@ fn parse_lombok_version(file_name: &str) -> Option<(u32, u32, u32)> {
         return None;
     }
     let version = &lower["lombok-".len()..lower.len() - 4];
-    let mut parts = version.split(['.', '-']).take(3).map(|p| p.parse::<u32>().ok());
+    let mut parts = version
+        .split(['.', '-'])
+        .take(3)
+        .map(|p| p.parse::<u32>().ok());
     let a = parts.next()??;
     let b = parts.next()??;
     let c = parts.next().flatten().unwrap_or(0);
@@ -1235,19 +1319,33 @@ mod tests {
             .join("service")
             .join("impl");
         std::fs::create_dir_all(&deep).unwrap();
-        std::fs::write(deep.join("PayService.java"), "import lombok.extern.slf4j.Slf4j;\n@Slf4j\nclass PayService {}\n").unwrap();
+        std::fs::write(
+            deep.join("PayService.java"),
+            "import lombok.extern.slf4j.Slf4j;\n@Slf4j\nclass PayService {}\n",
+        )
+        .unwrap();
         assert!(project_uses_lombok(&base));
         let plain = base.join("plain");
         std::fs::create_dir_all(plain.join("src/main/java/com/example/deep/one/two")).unwrap();
-        std::fs::write(plain.join("src/main/java/com/example/deep/one/two/Demo.java"), "class Demo {}\n").unwrap();
+        std::fs::write(
+            plain.join("src/main/java/com/example/deep/one/two/Demo.java"),
+            "class Demo {}\n",
+        )
+        .unwrap();
         assert!(!project_uses_lombok(&plain));
         let _ = std::fs::remove_dir_all(base);
     }
 
     #[test]
     fn lombok_versions_are_parsed_and_checked_against_jdk() {
-        assert_eq!(parse_lombok_version("lombok-1.18.22.jar"), Some((1, 18, 22)));
-        assert_eq!(parse_lombok_version("lombok-1.18.30.jar"), Some((1, 18, 30)));
+        assert_eq!(
+            parse_lombok_version("lombok-1.18.22.jar"),
+            Some((1, 18, 22))
+        );
+        assert_eq!(
+            parse_lombok_version("lombok-1.18.30.jar"),
+            Some((1, 18, 30))
+        );
         assert_eq!(parse_lombok_version("lombok-1.18.22-sources.jar"), None);
         assert_eq!(parse_lombok_version("other-1.0.jar"), None);
         assert!(lombok_version_compatible((1, 18, 22), Some(17)));
@@ -1287,17 +1385,32 @@ mod tests {
         append_java_lombok_agent(&mut launch, &project);
         assert!(!launch.args.iter().any(|a| a.contains("javaagent:")));
         // POM 使用 Lombok 时注入最新且兼容的 agent
-        std::fs::write(project.join("pom.xml"), "<dependency>org.projectlombok:lombok</dependency>").unwrap();
+        std::fs::write(
+            project.join("pom.xml"),
+            "<dependency>org.projectlombok:lombok</dependency>",
+        )
+        .unwrap();
         let mut launch2 = launch.clone();
         // 通过临时 config 环境不易注入仓库路径；直接验证候选扫描与版本函数即可
         let mut found = Vec::new();
-        collect_lombok_jars(&repo.join("org").join("projectlombok").join("lombok"), 3, &mut found);
+        collect_lombok_jars(
+            &repo.join("org").join("projectlombok").join("lombok"),
+            3,
+            &mut found,
+        );
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].1, (1, 18, 22));
         // 已存在 javaagent 时不重复注入
         launch2.args.insert(0, "-javaagent:existing.jar".into());
         append_java_lombok_agent(&mut launch2, &project);
-        assert_eq!(launch2.args.iter().filter(|a| a.contains("javaagent:")).count(), 1);
+        assert_eq!(
+            launch2
+                .args
+                .iter()
+                .filter(|a| a.contains("javaagent:"))
+                .count(),
+            1
+        );
         let _ = std::fs::remove_dir_all(base);
     }
 }

@@ -258,8 +258,9 @@ fn fetch_weather_unlocked(force_refresh: bool) -> Result<WeatherResult, String> 
     let (city, lat, lon) = match locate(&agent) {
         Ok(v) => v,
         Err(loc_err) => {
-            let fallback =
-                crate::db::with_read_conn(|conn| Ok(cached_weather(conn, Some("定位失败 · 上次位置".into()))))?;
+            let fallback = crate::db::with_read_conn(|conn| {
+                Ok(cached_weather(conn, Some("定位失败 · 上次位置".into())))
+            })?;
             return Ok(match fallback {
                 Some(w) => WeatherResult::Ok { weather: w },
                 None => WeatherResult::Unavailable { reason: loc_err },
@@ -290,8 +291,9 @@ fn fetch_weather_unlocked(force_refresh: bool) -> Result<WeatherResult, String> 
             Ok(WeatherResult::Ok { weather })
         }
         Err(fetch_err) => {
-            let fallback =
-                crate::db::with_read_conn(|conn| Ok(cached_weather(conn, Some("更新失败".into()))))?;
+            let fallback = crate::db::with_read_conn(|conn| {
+                Ok(cached_weather(conn, Some("更新失败".into())))
+            })?;
             Ok(match fallback {
                 Some(w) => WeatherResult::Ok { weather: w },
                 None => WeatherResult::Unavailable { reason: fetch_err },

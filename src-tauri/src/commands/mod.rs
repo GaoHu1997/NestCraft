@@ -4,7 +4,6 @@ pub mod ai_tools;
 pub mod capabilities;
 pub mod database;
 // CR-216：数据库设计模型（一表一模型）持久化与只读查询，不写项目 docs/DB 文件。
-pub mod design_model;
 pub mod chat;
 pub mod chat_binding;
 pub mod chat_checkpoints;
@@ -12,6 +11,7 @@ pub(crate) mod chat_recovery;
 pub(crate) mod chat_worktree;
 pub(crate) mod cli_retry;
 pub mod demo_seed;
+pub mod design_model;
 pub mod dispatch;
 pub mod examples_seed;
 pub mod execution;
@@ -27,12 +27,12 @@ pub mod orchestration;
 pub mod client_identity;
 pub mod fs;
 // CR-195：AI 工作台侧栏文件管理只读文件命令（有界目录列举与只读预览）
-pub mod workbench_files;
 pub mod general;
 pub mod gitcmd;
 pub mod gitconfig;
 pub mod kb_index;
 pub mod knowledge;
+pub mod workbench_files;
 // CR-160：编码区通用静态只读 LSP 宿主与 6 大语言分析插件
 pub mod lsp;
 // CR-092：个人记忆层（数据访问 / 业务 / 工具与命令）

@@ -1492,35 +1492,77 @@ fn continue_from_failure_reuses_succeeded_nodes_and_reruns_only_failed_and_block
     finish(&c, &id, "a", "failed", "第一次失败");
     let failed = run::advance(&c, "p", &id).unwrap();
     assert_eq!(failed.summary.status, "failed");
-    let before_start = failed.nodes.iter().find(|n| n.node_id == "start").unwrap().id.clone();
+    let before_start = failed
+        .nodes
+        .iter()
+        .find(|n| n.node_id == "start")
+        .unwrap()
+        .id
+        .clone();
     let before_b = failed.nodes.iter().find(|n| n.node_id == "b").unwrap();
     assert_eq!(before_b.status, "blocked");
     assert_eq!(before_b.attempt, 1);
-    let resumed = run::continue_run(&c, "p", &id, &[]).map(|_| run::get(&c, "p", &id).unwrap()).unwrap();
+    let resumed = run::continue_run(&c, "p", &id, &[])
+        .map(|_| run::get(&c, "p", &id).unwrap())
+        .unwrap();
     assert_eq!(resumed.summary.status, "running");
     let start = resumed.nodes.iter().find(|n| n.node_id == "start").unwrap();
     assert_eq!(start.id, before_start);
     assert_eq!((start.status.as_str(), start.attempt), ("succeeded", 1));
     for node_id in ["a", "b", "end"] {
         let node = resumed.nodes.iter().find(|n| n.node_id == node_id).unwrap();
-        assert_eq!((node.status.as_str(), node.attempt), ("pending", 2), "node {node_id}");
+        assert_eq!(
+            (node.status.as_str(), node.attempt),
+            ("pending", 2),
+            "node {node_id}"
+        );
     }
     assert!(resumed
         .history
         .iter()
         .any(|n| n.node_id == "a" && n.status == "failed" && n.attempt == 1));
     let next = run::advance(&c, "p", &id).unwrap();
-    assert_eq!(next.nodes.iter().find(|n| n.node_id == "a").unwrap().status, "ready");
-    assert_eq!(next.nodes.iter().find(|n| n.node_id == "b").unwrap().status, "pending");
+    assert_eq!(
+        next.nodes.iter().find(|n| n.node_id == "a").unwrap().status,
+        "ready"
+    );
+    assert_eq!(
+        next.nodes.iter().find(|n| n.node_id == "b").unwrap().status,
+        "pending"
+    );
     finish(&c, &id, "a", "succeeded", "第二次成功");
     let next = run::advance(&c, "p", &id).unwrap();
-    assert_eq!(next.nodes.iter().find(|n| n.node_id == "b").unwrap().status, "ready");
+    assert_eq!(
+        next.nodes.iter().find(|n| n.node_id == "b").unwrap().status,
+        "ready"
+    );
     finish(&c, &id, "b", "succeeded", "下游成功");
     let done = run::advance(&c, "p", &id).unwrap();
     assert_eq!(done.summary.status, "succeeded");
-    assert_eq!(done.nodes.iter().find(|n| n.node_id == "start").unwrap().attempt, 1);
-    assert_eq!(done.nodes.iter().find(|n| n.node_id == "a").unwrap().attempt, 2);
-    assert_eq!(done.nodes.iter().find(|n| n.node_id == "b").unwrap().attempt, 2);
+    assert_eq!(
+        done.nodes
+            .iter()
+            .find(|n| n.node_id == "start")
+            .unwrap()
+            .attempt,
+        1
+    );
+    assert_eq!(
+        done.nodes
+            .iter()
+            .find(|n| n.node_id == "a")
+            .unwrap()
+            .attempt,
+        2
+    );
+    assert_eq!(
+        done.nodes
+            .iter()
+            .find(|n| n.node_id == "b")
+            .unwrap()
+            .attempt,
+        2
+    );
 }
 
 #[test]
@@ -1529,7 +1571,9 @@ fn continue_from_failure_rejects_runs_without_failed_nodes_or_active_runs() {
     let f = publish(&c, chain(), "无可续跑节点");
     let id = run::create(&c, "p", &f.summary.id, "manual", None, json!({})).unwrap();
     run::advance(&c, "p", &id).unwrap();
-    assert!(run::continue_run(&c, "p", &id, &[]).unwrap_err().contains("请等运行停止后"));
+    assert!(run::continue_run(&c, "p", &id, &[])
+        .unwrap_err()
+        .contains("请等运行停止后"));
     finish(&c, &id, "a", "succeeded", "成功");
     let r = run::advance(&c, "p", &id).unwrap();
     finish(&c, &id, "b", "succeeded", "成功");
@@ -1658,18 +1702,34 @@ fn cr227_light_run_detail_omits_heavy_fields_and_node_get_reads_one_attempt() {
         ],
     )
     .unwrap();
-    store::event(&c, "p", None, Some(&rid), None, "fixture_event", json!({"kind":"test"}))
-        .unwrap();
+    store::event(
+        &c,
+        "p",
+        None,
+        Some(&rid),
+        None,
+        "fixture_event",
+        json!({"kind":"test"}),
+    )
+    .unwrap();
 
     let full = run::get(&c, "p", &rid).unwrap();
-    let full_work = full.nodes.iter().find(|node| node.node_id == "work").unwrap();
+    let full_work = full
+        .nodes
+        .iter()
+        .find(|node| node.node_id == "work")
+        .unwrap();
     assert_eq!(full_work.output.as_deref(), Some("完整输出正文"));
     assert_eq!(full_work.input.as_deref(), Some("输入正文"));
     assert!(full_work.artifact.is_some());
     assert!(!full.events.is_empty());
 
     let light = run::get_light(&c, "p", &rid).unwrap();
-    let light_work = light.nodes.iter().find(|node| node.node_id == "work").unwrap();
+    let light_work = light
+        .nodes
+        .iter()
+        .find(|node| node.node_id == "work")
+        .unwrap();
     assert!(light_work.output.is_none());
     assert!(light_work.input.is_none());
     assert!(light_work.artifact.is_none());
@@ -1689,7 +1749,10 @@ fn cr227_light_run_detail_omits_heavy_fields_and_node_get_reads_one_attempt() {
 
     // 轻量投影函数与轻量读取字段一致。
     let trimmed = run::lighten(full.clone());
-    assert!(trimmed.nodes.iter().all(|node| node.output.is_none() && node.artifact.is_none() && node.review.is_none()));
+    assert!(trimmed
+        .nodes
+        .iter()
+        .all(|node| node.output.is_none() && node.artifact.is_none() && node.review.is_none()));
     assert!(trimmed.events.is_empty());
     assert_eq!(trimmed.summary.id, full.summary.id);
 }

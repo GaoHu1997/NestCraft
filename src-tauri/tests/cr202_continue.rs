@@ -105,11 +105,7 @@ fn continue_from_failure_reuses_succeeded_nodes_and_reruns_only_failed_and_block
     assert_eq!(start.id, before_start);
     assert_eq!((start.status.as_str(), start.attempt), ("succeeded", 1));
     for node_id in ["a", "b", "end"] {
-        let node = resumed
-            .nodes
-            .iter()
-            .find(|n| n.node_id == node_id)
-            .unwrap();
+        let node = resumed.nodes.iter().find(|n| n.node_id == node_id).unwrap();
         assert_eq!(
             (node.status.as_str(), node.attempt),
             ("pending", 2),
@@ -140,15 +136,27 @@ fn continue_from_failure_reuses_succeeded_nodes_and_reruns_only_failed_and_block
     let done = run::advance(&c, "p", &id).unwrap();
     assert_eq!(done.summary.status, "succeeded");
     assert_eq!(
-        done.nodes.iter().find(|n| n.node_id == "start").unwrap().attempt,
+        done.nodes
+            .iter()
+            .find(|n| n.node_id == "start")
+            .unwrap()
+            .attempt,
         1
     );
     assert_eq!(
-        done.nodes.iter().find(|n| n.node_id == "a").unwrap().attempt,
+        done.nodes
+            .iter()
+            .find(|n| n.node_id == "a")
+            .unwrap()
+            .attempt,
         2
     );
     assert_eq!(
-        done.nodes.iter().find(|n| n.node_id == "b").unwrap().attempt,
+        done.nodes
+            .iter()
+            .find(|n| n.node_id == "b")
+            .unwrap()
+            .attempt,
         2
     );
 }

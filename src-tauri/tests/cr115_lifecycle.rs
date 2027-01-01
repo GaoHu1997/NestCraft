@@ -22,11 +22,18 @@ async fn story129_failure_diagnostic_keeps_exit_and_never_persists_stderr() {
     assert_eq!(rows[0].status, "failed");
     assert_no_stderr(&rows, &f.events.lock().unwrap());
     let files: Vec<_> = std::fs::read_dir(f.root.join("logs/subagents"))
-        .unwrap().map(|entry| entry.unwrap().path()).collect();
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
     assert_eq!(files.len(), 1);
     let text = std::fs::read_to_string(&files[0]).unwrap();
     assert!(text.len() < 2048);
-    for private in ["PRIVATE_STDERR", "CR115_TEST_SECRET_NEVER_RETURN", "私有正文", "--private-example"] {
+    for private in [
+        "PRIVATE_STDERR",
+        "CR115_TEST_SECRET_NEVER_RETURN",
+        "私有正文",
+        "--private-example",
+    ] {
         assert!(!text.contains(private), "不允许原始stderr落盘");
     }
     let record: Value = serde_json::from_str(&text).unwrap();
@@ -52,13 +59,21 @@ async fn story129_exit_before_reading_stdin_still_produces_diagnostic() {
         conn.execute("INSERT INTO model(id,providerId,modelId,displayName,createdAt) VALUES('early','cr115-provider','cr115-early-exit','early',1)", []).unwrap();
     }
     let task = "大".repeat(15_000);
-    let agent = spawn_cli_subagent(&f.ctx, &f.session,
+    let agent = spawn_cli_subagent(
+        &f.ctx,
+        &f.session,
         &json!({"cli":"claude","model":"cr115-early-exit","task":task}),
-        &f.channel, &abort, None).unwrap();
+        &f.channel,
+        &abort,
+        None,
+    )
+    .unwrap();
     let rows = f.done(&abort).await;
     assert_eq!(rows[0].status, "failed");
     let files: Vec<_> = std::fs::read_dir(f.root.join("logs/subagents"))
-        .unwrap().map(|entry| entry.unwrap().path()).collect();
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
     assert_eq!(files.len(), 1);
     let text = std::fs::read_to_string(&files[0]).unwrap();
     assert!(!text.contains("PRIVATE_STDERR"));
@@ -88,14 +103,25 @@ async fn subagent_protocol_accepts_large_events_without_losing_completion() {
     }
     let events = f.events.lock().unwrap();
     for agent in &agents {
-        let run: Vec<_> = events.iter().filter(|event| event["id"] == agent.id).collect();
+        let run: Vec<_> = events
+            .iter()
+            .filter(|event| event["id"] == agent.id)
+            .collect();
         assert!(!run.is_empty());
         assert!(run.iter().all(|event| {
-            event.get("content").and_then(Value::as_str).map_or(true, |text| text.chars().count() <= 20_010)
-                && event.get("toolInput").and_then(Value::as_str).map_or(true, |text| text.chars().count() <= 800)
+            event
+                .get("content")
+                .and_then(Value::as_str)
+                .map_or(true, |text| text.chars().count() <= 20_010)
+                && event
+                    .get("toolInput")
+                    .and_then(Value::as_str)
+                    .map_or(true, |text| text.chars().count() <= 800)
         }));
     }
-    assert!(!serde_json::to_string(&*events).unwrap().contains(&"x".repeat(801)));
+    assert!(!serde_json::to_string(&*events)
+        .unwrap()
+        .contains(&"x".repeat(801)));
 }
 
 #[tokio::test]
@@ -105,28 +131,49 @@ async fn story129_permissions_reach_cli_without_implicit_elevation() {
     {
         let guard = db::conn().unwrap();
         let conn = guard.as_ref().unwrap();
-        conn.execute("UPDATE session SET permissionMode='platform:full' WHERE id=?1", [&f.session]).unwrap();
+        conn.execute(
+            "UPDATE session SET permissionMode='platform:full' WHERE id=?1",
+            [&f.session],
+        )
+        .unwrap();
         conn.execute("INSERT OR REPLACE INTO setting_default(scope,key,value,updatedAt) VALUES('global','cli.preferences.claude',?1,1)",
             [json!({"permission":"auto"}).to_string()]).unwrap();
     }
     let inherited = f.spawn("claude", "label=inherited", &abort);
-    let explicit = spawn_cli_subagent(&f.ctx, &f.session,
+    let explicit = spawn_cli_subagent(
+        &f.ctx,
+        &f.session,
         &json!({"cli":"claude","task":"label=explicit","permission":"default"}),
-        &f.channel, &abort, None).unwrap();
-    assert!(spawn_cli_subagent(&f.ctx, &f.session,
+        &f.channel,
+        &abort,
+        None,
+    )
+    .unwrap();
+    assert!(spawn_cli_subagent(
+        &f.ctx,
+        &f.session,
         &json!({"cli":"claude","task":"label=denied","permission":"full"}),
-        &f.channel, &abort, None).is_err());
+        &f.channel,
+        &abort,
+        None
+    )
+    .is_err());
     let rows = f.done(&abort).await;
     assert_eq!(rows.len(), 2);
     for row in &rows {
         assert_eq!(row.status, "completed", "{}", row.output);
-        let expected = if row.id == inherited.id { "--permission-mode auto" } else {
+        let expected = if row.id == inherited.id {
+            "--permission-mode auto"
+        } else {
             assert_eq!(row.id, explicit.id);
             "--permission-mode default"
         };
         assert!(row.output.contains(expected), "{}", row.output);
     }
-    assert!(!f.root.join("logs/subagents").exists(), "成功不能产生失败诊断");
+    assert!(
+        !f.root.join("logs/subagents").exists(),
+        "成功不能产生失败诊断"
+    );
 }
 
 #[tokio::test]

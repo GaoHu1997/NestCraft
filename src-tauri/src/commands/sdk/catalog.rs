@@ -70,10 +70,8 @@ const GROK_SURFACES: &[ExecutorSurface] = &[
     ExecutorSurface::Orchestration,
 ];
 /// CR-176：平台主代理的 subagent 入口开放全部已启用执行器；其它受限入口仍不开放。
-const CHAT_AND_SUBAGENT: &[ExecutorSurface] = &[
-    ExecutorSurface::OrdinaryChat,
-    ExecutorSurface::Subagent,
-];
+const CHAT_AND_SUBAGENT: &[ExecutorSurface] =
+    &[ExecutorSurface::OrdinaryChat, ExecutorSurface::Subagent];
 
 const fn npm_channel(package: &'static str, url: &'static str) -> InstallChannel {
     InstallChannel {
@@ -755,9 +753,8 @@ async fn detect_instance(record: &InstanceRecord, root: &Path) -> Result<Executo
         return Err("entryChangedDuringDetection".into());
     }
     // CR-162：展示和持久化路径必须是普通绝对路径，不得带 \\?\ 或 //?/ 前缀。
-    let path = crate::util::normalize_display_path_str(
-        entry.to_str().ok_or("entryEncodingUnsupported")?,
-    );
+    let path =
+        crate::util::normalize_display_path_str(entry.to_str().ok_or("entryEncodingUnsupported")?);
     let node_path = if script.is_some() {
         Some(crate::util::normalize_display_path_str(
             program.to_str().ok_or("entryEncodingUnsupported")?,

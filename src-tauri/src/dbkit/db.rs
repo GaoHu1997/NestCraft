@@ -12,12 +12,20 @@ use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
 use sqlx::{Column, Executor, Row, TypeInfo};
 
-use crate::dbkit::models::{DbKind, Protocol, ConnectionConfig, ConnectionRequest};
-#[path = "connection_runtime.rs"] pub mod runtime;
-#[path = "sqlx_runtime.rs"] mod sqlx_runtime;
-#[path = "db_resource.rs"] mod db_resource;
-pub use db_resource::{open_prepared, shutdown_db, shutdown_owned, take_with_derived, derive_mysql, derive_pg};
-pub struct OpenedConnection { pub db: Db, pub tunnel: Option<crate::dbkit::ssh_tunnel::SshTunnel> }
+use crate::dbkit::models::{ConnectionConfig, ConnectionRequest, DbKind, Protocol};
+#[path = "db_resource.rs"]
+mod db_resource;
+#[path = "connection_runtime.rs"]
+pub mod runtime;
+#[path = "sqlx_runtime.rs"]
+mod sqlx_runtime;
+pub use db_resource::{
+    derive_mysql, derive_pg, open_prepared, shutdown_db, shutdown_owned, take_with_derived,
+};
+pub struct OpenedConnection {
+    pub db: Db,
+    pub tunnel: Option<crate::dbkit::ssh_tunnel::SshTunnel>,
+}
 
 /// 一个活跃的数据库连接。
 pub enum Db {
@@ -89,7 +97,9 @@ fn sqlite_file(req: &ConnectionRequest) -> Result<String> {
 pub async fn open(req: &ConnectionRequest) -> Result<Db> {
     // Archery 不能通过篡改 params 绕过查询网关、改走自定义 JDBC/ODBC。
     if req.kind.id() == "archery" {
-        return Ok(Db::Http(crate::dbkit::http_db::HttpDb::connect(req.kind.clone(), req).await?));
+        return Ok(Db::Http(
+            crate::dbkit::http_db::HttpDb::connect(req.kind.clone(), req).await?,
+        ));
     }
     // Explicit structured JDBC/ODBC bindings are authoritative and are not SSH key-value parameters.
     // Native SQLx transports retain the tunnel in every physical pool, never in a global keepalive vector.
@@ -98,14 +108,26 @@ pub async fn open(req: &ConnectionRequest) -> Result<Db> {
     // identity which has no product catalog row. Resolve/validate the saved driver
     // before planned-kind rejection; a missing driver or Java failure cannot
     // silently become a native connection. Never feed a validated driver binding to SSH parsing.
-    if req.params.trim().starts_with(crate::dbkit::driver_manager::PARAMS_PREFIX) {
+    if req
+        .params
+        .trim()
+        .starts_with(crate::dbkit::driver_manager::PARAMS_PREFIX)
+    {
         if let Some(res) = crate::dbkit::driver_manager::resolve_driver(req)? {
             // DriverResolution has a nonempty URL only for an explicitly saved,
             // fully validated JDBC definition; ODBC resolutions have no URL.
             if !res.url.is_empty() {
-                let jdbc = crate::dbkit::jdbc_db::JdbcDb::connect(req, &res.target, &res.url, &res.driver_class)
-                    .await.with_context(|| format!("无法通过 JDBC 连接到 {} 服务器", req.kind.label()))?;
-                return Ok(Db::Http(crate::dbkit::http_db::HttpDb::from_adapter(req, Box::new(jdbc)).await?));
+                let jdbc = crate::dbkit::jdbc_db::JdbcDb::connect(
+                    req,
+                    &res.target,
+                    &res.url,
+                    &res.driver_class,
+                )
+                .await
+                .with_context(|| format!("无法通过 JDBC 连接到 {} 服务器", req.kind.label()))?;
+                return Ok(Db::Http(
+                    crate::dbkit::http_db::HttpDb::from_adapter(req, Box::new(jdbc)).await?,
+                ));
             }
         }
         // A deliberately selected non-JDBC binding must not fall through to SQLx
@@ -118,10 +140,7 @@ pub async fn open(req: &ConnectionRequest) -> Result<Db> {
         return Err(anyhow!(
             "{} 的适配器尚未提供（{}）",
             req.kind.label(),
-            req.kind
-                .meta()
-                .map(|m| m.note)
-                .unwrap_or("该类型暂未支持")
+            req.kind.meta().map(|m| m.note).unwrap_or("该类型暂未支持")
         ));
     }
     // New driver-free REST defaults retain every explicit legacy JDBC/ODBC binding.
@@ -180,25 +199,37 @@ pub async fn open(req: &ConnectionRequest) -> Result<Db> {
 }
 
 /// 保存连接的权威策略；连接握手/池等待/SQLite 锁等待与 SQL 执行预算独立。
-pub async fn open_saved(req: &ConnectionRequest, read_only: bool, settings: &crate::dbkit::models::AppSettings) -> Result<Db> {
+pub async fn open_saved(
+    req: &ConnectionRequest,
+    read_only: bool,
+    settings: &crate::dbkit::models::AppSettings,
+) -> Result<Db> {
     db_resource::open_saved_legacy(req, read_only, settings).await
 }
 
 pub(crate) fn explicit_legacy_binding(params: &str) -> bool {
     let raw = params.trim();
-    raw.starts_with("@navkit-driver:") || raw.starts_with("@navkit-driver-version:")
-        || (!raw.starts_with('{') && raw.split(';').any(|part| part.split_once('=').is_some_and(|(key, _)| {
-            matches!(key.trim().to_ascii_lowercase().as_str(), "driver" | "dsn")
-        })))
+    raw.starts_with("@navkit-driver:")
+        || raw.starts_with("@navkit-driver-version:")
+        || (!raw.starts_with('{')
+            && raw.split(';').any(|part| {
+                part.split_once('=').is_some_and(|(key, _)| {
+                    matches!(key.trim().to_ascii_lowercase().as_str(), "driver" | "dsn")
+                })
+            }))
 }
 
 async fn open_odbc_or_jdbc(req: &ConnectionRequest) -> Result<Db> {
     // Explicit custom bindings or a fully verified product-specific managed JDBC.
     // No generic compatibility guessing and no fallback after a managed failure.
     if let Some(res) = crate::dbkit::driver_manager::resolve_jdbc_driver(req)? {
-        let jdbc = crate::dbkit::jdbc_db::JdbcDb::connect(req, &res.target, &res.url, &res.driver_class)
-            .await.with_context(|| format!("无法通过 JDBC 连接到 {} 服务器", req.kind.label()))?;
-        return Ok(Db::Http(crate::dbkit::http_db::HttpDb::from_adapter(req, Box::new(jdbc)).await?));
+        let jdbc =
+            crate::dbkit::jdbc_db::JdbcDb::connect(req, &res.target, &res.url, &res.driver_class)
+                .await
+                .with_context(|| format!("无法通过 JDBC 连接到 {} 服务器", req.kind.label()))?;
+        return Ok(Db::Http(
+            crate::dbkit::http_db::HttpDb::from_adapter(req, Box::new(jdbc)).await?,
+        ));
     }
     let odb = crate::dbkit::odbc_db::OdbcDb::connect(req.kind.clone(), req)
         .with_context(|| format!("无法连接到 {} 服务器", req.kind.label()))?;
@@ -219,15 +250,20 @@ async fn open_odbc_or_jdbc(req: &ConnectionRequest) -> Result<Db> {
 macro_rules! scalar_text_common {
     ($pool:expr, $sql:expr) => {{
         let text = crate::dbkit::sql_history::query_scalar::<_, Option<String>>($sql)
-            .fetch_optional($pool).await;
+            .fetch_optional($pool)
+            .await;
         match text {
             Ok(value) => Ok(value.flatten()),
             Err(text_error) => {
                 let signed = crate::dbkit::sql_history::query_scalar::<_, Option<i64>>($sql)
-                    .fetch_optional($pool).await;
-                if let Ok(value) = signed { return Ok(value.flatten().map(|v| v.to_string())); }
+                    .fetch_optional($pool)
+                    .await;
+                if let Ok(value) = signed {
+                    return Ok(value.flatten().map(|v| v.to_string()));
+                }
                 let float = crate::dbkit::sql_history::query_scalar::<_, Option<f64>>($sql)
-                    .fetch_optional($pool).await;
+                    .fetch_optional($pool)
+                    .await;
                 match float {
                     Ok(value) => Ok(value.flatten().map(|v| v.to_string())),
                     Err(_) => Err(text_error.into()),
@@ -241,18 +277,26 @@ macro_rules! scalar_text_common {
 macro_rules! scalar_text_unsigned {
     ($pool:expr, $sql:expr) => {{
         let text = crate::dbkit::sql_history::query_scalar::<_, Option<String>>($sql)
-            .fetch_optional($pool).await;
+            .fetch_optional($pool)
+            .await;
         match text {
             Ok(value) => Ok(value.flatten()),
             Err(text_error) => {
                 let unsigned = crate::dbkit::sql_history::query_scalar::<_, Option<u64>>($sql)
-                    .fetch_optional($pool).await;
-                if let Ok(value) = unsigned { return Ok(value.flatten().map(|v| v.to_string())); }
+                    .fetch_optional($pool)
+                    .await;
+                if let Ok(value) = unsigned {
+                    return Ok(value.flatten().map(|v| v.to_string()));
+                }
                 let signed = crate::dbkit::sql_history::query_scalar::<_, Option<i64>>($sql)
-                    .fetch_optional($pool).await;
-                if let Ok(value) = signed { return Ok(value.flatten().map(|v| v.to_string())); }
+                    .fetch_optional($pool)
+                    .await;
+                if let Ok(value) = signed {
+                    return Ok(value.flatten().map(|v| v.to_string()));
+                }
                 let float = crate::dbkit::sql_history::query_scalar::<_, Option<f64>>($sql)
-                    .fetch_optional($pool).await;
+                    .fetch_optional($pool)
+                    .await;
                 match float {
                     Ok(value) => Ok(value.flatten().map(|v| v.to_string())),
                     Err(_) => Err(text_error.into()),
@@ -264,58 +308,55 @@ macro_rules! scalar_text_unsigned {
 
 impl Db {
     /// 通用文本行查询（ClickHouse / ODBC / SQL Server 用；sqlx 变体不支持）。
-    pub async fn generic_rows(
-        &self,
-        sql: &str,
-    ) -> Result<(Vec<String>, Vec<Vec<Option<String>>>)> {
-    let __sql_history_context = crate::dbkit::sql_history::db_context(self);
-    crate::dbkit::sql_history::scope(__sql_history_context, async {
-        match self {
-            Db::ClickHouse(c) => {
-                let r = c.query_rows(sql).await?;
-                Ok((r.columns, r.rows))
+    pub async fn generic_rows(&self, sql: &str) -> Result<(Vec<String>, Vec<Vec<Option<String>>>)> {
+        let __sql_history_context = crate::dbkit::sql_history::db_context(self);
+        crate::dbkit::sql_history::scope(__sql_history_context, async {
+            match self {
+                Db::ClickHouse(c) => {
+                    let r = c.query_rows(sql).await?;
+                    Ok((r.columns, r.rows))
+                }
+                Db::Odbc(o) => {
+                    let r = o.query_rows(sql).await?;
+                    Ok((r.columns, r.rows))
+                }
+                Db::Mssql(c) => {
+                    let r = c.query_rows(sql).await?;
+                    Ok((r.columns, r.rows))
+                }
+                _ => Err(anyhow!("该连接类型不支持通用查询")),
             }
-            Db::Odbc(o) => {
-                let r = o.query_rows(sql).await?;
-                Ok((r.columns, r.rows))
-            }
-            Db::Mssql(c) => {
-                let r = c.query_rows(sql).await?;
-                Ok((r.columns, r.rows))
-            }
-            _ => Err(anyhow!("该连接类型不支持通用查询")),
-        }
-    
-    }).await
-}
+        })
+        .await
+    }
 
     /// 通用语句执行（ClickHouse / ODBC / SQL Server 用）。
     pub async fn generic_exec(&self, sql: &str) -> Result<u64> {
-    let __sql_history_context = crate::dbkit::sql_history::db_context(self);
-    crate::dbkit::sql_history::scope(__sql_history_context, async {
-        match self {
-            Db::ClickHouse(c) => c.execute(sql).await,
-            Db::Odbc(o) => o.execute(sql).await,
-            Db::Mssql(c) => c.execute(sql).await,
-            _ => Err(anyhow!("该连接类型不支持通用执行")),
-        }
-    
-    }).await
-}
+        let __sql_history_context = crate::dbkit::sql_history::db_context(self);
+        crate::dbkit::sql_history::scope(__sql_history_context, async {
+            match self {
+                Db::ClickHouse(c) => c.execute(sql).await,
+                Db::Odbc(o) => o.execute(sql).await,
+                Db::Mssql(c) => c.execute(sql).await,
+                _ => Err(anyhow!("该连接类型不支持通用执行")),
+            }
+        })
+        .await
+    }
 
     /// 单值查询（ClickHouse / ODBC / SQL Server 用）。
     pub async fn generic_scalar(&self, sql: &str) -> Result<Option<String>> {
-    let __sql_history_context = crate::dbkit::sql_history::db_context(self);
-    crate::dbkit::sql_history::scope(__sql_history_context, async {
-        match self {
-            Db::ClickHouse(c) => c.scalar(sql).await,
-            Db::Odbc(o) => o.scalar(sql).await,
-            Db::Mssql(c) => c.scalar(sql).await,
-            _ => Err(anyhow!("该连接类型不支持单值查询")),
-        }
-
-    }).await
-}
+        let __sql_history_context = crate::dbkit::sql_history::db_context(self);
+        crate::dbkit::sql_history::scope(__sql_history_context, async {
+            match self {
+                Db::ClickHouse(c) => c.scalar(sql).await,
+                Db::Odbc(o) => o.scalar(sql).await,
+                Db::Mssql(c) => c.scalar(sql).await,
+                _ => Err(anyhow!("该连接类型不支持单值查询")),
+            }
+        })
+        .await
+    }
 
     /// SQL 型连接的标量查询：返回首个单元格文本，空结果返回 `None`。
     ///
@@ -328,21 +369,19 @@ impl Db {
     /// 保持“标量统一为字符串”的契约。全部失败时返回第一次（文本）解码错误，
     /// 不吞掉真实原因。
     pub async fn sql_scalar(&self, sql: &str) -> Result<Option<String>> {
-    let __sql_history_context = crate::dbkit::sql_history::db_context(self);
-    crate::dbkit::sql_history::scope(__sql_history_context, async {
-        match self {
-            Db::Sqlite(pool) => scalar_text_unsigned!(pool, sql),
-            Db::Mysql(pool) => scalar_text_unsigned!(pool, sql),
-            Db::Postgres(pool) => scalar_text_common!(pool, sql),
-            Db::ClickHouse(_) | Db::Odbc(_) | Db::Mssql(_) => self.generic_scalar(sql).await,
-            _ => Err(anyhow!("该连接类型不支持标量查询")),
-        }
-
-    }).await
+        let __sql_history_context = crate::dbkit::sql_history::db_context(self);
+        crate::dbkit::sql_history::scope(__sql_history_context, async {
+            match self {
+                Db::Sqlite(pool) => scalar_text_unsigned!(pool, sql),
+                Db::Mysql(pool) => scalar_text_unsigned!(pool, sql),
+                Db::Postgres(pool) => scalar_text_common!(pool, sql),
+                Db::ClickHouse(_) | Db::Odbc(_) | Db::Mssql(_) => self.generic_scalar(sql).await,
+                _ => Err(anyhow!("该连接类型不支持标量查询")),
+            }
+        })
+        .await
+    }
 }
-}
-
-
 
 /// 由已保存的连接配置构造请求。
 pub fn request_from_config(cfg: &ConnectionConfig, password: &str) -> ConnectionRequest {
@@ -421,7 +460,8 @@ pub fn quote_ident(kind: &DbKind, name: &str) -> String {
         // Redis / MongoDB / HTTP 类不走 SQL 标识符；ODBC 按方言退化
         crate::dbkit::models::Protocol::Redis
         | crate::dbkit::models::Protocol::Mongo
-        | crate::dbkit::models::Protocol::Http | crate::dbkit::models::Protocol::Native => format!("\"{}\"", name.replace('"', "\"\"")),
+        | crate::dbkit::models::Protocol::Http
+        | crate::dbkit::models::Protocol::Native => format!("\"{}\"", name.replace('"', "\"\"")),
         crate::dbkit::models::Protocol::Odbc => match kind.id() {
             "hive" | "inceptor" | "argodb" => format!("`{}`", name.replace('`', "``")),
             "mysql" => format!("`{}`", name.replace('`', "``")),
@@ -462,10 +502,11 @@ pub fn qualified(kind: &DbKind, schema: &str, table: &str) -> String {
     }
 }
 
-
 /// 服务端是否为 TiDB 这类“MySQL 语法兼容、部分功能只做 noop 占位”的方言。
 fn mysql_noop_dialect(version: &str, comment: &str) -> bool {
-    format!("{version} {comment}").to_ascii_lowercase().contains("tidb")
+    format!("{version} {comment}")
+        .to_ascii_lowercase()
+        .contains("tidb")
 }
 
 /// TiDB 的只读事务语法只是 noop 兼容占位（默认未开启 `tidb_enable_noop_functions`），
@@ -487,7 +528,10 @@ pub fn mysql_noop_lock_unsupported(version: &str, comment: &str) -> bool {
 /// B/MYSQL 模式下标识符用反引号、`||` 可能被当作逻辑 OR，与 PostgreSQL 语义不同；
 /// 按 PG 语义生成并执行的 SQL（引号、拼接）在这类库里会出错，必须先识别再决定是否允许。
 pub fn pg_mysql_compat_mode(mode: &str) -> bool {
-    matches!(mode.trim().to_ascii_uppercase().as_str(), "B" | "M" | "MYSQL")
+    matches!(
+        mode.trim().to_ascii_uppercase().as_str(),
+        "B" | "M" | "MYSQL"
+    )
 }
 
 /// 用列名 + 类型构造 ResultColumn。
@@ -522,7 +566,7 @@ fn empty_set(names: Vec<String>, types: Vec<String>) -> crate::dbkit::models::Re
 
 /// SQLite 空结果集兜底：PRAGMA 无 describe，直接空列。
 async fn sqlite_describe(pool: &sqlx::SqlitePool, sql: &str) -> (Vec<String>, Vec<String>) {
-    match crate::dbkit::sql_history::describe(pool,sql).await {
+    match crate::dbkit::sql_history::describe(pool, sql).await {
         Ok(d) => (
             d.columns().iter().map(|c| c.name().to_string()).collect(),
             d.columns()
@@ -538,7 +582,7 @@ async fn mysql_describe(
     conn: &mut sqlx::mysql::MySqlConnection,
     sql: &str,
 ) -> (Vec<String>, Vec<String>) {
-    match crate::dbkit::sql_history::describe(&mut *conn,sql).await {
+    match crate::dbkit::sql_history::describe(&mut *conn, sql).await {
         Ok(d) => (
             d.columns().iter().map(|c| c.name().to_string()).collect(),
             d.columns()
@@ -554,7 +598,7 @@ async fn pg_describe(
     conn: &mut sqlx::postgres::PgConnection,
     sql: &str,
 ) -> (Vec<String>, Vec<String>) {
-    match crate::dbkit::sql_history::describe(&mut *conn,sql).await {
+    match crate::dbkit::sql_history::describe(&mut *conn, sql).await {
         Ok(d) => (
             d.columns().iter().map(|c| c.name().to_string()).collect(),
             d.columns()
@@ -590,7 +634,9 @@ pub async fn execute(
                     continue; // 纯注释块不执行（否则 MySQL 报 ER_EMPTY_QUERY）
                 }
                 if is_query(trimmed) {
-                    let rows = crate::dbkit::sql_history::query(trimmed).fetch_all(pool).await?;
+                    let rows = crate::dbkit::sql_history::query(trimmed)
+                        .fetch_all(pool)
+                        .await?;
                     let (names, types, out_rows) = if let Some(first) = rows.first() {
                         let cols = first.columns();
                         let names: Vec<String> =
@@ -622,7 +668,9 @@ pub async fn execute(
                         total: n,
                     });
                 } else {
-                    let res = crate::dbkit::sql_history::query(trimmed).execute(pool).await?;
+                    let res = crate::dbkit::sql_history::query(trimmed)
+                        .execute(pool)
+                        .await?;
                     messages.push(format!("{} 行受影响", res.rows_affected()));
                     sets.push(crate::dbkit::models::ResultSet {
                         columns: Vec::new(),
@@ -646,13 +694,13 @@ pub async fn execute(
                     continue; // 纯注释块不执行（否则 MySQL 报 ER_EMPTY_QUERY）
                 }
                 if is_query(trimmed) {
-                    let rows = crate::dbkit::sql_history::query(trimmed).fetch_all(&mut *conn).await?;
+                    let rows = crate::dbkit::sql_history::query(trimmed)
+                        .fetch_all(&mut *conn)
+                        .await?;
                     if let Some(first) = rows.first() {
                         let cols = first.columns();
-                        let names: Vec<String> = cols
-                            .iter()
-                            .map(|c| c.name().to_string())
-                            .collect();
+                        let names: Vec<String> =
+                            cols.iter().map(|c| c.name().to_string()).collect();
                         let types: Vec<String> = cols
                             .iter()
                             .map(|c| c.type_info().name().to_string())
@@ -679,7 +727,9 @@ pub async fn execute(
                         sets.push(empty_set(n, t));
                     }
                 } else {
-                    let res = crate::dbkit::sql_history::query(trimmed).execute(&mut *conn).await?;
+                    let res = crate::dbkit::sql_history::query(trimmed)
+                        .execute(&mut *conn)
+                        .await?;
                     messages.push(format!("{} 行受影响", res.rows_affected()));
                     sets.push(crate::dbkit::models::ResultSet {
                         columns: Vec::new(),
@@ -703,13 +753,13 @@ pub async fn execute(
                     continue; // 纯注释块不执行（否则 MySQL 报 ER_EMPTY_QUERY）
                 }
                 if is_query(trimmed) {
-                    let rows = crate::dbkit::sql_history::query(trimmed).fetch_all(&mut *conn).await?;
+                    let rows = crate::dbkit::sql_history::query(trimmed)
+                        .fetch_all(&mut *conn)
+                        .await?;
                     if let Some(first) = rows.first() {
                         let cols = first.columns();
-                        let names: Vec<String> = cols
-                            .iter()
-                            .map(|c| c.name().to_string())
-                            .collect();
+                        let names: Vec<String> =
+                            cols.iter().map(|c| c.name().to_string()).collect();
                         let types: Vec<String> = cols
                             .iter()
                             .map(|c| c.type_info().name().to_string())
@@ -718,7 +768,8 @@ pub async fn execute(
                         for r in &rows {
                             let mut vals: Vec<Option<String>> =
                                 crate::dbkit::values::pg_row_values(r, cols.len());
-                            crate::dbkit::values::pg_resolve_money_values(&mut conn, r, &mut vals).await?;
+                            crate::dbkit::values::pg_resolve_money_values(&mut conn, r, &mut vals)
+                                .await?;
                             out.push(vals);
                         }
                         let n = out.len() as u64;
@@ -739,7 +790,9 @@ pub async fn execute(
                         sets.push(empty_set(n, t));
                     }
                 } else {
-                    let res = crate::dbkit::sql_history::query(trimmed).execute(&mut *conn).await?;
+                    let res = crate::dbkit::sql_history::query(trimmed)
+                        .execute(&mut *conn)
+                        .await?;
                     messages.push(format!("{} 行受影响", res.rows_affected()));
                     sets.push(crate::dbkit::models::ResultSet {
                         columns: Vec::new(),
@@ -818,7 +871,9 @@ pub async fn execute(
                 let n = r.rows.len() as u64;
                 let message = if h.kind.id() == "archery" {
                     "仅展示 Archery 按服务端权限及脱敏配置返回的有限结果；行数不代表全量，各页不是一致性快照。".into()
-                } else { String::new() };
+                } else {
+                    String::new()
+                };
                 sets.push(crate::dbkit::models::ResultSet {
                     columns: r
                         .columns
@@ -873,9 +928,7 @@ pub async fn execute(
         // MongoDB：`集合 {JSON条件}` 执行 find；`count 集合 {JSON条件}` 计数
         Db::Mongo(m) => {
             if m.database.is_empty() {
-                return Err(anyhow!(
-                    "MongoDB 需要先在运行条选择数据库才能执行查询"
-                ));
+                return Err(anyhow!("MongoDB 需要先在运行条选择数据库才能执行查询"));
             }
             for stmt in split_protocol_commands(sql) {
                 let trimmed = stmt.trim();
@@ -943,14 +996,16 @@ pub async fn execute(
     })
 }
 
-
 /// 剥离语句块开头的前导独立注释行（`--` 整行 / `/* ... */` 独立块），
 /// 返回剩余 SQL；纯注释返回空串。不碰行内注释与字符串字面量。
 pub fn strip_leading_comments(stmt: &str) -> String {
     let mut s = stmt.trim_start();
     loop {
         if s.starts_with("--") {
-            s = s.split_once('\n').map(|(_, r)| r.trim_start()).unwrap_or("");
+            s = s
+                .split_once('\n')
+                .map(|(_, r)| r.trim_start())
+                .unwrap_or("");
             continue;
         }
         if s.starts_with("/*") {
@@ -1014,14 +1069,34 @@ pub fn is_query(sql: &str) -> bool {
         .collect();
     matches!(
         word.as_str(),
-        "SELECT" | "SHOW" | "DESCRIBE" | "DESC" | "EXPLAIN" | "PRAGMA" | "WITH" | "VALUES"
-            | "TABLE" | "CALL"
+        "SELECT"
+            | "SHOW"
+            | "DESCRIBE"
+            | "DESC"
+            | "EXPLAIN"
+            | "PRAGMA"
+            | "WITH"
+            | "VALUES"
+            | "TABLE"
+            | "CALL"
     )
 }
 
 /// Only actual SQL adapters consume SQL statement batches. JSON/DSL text is one command.
 fn http_command_statements(kind: &str, command: &str) -> Vec<String> {
-    if matches!(kind, "h2" | "druid" | "rqlite" | "cassandra" | "nebulagraph" | "tdengine" | "iotdb" | "influxdb" | "turso" | "d1" | "solr") {
+    if matches!(
+        kind,
+        "h2" | "druid"
+            | "rqlite"
+            | "cassandra"
+            | "nebulagraph"
+            | "tdengine"
+            | "iotdb"
+            | "influxdb"
+            | "turso"
+            | "d1"
+            | "solr"
+    ) {
         split_statements(command)
     } else {
         vec![command.to_string()]
@@ -1039,27 +1114,44 @@ fn split_protocol_commands(command: &str) -> Vec<String> {
     for ch in command.chars() {
         if let Some(q) = quote {
             current.push(ch);
-            if escaped { escaped = false; }
-            else if ch == '\\' { escaped = true; }
-            else if ch == q { quote = None; }
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == q {
+                quote = None;
+            }
             continue;
         }
         match ch {
-            '\'' | '"' => { quote = Some(ch); current.push(ch); }
-            '{' | '[' => { brackets.push(ch); current.push(ch); }
+            '\'' | '"' => {
+                quote = Some(ch);
+                current.push(ch);
+            }
+            '{' | '[' => {
+                brackets.push(ch);
+                current.push(ch);
+            }
             '}' | ']' => {
                 let expected = if ch == '}' { '{' } else { '[' };
-                if brackets.last() == Some(&expected) { brackets.pop(); }
-                else { brackets.push(ch); } // malformed JSON cannot turn into a second command
+                if brackets.last() == Some(&expected) {
+                    brackets.pop();
+                } else {
+                    brackets.push(ch);
+                } // malformed JSON cannot turn into a second command
                 current.push(ch);
             }
             ';' if brackets.is_empty() => {
-                if !current.trim().is_empty() { statements.push(std::mem::take(&mut current)); }
+                if !current.trim().is_empty() {
+                    statements.push(std::mem::take(&mut current));
+                }
             }
             _ => current.push(ch),
         }
     }
-    if !current.trim().is_empty() { statements.push(current); }
+    if !current.trim().is_empty() {
+        statements.push(current);
+    }
     statements
 }
 

@@ -45,7 +45,7 @@ fn accept(listener: &TcpListener) -> TcpStream {
             Ok((stream, _)) => {
                 stream.set_nonblocking(false).unwrap();
                 return stream;
-            },
+            }
             Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
                 assert!(
                     std::time::Instant::now() < deadline,

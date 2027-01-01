@@ -133,7 +133,12 @@ fn sanitize_key(raw: &str, ordinal: usize) -> String {
     }
 }
 
-fn permission(raw: &str, reverse: bool, default: &str, allowed: &[Value]) -> Result<String, String> {
+fn permission(
+    raw: &str,
+    reverse: bool,
+    default: &str,
+    allowed: &[Value],
+) -> Result<String, String> {
     let lower = raw.trim().to_ascii_lowercase();
     let mapped = match lower.as_str() {
         "" if !reverse => default,
@@ -145,12 +150,21 @@ fn permission(raw: &str, reverse: bool, default: &str, allowed: &[Value]) -> Res
         _ => return Err(format!("AI 返回了不支持的权限挡位：{raw}")),
     };
     let mapped = if reverse {
-        if allowed.iter().any(|option| option["id"] == "plan") { "plan" } else { default }
-    } else { mapped };
+        if allowed.iter().any(|option| option["id"] == "plan") {
+            "plan"
+        } else {
+            default
+        }
+    } else {
+        mapped
+    };
     if mapped == "full" {
         return Err("AI_PLAN_PERMISSION：编排草稿不允许使用完全访问权限".into());
     }
-    if !allowed.iter().any(|option| option["id"].as_str() == Some(mapped)) {
+    if !allowed
+        .iter()
+        .any(|option| option["id"].as_str() == Some(mapped))
+    {
         return Err(format!(
             "AI_PLAN_PERMISSION：当前会话执行器不支持或未开放权限挡位 {mapped}"
         ));
@@ -547,7 +561,9 @@ fn candidate_route<'a>(capabilities: &'a [Value], target: &Value) -> Option<&'a 
         row["cli"] == target["cli"]
             && row["providerId"] == target["providerId"]
             && row["model"] == target["model"]
-            && target.get("protocol").is_some_and(|protocol| row["protocol"] == *protocol)
+            && target
+                .get("protocol")
+                .is_some_and(|protocol| row["protocol"] == *protocol)
     })
 }
 
@@ -1077,21 +1093,35 @@ mod tests {
         let grok_review = json!({"key":"review","kind":"review","title":"Grok评审",
             "cli":"grok","providerId":"p","model":"m","protocol":"openai","prompt":"复核结果"});
         assert!(validate_target(&grok_review, &routes, true).is_ok());
-        assert_eq!(candidate_permission(&routes, &grok_review, false).unwrap(), "default");
-        assert_eq!(candidate_execution_effort(&routes, &grok_review).unwrap(), "low");
+        assert_eq!(
+            candidate_permission(&routes, &grok_review, false).unwrap(),
+            "default"
+        );
+        assert_eq!(
+            candidate_execution_effort(&routes, &grok_review).unwrap(),
+            "low"
+        );
 
         let unavailable_dsh = json!({"cli":"dsh","providerId":"p","model":"m","protocol":"openai"});
         assert!(validate_target(&unavailable_dsh, &routes, true)
-            .unwrap_err().contains("不在当前可用能力清单"));
-        let wrong_identity = json!({"cli":"grok","providerId":"other","model":"m","protocol":"openai"});
+            .unwrap_err()
+            .contains("不在当前可用能力清单"));
+        let wrong_identity =
+            json!({"cli":"grok","providerId":"other","model":"m","protocol":"openai"});
         assert!(validate_target(&wrong_identity, &routes, true).is_err());
 
-        routes.push(json!({"cli":"grok","providerId":"p","model":"m","protocol":"anthropic",
+        routes.push(
+            json!({"cli":"grok","providerId":"p","model":"m","protocol":"anthropic",
             "reviewEligible":true,"effort":"medium",
             "executionEfforts":["medium"],"permissions":[{"id":"default"}],
-            "defaultPermission":"default"}));
-        let explicit_protocol = json!({"cli":"grok","providerId":"p","model":"m","protocol":"anthropic"});
-        assert_eq!(candidate_default_effort(&routes, &explicit_protocol), "medium");
+            "defaultPermission":"default"}),
+        );
+        let explicit_protocol =
+            json!({"cli":"grok","providerId":"p","model":"m","protocol":"anthropic"});
+        assert_eq!(
+            candidate_default_effort(&routes, &explicit_protocol),
+            "medium"
+        );
         assert_eq!(candidate_default_effort(&routes, &grok_review), "low");
     }
 
@@ -1100,21 +1130,31 @@ mod tests {
         let mut routes = caps();
         routes[0]["defaultPermission"] = json!("default");
         let target = json!({"cli":"codex","providerId":"p","model":"m","protocol":"openai"});
-        assert_eq!(candidate_permission(&routes, &target, false).unwrap(), "default");
+        assert_eq!(
+            candidate_permission(&routes, &target, false).unwrap(),
+            "default"
+        );
         let grok = json!({"cli":"grok","providerId":"p","model":"m","protocol":"openai"});
-        routes.push(json!({"cli":"grok","providerId":"p","model":"m","protocol":"openai",
+        routes.push(
+            json!({"cli":"grok","providerId":"p","model":"m","protocol":"openai",
             "permissions":[{"id":"default"},{"id":"agent"}],"defaultPermission":"default",
-            "effort":"","executionEfforts":[]}));
-        assert_eq!(candidate_permission(&routes, &grok, true).unwrap(), "default",
-            "Grok uses its native permission while the node host enforces readOnly");
+            "effort":"","executionEfforts":[]}),
+        );
+        assert_eq!(
+            candidate_permission(&routes, &grok, true).unwrap(),
+            "default",
+            "Grok uses its native permission while the node host enforces readOnly"
+        );
 
         routes[0]["effort"] = json!("max");
         let error = candidate_execution_effort(&routes, &target).unwrap_err();
         assert!(error.contains("默认思考等级"));
         routes[0]["executionEfforts"] = json!(["low"]);
-        let explicit = json!({"cli":"codex","providerId":"p","model":"m","protocol":"openai","effort":"high"});
+        let explicit =
+            json!({"cli":"codex","providerId":"p","model":"m","protocol":"openai","effort":"high"});
         assert!(candidate_execution_effort(&routes, &explicit)
-            .unwrap_err().contains("不支持的思考等级"));
+            .unwrap_err()
+            .contains("不支持的思考等级"));
     }
 
     fn choice_conn() -> Connection {

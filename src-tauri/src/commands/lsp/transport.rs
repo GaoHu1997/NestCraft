@@ -282,9 +282,7 @@ impl LspTransport {
             Ok(Err(_)) => Err("语言分析请求通道关闭".into()),
             Err(_) => {
                 self.pending.lock().await.remove(&id);
-                let _ = self
-                    .notify("$/cancelRequest", json!({ "id": id }))
-                    .await;
+                let _ = self.notify("$/cancelRequest", json!({ "id": id })).await;
                 Err(format!("LSP 请求超时（{method}）"))
             }
         }
@@ -305,10 +303,7 @@ impl LspTransport {
     }
 }
 
-pub async fn write_lsp_message(
-    stdin: &Arc<Mutex<ChildStdin>>,
-    msg: &Value,
-) -> Result<(), String> {
+pub async fn write_lsp_message(stdin: &Arc<Mutex<ChildStdin>>, msg: &Value) -> Result<(), String> {
     let body = serde_json::to_vec(msg).map_err(|e| format!("序列化 LSP 消息失败：{e}"))?;
     let header = format!("Content-Length: {}\r\n\r\n", body.len());
     let mut guard = stdin.lock().await;
@@ -397,7 +392,10 @@ mod tests {
             lookup_settings_section(&ws, Some("java.configuration.maven"))["userSettings"],
             "D:/mvn/settings.xml"
         );
-        assert_eq!(lookup_settings_section(&ws, Some("unknown.section")), json!({}));
+        assert_eq!(
+            lookup_settings_section(&ws, Some("unknown.section")),
+            json!({})
+        );
         assert_eq!(lookup_settings_section(&ws, None), ws);
     }
 }

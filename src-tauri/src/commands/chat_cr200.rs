@@ -163,10 +163,7 @@ fn write_project_draft_tx(
         return Ok(None);
     }
     let revision = now_ms().max(existing_revision.saturating_add(1));
-    let stored = NewSessionDraft {
-        revision,
-        ..draft
-    };
+    let stored = NewSessionDraft { revision, ..draft };
     let value = serde_json::to_string(&stored).map_err(|e| e.to_string())?;
     if value.len() > MAX_DRAFT_BYTES {
         return Err("项目草稿内容过大，未保存".into());
@@ -260,8 +257,8 @@ pub(crate) fn promote_project_draft(
     if !draft.has_content() {
         return Err("项目草稿为空，未发送".into());
     }
-    let runner = pick_option(options.runner, draft.runner.as_deref())
-        .unwrap_or_else(|| "platform".into());
+    let runner =
+        pick_option(options.runner, draft.runner.as_deref()).unwrap_or_else(|| "platform".into());
     if !matches!(runner.as_str(), "cli" | "platform") {
         return Err(format!("未知会话运行通道：{runner}"));
     }
@@ -289,13 +286,8 @@ pub(crate) fn promote_project_draft(
             effort,
         };
         let candidates = defaults::candidates(&tx)?;
-        let matched = defaults::match_model(
-            &candidates,
-            &runner,
-            target_cli.as_deref(),
-            &selected,
-        )
-        .ok_or("会话模型已失效，请重新选择可用模型")?;
+        let matched = defaults::match_model(&candidates, &runner, target_cli.as_deref(), &selected)
+            .ok_or("会话模型已失效，请重新选择可用模型")?;
         defaults::require_usable_efforts(matched)?;
         if selected
             .effort
@@ -454,7 +446,9 @@ fn collect_migration_candidates(conn: &Connection) -> Result<Vec<MigrationCandid
         extra.push_str(" AND NOT EXISTS(SELECT 1 FROM message m WHERE m.sessionId=s.id)");
     }
     if has_turns {
-        extra.push_str(" AND NOT EXISTS(SELECT 1 FROM execution_session_turn t WHERE t.sessionId=s.id)");
+        extra.push_str(
+            " AND NOT EXISTS(SELECT 1 FROM execution_session_turn t WHERE t.sessionId=s.id)",
+        );
     }
     if has_archive {
         extra.push_str(" AND NOT EXISTS(SELECT 1 FROM session_archive a WHERE a.sessionId=s.id)");
@@ -554,7 +548,8 @@ fn write_backup(
     {
         use std::io::Write;
         let mut file = std::fs::File::create(&temp).map_err(|e| format!("写入备份失败：{e}"))?;
-        file.write_all(&bytes).map_err(|e| format!("写入备份失败：{e}"))?;
+        file.write_all(&bytes)
+            .map_err(|e| format!("写入备份失败：{e}"))?;
         file.sync_all().map_err(|e| format!("刷新备份失败：{e}"))?;
     }
     std::fs::rename(&temp, &path).map_err(|e| format!("保存备份失败：{e}"))?;
@@ -649,7 +644,9 @@ pub(crate) fn migrate_cr200(
             Some((value, updated_at)) => value
                 .as_deref()
                 .and_then(|raw| serde_json::from_str::<NewSessionDraft>(raw).ok())
-                .map(|draft| draft.has_content() && draft.revision.max(*updated_at) >= candidate.updated_at)
+                .map(|draft| {
+                    draft.has_content() && draft.revision.max(*updated_at) >= candidate.updated_at
+                })
                 .unwrap_or(false),
             None => false,
         };
@@ -674,10 +671,7 @@ pub(crate) fn migrate_cr200(
         }
         .clean()?;
         let revision = now_ms().max(candidate.updated_at.saturating_add(1));
-        let stored = NewSessionDraft {
-            revision,
-            ..draft
-        };
+        let stored = NewSessionDraft { revision, ..draft };
         let value = serde_json::to_string(&stored).map_err(|e| e.to_string())?;
         tx.execute(
             "INSERT INTO setting_default(scope,key,value,updatedAt) VALUES(?1,?2,?3,?4)
@@ -726,7 +720,11 @@ pub(crate) fn restore_cr200_backup(conn: &Connection, path: &Path) -> Result<usi
         .map_err(|e| e.to_string())?;
     let mut restored = 0usize;
     for item in sessions {
-        let text = |key: &str| item.get(key).and_then(|value| value.as_str()).map(str::to_string);
+        let text = |key: &str| {
+            item.get(key)
+                .and_then(|value| value.as_str())
+                .map(str::to_string)
+        };
         let number = |key: &str| item.get(key).and_then(|value| value.as_i64());
         let id = text("id").ok_or("备份行缺少 id")?;
         let project_id = text("projectId");

@@ -16,7 +16,8 @@ const DEFAULT_PROJECT_KIND: &str = "work";
 const DEFAULT_PROJECT_ICON: &str = "sparkles";
 const DEFAULT_PROJECT_ICON_COLOR: &str = "blue";
 const DEFAULT_PROJECT_OWNER: &str = "";
-const DEFAULT_PROJECT_DESCRIPTION: &str = "系统默认项目，用于临时任务；文件保存在数据目录 default-project/";
+const DEFAULT_PROJECT_DESCRIPTION: &str =
+    "系统默认项目，用于临时任务；文件保存在数据目录 default-project/";
 const DEFAULT_PROJECT_LOCKED: &str = "默认项目为系统内置，不能修改/删除";
 
 #[path = "requirement_sources.rs"]
@@ -190,7 +191,11 @@ fn attach_project_stats(conn: &rusqlite::Connection, projects: &mut [Project]) {
              GROUP BY projectId",
         ) {
             if let Ok(rows) = statement.query_map([], |r| {
-                Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?))
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, i64>(2)?,
+                ))
             }) {
                 for row in rows.flatten() {
                     story.insert(row.0, (row.1, row.2));
@@ -205,9 +210,9 @@ fn attach_project_stats(conn: &rusqlite::Connection, projects: &mut [Project]) {
              WHERE status NOT IN ('succeeded','failed','cancelled','blocked','paused')
              GROUP BY projectId",
         ) {
-            if let Ok(rows) = statement.query_map([], |r| {
-                Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
-            }) {
+            if let Ok(rows) =
+                statement.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))
+            {
                 for row in rows.flatten() {
                     running.insert(row.0, row.1);
                 }
@@ -560,7 +565,9 @@ fn accessible_project_directory(root_uri: &str) -> Result<PathBuf, String> {
     if !canonical.is_dir() || std::fs::read_dir(&canonical).is_err() {
         return Err("项目根必须是可访问的目录".into());
     }
-    Ok(crate::commands::lsp::external::strip_windows_verbatim(&canonical))
+    Ok(crate::commands::lsp::external::strip_windows_verbatim(
+        &canonical,
+    ))
 }
 
 /// CR-059：pub(crate) 供内置 AI 工具复用同一套更新校验（与 UI 命令语义一致）。
@@ -651,11 +658,8 @@ fn delete_project_inner(conn: &rusqlite::Connection, id: &str) -> Result<(), Str
         .map_err(|e| e.to_string())?;
     conn.execute("DELETE FROM requirement_index WHERE projectId=?1", [id])
         .map_err(|e| e.to_string())?;
-    conn.execute(
-        "DELETE FROM project_library_grant WHERE projectId=?1",
-        [id],
-    )
-    .map_err(|e| e.to_string())?;
+    conn.execute("DELETE FROM project_library_grant WHERE projectId=?1", [id])
+        .map_err(|e| e.to_string())?;
     Ok(())
 }
 
@@ -968,7 +972,9 @@ mod tests {
     }
 
     fn temp_data_root(tag: &str) -> PathBuf {
-        let base = std::env::temp_dir().canonicalize().unwrap_or_else(|_| std::env::temp_dir());
+        let base = std::env::temp_dir()
+            .canonicalize()
+            .unwrap_or_else(|_| std::env::temp_dir());
         let dir = base.join(format!("nc-cr201-{tag}-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         dir
@@ -991,7 +997,10 @@ mod tests {
         assert_eq!(project.owner, "");
         assert!(project.description.contains("临时任务"));
         assert!(project.tags.is_empty());
-        assert!(root.join("default-project").is_dir(), "独立存储目录必须创建");
+        assert!(
+            root.join("default-project").is_dir(),
+            "独立存储目录必须创建"
+        );
         let count: i64 = conn
             .query_row("SELECT COUNT(*) FROM project WHERE id='default'", [], |r| {
                 r.get(0)
@@ -1040,11 +1049,17 @@ mod tests {
             .unwrap();
         assert_eq!(count, 1);
         assert_eq!(
-            conn.query_row("SELECT COUNT(*) FROM project WHERE id='p1' AND updatedAt=9", [], |r| r.get::<_, i64>(0)).unwrap(),
+            conn.query_row(
+                "SELECT COUNT(*) FROM project WHERE id='p1' AND updatedAt=9",
+                [],
+                |r| r.get::<_, i64>(0)
+            )
+            .unwrap(),
             1
         );
         assert_eq!(
-            conn.query_row("SELECT COUNT(*) FROM session", [], |r| r.get::<_, i64>(0)).unwrap(),
+            conn.query_row("SELECT COUNT(*) FROM session", [], |r| r.get::<_, i64>(0))
+                .unwrap(),
             2
         );
 
@@ -1068,7 +1083,10 @@ mod tests {
         assert_eq!(synced.description, "保留描述");
         assert_eq!(synced.tags, vec!["临时".to_string()]);
         assert_eq!(synced.created_at, first.created_at, "createdAt 不变");
-        assert_eq!(synced.updated_at, first.updated_at, "updatedAt 不变避免列表顺序抖动");
+        assert_eq!(
+            synced.updated_at, first.updated_at,
+            "updatedAt 不变避免列表顺序抖动"
+        );
         let (stored_root, stored_icon, stored_color): (String, String, String) = conn
             .query_row(
                 "SELECT rootUri, icon, iconColor FROM project WHERE id='default'",
@@ -1081,17 +1099,30 @@ mod tests {
         assert_eq!(stored_color, "blue");
         // 关联会话与其它项目不被 ensure 改动。
         assert_eq!(
-            conn.query_row("SELECT COUNT(*) FROM session WHERE projectId='default'", [], |r| r.get::<_, i64>(0)).unwrap(),
+            conn.query_row(
+                "SELECT COUNT(*) FROM session WHERE projectId='default'",
+                [],
+                |r| r.get::<_, i64>(0)
+            )
+            .unwrap(),
             1
         );
         assert_eq!(
-            conn.query_row("SELECT COUNT(*) FROM project WHERE id='p1' AND rootUri='D:/p1'", [], |r| r.get::<_, i64>(0)).unwrap(),
+            conn.query_row(
+                "SELECT COUNT(*) FROM project WHERE id='p1' AND rootUri='D:/p1'",
+                [],
+                |r| r.get::<_, i64>(0)
+            )
+            .unwrap(),
             1
         );
 
         // 空图标与空色卡同时缺失时补默认值。
-        conn.execute("UPDATE project SET icon=NULL, iconColor=NULL WHERE id='default'", [])
-            .unwrap();
+        conn.execute(
+            "UPDATE project SET icon=NULL, iconColor=NULL WHERE id='default'",
+            [],
+        )
+        .unwrap();
         let restored = ensure_default_project(&conn, &root_b).unwrap();
         assert_eq!(restored.icon.as_deref(), Some("sparkles"));
         assert_eq!(restored.icon_color.as_deref(), Some("blue"));
@@ -1148,9 +1179,11 @@ mod tests {
             "默认项目为系统内置，不能修改/删除"
         );
         let (name, root_uri): (String, String) = conn
-            .query_row("SELECT name, rootUri FROM project WHERE id='default'", [], |r| {
-                Ok((r.get(0)?, r.get(1)?))
-            })
+            .query_row(
+                "SELECT name, rootUri FROM project WHERE id='default'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
             .unwrap();
         assert_eq!(name, "默认项目");
         assert_eq!(root_uri, root.join("default-project").to_string_lossy());
@@ -1183,12 +1216,30 @@ mod tests {
         delete_project_inner(&conn, "p1").unwrap();
         let count = |sql: &str| -> i64 { conn.query_row(sql, [], |r| r.get(0)).unwrap() };
         assert_eq!(count("SELECT COUNT(*) FROM project WHERE id='p1'"), 0);
-        assert_eq!(count("SELECT COUNT(*) FROM requirement_index WHERE projectId='p1'"), 0);
-        assert_eq!(count("SELECT COUNT(*) FROM project_library_grant WHERE projectId='p1'"), 0);
-        assert_eq!(count("SELECT COUNT(*) FROM session WHERE projectId='p1'"), 1);
+        assert_eq!(
+            count("SELECT COUNT(*) FROM requirement_index WHERE projectId='p1'"),
+            0
+        );
+        assert_eq!(
+            count("SELECT COUNT(*) FROM project_library_grant WHERE projectId='p1'"),
+            0
+        );
+        assert_eq!(
+            count("SELECT COUNT(*) FROM session WHERE projectId='p1'"),
+            1
+        );
         // 其它项目（含默认项目）的索引与授权不受删除普通项目影响。
-        assert_eq!(count("SELECT COUNT(*) FROM requirement_index WHERE projectId='default'"), 1);
-        assert_eq!(count("SELECT COUNT(*) FROM project_library_grant WHERE projectId='default'"), 1);
-        assert_eq!(count("SELECT COUNT(*) FROM session WHERE projectId='default'"), 1);
+        assert_eq!(
+            count("SELECT COUNT(*) FROM requirement_index WHERE projectId='default'"),
+            1
+        );
+        assert_eq!(
+            count("SELECT COUNT(*) FROM project_library_grant WHERE projectId='default'"),
+            1
+        );
+        assert_eq!(
+            count("SELECT COUNT(*) FROM session WHERE projectId='default'"),
+            1
+        );
     }
 }

@@ -15,11 +15,33 @@ use crate::dbkit::error::{AppError, CmdResult};
 
 /// 服务器级静态权限（顺序与参考程序一致；动态权限按实际授予追加在后）。
 const STATIC_SERVER_PRIVILEGES: [&str; 27] = [
-    "Alter", "Alter Routine", "Create", "Create Routine", "Create Temporary Tables",
-    "Create User", "Create View", "Delete", "Drop", "Event", "Execute", "File", "Index",
-    "Insert", "Lock Tables", "Process", "References", "Reload", "Replication Client",
-    "Replication Slave", "Select", "Show Databases", "Show View", "Shutdown", "Super",
-    "Trigger", "Update",
+    "Alter",
+    "Alter Routine",
+    "Create",
+    "Create Routine",
+    "Create Temporary Tables",
+    "Create User",
+    "Create View",
+    "Delete",
+    "Drop",
+    "Event",
+    "Execute",
+    "File",
+    "Index",
+    "Insert",
+    "Lock Tables",
+    "Process",
+    "References",
+    "Reload",
+    "Replication Client",
+    "Replication Slave",
+    "Select",
+    "Show Databases",
+    "Show View",
+    "Shutdown",
+    "Super",
+    "Trigger",
+    "Update",
 ];
 
 /// 账号常规 / 高级属性（对应「常规」「高级」两个标签页）。
@@ -146,7 +168,10 @@ fn cells(row: &MySqlRow) -> Vec<Option<String>> {
 }
 
 fn text(values: &[Option<String>], index: usize) -> String {
-    values.get(index).and_then(|value| value.clone()).unwrap_or_default()
+    values
+        .get(index)
+        .and_then(|value| value.clone())
+        .unwrap_or_default()
 }
 
 fn parse_i64(value: &str) -> i64 {
@@ -155,7 +180,10 @@ fn parse_i64(value: &str) -> i64 {
 
 /// 反引号标识符。
 fn quote_ident(name: &str) -> String {
-    format!("\u{0060}{}\u{0060}", name.replace('\u{0060}', "\u{0060}\u{0060}"))
+    format!(
+        "\u{0060}{}\u{0060}",
+        name.replace('\u{0060}', "\u{0060}\u{0060}")
+    )
 }
 
 /// 单引号字面量。
@@ -183,7 +211,11 @@ fn display_privilege(name: &str) -> String {
         .map(|part| {
             let mut chars = part.chars();
             match chars.next() {
-                Some(first) => format!("{}{}", first.to_uppercase(), chars.as_str().to_ascii_lowercase()),
+                Some(first) => format!(
+                    "{}{}",
+                    first.to_uppercase(),
+                    chars.as_str().to_ascii_lowercase()
+                ),
                 None => String::new(),
             }
         })
@@ -211,15 +243,22 @@ async fn user_table_columns(pool: &sqlx::MySqlPool) -> anyhow::Result<BTreeSet<S
     )
     .fetch_all(pool)
     .await?;
-    Ok(rows.iter().map(|row| text(&cells(row), 0).to_ascii_lowercase()).collect())
+    Ok(rows
+        .iter()
+        .map(|row| text(&cells(row), 0).to_ascii_lowercase())
+        .collect())
 }
 
 /// 列表仅取展示字段，避免读取认证字符串等敏感列（BUG-TIDB-USERS-001）。
 fn user_list_sql(columns: &BTreeSet<String>) -> String {
     let mut selected = vec!["user".to_string(), "host".to_string()];
     for optional in [
-        "ssl_type", "max_questions", "max_updates", "max_connections",
-        "max_user_connections", "super_priv",
+        "ssl_type",
+        "max_questions",
+        "max_updates",
+        "max_connections",
+        "max_user_connections",
+        "super_priv",
     ] {
         selected.push(if columns.contains(optional) {
             optional.to_string()
@@ -228,7 +267,10 @@ fn user_list_sql(columns: &BTreeSet<String>) -> String {
             format!("NULL AS {optional}")
         });
     }
-    format!("SELECT {} FROM mysql.user ORDER BY user, host", selected.join(", "))
+    format!(
+        "SELECT {} FROM mysql.user ORDER BY user, host",
+        selected.join(", ")
+    )
 }
 
 fn user_list_entry(values: &[Option<String>]) -> Vec<String> {
@@ -259,19 +301,29 @@ fn user_list_requires_column_probe(sql_state: Option<&str>) -> bool {
 }
 
 pub(crate) async fn read_user_list(pool: &sqlx::MySqlPool) -> anyhow::Result<Vec<Vec<String>>> {
-    let rows = match crate::dbkit::sql_history::query(MYSQL_USER_LIST_SQL).fetch_all(pool).await {
+    let rows = match crate::dbkit::sql_history::query(MYSQL_USER_LIST_SQL)
+        .fetch_all(pool)
+        .await
+    {
         Ok(rows) => rows,
         Err(error) => {
-            let sql_state = error.as_database_error().and_then(|database| database.code());
+            let sql_state = error
+                .as_database_error()
+                .and_then(|database| database.code());
             if !user_list_requires_column_probe(sql_state.as_deref()) {
                 return Err(error.into());
             }
             let columns = user_table_columns(pool).await?;
-            crate::dbkit::sql_history::query(&user_list_sql(&columns)).fetch_all(pool).await?
+            crate::dbkit::sql_history::query(&user_list_sql(&columns))
+                .fetch_all(pool)
+                .await?
         }
     };
     // mysql.user 的 User/Host 可能为 VARBINARY，沿用元数据文本解码（BUG-R1-012）。
-    Ok(rows.iter().map(|row| user_list_entry(&cells(row))).collect())
+    Ok(rows
+        .iter()
+        .map(|row| user_list_entry(&cells(row)))
+        .collect())
 }
 
 async fn read_account(
@@ -282,9 +334,18 @@ async fn read_account(
 ) -> anyhow::Result<DbUserAccount> {
     let mut selected: Vec<&str> = vec!["user", "host"];
     for optional in [
-        "plugin", "password_expired", "password_lifetime", "account_locked", "max_questions",
-        "max_updates", "max_connections", "max_user_connections", "ssl_type", "ssl_cipher",
-        "x509_issuer", "x509_subject",
+        "plugin",
+        "password_expired",
+        "password_lifetime",
+        "account_locked",
+        "max_questions",
+        "max_updates",
+        "max_connections",
+        "max_user_connections",
+        "ssl_type",
+        "ssl_cipher",
+        "x509_issuer",
+        "x509_subject",
     ] {
         if columns.contains(optional) {
             selected.push(optional);
@@ -294,21 +355,33 @@ async fn read_account(
         "SELECT {} FROM mysql.user WHERE user = ? AND host = ?",
         selected.join(", ")
     );
-    let rows = crate::dbkit::sql_history::query(&sql).bind(user).bind(host).fetch_all(pool).await?;
+    let rows = crate::dbkit::sql_history::query(&sql)
+        .bind(user)
+        .bind(host)
+        .fetch_all(pool)
+        .await?;
     let row = rows
         .first()
         .ok_or_else(|| anyhow::anyhow!("用户 {}@{} 不存在", user, host))?;
     let values = cells(row);
     let get = |name: &str| -> Option<String> {
-        selected.iter().position(|item| *item == name).and_then(|index| values.get(index).and_then(|value| value.clone()))
+        selected
+            .iter()
+            .position(|item| *item == name)
+            .and_then(|index| values.get(index).and_then(|value| value.clone()))
     };
-    let flag = |name: &str| get(name).map(|value| value.eq_ignore_ascii_case("Y") || value.eq_ignore_ascii_case("YES")).unwrap_or(false);
+    let flag = |name: &str| {
+        get(name)
+            .map(|value| value.eq_ignore_ascii_case("Y") || value.eq_ignore_ascii_case("YES"))
+            .unwrap_or(false)
+    };
     Ok(DbUserAccount {
         user: get("user").unwrap_or_else(|| user.to_string()),
         host: get("host").unwrap_or_else(|| host.to_string()),
         plugin: get("plugin").unwrap_or_default(),
         password_expired: flag("password_expired"),
-        password_lifetime_days: get("password_lifetime").and_then(|value| value.trim().parse::<i64>().ok()),
+        password_lifetime_days: get("password_lifetime")
+            .and_then(|value| value.trim().parse::<i64>().ok()),
         account_locked: flag("account_locked"),
         max_questions: parse_i64(&get("max_questions").unwrap_or_default()),
         max_updates: parse_i64(&get("max_updates").unwrap_or_default()),
@@ -350,7 +423,11 @@ async fn read_server_privileges(
         let entry = granted.remove(&key);
         let grantable = entry.as_ref().map(|(_, value)| *value).unwrap_or(false);
         any_grantable |= grantable;
-        out.push(DbUserPrivilege { name: name.to_string(), granted: entry.is_some(), grantable });
+        out.push(DbUserPrivilege {
+            name: name.to_string(),
+            granted: entry.is_some(),
+            grantable,
+        });
     }
     for (key, (name, grantable)) in granted {
         if key == "GRANT_OPTION" {
@@ -358,9 +435,17 @@ async fn read_server_privileges(
             continue;
         }
         any_grantable |= grantable;
-        out.push(DbUserPrivilege { name, granted: true, grantable });
+        out.push(DbUserPrivilege {
+            name,
+            granted: true,
+            grantable,
+        });
     }
-    out.push(DbUserPrivilege { name: "Grant Option".to_string(), granted: any_grantable, grantable: any_grantable });
+    out.push(DbUserPrivilege {
+        name: "Grant Option".to_string(),
+        granted: any_grantable,
+        grantable: any_grantable,
+    });
     Ok(out)
 }
 
@@ -410,12 +495,14 @@ async fn read_object_privileges(
     }
     Ok(rows_by_key
         .into_iter()
-        .map(|((database, name), (privileges, grantable))| DbUserObjectPrivilege {
-            database,
-            name,
-            privileges: privileges.into_iter().collect(),
-            grantable,
-        })
+        .map(
+            |((database, name), (privileges, grantable))| DbUserObjectPrivilege {
+                database,
+                name,
+                privileges: privileges.into_iter().collect(),
+                grantable,
+            },
+        )
         .collect())
 }
 
@@ -452,16 +539,26 @@ async fn read_roles(
         let to_user = text(&values, 2);
         let to_host = text(&values, 3);
         if to_user == user && to_host == host {
-            roles.push(DbUserRole { role: from_user.clone(), host: from_host.clone() });
+            roles.push(DbUserRole {
+                role: from_user.clone(),
+                host: from_host.clone(),
+            });
         }
         if from_user == user && from_host == host {
-            members.push(DbUserMember { user: to_user, host: to_host });
+            members.push(DbUserMember {
+                user: to_user,
+                host: to_host,
+            });
         }
     }
     Ok((roles, members, true))
 }
 
-async fn load_detail(pool: &sqlx::MySqlPool, user: &str, host: &str) -> anyhow::Result<DbUserDetail> {
+async fn load_detail(
+    pool: &sqlx::MySqlPool,
+    user: &str,
+    host: &str,
+) -> anyhow::Result<DbUserDetail> {
     let columns = user_table_columns(pool).await?;
     let account = read_account(pool, &columns, user, host).await?;
     let server_privileges = read_server_privileges(pool, user, host).await?;
@@ -491,8 +588,16 @@ pub fn build_user_plan(current: &DbUserDetail, draft: &DbUserDraft) -> DbUserPla
 
     let old_user = current.account.user.clone();
     let old_host = current.account.host.clone();
-    let new_user = if draft.new_user.trim().is_empty() { old_user.clone() } else { draft.new_user.trim().to_string() };
-    let new_host = if draft.new_host.trim().is_empty() { old_host.clone() } else { draft.new_host.trim().to_string() };
+    let new_user = if draft.new_user.trim().is_empty() {
+        old_user.clone()
+    } else {
+        draft.new_user.trim().to_string()
+    };
+    let new_host = if draft.new_host.trim().is_empty() {
+        old_host.clone()
+    } else {
+        draft.new_host.trim().to_string()
+    };
     let target = principal(&new_user, &new_host);
 
     if new_user != old_user || new_host != old_host {
@@ -507,7 +612,11 @@ pub fn build_user_plan(current: &DbUserDetail, draft: &DbUserDraft) -> DbUserPla
     if let Some(password) = draft.password.as_ref() {
         let plugin = draft.plugin.trim();
         if plugin.is_empty() {
-            statements.push(format!("ALTER USER {} IDENTIFIED BY {}", target, quote_user(password)));
+            statements.push(format!(
+                "ALTER USER {} IDENTIFIED BY {}",
+                target,
+                quote_user(password)
+            ));
         } else {
             statements.push(format!(
                 "ALTER USER {} IDENTIFIED WITH {} BY {}",
@@ -587,7 +696,11 @@ pub fn build_user_plan(current: &DbUserDetail, draft: &DbUserDraft) -> DbUserPla
         statements.push(format!(
             "ALTER USER {} ACCOUNT {}",
             target,
-            if draft.account_locked { "LOCK" } else { "UNLOCK" }
+            if draft.account_locked {
+                "LOCK"
+            } else {
+                "UNLOCK"
+            }
         ));
     }
 
@@ -610,17 +723,41 @@ pub fn build_user_plan(current: &DbUserDetail, draft: &DbUserDraft) -> DbUserPla
             desired_granted.insert(privilege_key(name));
         }
     }
-    let grant: BTreeSet<String> = desired_granted.difference(&current_granted).cloned().collect();
-    let revoke: BTreeSet<String> = current_granted.difference(&desired_granted).cloned().collect();
+    let grant: BTreeSet<String> = desired_granted
+        .difference(&current_granted)
+        .cloned()
+        .collect();
+    let revoke: BTreeSet<String> = current_granted
+        .difference(&desired_granted)
+        .cloned()
+        .collect();
     if !grant.is_empty() {
-        let list = grant.iter().map(|key| display_privilege(key).to_ascii_uppercase()).collect::<Vec<_>>().join(", ");
-        let with_option = if desired_grant_option && !current_grant_option { " WITH GRANT OPTION" } else { "" };
-        statements.push(format!("GRANT {} ON *.* TO {}{}", list, target, with_option));
+        let list = grant
+            .iter()
+            .map(|key| display_privilege(key).to_ascii_uppercase())
+            .collect::<Vec<_>>()
+            .join(", ");
+        let with_option = if desired_grant_option && !current_grant_option {
+            " WITH GRANT OPTION"
+        } else {
+            ""
+        };
+        statements.push(format!(
+            "GRANT {} ON *.* TO {}{}",
+            list, target, with_option
+        ));
     } else if desired_grant_option && !current_grant_option {
-        statements.push(format!("GRANT USAGE ON *.* TO {} WITH GRANT OPTION", target));
+        statements.push(format!(
+            "GRANT USAGE ON *.* TO {} WITH GRANT OPTION",
+            target
+        ));
     }
     if !revoke.is_empty() {
-        let list = revoke.iter().map(|key| display_privilege(key).to_ascii_uppercase()).collect::<Vec<_>>().join(", ");
+        let list = revoke
+            .iter()
+            .map(|key| display_privilege(key).to_ascii_uppercase())
+            .collect::<Vec<_>>()
+            .join(", ");
         statements.push(format!("REVOKE {} ON *.* FROM {}", list, target));
     }
     if current_grant_option && !desired_grant_option {
@@ -630,8 +767,14 @@ pub fn build_user_plan(current: &DbUserDetail, draft: &DbUserDraft) -> DbUserPla
     // 对象级权限差量。
     let mut current_objects: BTreeMap<(String, String), (BTreeSet<String>, bool)> = BTreeMap::new();
     for row in &current.object_privileges {
-        let entry = current_objects.entry((row.database.clone(), row.name.clone())).or_default();
-        entry.0 = row.privileges.iter().map(|name| privilege_key(name)).collect();
+        let entry = current_objects
+            .entry((row.database.clone(), row.name.clone()))
+            .or_default();
+        entry.0 = row
+            .privileges
+            .iter()
+            .map(|name| privilege_key(name))
+            .collect();
         entry.1 = row.grantable;
     }
     let mut desired_objects: BTreeMap<(String, String), (BTreeSet<String>, bool)> = BTreeMap::new();
@@ -639,9 +782,19 @@ pub fn build_user_plan(current: &DbUserDetail, draft: &DbUserDraft) -> DbUserPla
         if row.database.trim().is_empty() {
             continue;
         }
-        let name = if row.name.trim().is_empty() { "*".to_string() } else { row.name.trim().to_string() };
-        let entry = desired_objects.entry((row.database.trim().to_string(), name)).or_default();
-        entry.0 = row.privileges.iter().map(|name| privilege_key(name)).collect();
+        let name = if row.name.trim().is_empty() {
+            "*".to_string()
+        } else {
+            row.name.trim().to_string()
+        };
+        let entry = desired_objects
+            .entry((row.database.trim().to_string(), name))
+            .or_default();
+        entry.0 = row
+            .privileges
+            .iter()
+            .map(|name| privilege_key(name))
+            .collect();
     }
     for ((database, name), (desired, _)) in &desired_objects {
         let reference = object_ref(database, name);
@@ -652,12 +805,23 @@ pub fn build_user_plan(current: &DbUserDetail, draft: &DbUserDraft) -> DbUserPla
         let granted: BTreeSet<String> = desired.difference(&current_set).cloned().collect();
         let revoked: BTreeSet<String> = current_set.difference(desired).cloned().collect();
         if !granted.is_empty() {
-            let list = granted.iter().map(|key| display_privilege(key).to_ascii_uppercase()).collect::<Vec<_>>().join(", ");
+            let list = granted
+                .iter()
+                .map(|key| display_privilege(key).to_ascii_uppercase())
+                .collect::<Vec<_>>()
+                .join(", ");
             let with_option = if !current_grantable { "" } else { "" };
-            statements.push(format!("GRANT {} ON {} TO {}{}", list, reference, target, with_option));
+            statements.push(format!(
+                "GRANT {} ON {} TO {}{}",
+                list, reference, target, with_option
+            ));
         }
         if !revoked.is_empty() {
-            let list = revoked.iter().map(|key| display_privilege(key).to_ascii_uppercase()).collect::<Vec<_>>().join(", ");
+            let list = revoked
+                .iter()
+                .map(|key| display_privilege(key).to_ascii_uppercase())
+                .collect::<Vec<_>>()
+                .join(", ");
             statements.push(format!("REVOKE {} ON {} FROM {}", list, reference, target));
         }
     }
@@ -668,26 +832,54 @@ pub fn build_user_plan(current: &DbUserDetail, draft: &DbUserDraft) -> DbUserPla
         if current_set.is_empty() {
             continue;
         }
-        let list = current_set.iter().map(|key| display_privilege(key).to_ascii_uppercase()).collect::<Vec<_>>().join(", ");
-        statements.push(format!("REVOKE {} ON {} FROM {}", list, object_ref(database, name), target));
+        let list = current_set
+            .iter()
+            .map(|key| display_privilege(key).to_ascii_uppercase())
+            .collect::<Vec<_>>()
+            .join(", ");
+        statements.push(format!(
+            "REVOKE {} ON {} FROM {}",
+            list,
+            object_ref(database, name),
+            target
+        ));
     }
 
     // 角色差量（成员属于）。
-    let current_roles: BTreeSet<String> = current.roles.iter().map(|role| format!("{}@{}", role.role, role.host)).collect();
-    let desired_roles: BTreeSet<String> = draft.roles.iter().map(|role| format!("{}@{}", role.role, role.host)).collect();
+    let current_roles: BTreeSet<String> = current
+        .roles
+        .iter()
+        .map(|role| format!("{}@{}", role.role, role.host))
+        .collect();
+    let desired_roles: BTreeSet<String> = draft
+        .roles
+        .iter()
+        .map(|role| format!("{}@{}", role.role, role.host))
+        .collect();
     for role in desired_roles.difference(&current_roles) {
         let parts: Vec<&str> = role.rsplitn(2, '@').collect();
-        statements.push(format!("GRANT {} TO {}", principal(parts[1], parts[0]), target));
+        statements.push(format!(
+            "GRANT {} TO {}",
+            principal(parts[1], parts[0]),
+            target
+        ));
     }
     for role in current_roles.difference(&desired_roles) {
         let parts: Vec<&str> = role.rsplitn(2, '@').collect();
-        statements.push(format!("REVOKE {} FROM {}", principal(parts[1], parts[0]), target));
+        statements.push(format!(
+            "REVOKE {} FROM {}",
+            principal(parts[1], parts[0]),
+            target
+        ));
     }
 
     if statements.is_empty() {
         warnings.push("没有需要应用的变更。".to_string());
     }
-    DbUserPlan { statements, warnings }
+    DbUserPlan {
+        statements,
+        warnings,
+    }
 }
 
 // ------------------------------------------------------------------ 命令
@@ -708,7 +900,9 @@ pub async fn read_db_user(
     let Db::Mysql(pool) = db.as_ref() else {
         return Err(AppError::new("仅 MySQL 协议族数据库支持用户编辑"));
     };
-    load_detail(pool, &user.trim(), &host.trim()).await.map_err(AppError::from)
+    load_detail(pool, &user.trim(), &host.trim())
+        .await
+        .map_err(AppError::from)
 }
 
 /// 预览编辑用户将执行的 SQL。
@@ -761,16 +955,27 @@ pub async fn apply_db_user_changes(
             .map_err(|error| {
                 AppError::coded(
                     "DB_USER_APPLY_FAILED",
-                    format!("第 {} 条语句执行失败（已执行 {} 条）：{}", executed + 1, executed, error),
+                    format!(
+                        "第 {} 条语句执行失败（已执行 {} 条）：{}",
+                        executed + 1,
+                        executed,
+                        error
+                    ),
                 )
             })?;
         executed += 1;
     }
     crate::dbkit::storage::log_line(
         "user",
-        &format!("编辑用户 {}@{}：执行 {} 条语句", draft.user, draft.host, executed),
+        &format!(
+            "编辑用户 {}@{}：执行 {} 条语句",
+            draft.user, draft.host, executed
+        ),
     );
-    Ok(DbUserApplyResult { statements: plan.statements, executed })
+    Ok(DbUserApplyResult {
+        statements: plan.statements,
+        executed,
+    })
 }
 
 #[cfg(test)]
@@ -790,16 +995,35 @@ mod tests {
     #[test]
     fn user_list_only_unknown_column_state_triggers_probe() {
         assert!(user_list_requires_column_probe(Some("42S22")));
-        for code in [None, Some("28000"), Some("42000"), Some("42S02"), Some("08S01"), Some("HY000"), Some("HYT00"), Some("1054")] {
-            assert!(!user_list_requires_column_probe(code), "must not probe on {code:?}");
+        for code in [
+            None,
+            Some("28000"),
+            Some("42000"),
+            Some("42S02"),
+            Some("08S01"),
+            Some("HY000"),
+            Some("HYT00"),
+            Some("1054"),
+        ] {
+            assert!(
+                !user_list_requires_column_probe(code),
+                "must not probe on {code:?}"
+            );
         }
     }
 
     #[test]
     fn user_list_full_mysql_columns_preserve_projection() {
         let columns = column_set(&[
-            "user", "host", "ssl_type", "max_questions", "max_updates",
-            "max_connections", "max_user_connections", "super_priv", "authentication_string",
+            "user",
+            "host",
+            "ssl_type",
+            "max_questions",
+            "max_updates",
+            "max_connections",
+            "max_user_connections",
+            "super_priv",
+            "authentication_string",
         ]);
         assert_eq!(user_list_sql(&columns),
             "SELECT user, host, ssl_type, max_questions, max_updates, max_connections, max_user_connections, super_priv FROM mysql.user ORDER BY user, host");
@@ -814,7 +1038,13 @@ mod tests {
 
     #[test]
     fn user_list_mixed_columns_keep_positions_and_ignore_unrelated_names() {
-        let columns = column_set(&["user", "host", "max_updates", "max_user_connections", "evil; DROP TABLE user"]);
+        let columns = column_set(&[
+            "user",
+            "host",
+            "max_updates",
+            "max_user_connections",
+            "evil; DROP TABLE user",
+        ]);
         assert_eq!(user_list_sql(&columns),
             "SELECT user, host, NULL AS ssl_type, NULL AS max_questions, max_updates, NULL AS max_connections, max_user_connections, NULL AS super_priv FROM mysql.user ORDER BY user, host");
     }
@@ -822,8 +1052,13 @@ mod tests {
     #[test]
     fn user_list_mysql_values_and_super_flags_are_preserved() {
         let mut values = ["应用@租户", "%", "ANY", "11", "22", "33", "44", "Y"]
-            .iter().map(|value| Some(value.to_string())).collect::<Vec<_>>();
-        assert_eq!(user_list_entry(&values), vec!["应用@租户@%", "ANY", "11", "22", "33", "44", "是"]);
+            .iter()
+            .map(|value| Some(value.to_string()))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            user_list_entry(&values),
+            vec!["应用@租户@%", "ANY", "11", "22", "33", "44", "是"]
+        );
         values[7] = Some("n".to_string());
         assert_eq!(user_list_entry(&values)[6], "否");
         values[7] = Some("unknown".to_string());
@@ -832,8 +1067,20 @@ mod tests {
 
     #[test]
     fn user_list_missing_values_are_not_fabricated() {
-        let values = vec![Some("".to_string()), Some("localhost".to_string()), None, None, None, None, None, None];
-        assert_eq!(user_list_entry(&values), vec!["@localhost", "", "", "", "", "", ""]);
+        let values = vec![
+            Some("".to_string()),
+            Some("localhost".to_string()),
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        ];
+        assert_eq!(
+            user_list_entry(&values),
+            vec!["@localhost", "", "", "", "", "", ""]
+        );
     }
 
     // 实际执行同一 SELECT 投影，验证缺列不报错；SQLite 模拟目录不是 TiDB 实库认证。
@@ -843,16 +1090,27 @@ mod tests {
 
     async fn list_fixture_sql(ddl: &str, insert: &str, sql: &str) -> Vec<Vec<String>> {
         use sqlx::Row;
-        let pool = sqlx::sqlite::SqlitePoolOptions::new().max_connections(1)
-            .connect("sqlite::memory:").await.unwrap();
-        sqlx::query("ATTACH DATABASE ':memory:' AS mysql").execute(&pool).await.unwrap();
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::query("ATTACH DATABASE ':memory:' AS mysql")
+            .execute(&pool)
+            .await
+            .unwrap();
         sqlx::query(ddl).execute(&pool).await.unwrap();
         sqlx::query(insert).execute(&pool).await.unwrap();
         let rows = sqlx::query(sql).fetch_all(&pool).await.unwrap();
-        let out = rows.iter().map(|row| {
-            let values = (0..8).map(|index| row.try_get::<Option<String>, _>(index).unwrap()).collect::<Vec<_>>();
-            user_list_entry(&values)
-        }).collect();
+        let out = rows
+            .iter()
+            .map(|row| {
+                let values = (0..8)
+                    .map(|index| row.try_get::<Option<String>, _>(index).unwrap())
+                    .collect::<Vec<_>>();
+                user_list_entry(&values)
+            })
+            .collect();
         pool.close().await;
         out
     }
@@ -863,12 +1121,16 @@ mod tests {
             "CREATE TABLE mysql.user (user TEXT, host TEXT)",
             "INSERT INTO mysql.user VALUES ('z', '%'), ('应用', 'localhost'), ('a', '%')",
             &["user", "host"],
-        ).await;
-        assert_eq!(rows, vec![
-            vec!["a@%", "", "", "", "", "", ""],
-            vec!["z@%", "", "", "", "", "", ""],
-            vec!["应用@localhost", "", "", "", "", "", ""],
-        ]);
+        )
+        .await;
+        assert_eq!(
+            rows,
+            vec![
+                vec!["a@%", "", "", "", "", "", ""],
+                vec!["z@%", "", "", "", "", "", ""],
+                vec!["应用@localhost", "", "", "", "", "", ""],
+            ]
+        );
     }
 
     #[tokio::test]
@@ -877,11 +1139,15 @@ mod tests {
             "CREATE TABLE mysql.user (user TEXT, host TEXT, Max_updates TEXT, Super_priv TEXT)",
             "INSERT INTO mysql.user VALUES ('app', '%', '29', 'Y'), ('app', 'localhost', '0', 'N')",
             &["user", "host", "max_updates", "super_priv"],
-        ).await;
-        assert_eq!(rows, vec![
-            vec!["app@%", "", "", "29", "", "", "是"],
-            vec!["app@localhost", "", "", "0", "", "", "否"],
-        ]);
+        )
+        .await;
+        assert_eq!(
+            rows,
+            vec![
+                vec!["app@%", "", "", "29", "", "", "是"],
+                vec!["app@localhost", "", "", "0", "", "", "否"],
+            ]
+        );
     }
 
     #[tokio::test]
@@ -891,10 +1157,13 @@ mod tests {
             "INSERT INTO mysql.user VALUES ('app', '%', 'X509', '4294967295', '22', '33', '44', 'Y', 'must-not-read'), ('app', 'localhost', '', '0', '0', '0', '0', 'N', 'must-not-read')",
             MYSQL_USER_LIST_SQL,
         ).await;
-        assert_eq!(rows, vec![
-            vec!["app@%", "X509", "4294967295", "22", "33", "44", "是"],
-            vec!["app@localhost", "", "0", "0", "0", "0", "否"],
-        ]);
+        assert_eq!(
+            rows,
+            vec![
+                vec!["app@%", "X509", "4294967295", "22", "33", "44", "是"],
+                vec!["app@localhost", "", "0", "0", "0", "0", "否"],
+            ]
+        );
     }
 
     #[tokio::test]
@@ -902,24 +1171,52 @@ mod tests {
     async fn user_list_real_mysql_matches_original_query() {
         let url = std::env::var("NAVKIT_DB_USERS_MYSQL_URL")
             .expect("explicit isolated MySQL URL is required");
-        let pool = sqlx::mysql::MySqlPoolOptions::new().max_connections(1)
+        let pool = sqlx::mysql::MySqlPoolOptions::new()
+            .max_connections(1)
             .acquire_timeout(std::time::Duration::from_secs(10))
-            .connect(&url).await.expect("connect to authorized isolated MySQL");
-        let original = sqlx::query(MYSQL_USER_LIST_SQL).fetch_all(&pool).await
+            .connect(&url)
+            .await
+            .expect("connect to authorized isolated MySQL");
+        let original = sqlx::query(MYSQL_USER_LIST_SQL)
+            .fetch_all(&pool)
+            .await
             .expect("original MySQL user query must succeed");
-        let expected = original.iter().map(|row| user_list_entry(&cells(row))).collect::<Vec<_>>();
-        let actual = read_user_list(&pool).await.expect("new user-list reader must succeed");
+        let expected = original
+            .iter()
+            .map(|row| user_list_entry(&cells(row)))
+            .collect::<Vec<_>>();
+        let actual = read_user_list(&pool)
+            .await
+            .expect("new user-list reader must succeed");
         // 不在失败日志里输出真实账号/主机。
-        assert!(actual == expected, "new MySQL list must match original query exactly");
-        let missing_column = format!("SELECT navkit_missing_{} FROM mysql.user", uuid::Uuid::new_v4().simple());
-        let error = sqlx::query(&missing_column).fetch_all(&pool).await.unwrap_err();
-        let code = error.as_database_error().and_then(|database| database.code());
-        assert!(user_list_requires_column_probe(code.as_deref()), "real unknown-column error must trigger probe");
+        assert!(
+            actual == expected,
+            "new MySQL list must match original query exactly"
+        );
+        let missing_column = format!(
+            "SELECT navkit_missing_{} FROM mysql.user",
+            uuid::Uuid::new_v4().simple()
+        );
+        let error = sqlx::query(&missing_column)
+            .fetch_all(&pool)
+            .await
+            .unwrap_err();
+        let code = error
+            .as_database_error()
+            .and_then(|database| database.code());
+        assert!(
+            user_list_requires_column_probe(code.as_deref()),
+            "real unknown-column error must trigger probe"
+        );
         pool.close().await;
     }
 
     fn privilege(name: &str, granted: bool) -> DbUserPrivilege {
-        DbUserPrivilege { name: name.to_string(), granted, grantable: false }
+        DbUserPrivilege {
+            name: name.to_string(),
+            granted,
+            grantable: false,
+        }
     }
 
     fn detail() -> DbUserDetail {
@@ -947,7 +1244,10 @@ mod tests {
                 privileges: vec!["Select".to_string()],
                 grantable: false,
             }],
-            roles: vec![DbUserRole { role: "readonly".to_string(), host: "%".to_string() }],
+            roles: vec![DbUserRole {
+                role: "readonly".to_string(),
+                host: "%".to_string(),
+            }],
             members: Vec::new(),
             supports_roles: true,
             warnings: Vec::new(),
@@ -980,8 +1280,14 @@ mod tests {
                 privileges: vec!["Select".to_string(), "Update".to_string()],
             }],
             roles: vec![
-                DbUserRole { role: "readonly".to_string(), host: "%".to_string() },
-                DbUserRole { role: "writer".to_string(), host: "%".to_string() },
+                DbUserRole {
+                    role: "readonly".to_string(),
+                    host: "%".to_string(),
+                },
+                DbUserRole {
+                    role: "writer".to_string(),
+                    host: "%".to_string(),
+                },
             ],
         }
     }
@@ -989,10 +1295,19 @@ mod tests {
     #[test]
     fn diff_generates_grant_and_revoke() {
         let plan = build_user_plan(&detail(), &draft());
-        assert!(plan.statements.iter().any(|item| item == "GRANT INSERT ON *.* TO 'app'@'%'"));
-        assert!(plan.statements.iter().any(|item| item == "GRANT UPDATE ON \u{0060}shop\u{0060}.* TO 'app'@'%'"));
+        assert!(plan
+            .statements
+            .iter()
+            .any(|item| item == "GRANT INSERT ON *.* TO 'app'@'%'"));
+        assert!(plan
+            .statements
+            .iter()
+            .any(|item| item == "GRANT UPDATE ON \u{0060}shop\u{0060}.* TO 'app'@'%'"));
         // MySQL role accounts use the same quoted user@host syntax as principals.
-        assert!(plan.statements.iter().any(|item| item == "GRANT 'writer'@'%' TO 'app'@'%'"));
+        assert!(plan
+            .statements
+            .iter()
+            .any(|item| item == "GRANT 'writer'@'%' TO 'app'@'%'"));
     }
 
     #[test]
@@ -1005,10 +1320,22 @@ mod tests {
         desired.password_expiry = "never".to_string();
         let plan = build_user_plan(&detail(), &desired);
         assert!(plan.statements[0].starts_with("RENAME USER 'app'@'%' TO 'newapp'@'%'"));
-        assert!(plan.statements.iter().any(|item| item.contains("IDENTIFIED WITH") && item.contains("'p''w'")));
-        assert!(plan.statements.iter().any(|item| item.ends_with("REQUIRE SSL")));
-        assert!(plan.statements.iter().any(|item| item.ends_with("ACCOUNT LOCK")));
-        assert!(plan.statements.iter().any(|item| item.ends_with("PASSWORD EXPIRE NEVER")));
+        assert!(plan
+            .statements
+            .iter()
+            .any(|item| item.contains("IDENTIFIED WITH") && item.contains("'p''w'")));
+        assert!(plan
+            .statements
+            .iter()
+            .any(|item| item.ends_with("REQUIRE SSL")));
+        assert!(plan
+            .statements
+            .iter()
+            .any(|item| item.ends_with("ACCOUNT LOCK")));
+        assert!(plan
+            .statements
+            .iter()
+            .any(|item| item.ends_with("PASSWORD EXPIRE NEVER")));
     }
 
     #[test]
@@ -1020,9 +1347,15 @@ mod tests {
             name: "*".to_string(),
             privileges: vec!["Select".to_string()],
         }];
-        desired.roles = vec![DbUserRole { role: "readonly".to_string(), host: "%".to_string() }];
+        desired.roles = vec![DbUserRole {
+            role: "readonly".to_string(),
+            host: "%".to_string(),
+        }];
         let plan = build_user_plan(&detail(), &desired);
-        assert!(plan.statements.is_empty(), "statements: {:?}", plan.statements);
+        assert!(
+            plan.statements.is_empty(),
+            "statements: {:?}",
+            plan.statements
+        );
     }
 }
-

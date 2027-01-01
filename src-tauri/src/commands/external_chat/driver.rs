@@ -423,9 +423,7 @@ impl PreparedDriver {
                     return match reply {
                         RpcReply::Result(value) => Ok(value),
                         RpcReply::Error(code) => Err(DriverFailure::new(
-                            format!(
-                                "执行器拒绝了 {method} 请求（RPC {code}）；输入未自动重试"
-                            ),
+                            format!("执行器拒绝了 {method} 请求（RPC {code}）；输入未自动重试"),
                             self.written,
                         )),
                     }
@@ -590,7 +588,8 @@ impl PreparedDriver {
         text: &str,
         abort: watch::Receiver<bool>,
     ) -> Result<DriverResult, DriverFailure> {
-        self.prompt_until(text, abort, Instant::now() + TURN_WAIT).await
+        self.prompt_until(text, abort, Instant::now() + TURN_WAIT)
+            .await
     }
 
     /// CR-222：编排节点不设时长上限时传入远未来截止时刻；仍可被 abort 取消。
@@ -630,8 +629,14 @@ impl PreparedDriver {
             match result {
                 Ok(terminal) => Ok(terminal),
                 Err(_) => {
-                    self.response(id, &mut abort, Instant::now() + STOP_WAIT, false, "session/prompt")
-                        .await
+                    self.response(
+                        id,
+                        &mut abort,
+                        Instant::now() + STOP_WAIT,
+                        false,
+                        "session/prompt",
+                    )
+                    .await
                 }
             }
         } else {

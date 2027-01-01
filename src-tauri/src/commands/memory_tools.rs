@@ -196,11 +196,7 @@ const MEMORY_DISABLED_MESSAGE: &str =
     "MEMORY_DISABLED：记忆已关闭，AI 不可读取或变更会话、项目、全局记忆；已有记录仍可由用户手动管理";
 
 /// CR-180：仅按可信 ctx 判定，禁止通过切换参数 scope 绕过总/项目/会话开关。
-fn ai_memory_allowed(
-    conn: &Connection,
-    project: Option<&str>,
-    session: Option<&str>,
-) -> bool {
+fn ai_memory_allowed(conn: &Connection, project: Option<&str>, session: Option<&str>) -> bool {
     let scope = project
         .map(|id| format!("project:{id}"))
         .unwrap_or_else(|| "global".into());
@@ -287,98 +283,107 @@ fn run_tool_with_conn(
         }
     }
     match name {
-            "memory_search" | "memory_list" => {
-                let scope = resolve_scope(conn, text(args, "scope"), project, session, false)?;
-                let query = if name == "memory_search" {
-                    required(args, "query")?.to_lowercase()
-                } else {
-                    String::new()
-                };
-                let status = text(args, "status").unwrap_or("active");
-                let items = visible_items(conn, scope, project, session, text(args, "kind"), Some(status))?;
-                let hits: Vec<_> = items
-                    .into_iter()
-                    .filter(|it| {
-                        query.is_empty()
-                            || it.content.to_lowercase().contains(&query)
-                            || it
-                                .mem_key
-                                .as_ref()
-                                .is_some_and(|k| k.to_lowercase().contains(&query))
-                    })
-                    .take(limit(args))
-                    .map(|mut it| {
-                        it.content = it.content.chars().take(200).collect();
-                        item_json(&it)
-                    })
-                    .collect();
-                let mut scopes = vec!["global".to_string()];
-                if let Some(p) = project {
-                    scopes.push(format!("project:{p}"));
-                }
-                if let Some(s) = session.filter(|v| !v.trim().is_empty()) {
-                    scopes.push(format!("session:{s}"));
-                }
-                Ok(reference_marked(
-                    json!({"items":hits,"hits":hits,"count":hits.len(),"visibleScopes":scopes}),
-                ))
+        "memory_search" | "memory_list" => {
+            let scope = resolve_scope(conn, text(args, "scope"), project, session, false)?;
+            let query = if name == "memory_search" {
+                required(args, "query")?.to_lowercase()
+            } else {
+                String::new()
+            };
+            let status = text(args, "status").unwrap_or("active");
+            let items = visible_items(
+                conn,
+                scope,
+                project,
+                session,
+                text(args, "kind"),
+                Some(status),
+            )?;
+            let hits: Vec<_> = items
+                .into_iter()
+                .filter(|it| {
+                    query.is_empty()
+                        || it.content.to_lowercase().contains(&query)
+                        || it
+                            .mem_key
+                            .as_ref()
+                            .is_some_and(|k| k.to_lowercase().contains(&query))
+                })
+                .take(limit(args))
+                .map(|mut it| {
+                    it.content = it.content.chars().take(200).collect();
+                    item_json(&it)
+                })
+                .collect();
+            let mut scopes = vec!["global".to_string()];
+            if let Some(p) = project {
+                scopes.push(format!("project:{p}"));
             }
-            "memory_save" => {
-                let scope = resolve_scope(conn, text(args, "scope"), project, session, true)?
-                    .ok_or("MEMORY_SCOPE_INVALID")?;
-                let content = required(args, "content")?;
-                let kind = required(args, "kind")?;
-                let importance = args.get("importance").and_then(Value::as_i64).unwrap_or(3);
-                validate_content(&content, Some(importance))?;
-                if content.len() > 1024 {
-                    return Err("content超过1024字节".into());
-                }
-                if !memory::is_valid_kind(&kind) {
-                    return Err("记忆kind非法".into());
-                }
-                let item = Extracted {
-                    kind,
-                    mem_key: text(args, "memKey").map(str::to_string),
-                    content,
-                    importance,
-                    trust: "own".into(),
-                    memory_scope: if scope == "global" {
-                        "personal".into()
-                    } else if scope.starts_with("session:") {
-                        "session".into()
-                    } else {
-                        "project".into()
-                    },
-                };
-                let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
-                let report = memory::merge(&tx, &scope, &[item], "manual", session)?;
-                memory::rebuild_profile(&tx, &scope)?;
-                tx.commit().map_err(|e| e.to_string())?;
-                if scope == "global" {
-                    memory::sync_personal(conn)?;
-                }
-                Ok(json!({"saved":true,"scope":scope,"synced":scope=="global","report":report}))
+            if let Some(s) = session.filter(|v| !v.trim().is_empty()) {
+                scopes.push(format!("session:{s}"));
             }
-            "memory_forget" => {
-                let id = required(args, "id")?;
-                let item = memory_store::get(conn, &id)?.ok_or("记忆不存在")?;
-                validate_item_access(conn, &item, project, session)?;
-                memory_store::soft_delete(conn, &id)?;
-                finish(conn, &item.scope)?;
-                Ok(json!({"deleted":true,"id":id,"scope":item.scope}))
-            }
-            "profile_get" => {
-                let scope = resolve_scope(
-                    conn,
-                    Some(text(args, "scope").unwrap_or("personal")),
-                    project,
-                    session,
-                    false,
-                )?
+            Ok(reference_marked(
+                json!({"items":hits,"hits":hits,"count":hits.len(),"visibleScopes":scopes}),
+            ))
+        }
+        "memory_save" => {
+            let scope = resolve_scope(conn, text(args, "scope"), project, session, true)?
                 .ok_or("MEMORY_SCOPE_INVALID")?;
-                Ok(reference_marked(json!(memory_store::get_profile(conn, &scope)?)))
+            let content = required(args, "content")?;
+            let kind = required(args, "kind")?;
+            let importance = args.get("importance").and_then(Value::as_i64).unwrap_or(3);
+            validate_content(&content, Some(importance))?;
+            if content.len() > 1024 {
+                return Err("content超过1024字节".into());
             }
-            _ => Err("未知记忆工具".into()),
+            if !memory::is_valid_kind(&kind) {
+                return Err("记忆kind非法".into());
+            }
+            let item = Extracted {
+                kind,
+                mem_key: text(args, "memKey").map(str::to_string),
+                content,
+                importance,
+                trust: "own".into(),
+                memory_scope: if scope == "global" {
+                    "personal".into()
+                } else if scope.starts_with("session:") {
+                    "session".into()
+                } else {
+                    "project".into()
+                },
+            };
+            let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+            let report = memory::merge(&tx, &scope, &[item], "manual", session)?;
+            memory::rebuild_profile(&tx, &scope)?;
+            tx.commit().map_err(|e| e.to_string())?;
+            if scope == "global" {
+                memory::sync_personal(conn)?;
+            }
+            Ok(json!({"saved":true,"scope":scope,"synced":scope=="global","report":report}))
+        }
+        "memory_forget" => {
+            let id = required(args, "id")?;
+            let item = memory_store::get(conn, &id)?.ok_or("记忆不存在")?;
+            validate_item_access(conn, &item, project, session)?;
+            memory_store::soft_delete(conn, &id)?;
+            finish(conn, &item.scope)?;
+            Ok(json!({"deleted":true,"id":id,"scope":item.scope}))
+        }
+        "profile_get" => {
+            let scope = resolve_scope(
+                conn,
+                Some(text(args, "scope").unwrap_or("personal")),
+                project,
+                session,
+                false,
+            )?
+            .ok_or("MEMORY_SCOPE_INVALID")?;
+            Ok(reference_marked(json!(memory_store::get_profile(
+                conn, &scope
+            )?)))
+        }
+        _ => Err("未知记忆工具".into()),
     }
 }
 
@@ -490,7 +495,9 @@ pub fn memory_create_item(
         let target_scope = owner_scope(conn, scope.as_deref())?;
         let item = Extracted {
             kind,
-            mem_key: mem_key.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()),
+            mem_key: mem_key
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty()),
             content: content.trim().to_string(),
             importance: imp,
             trust: "own".into(),
@@ -504,19 +511,15 @@ pub fn memory_create_item(
         };
         let source_ref = target_scope.strip_prefix("session:").map(str::to_string);
         let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
-        let report = memory::merge(
-            &tx,
-            &target_scope,
-            &[item],
-            "manual",
-            source_ref.as_deref(),
-        )?;
+        let report = memory::merge(&tx, &target_scope, &[item], "manual", source_ref.as_deref())?;
         memory::rebuild_profile(&tx, &target_scope)?;
         tx.commit().map_err(|e| e.to_string())?;
         if target_scope == "global" {
             memory::sync_personal(conn)?;
         }
-        Ok(json!({"saved":true,"scope":target_scope,"synced":target_scope=="global","report":report}))
+        Ok(
+            json!({"saved":true,"scope":target_scope,"synced":target_scope=="global","report":report}),
+        )
     })
 }
 
@@ -624,7 +627,10 @@ mod tests {
             updated_at: 1,
         }
     }
-    fn ctx(project_id: Option<&str>, session_id: Option<&str>) -> crate::commands::ai_tools::ToolContext {
+    fn ctx(
+        project_id: Option<&str>,
+        session_id: Option<&str>,
+    ) -> crate::commands::ai_tools::ToolContext {
         crate::commands::ai_tools::ToolContext {
             project_id: project_id.map(str::to_string),
             data_dir: std::path::PathBuf::new(),
@@ -643,7 +649,11 @@ mod tests {
         }
         // 默认开启；仅关闭项目a时，当前session/project/global工具均先返回无内容。
         assert!(ai_memory_allowed(&c, Some("a"), Some("s1")));
-        c.execute("INSERT INTO setting_default VALUES('global','memory.inject.project.a','0',1)", []).unwrap();
+        c.execute(
+            "INSERT INTO setting_default VALUES('global','memory.inject.project.a','0',1)",
+            [],
+        )
+        .unwrap();
         let context = ctx(Some("a"), Some("s1"));
         for (name, args) in [
             ("memory_search", json!({"scope":"nonsense"})),
@@ -659,21 +669,53 @@ mod tests {
             assert_eq!(result["summary"], "");
             assert_eq!(result["fieldsJson"], "{}");
         }
-        assert!(run_tool_with_conn(&c, &context, "memory_save", &json!({})).unwrap_err().contains("MEMORY_DISABLED"));
-        assert!(run_tool_with_conn(&c, &context, "memory_forget", &json!({})).unwrap_err().contains("MEMORY_DISABLED"));
+        assert!(run_tool_with_conn(&c, &context, "memory_save", &json!({}))
+            .unwrap_err()
+            .contains("MEMORY_DISABLED"));
+        assert!(
+            run_tool_with_conn(&c, &context, "memory_forget", &json!({}))
+                .unwrap_err()
+                .contains("MEMORY_DISABLED")
+        );
 
         // 关闭会话键也拦截所有scope。恢复项目开关和会话开关后立即允许。
-        c.execute("UPDATE setting_default SET value='1' WHERE key='memory.inject.project.a'", []).unwrap();
-        c.execute("INSERT INTO setting_default VALUES('global','memory.inject.session.s1','off',1)", []).unwrap();
+        c.execute(
+            "UPDATE setting_default SET value='1' WHERE key='memory.inject.project.a'",
+            [],
+        )
+        .unwrap();
+        c.execute(
+            "INSERT INTO setting_default VALUES('global','memory.inject.session.s1','off',1)",
+            [],
+        )
+        .unwrap();
         assert!(!ai_memory_allowed(&c, Some("a"), Some("s1")));
-        let result = run_tool_with_conn(&c, &ctx(Some("a"), Some("s1")), "memory_list", &json!({"scope":"session"})).unwrap();
+        let result = run_tool_with_conn(
+            &c,
+            &ctx(Some("a"), Some("s1")),
+            "memory_list",
+            &json!({"scope":"session"}),
+        )
+        .unwrap();
         assert_eq!(result["disabled"], true);
         assert_eq!(result["items"], json!([]));
-        c.execute("UPDATE setting_default SET value='true' WHERE key='memory.inject.session.s1'", []).unwrap();
+        c.execute(
+            "UPDATE setting_default SET value='true' WHERE key='memory.inject.session.s1'",
+            [],
+        )
+        .unwrap();
         assert!(ai_memory_allowed(&c, Some("a"), Some("s1")));
-        c.execute("INSERT INTO setting_default VALUES('global','memory.inject.enabled','false',1)", []).unwrap();
+        c.execute(
+            "INSERT INTO setting_default VALUES('global','memory.inject.enabled','false',1)",
+            [],
+        )
+        .unwrap();
         assert!(!ai_memory_allowed(&c, Some("a"), Some("s1")));
-        c.execute("UPDATE setting_default SET value='true' WHERE key='memory.inject.enabled'", []).unwrap();
+        c.execute(
+            "UPDATE setting_default SET value='true' WHERE key='memory.inject.enabled'",
+            [],
+        )
+        .unwrap();
         assert!(ai_memory_allowed(&c, Some("a"), Some("s1")));
     }
     #[test]
@@ -709,14 +751,22 @@ mod tests {
     #[test]
     fn read_only_personal_and_current_project() {
         let c = conn();
-        for s in ["global", "project:a", "project:b", "session:s1", "session:s2"] {
+        for s in [
+            "global",
+            "project:a",
+            "project:b",
+            "session:s1",
+            "session:s2",
+        ] {
             let mut i = item(s);
             i.id = s.into();
             memory_store::insert(&c, &i).unwrap();
         }
         let rows = visible_items(&c, None, Some("b"), Some("s2"), None, Some("active")).unwrap();
         assert_eq!(rows.len(), 3);
-        assert!(rows.iter().all(|it| it.scope != "project:a" && it.scope != "session:s1"));
+        assert!(rows
+            .iter()
+            .all(|it| it.scope != "project:a" && it.scope != "session:s1"));
     }
     #[test]
     fn guessed_id_cannot_forget_other_project() {

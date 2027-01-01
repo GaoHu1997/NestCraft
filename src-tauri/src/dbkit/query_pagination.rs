@@ -83,7 +83,9 @@ fn has_semantic_comment(sql: &str) -> bool {
 /// 函数的业务副作用仍无法由 SQL 文本证明；这里只证明 AST 中没有写语句/SELECT INTO。
 fn query_read_only(query: &sqlparser::ast::Query) -> Result<(), &'static str> {
     if let Some(with) = &query.with {
-        for cte in &with.cte_tables { query_read_only(&cte.query)?; }
+        for cte in &with.cte_tables {
+            query_read_only(&cte.query)?;
+        }
     }
     if !query.locks.is_empty() || !query.pipe_operators.is_empty() {
         return Err("含锁定查询或管道语句，不能安全分页/重新执行导出");
@@ -94,24 +96,45 @@ fn query_read_only(query: &sqlparser::ast::Query) -> Result<(), &'static str> {
 fn read_only_body(body: &SetExpr) -> Result<(), &'static str> {
     match body {
         SetExpr::Select(select) => {
-            if select.into.is_some() { return Err("含 SELECT INTO，不能分页/重新执行导出"); }
-            for table in &select.from { read_only_table(table)?; }
+            if select.into.is_some() {
+                return Err("含 SELECT INTO，不能分页/重新执行导出");
+            }
+            for table in &select.from {
+                read_only_table(table)?;
+            }
             for projection in &select.projection {
                 match projection {
                     sqlparser::ast::SelectItem::UnnamedExpr(expr)
-                    | sqlparser::ast::SelectItem::ExprWithAlias { expr, .. } => read_only_expr(expr)?,
-                    _ => {},
+                    | sqlparser::ast::SelectItem::ExprWithAlias { expr, .. } => {
+                        read_only_expr(expr)?
+                    }
+                    _ => {}
                 }
             }
-            for expr in [&select.selection, &select.prewhere, &select.having, &select.qualify].into_iter().flatten() {
+            for expr in [
+                &select.selection,
+                &select.prewhere,
+                &select.having,
+                &select.qualify,
+            ]
+            .into_iter()
+            .flatten()
+            {
                 read_only_expr(expr)?;
             }
             Ok(())
         }
         SetExpr::Query(query) => query_read_only(query),
-        SetExpr::SetOperation { left, right, .. } => { read_only_body(left)?; read_only_body(right) }
+        SetExpr::SetOperation { left, right, .. } => {
+            read_only_body(left)?;
+            read_only_body(right)
+        }
         SetExpr::Values(values) => {
-            for row in &values.rows { for expr in row.iter() { read_only_expr(expr)?; } }
+            for row in &values.rows {
+                for expr in row.iter() {
+                    read_only_expr(expr)?;
+                }
+            }
             Ok(())
         }
         SetExpr::Table(_) => Ok(()),
@@ -123,31 +146,63 @@ fn read_only_table(table: &sqlparser::ast::TableWithJoins) -> Result<(), &'stati
     fn factor(table: &sqlparser::ast::TableFactor) -> Result<(), &'static str> {
         match table {
             sqlparser::ast::TableFactor::Derived { subquery, .. } => query_read_only(subquery),
-            sqlparser::ast::TableFactor::NestedJoin { table_with_joins, .. } => read_only_table(table_with_joins),
+            sqlparser::ast::TableFactor::NestedJoin {
+                table_with_joins, ..
+            } => read_only_table(table_with_joins),
             _ => Ok(()),
         }
     }
     factor(&table.relation)?;
-    for join in &table.joins { factor(&join.relation)?; }
+    for join in &table.joins {
+        factor(&join.relation)?;
+    }
     Ok(())
 }
 
 fn read_only_expr(expr: &sqlparser::ast::Expr) -> Result<(), &'static str> {
     use sqlparser::ast::Expr;
     match expr {
-        Expr::Subquery(query) | Expr::Exists { subquery: query, .. } => query_read_only(query),
-        Expr::InSubquery { expr, subquery, .. } => { read_only_expr(expr)?; query_read_only(subquery) }
-        Expr::BinaryOp { left, right, .. } | Expr::AnyOp { left, right, .. } | Expr::AllOp { left, right, .. }
-        | Expr::IsDistinctFrom(left, right) | Expr::IsNotDistinctFrom(left, right) => {
-            read_only_expr(left)?; read_only_expr(right)
+        Expr::Subquery(query)
+        | Expr::Exists {
+            subquery: query, ..
+        } => query_read_only(query),
+        Expr::InSubquery { expr, subquery, .. } => {
+            read_only_expr(expr)?;
+            query_read_only(subquery)
         }
-        Expr::Nested(expr) | Expr::UnaryOp { expr, .. } | Expr::Cast { expr, .. }
-        | Expr::IsNull(expr) | Expr::IsNotNull(expr) | Expr::IsTrue(expr) | Expr::IsNotTrue(expr)
-        | Expr::IsFalse(expr) | Expr::IsNotFalse(expr) | Expr::IsUnknown(expr) | Expr::IsNotUnknown(expr) => read_only_expr(expr),
+        Expr::BinaryOp { left, right, .. }
+        | Expr::AnyOp { left, right, .. }
+        | Expr::AllOp { left, right, .. }
+        | Expr::IsDistinctFrom(left, right)
+        | Expr::IsNotDistinctFrom(left, right) => {
+            read_only_expr(left)?;
+            read_only_expr(right)
+        }
+        Expr::Nested(expr)
+        | Expr::UnaryOp { expr, .. }
+        | Expr::Cast { expr, .. }
+        | Expr::IsNull(expr)
+        | Expr::IsNotNull(expr)
+        | Expr::IsTrue(expr)
+        | Expr::IsNotTrue(expr)
+        | Expr::IsFalse(expr)
+        | Expr::IsNotFalse(expr)
+        | Expr::IsUnknown(expr)
+        | Expr::IsNotUnknown(expr) => read_only_expr(expr),
         Expr::InList { expr, list, .. } => {
-            read_only_expr(expr)?; for value in list { read_only_expr(value)?; } Ok(())
+            read_only_expr(expr)?;
+            for value in list {
+                read_only_expr(value)?;
+            }
+            Ok(())
         }
-        Expr::Between { expr, low, high, .. } => { read_only_expr(expr)?; read_only_expr(low)?; read_only_expr(high) }
+        Expr::Between {
+            expr, low, high, ..
+        } => {
+            read_only_expr(expr)?;
+            read_only_expr(low)?;
+            read_only_expr(high)
+        }
         _ => Ok(()),
     }
 }
@@ -263,42 +318,90 @@ pub struct KeysetShape {
 pub fn analyze_keyset(kind: &DbKind, sql: &str) -> Option<KeysetShape> {
     let dialect = dialect_for(kind)?;
     let trimmed = sql.trim();
-    if trimmed.is_empty() || has_semantic_comment(trimmed) { return None; }
+    if trimmed.is_empty() || has_semantic_comment(trimmed) {
+        return None;
+    }
     let statements = Parser::parse_sql(dialect.as_ref(), trimmed).ok()?;
-    let [Statement::Query(query)] = statements.as_slice() else { return None; };
-    if query.with.is_some() || query_read_only(query).is_err()
-        || query.limit_clause.is_some() || query.fetch.is_some() { return None; }
-    let SetExpr::Select(select) = query.body.as_ref() else { return None; };
-    if select.distinct.is_some() || select.group_by != sqlparser::ast::GroupByExpr::Expressions(Vec::new(), Vec::new())
-        || select.having.is_some() || !select.lateral_views.is_empty() { return None; }
+    let [Statement::Query(query)] = statements.as_slice() else {
+        return None;
+    };
+    if query.with.is_some()
+        || query_read_only(query).is_err()
+        || query.limit_clause.is_some()
+        || query.fetch.is_some()
+    {
+        return None;
+    }
+    let SetExpr::Select(select) = query.body.as_ref() else {
+        return None;
+    };
+    if select.distinct.is_some()
+        || select.group_by != sqlparser::ast::GroupByExpr::Expressions(Vec::new(), Vec::new())
+        || select.having.is_some()
+        || !select.lateral_views.is_empty()
+    {
+        return None;
+    }
     // 投影必须是纯列引用（出现表达式/聚合就无法保证 ORDER BY 列可作锚点）。
-    let only_columns = select.projection.iter().all(|item| matches!(
-        item, sqlparser::ast::SelectItem::UnnamedExpr(sqlparser::ast::Expr::Identifier(_))
-            | sqlparser::ast::SelectItem::UnnamedExpr(sqlparser::ast::Expr::CompoundIdentifier(_))
-            | sqlparser::ast::SelectItem::Wildcard(_)
-    ));
-    if !only_columns { return None; }
+    let only_columns = select.projection.iter().all(|item| {
+        matches!(
+            item,
+            sqlparser::ast::SelectItem::UnnamedExpr(sqlparser::ast::Expr::Identifier(_))
+                | sqlparser::ast::SelectItem::UnnamedExpr(
+                    sqlparser::ast::Expr::CompoundIdentifier(_)
+                )
+                | sqlparser::ast::SelectItem::Wildcard(_)
+        )
+    });
+    if !only_columns {
+        return None;
+    }
     // FROM 必须是单个普通表（可带 schema）。
-    let [table_with_joins] = select.from.as_slice() else { return None; };
-    if !table_with_joins.joins.is_empty() { return None; }
-    let sqlparser::ast::TableFactor::Table { name, .. } = &table_with_joins.relation else { return None; };
-    if name.0.len() > 2 { return None; }
-    let parts: Vec<String> = name.0.iter()
-        .map(|part| part.to_string().trim_matches('"').trim_matches('`').to_string())
+    let [table_with_joins] = select.from.as_slice() else {
+        return None;
+    };
+    if !table_with_joins.joins.is_empty() {
+        return None;
+    }
+    let sqlparser::ast::TableFactor::Table { name, .. } = &table_with_joins.relation else {
+        return None;
+    };
+    if name.0.len() > 2 {
+        return None;
+    }
+    let parts: Vec<String> = name
+        .0
+        .iter()
+        .map(|part| {
+            part.to_string()
+                .trim_matches('"')
+                .trim_matches('`')
+                .to_string()
+        })
         .collect();
     let (schema, table) = match parts.as_slice() {
         [table] => (String::new(), table.clone()),
         [schema, table] => (schema.clone(), table.clone()),
         _ => return None,
     };
-    let sqlparser::ast::OrderByKind::Expressions(order_exprs) = &query.order_by.as_ref()?.kind else { return None; };
-    let [order_by_expr] = order_exprs.as_slice() else { return None; };
+    let sqlparser::ast::OrderByKind::Expressions(order_exprs) = &query.order_by.as_ref()?.kind
+    else {
+        return None;
+    };
+    let [order_by_expr] = order_exprs.as_slice() else {
+        return None;
+    };
     let column = match &order_by_expr.expr {
         sqlparser::ast::Expr::Identifier(ident) => ident.value.clone(),
         sqlparser::ast::Expr::CompoundIdentifier(idents) => idents.last()?.value.clone(),
         _ => return None,
     };
-    Some(KeysetShape { schema, table, column, ascending: order_by_expr.options.asc != Some(false) })
+    Some(KeysetShape {
+        schema,
+        table,
+        column,
+        ascending: order_by_expr.options.asc != Some(false),
+    })
 }
 
 /// 在已有单表 SELECT 上追加 Keyset 谓词并限页。
@@ -310,8 +413,12 @@ pub fn plan_keyset_page(kind: &DbKind, sql: &str, predicate: &str, limit: u64) -
     let limit = limit.clamp(1, MAX_PAGE_ROWS);
     let dialect = dialect_for(kind)?;
     let mut statements = Parser::parse_sql(dialect.as_ref(), sql.trim()).ok()?;
-    let [Statement::Query(query)] = statements.as_mut_slice() else { return None; };
-    let SetExpr::Select(select) = query.body.as_mut() else { return None; };
+    let [Statement::Query(query)] = statements.as_mut_slice() else {
+        return None;
+    };
+    let SetExpr::Select(select) = query.body.as_mut() else {
+        return None;
+    };
     let extra = Parser::parse_sql(dialect.as_ref(), &format!("SELECT 1 WHERE {predicate}"))
         .ok()?
         .into_iter()
@@ -467,7 +574,12 @@ mod tests {
 
     #[test]
     fn user_limit_is_preserved_by_wrapping() {
-        let sql = page(plan_query_page(&postgres(), "SELECT * FROM events LIMIT 1000", 100, 0));
+        let sql = page(plan_query_page(
+            &postgres(),
+            "SELECT * FROM events LIMIT 1000",
+            100,
+            0,
+        ));
         assert_eq!(
             sql,
             "SELECT * FROM (SELECT * FROM events LIMIT 1000) AS navkit_page LIMIT 100;"
@@ -476,7 +588,12 @@ mod tests {
 
     #[test]
     fn user_limit_with_offset_wraps_with_offset() {
-        let sql = page(plan_query_page(&mysql(), "SELECT * FROM t LIMIT 500", 100, 200));
+        let sql = page(plan_query_page(
+            &mysql(),
+            "SELECT * FROM t LIMIT 500",
+            100,
+            200,
+        ));
         assert_eq!(
             sql,
             "SELECT * FROM (SELECT * FROM t LIMIT 500) AS navkit_page LIMIT 100 OFFSET 200;"
@@ -526,7 +643,12 @@ mod tests {
 
     #[test]
     fn ordinary_comment_is_regenerated_without_it() {
-        let sql = page(plan_query_page(&mysql(), "SELECT id FROM t -- note\n", 100, 0));
+        let sql = page(plan_query_page(
+            &mysql(),
+            "SELECT id FROM t -- note\n",
+            100,
+            0,
+        ));
         assert!(sql.ends_with("LIMIT 100;"));
         assert!(sql.contains("FROM t"));
     }
@@ -545,28 +667,55 @@ mod tests {
 
     #[test]
     fn empty_sql_is_refused() {
-        assert!(matches!(plan_query_page(&sqlite(), "   ", 100, 0), PagePlan::Unsupported(_)));
+        assert!(matches!(
+            plan_query_page(&sqlite(), "   ", 100, 0),
+            PagePlan::Unsupported(_)
+        ));
     }
 
     #[test]
     fn count_plan_wraps_simple_select() {
         let sql = page(plan_query_count(&sqlite(), "SELECT * FROM orders"));
-        assert_eq!(sql, "SELECT COUNT(*) FROM (SELECT * FROM orders) AS navkit_count;");
+        assert_eq!(
+            sql,
+            "SELECT COUNT(*) FROM (SELECT * FROM orders) AS navkit_count;"
+        );
     }
 
     #[test]
     fn count_plan_strips_user_limit_so_total_is_not_truncated() {
-        let sql = page(plan_query_count(&mysql(), "SELECT * FROM events LIMIT 1000"));
-        assert_eq!(sql, "SELECT COUNT(*) FROM (SELECT * FROM events) AS navkit_count;");
+        let sql = page(plan_query_count(
+            &mysql(),
+            "SELECT * FROM events LIMIT 1000",
+        ));
+        assert_eq!(
+            sql,
+            "SELECT COUNT(*) FROM (SELECT * FROM events) AS navkit_count;"
+        );
     }
 
     #[test]
     fn count_plan_reuses_page_plan_safety() {
-        assert!(matches!(plan_query_count(&mysql(), "UPDATE t SET a = 1"), PagePlan::Unsupported(_)));
-        assert!(matches!(plan_query_count(&mysql(), "SELECT 1; SELECT 2"), PagePlan::Unsupported(_)));
-        assert!(matches!(plan_query_count(&mysql(), "SELECT /*! SQL_NO_CACHE */ * FROM t"), PagePlan::Unsupported(_)));
-        assert!(matches!(plan_query_count(&DbKind::of("oracle"), "SELECT * FROM t"), PagePlan::Unsupported(_)));
-        assert!(matches!(plan_query_count(&sqlite(), "   "), PagePlan::Unsupported(_)));
+        assert!(matches!(
+            plan_query_count(&mysql(), "UPDATE t SET a = 1"),
+            PagePlan::Unsupported(_)
+        ));
+        assert!(matches!(
+            plan_query_count(&mysql(), "SELECT 1; SELECT 2"),
+            PagePlan::Unsupported(_)
+        ));
+        assert!(matches!(
+            plan_query_count(&mysql(), "SELECT /*! SQL_NO_CACHE */ * FROM t"),
+            PagePlan::Unsupported(_)
+        ));
+        assert!(matches!(
+            plan_query_count(&DbKind::of("oracle"), "SELECT * FROM t"),
+            PagePlan::Unsupported(_)
+        ));
+        assert!(matches!(
+            plan_query_count(&sqlite(), "   "),
+            PagePlan::Unsupported(_)
+        ));
     }
 
     #[test]
@@ -627,8 +776,12 @@ mod tests {
 
     #[test]
     fn analyze_keyset_reads_desc_and_schema_qualification() {
-        let shape = analyze_keyset(&postgres(), "SELECT * FROM sales.orders ORDER BY id DESC").unwrap();
-        assert_eq!((shape.schema.as_str(), shape.table.as_str()), ("sales", "orders"));
+        let shape =
+            analyze_keyset(&postgres(), "SELECT * FROM sales.orders ORDER BY id DESC").unwrap();
+        assert_eq!(
+            (shape.schema.as_str(), shape.table.as_str()),
+            ("sales", "orders")
+        );
         assert!(!shape.ascending);
     }
 
@@ -650,10 +803,19 @@ mod tests {
 
     #[test]
     fn plan_keyset_page_merges_predicate_into_where() {
-        let sql = plan_keyset_page(&mysql(), "SELECT id, name FROM users ORDER BY id", "\"id\" > 100", 50).unwrap();
+        let sql = plan_keyset_page(
+            &mysql(),
+            "SELECT id, name FROM users ORDER BY id",
+            "\"id\" > 100",
+            50,
+        )
+        .unwrap();
         assert!(sql.contains("\"id\" > 100"), "应包含锚点谓词: {sql}");
         assert!(sql.to_uppercase().contains("LIMIT 50"), "应限页: {sql}");
-        assert!(!sql.to_uppercase().contains("OFFSET"), "锚点定位不应带 OFFSET: {sql}");
+        assert!(
+            !sql.to_uppercase().contains("OFFSET"),
+            "锚点定位不应带 OFFSET: {sql}"
+        );
     }
 
     #[test]
@@ -674,9 +836,21 @@ mod tests {
             "WITH x AS (SELECT id INTO copied FROM t) SELECT id FROM x",
             "SELECT * FROM (WITH x AS (DELETE FROM t RETURNING id) SELECT id FROM x) AS nested",
         ] {
-            assert!(rerunnable_read(&postgres(), sql).is_err(), "write AST must be rejected: {sql}");
-            assert!(matches!(plan_query_page(&postgres(), sql, 10, 0), PagePlan::Unsupported(_)), "write AST must not page: {sql}");
-            assert!(analyze_keyset(&postgres(), sql).is_none(), "write AST must not keyset: {sql}");
+            assert!(
+                rerunnable_read(&postgres(), sql).is_err(),
+                "write AST must be rejected: {sql}"
+            );
+            assert!(
+                matches!(
+                    plan_query_page(&postgres(), sql, 10, 0),
+                    PagePlan::Unsupported(_)
+                ),
+                "write AST must not page: {sql}"
+            );
+            assert!(
+                analyze_keyset(&postgres(), sql).is_none(),
+                "write AST must not keyset: {sql}"
+            );
         }
     }
 
@@ -687,24 +861,52 @@ mod tests {
 
     #[test]
     fn keyset_where_or_is_explicitly_nested() {
-        let sql = plan_keyset_page(&sqlite(), "SELECT id FROM t WHERE a=1 OR b=2 ORDER BY id", "\"id\" > 5", 20).unwrap();
-        assert!(sql.contains("(a = 1 OR b = 2) AND (\"id\" > 5)"), "OR must not bypass anchor: {sql}");
+        let sql = plan_keyset_page(
+            &sqlite(),
+            "SELECT id FROM t WHERE a=1 OR b=2 ORDER BY id",
+            "\"id\" > 5",
+            20,
+        )
+        .unwrap();
+        assert!(
+            sql.contains("(a = 1 OR b = 2) AND (\"id\" > 5)"),
+            "OR must not bypass anchor: {sql}"
+        );
     }
 
     #[tokio::test]
     async fn keyset_where_or_keeps_rows_and_anchor_in_real_sqlite() {
-        let pool = sqlx::sqlite::SqlitePoolOptions::new().max_connections(1).connect("sqlite::memory:").await.unwrap();
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
         sqlx::query("CREATE TABLE t(id INTEGER PRIMARY KEY, a INTEGER, b INTEGER); INSERT INTO t VALUES(1,1,0),(2,0,2),(3,1,0),(4,0,2),(5,0,0)").execute(&pool).await.unwrap();
-        let sql = plan_keyset_page(&sqlite(), "SELECT id FROM t WHERE a=1 OR b=2 ORDER BY id", "\"id\" > 2", 20).unwrap();
+        let sql = plan_keyset_page(
+            &sqlite(),
+            "SELECT id FROM t WHERE a=1 OR b=2 ORDER BY id",
+            "\"id\" > 2",
+            20,
+        )
+        .unwrap();
         let ids: Vec<i64> = sqlx::query_scalar(&sql).fetch_all(&pool).await.unwrap();
-        assert_eq!(ids, vec![3,4], "low ids must not return via the left side of OR");
+        assert_eq!(
+            ids,
+            vec![3, 4],
+            "low ids must not return via the left side of OR"
+        );
         pool.close().await;
     }
 
     #[test]
     fn plan_keyset_page_keeps_existing_where() {
-        let sql = plan_keyset_page(&postgres(), "SELECT * FROM t WHERE active = true ORDER BY id",
-            "\"id\" > 5", 20).unwrap();
+        let sql = plan_keyset_page(
+            &postgres(),
+            "SELECT * FROM t WHERE active = true ORDER BY id",
+            "\"id\" > 5",
+            20,
+        )
+        .unwrap();
         assert!(sql.contains("active = true"), "原 WHERE 必须保留: {sql}");
         assert!(sql.contains("\"id\" > 5"), "锚点谓词必须并入: {sql}");
     }

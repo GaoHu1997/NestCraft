@@ -1,5 +1,7 @@
 use super::*;
-use crate::dbkit::models::{DbKind, FilterCondition, FilterLine, FilterLogic, PageRequest, SortRule};
+use crate::dbkit::models::{
+    DbKind, FilterCondition, FilterLine, FilterLogic, PageRequest, SortRule,
+};
 use futures::TryStreamExt;
 
 #[path = "sql_history_page_tests.rs"]
@@ -7,30 +9,63 @@ mod page_tests;
 
 #[test]
 fn queued_writer_keeps_sink_order_and_flush_barriers() {
-    let root = std::env::temp_dir().join(format!("navkit-history-batches-{}", uuid::Uuid::new_v4()));
+    let root =
+        std::env::temp_dir().join(format!("navkit-history-batches-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&root).unwrap();
-    let first = root.join("first.jsonl"); let second = root.join("second.jsonl");
+    let first = root.join("first.jsonl");
+    let second = root.join("second.jsonl");
     let entry = |sql: String| {
         let mut guard = Guard::in_context(&sql, Vec::new(), Context::default());
         guard.entry.take().unwrap()
     };
     let (send, receive) = std::sync::mpsc::channel();
     // Prequeue > one batch, an oversized entry, a changed sink, and a flush.
-    for i in 0..260 { send.send(WriteEvent::Entry(first.clone(), entry(format!("SELECT {i}")))).unwrap(); }
-    send.send(WriteEvent::Entry(first.clone(), entry("x".repeat(300 * 1024)))).unwrap();
-    send.send(WriteEvent::Entry(second.clone(), entry("SECOND".into()))).unwrap();
+    for i in 0..260 {
+        send.send(WriteEvent::Entry(
+            first.clone(),
+            entry(format!("SELECT {i}")),
+        ))
+        .unwrap();
+    }
+    send.send(WriteEvent::Entry(
+        first.clone(),
+        entry("x".repeat(300 * 1024)),
+    ))
+    .unwrap();
+    send.send(WriteEvent::Entry(second.clone(), entry("SECOND".into())))
+        .unwrap();
     let (flushed, barrier) = std::sync::mpsc::channel();
     send.send(WriteEvent::Flush(flushed)).unwrap();
     let writer = std::thread::spawn(move || run_writer(receive));
-    barrier.recv_timeout(std::time::Duration::from_secs(10)).unwrap();
-    assert_eq!(crate::dbkit::storage::read_sql_log_at(&first, 1000).len(), 261);
-    assert_eq!(crate::dbkit::storage::read_sql_log_at(&second, 1000)[0].sql, "SECOND");
+    barrier
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .unwrap();
+    assert_eq!(
+        crate::dbkit::storage::read_sql_log_at(&first, 1000).len(),
+        261
+    );
+    assert_eq!(
+        crate::dbkit::storage::read_sql_log_at(&second, 1000)[0].sql,
+        "SECOND"
+    );
     crate::dbkit::storage::clear_sql_log_at(&first);
-    send.send(WriteEvent::Entry(first.clone(), entry("AFTER CLEAR".into()))).unwrap();
-    let (flushed, barrier) = std::sync::mpsc::channel(); send.send(WriteEvent::Flush(flushed)).unwrap();
-    barrier.recv_timeout(std::time::Duration::from_secs(10)).unwrap();
-    assert_eq!(crate::dbkit::storage::read_sql_log_at(&first, 1000).len(), 1);
-    drop(send); writer.join().unwrap(); std::fs::remove_dir_all(root).unwrap();
+    send.send(WriteEvent::Entry(
+        first.clone(),
+        entry("AFTER CLEAR".into()),
+    ))
+    .unwrap();
+    let (flushed, barrier) = std::sync::mpsc::channel();
+    send.send(WriteEvent::Flush(flushed)).unwrap();
+    barrier
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .unwrap();
+    assert_eq!(
+        crate::dbkit::storage::read_sql_log_at(&first, 1000).len(),
+        1
+    );
+    drop(send);
+    writer.join().unwrap();
+    std::fs::remove_dir_all(root).unwrap();
 }
 struct Fixture {
     root: PathBuf,

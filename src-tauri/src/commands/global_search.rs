@@ -110,8 +110,16 @@ pub fn execute_global_search(
                 }
                 90 - (count as i64 * 2)
             } else {
-                match score_match(&name, &needle).or_else(|| score_match(&root_uri, &needle).map(|s| s - 15)) {
-                    Some(s) => s + if active_project_id == Some(id.as_str()) { 15 } else { 0 },
+                match score_match(&name, &needle)
+                    .or_else(|| score_match(&root_uri, &needle).map(|s| s - 15))
+                {
+                    Some(s) => {
+                        s + if active_project_id == Some(id.as_str()) {
+                            15
+                        } else {
+                            0
+                        }
+                    }
                     None => continue,
                 }
             };
@@ -121,7 +129,11 @@ pub fn execute_global_search(
                 category: "project".into(),
                 title: name,
                 subtitle: root_uri,
-                badge: Some(if kind == "code" { "研发项目".into() } else { "办公项目".into() }),
+                badge: Some(if kind == "code" {
+                    "研发项目".into()
+                } else {
+                    "办公项目".into()
+                }),
                 project_id: Some(id),
                 library_id: None,
                 host_id: None,
@@ -212,7 +224,11 @@ pub fn execute_global_search(
                     .map(|s| s + 20)
                     .or_else(|| score_match(&title, &needle))
                     .unwrap_or(50);
-                let boost = if active_project_id == Some(pid.as_str()) { 18 } else { 0 };
+                let boost = if active_project_id == Some(pid.as_str()) {
+                    18
+                } else {
+                    0
+                };
                 req_hits.push(GlobalSearchHit {
                     id: format!("{pid}:{eid}"),
                     category: "requirement".into(),
@@ -551,7 +567,11 @@ pub fn execute_global_search(
                         score: sc,
                     });
                 }
-                file_hits.sort_by(|a, b| b.score.cmp(&a.score).then_with(|| a.subtitle.len().cmp(&b.subtitle.len())));
+                file_hits.sort_by(|a, b| {
+                    b.score
+                        .cmp(&a.score)
+                        .then_with(|| a.subtitle.len().cmp(&b.subtitle.len()))
+                });
                 file_hits.truncate(12);
                 hits.extend(file_hits);
             }
@@ -576,7 +596,12 @@ pub async fn global_search(
 ) -> Result<GlobalSearchResponse, String> {
     tauri::async_runtime::spawn_blocking(move || {
         crate::db::with_read_conn(|conn| {
-            execute_global_search(conn, &query, active_project_id.as_deref(), limit.unwrap_or(36))
+            execute_global_search(
+                conn,
+                &query,
+                active_project_id.as_deref(),
+                limit.unwrap_or(36),
+            )
         })
     })
     .await
@@ -609,10 +634,22 @@ mod tests {
         assert!(!empty_res.hits.is_empty());
 
         let res = execute_global_search(&conn, "编排", Some("p1"), 30).unwrap();
-        assert!(res.hits.iter().any(|h| h.category == "requirement" && h.entity_id.as_deref() == Some("STORY-170")));
-        assert!(res.hits.iter().any(|h| h.category == "knowledge" && h.entity_id.as_deref() == Some("n1")));
-        assert!(res.hits.iter().any(|h| h.category == "server" && h.host_id.as_deref() == Some("h1")));
+        assert!(res
+            .hits
+            .iter()
+            .any(|h| h.category == "requirement" && h.entity_id.as_deref() == Some("STORY-170")));
+        assert!(res
+            .hits
+            .iter()
+            .any(|h| h.category == "knowledge" && h.entity_id.as_deref() == Some("n1")));
+        assert!(res
+            .hits
+            .iter()
+            .any(|h| h.category == "server" && h.host_id.as_deref() == Some("h1")));
         // 隐藏 .ai-md 中转文件绝不泄漏
-        assert!(!res.hits.iter().any(|h| h.path.as_deref().unwrap_or("").contains(".ai-md")));
+        assert!(!res
+            .hits
+            .iter()
+            .any(|h| h.path.as_deref().unwrap_or("").contains(".ai-md")));
     }
 }

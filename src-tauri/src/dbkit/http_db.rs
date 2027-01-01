@@ -117,7 +117,13 @@ pub struct HttpQueryPagePlan {
 }
 impl HttpQueryPagePlan {
     pub(crate) fn unsupported(reason: &str) -> Self {
-        Self { mode: "unsupported".into(), sql: None, reason: Some(reason.into()), limit: None, empty: false }
+        Self {
+            mode: "unsupported".into(),
+            sql: None,
+            reason: Some(reason.into()),
+            limit: None,
+            empty: false,
+        }
     }
 }
 
@@ -128,32 +134,67 @@ pub mod relational;
 #[async_trait]
 pub trait HttpAdapter: Send + Sync {
     /// 仅查询结果文件导出；表级导出仍由独立守卫拒绝。
-    async fn archery_require_query_download(&self) -> Result<()> { bail!("查询结果下载权限接口不可用") }
-    async fn archery_validate_query_export(&self, _sql: &str) -> Result<()> { bail!("查询结果导出不可用") }
-    async fn archery_completion_data(&self, _database: &str) -> Result<Option<Value>> { Ok(None) }
-    async fn archery_table_metadata(&self, _database: &str, _table: &str) -> Result<Option<crate::dbkit::archery::metadata::Snapshot>> { Ok(None) }
+    async fn archery_require_query_download(&self) -> Result<()> {
+        bail!("查询结果下载权限接口不可用")
+    }
+    async fn archery_validate_query_export(&self, _sql: &str) -> Result<()> {
+        bail!("查询结果导出不可用")
+    }
+    async fn archery_completion_data(&self, _database: &str) -> Result<Option<Value>> {
+        Ok(None)
+    }
+    async fn archery_table_metadata(
+        &self,
+        _database: &str,
+        _table: &str,
+    ) -> Result<Option<crate::dbkit::archery::metadata::Snapshot>> {
+        Ok(None)
+    }
     /// 返回 None 时调用方沿用通用分页规划，不额外发起探测。
-    async fn plan_query_page(&self, _sql: &str, _limit: u64, _offset: u64) -> Result<Option<HttpQueryPagePlan>> { Ok(None) }
+    async fn plan_query_page(
+        &self,
+        _sql: &str,
+        _limit: u64,
+        _offset: u64,
+    ) -> Result<Option<HttpQueryPagePlan>> {
+        Ok(None)
+    }
 
     /// Only the certified SQL tunnel exposes owned cancellation/drain to C1.
-    fn tunnel_runtime(&self) -> Option<std::sync::Arc<crate::dbkit::http_tunnel::TunnelRuntime>> { None }
+    fn tunnel_runtime(&self) -> Option<std::sync::Arc<crate::dbkit::http_tunnel::TunnelRuntime>> {
+        None
+    }
     async fn shutdown(&self) {}
     /// Ordered SQL batches are executed under one owned physical session.
-    fn supports_sql_batch(&self) -> bool { false }
-    async fn run_sql_batch(&self, _container: &str, _sql: &str) -> Result<crate::dbkit::models::MultiResult> {
+    fn supports_sql_batch(&self) -> bool {
+        false
+    }
+    async fn run_sql_batch(
+        &self,
+        _container: &str,
+        _sql: &str,
+    ) -> Result<crate::dbkit::models::MultiResult> {
         bail!("UNSUPPORTED_CAPABILITY: adapter has no ordered SQL batch channel")
     }
     /// Stateful JDBC adapters select namespaces within one serialized live session.
-    fn shares_session_namespace(&self) -> bool { false }
+    fn shares_session_namespace(&self) -> bool {
+        false
+    }
     /// PL-20: only a certified relational adapter can override these methods.
     /// Ordinary REST/MQ adapters MUST remain unsupported, not a SQL fallback.
     async fn relational_capabilities(&self) -> Result<relational::JdbcCapabilities> {
         bail!("UNSUPPORTED_CAPABILITY: this adapter has no certified relational mutation channel")
     }
-    async fn relational_metadata(&self, _object: &relational::JdbcObjectId) -> Result<relational::JdbcMetadataSnapshot> {
+    async fn relational_metadata(
+        &self,
+        _object: &relational::JdbcObjectId,
+    ) -> Result<relational::JdbcMetadataSnapshot> {
         bail!("UNSUPPORTED_CAPABILITY: this adapter has no complete relational metadata snapshot")
     }
-    async fn apply_row_plan(&self, _plan: &relational::JdbcRowPlan) -> Result<relational::JdbcMutationOutcome> {
+    async fn apply_row_plan(
+        &self,
+        _plan: &relational::JdbcRowPlan,
+    ) -> Result<relational::JdbcMutationOutcome> {
         bail!("UNSUPPORTED_CAPABILITY: this adapter cannot execute an owned typed row plan")
     }
     /// 连通性验证，返回版本串。
@@ -188,7 +229,13 @@ pub trait HttpAdapter: Send + Sync {
         // limit=0 是“只探测能力/列结构”的请求：不抓任何行，但仍走适配器实现，
         // 因此不支持导出的适配器（覆写本方法后直接报错）无法借 limit=0 绕过。
         if limit == 0 {
-            return Ok(HttpExportPage { data: HttpRows { columns: Vec::new(), rows: Vec::new() }, next: None });
+            return Ok(HttpExportPage {
+                data: HttpRows {
+                    columns: Vec::new(),
+                    rows: Vec::new(),
+                },
+                next: None,
+            });
         }
         let offset: u64 = match token {
             None => 0,
@@ -218,7 +265,11 @@ pub trait HttpAdapter: Send + Sync {
     /// 查询标签页执行（自由文本）。
     async fn run(&self, container: &str, object: &str, sql: &str) -> Result<HttpRows>;
     /// 可选：表的真实列元数据。无元数据的适配器返回 None，由调用方用行样本推导。
-    async fn table_columns(&self, _container: &str, _object: &str) -> Result<Option<Vec<HttpColumn>>> {
+    async fn table_columns(
+        &self,
+        _container: &str,
+        _object: &str,
+    ) -> Result<Option<Vec<HttpColumn>>> {
         Ok(None)
     }
     /// 可选：精确行数。None 表示适配器不能安全计数，调用方不得伪造精确总数。
@@ -260,7 +311,10 @@ impl Ctx {
         } else {
             format!("{}{}", self.base, path)
         };
-        let req = self.http.request(method, &url).headers(self.headers.clone());
+        let req = self
+            .http
+            .request(method, &url)
+            .headers(self.headers.clone());
         if self.headers.contains_key(reqwest::header::AUTHORIZATION)
             || self.headers.contains_key("api-key")
             || self.headers.contains_key("x-consul-token")
@@ -278,16 +332,19 @@ impl Ctx {
     async fn response(resp: reqwest::Response) -> Result<(u16, Value)> {
         let status = resp.status().as_u16();
         let text = read_response_text(resp).await?;
-        let json = serde_json::from_str(&text)
-            .unwrap_or(Value::String(text.trim().to_string()));
+        let json = serde_json::from_str(&text).unwrap_or(Value::String(text.trim().to_string()));
         Ok((status, json))
     }
 
     /// TDengine 等接口要求裸 SQL，而不是 JSON 字符串。
     async fn post_text(&self, path: &str, body: &str) -> Result<(u16, Value)> {
-        let resp = self.request(reqwest::Method::POST, path)
+        let resp = self
+            .request(reqwest::Method::POST, path)
             .header(reqwest::header::CONTENT_TYPE, "text/plain; charset=utf-8")
-            .body(body.to_string()).send().await.context("HTTP SQL 请求失败")?;
+            .body(body.to_string())
+            .send()
+            .await
+            .context("HTTP SQL 请求失败")?;
         Self::response(resp).await
     }
 
@@ -298,7 +355,8 @@ impl Ctx {
 
     /// POST JSON 请求体。
     async fn post_json(&self, path: &str, body: Value) -> Result<(u16, Value)> {
-        self.send_json(reqwest::Method::POST, path, Some(body)).await
+        self.send_json(reqwest::Method::POST, path, Some(body))
+            .await
     }
 
     async fn send_json(
@@ -311,7 +369,10 @@ impl Ctx {
         if let Some(b) = body {
             req = req.json(&b);
         }
-        let resp = req.send().await.with_context(|| format!("请求 {} 失败", path))?;
+        let resp = req
+            .send()
+            .await
+            .with_context(|| format!("请求 {} 失败", path))?;
         Self::response(resp).await
     }
 
@@ -322,14 +383,23 @@ impl Ctx {
     /// 校验 HTTP 2xx，否则抛错。
     fn check(status: u16, body: &Value, action: &str) -> Result<()> {
         if (200..300).contains(&status) {
-            if body.as_str().is_some_and(|s| s.trim_start().starts_with('<')) {
+            if body
+                .as_str()
+                .is_some_and(|s| s.trim_start().starts_with('<'))
+            {
                 bail!("{} 返回网页而非数据源响应：{}", action, jbody(body));
             }
             if body.as_object().is_some_and(|o| o.is_empty())
                 || body.get("error").is_some_and(|v| !v.is_null())
-                || body.get("errors").and_then(Value::as_array).is_some_and(|a| !a.is_empty())
-                || body.get("status").is_some_and(|v| v.as_str() == Some("error") || v.get("error").is_some_and(|e| !e.is_null()))
-                || body.get("code").is_some_and(|v| v.is_string()) {
+                || body
+                    .get("errors")
+                    .and_then(Value::as_array)
+                    .is_some_and(|a| !a.is_empty())
+                || body.get("status").is_some_and(|v| {
+                    v.as_str() == Some("error") || v.get("error").is_some_and(|e| !e.is_null())
+                })
+                || body.get("code").is_some_and(|v| v.is_string())
+            {
                 bail!("{} 返回业务错误或缺失结果结构：{}", action, jbody(body));
             }
             Ok(())
@@ -347,7 +417,11 @@ fn jbody(v: &Value) -> String {
     };
     let mut chars = s.chars();
     let prefix: String = chars.by_ref().take(300).collect();
-    if chars.next().is_some() { format!("{}…", prefix) } else { prefix }
+    if chars.next().is_some() {
+        format!("{}…", prefix)
+    } else {
+        prefix
+    }
 }
 
 /// JSON 值 → 文本。
@@ -381,7 +455,10 @@ fn obj_cols_rows(items: &[Value]) -> HttpRows {
                 .collect::<Vec<Option<String>>>()
         })
         .collect();
-    HttpRows { columns: cols, rows }
+    HttpRows {
+        columns: cols,
+        rows,
+    }
 }
 
 /// JSON 数组元素取字段字符串列表。
@@ -456,7 +533,8 @@ impl HttpAdapter for EsAdapter {
         let path = format!("/{}/_search", urlencode(index));
         let sql = sql.trim();
         if sql.starts_with('{') {
-            let body: Value = serde_json::from_str(sql).map_err(|e| anyhow!("DSL 不是合法 JSON: {e}"))?;
+            let body: Value =
+                serde_json::from_str(sql).map_err(|e| anyhow!("DSL 不是合法 JSON: {e}"))?;
             let (s, j) = self.ctx.post_json(&path, body).await?;
             Self::ctx_check(s, &j)?;
             Ok(hits_rows(&j))
@@ -478,7 +556,13 @@ impl HttpAdapter for EsAdapter {
     ) -> Result<HttpExportPage> {
         if limit == 0 {
             // 能力探测：不打开 PIT、不抓行，避免探测本身留下服务端游标。
-            return Ok(HttpExportPage { data: HttpRows { columns: Vec::new(), rows: Vec::new() }, next: None });
+            return Ok(HttpExportPage {
+                data: HttpRows {
+                    columns: Vec::new(),
+                    rows: Vec::new(),
+                },
+                next: None,
+            });
         }
         let index = if object.is_empty() { "_all" } else { object };
         let (pit, api, sort) = match token {
@@ -509,14 +593,23 @@ impl HttpAdapter for EsAdapter {
                 return Err(e);
             }
         };
-        let pit = j.get("pit_id").and_then(Value::as_str).filter(|id| !id.is_empty()).unwrap_or(&pit).to_string();
+        let pit = j
+            .get("pit_id")
+            .and_then(Value::as_str)
+            .filter(|id| !id.is_empty())
+            .unwrap_or(&pit)
+            .to_string();
         if let Err(e) = Self::ctx_check(s, &j) {
             let _ = self.close_pit(&pit, &api).await;
             return Err(e);
         }
         // 超时、分片失败或缺失命中数组都不能冒充成功 EOF。
         if j.get("timed_out").and_then(Value::as_bool) == Some(true)
-            || j.pointer("/_shards/failed").and_then(Value::as_u64).unwrap_or(0) > 0 {
+            || j.pointer("/_shards/failed")
+                .and_then(Value::as_u64)
+                .unwrap_or(0)
+                > 0
+        {
             let _ = self.close_pit(&pit, &api).await;
             bail!("Elasticsearch PIT 搜索超时或分片失败，拒绝发布不完整导出");
         }
@@ -530,9 +623,19 @@ impl HttpAdapter for EsAdapter {
         if hit_arr.is_empty() {
             // PIT 游标只有服务端知道是否到 EOF；空命中页才是真正结束，并主动关闭 PIT。
             self.close_pit(&pit, &api).await?;
-            return Ok(HttpExportPage { data: HttpRows { columns: Vec::new(), rows: Vec::new() }, next: None });
+            return Ok(HttpExportPage {
+                data: HttpRows {
+                    columns: Vec::new(),
+                    rows: Vec::new(),
+                },
+                next: None,
+            });
         }
-        let last_sort = match hit_arr.last().and_then(|h| h.get("sort")).and_then(Value::as_array) {
+        let last_sort = match hit_arr
+            .last()
+            .and_then(|h| h.get("sort"))
+            .and_then(Value::as_array)
+        {
             Some(v) if !v.is_empty() => v.clone(),
             _ => {
                 let _ = self.close_pit(&pit, &api).await;
@@ -546,7 +649,10 @@ impl HttpAdapter for EsAdapter {
                 return Err(e);
             }
         };
-        Ok(HttpExportPage { data: hits_rows(&j), next: Some(next) })
+        Ok(HttpExportPage {
+            data: hits_rows(&j),
+            next: Some(next),
+        })
     }
 
     async fn finish_export(&self, token: Option<&str>) -> Result<()> {
@@ -568,7 +674,11 @@ impl EsAdapter {
         let candidates = [
             (
                 "es",
-                format!("/{}/_pit?keep_alive={}", urlencode(index), ES_PIT_KEEP_ALIVE),
+                format!(
+                    "/{}/_pit?keep_alive={}",
+                    urlencode(index),
+                    ES_PIT_KEEP_ALIVE
+                ),
             ),
             (
                 "os",
@@ -657,8 +767,8 @@ fn es_decode_pit_token(token: &str) -> Result<(String, String, Vec<Value>)> {
     if token.len() > ES_PIT_TOKEN_MAX {
         bail!("Elasticsearch 导出游标超过 64 KiB（{} 字节）", token.len());
     }
-    let v: Value = serde_json::from_str(token)
-        .map_err(|_| anyhow!("Elasticsearch 导出游标无效"))?;
+    let v: Value =
+        serde_json::from_str(token).map_err(|_| anyhow!("Elasticsearch 导出游标无效"))?;
     let pit = v
         .get("pit")
         .and_then(Value::as_str)
@@ -795,7 +905,13 @@ impl HttpAdapter for SolrAdapter {
         limit: u64,
     ) -> Result<HttpExportPage> {
         if limit == 0 {
-            return Ok(HttpExportPage { data: HttpRows { columns: Vec::new(), rows: Vec::new() }, next: None });
+            return Ok(HttpExportPage {
+                data: HttpRows {
+                    columns: Vec::new(),
+                    rows: Vec::new(),
+                },
+                next: None,
+            });
         }
         let (offset, total) = match token {
             None => (0u64, None),
@@ -803,14 +919,23 @@ impl HttpAdapter for SolrAdapter {
         };
         if let Some(total) = total {
             if offset >= total {
-                return Ok(HttpExportPage { data: HttpRows { columns: Vec::new(), rows: Vec::new() }, next: None });
+                return Ok(HttpExportPage {
+                    data: HttpRows {
+                        columns: Vec::new(),
+                        rows: Vec::new(),
+                    },
+                    next: None,
+                });
             }
         }
         // Solr 默认没有稳定顺序；导出必须按 uniqueKey 升序，否则同一文档可能
         // 跨页重复/遗漏。uniqueKey 由 schema API 查询，缺失时退回 id。
         let (s, j) = self
             .ctx
-            .get_json(&format!("/solr/{}/schema/uniquekey?wt=json", urlencode(container)))
+            .get_json(&format!(
+                "/solr/{}/schema/uniquekey?wt=json",
+                urlencode(container)
+            ))
             .await?;
         Ctx::check(s, &j, "Solr uniqueKey")?;
         let sort = j.get("uniqueKey").and_then(Value::as_str).unwrap_or("id");
@@ -833,23 +958,34 @@ impl HttpAdapter for SolrAdapter {
             .unwrap_or_default();
         let data = obj_cols_rows(&docs);
         let count = data.rows.len() as u64;
-        let total_now = j.pointer("/response/numFound").and_then(Value::as_u64).or(total);
+        let total_now = j
+            .pointer("/response/numFound")
+            .and_then(Value::as_u64)
+            .or(total);
         let next = if count == 0 {
             None
-        } else if total_now.map(|t| offset.saturating_add(count) >= t).unwrap_or(false) {
+        } else if total_now
+            .map(|t| offset.saturating_add(count) >= t)
+            .unwrap_or(false)
+        {
             None
         } else {
             Some(format!(
                 "{}:{}",
                 offset + count,
-                total_now.map(|t| t.to_string()).unwrap_or_else(|| "-".into())
+                total_now
+                    .map(|t| t.to_string())
+                    .unwrap_or_else(|| "-".into())
             ))
         };
         Ok(HttpExportPage { data, next })
     }
     async fn run(&self, container: &str, _object: &str, sql: &str) -> Result<HttpRows> {
         let sql = sql.trim();
-        if sql.get(..6).is_some_and(|prefix| prefix.eq_ignore_ascii_case("select")) {
+        if sql
+            .get(..6)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("select"))
+        {
             let (s, j) = self
                 .ctx
                 .get_json(&format!(
@@ -888,8 +1024,15 @@ impl HttpAdapter for CouchDbAdapter {
     async fn containers(&self) -> Result<Vec<(String, String)>> {
         let (s, j) = self.ctx.get_json("/_all_dbs").await?;
         Ctx::check(s, &j, "CouchDB 列库")?;
-        j.as_array().ok_or_else(|| anyhow!("CouchDB 列库响应不是数组"))?
-            .iter().map(|v| v.as_str().map(|name| (name.to_string(), name.to_string())).ok_or_else(|| anyhow!("CouchDB 数据库名称不是字符串"))).collect()
+        j.as_array()
+            .ok_or_else(|| anyhow!("CouchDB 列库响应不是数组"))?
+            .iter()
+            .map(|v| {
+                v.as_str()
+                    .map(|name| (name.to_string(), name.to_string()))
+                    .ok_or_else(|| anyhow!("CouchDB 数据库名称不是字符串"))
+            })
+            .collect()
     }
     async fn objects(&self, _container: &str) -> Result<Vec<String>> {
         Ok(vec!["documents".into()])
@@ -941,7 +1084,11 @@ impl HttpAdapter for CouchDbAdapter {
             .post_json(&format!("/{}/_find", urlencode(container)), body)
             .await?;
         Ctx::check(s, &j, "CouchDB _find")?;
-        let docs = j.get("docs").and_then(Value::as_array).cloned().unwrap_or_default();
+        let docs = j
+            .get("docs")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
         Ok(obj_cols_rows(&docs))
     }
 }
@@ -963,9 +1110,17 @@ impl HttpAdapter for MeiliAdapter {
     async fn containers(&self) -> Result<Vec<(String, String)>> {
         let (s, j) = self.ctx.get_json("/indexes?limit=100").await?;
         Ctx::check(s, &j, "Meilisearch 列索引")?;
-        j.get("results").and_then(Value::as_array)
+        j.get("results")
+            .and_then(Value::as_array)
             .ok_or_else(|| anyhow!("Meilisearch 响应缺少 results 数组"))?
-            .iter().map(|v| v.get("uid").and_then(Value::as_str).map(|name| (name.to_string(), name.to_string())).ok_or_else(|| anyhow!("Meilisearch 索引缺少 uid"))).collect()
+            .iter()
+            .map(|v| {
+                v.get("uid")
+                    .and_then(Value::as_str)
+                    .map(|name| (name.to_string(), name.to_string()))
+                    .ok_or_else(|| anyhow!("Meilisearch 索引缺少 uid"))
+            })
+            .collect()
     }
     async fn objects(&self, _container: &str) -> Result<Vec<String>> {
         Ok(vec!["documents".into()])
@@ -987,7 +1142,11 @@ impl HttpAdapter for MeiliAdapter {
             ))
             .await?;
         Ctx::check(s, &j, "Meilisearch 浏览文档")?;
-        let items = j.get("results").and_then(Value::as_array).cloned().unwrap_or_default();
+        let items = j
+            .get("results")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
         Ok(obj_cols_rows(&items))
     }
     async fn export_page(
@@ -998,7 +1157,13 @@ impl HttpAdapter for MeiliAdapter {
         limit: u64,
     ) -> Result<HttpExportPage> {
         if limit == 0 {
-            return Ok(HttpExportPage { data: HttpRows { columns: Vec::new(), rows: Vec::new() }, next: None });
+            return Ok(HttpExportPage {
+                data: HttpRows {
+                    columns: Vec::new(),
+                    rows: Vec::new(),
+                },
+                next: None,
+            });
         }
         let (offset, total) = match token {
             None => (0u64, None),
@@ -1006,7 +1171,13 @@ impl HttpAdapter for MeiliAdapter {
         };
         if let Some(total) = total {
             if offset >= total {
-                return Ok(HttpExportPage { data: HttpRows { columns: Vec::new(), rows: Vec::new() }, next: None });
+                return Ok(HttpExportPage {
+                    data: HttpRows {
+                        columns: Vec::new(),
+                        rows: Vec::new(),
+                    },
+                    next: None,
+                });
             }
         }
         // 必须走 /documents（全量文档接口），不能走 /search：后者默认
@@ -1021,32 +1192,53 @@ impl HttpAdapter for MeiliAdapter {
             ))
             .await?;
         Ctx::check(s, &j, "Meilisearch 导出文档")?;
-        let items = j.get("results").and_then(Value::as_array).cloned().unwrap_or_default();
+        let items = j
+            .get("results")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
         let data = obj_cols_rows(&items);
         let count = data.rows.len() as u64;
         let total_now = j.get("total").and_then(Value::as_u64).or(total);
         let next = if count == 0 {
             None
-        } else if total_now.map(|t| offset.saturating_add(count) >= t).unwrap_or(false) {
+        } else if total_now
+            .map(|t| offset.saturating_add(count) >= t)
+            .unwrap_or(false)
+        {
             None
         } else {
             Some(format!(
                 "{}:{}",
                 offset + count,
-                total_now.map(|t| t.to_string()).unwrap_or_else(|| "-".into())
+                total_now
+                    .map(|t| t.to_string())
+                    .unwrap_or_else(|| "-".into())
             ))
         };
         Ok(HttpExportPage { data, next })
     }
     async fn run(&self, container: &str, _object: &str, sql: &str) -> Result<HttpRows> {
         let (s, j) = if sql.trim().starts_with('{') {
-            let body: Value = serde_json::from_str(sql).context("Meilisearch 搜索请求不是合法 JSON")?;
-            self.ctx.post_json(&format!("/indexes/{}/search", urlencode(container)), body).await?
+            let body: Value =
+                serde_json::from_str(sql).context("Meilisearch 搜索请求不是合法 JSON")?;
+            self.ctx
+                .post_json(&format!("/indexes/{}/search", urlencode(container)), body)
+                .await?
         } else {
-            self.ctx.get_json(&format!("/indexes/{}/search?q={}&limit=100", urlencode(container), urlencode(sql.trim()))).await?
+            self.ctx
+                .get_json(&format!(
+                    "/indexes/{}/search?q={}&limit=100",
+                    urlencode(container),
+                    urlencode(sql.trim())
+                ))
+                .await?
         };
         Ctx::check(s, &j, "Meilisearch 搜索")?;
-        let items = j.get("hits").and_then(Value::as_array).ok_or_else(|| anyhow!("Meilisearch 搜索缺少 hits 数组"))?;
+        let items = j
+            .get("hits")
+            .and_then(Value::as_array)
+            .ok_or_else(|| anyhow!("Meilisearch 搜索缺少 hits 数组"))?;
         Ok(obj_cols_rows(items))
     }
 }
@@ -1068,9 +1260,17 @@ impl HttpAdapter for QdrantAdapter {
     async fn containers(&self) -> Result<Vec<(String, String)>> {
         let (s, j) = self.ctx.get_json("/collections").await?;
         Ctx::check(s, &j, "Qdrant 列集合")?;
-        j.pointer("/result/collections").and_then(Value::as_array)
+        j.pointer("/result/collections")
+            .and_then(Value::as_array)
             .ok_or_else(|| anyhow!("Qdrant 响应缺少 result.collections"))?
-            .iter().map(|v| v.get("name").and_then(Value::as_str).map(|name| (name.to_string(), name.to_string())).ok_or_else(|| anyhow!("Qdrant 集合缺少 name"))).collect()
+            .iter()
+            .map(|v| {
+                v.get("name")
+                    .and_then(Value::as_str)
+                    .map(|name| (name.to_string(), name.to_string()))
+                    .ok_or_else(|| anyhow!("Qdrant 集合缺少 name"))
+            })
+            .collect()
     }
     async fn objects(&self, _container: &str) -> Result<Vec<String>> {
         Ok(vec!["points".into()])
@@ -1082,11 +1282,14 @@ impl HttpAdapter for QdrantAdapter {
         offset: u64,
         limit: u64,
     ) -> Result<HttpRows> {
-        self.scroll(container, &serde_json::json!({
-            "limit": limit.min(100) as u64,
-            "offset": if offset == 0 { Value::Null } else { Value::from(offset) },
-            "with_payload": true
-        }))
+        self.scroll(
+            container,
+            &serde_json::json!({
+                "limit": limit.min(100) as u64,
+                "offset": if offset == 0 { Value::Null } else { Value::from(offset) },
+                "with_payload": true
+            }),
+        )
         .await
     }
     /// Qdrant 真正的 scroll 游标：`offset` 是 opaque 的 `next_page_offset`
@@ -1101,7 +1304,14 @@ impl HttpAdapter for QdrantAdapter {
     ) -> Result<HttpExportPage> {
         if limit == 0 {
             return Ok(HttpExportPage {
-                data: HttpRows { columns: vec!["id".to_string(), "payload".to_string(), "vector".to_string()], rows: Vec::new() },
+                data: HttpRows {
+                    columns: vec![
+                        "id".to_string(),
+                        "payload".to_string(),
+                        "vector".to_string(),
+                    ],
+                    rows: Vec::new(),
+                },
                 next: None,
             });
         }
@@ -1120,7 +1330,10 @@ impl HttpAdapter for QdrantAdapter {
         }
         let (s, j) = self
             .ctx
-            .post_json(&format!("/collections/{}/points/scroll", urlencode(container)), body)
+            .post_json(
+                &format!("/collections/{}/points/scroll", urlencode(container)),
+                body,
+            )
             .await?;
         Ctx::check(s, &j, "Qdrant scroll")?;
         let points = j
@@ -1128,7 +1341,11 @@ impl HttpAdapter for QdrantAdapter {
             .and_then(Value::as_array)
             .cloned()
             .unwrap_or_default();
-        let columns = vec!["id".to_string(), "payload".to_string(), "vector".to_string()];
+        let columns = vec![
+            "id".to_string(),
+            "payload".to_string(),
+            "vector".to_string(),
+        ];
         let mut rows = Vec::with_capacity(points.len());
         for p in &points {
             rows.push(vec![
@@ -1144,7 +1361,10 @@ impl HttpAdapter for QdrantAdapter {
                 .filter(|v| !v.is_null())
                 .map(|v| v.to_string())
         };
-        Ok(HttpExportPage { data: HttpRows { columns, rows }, next })
+        Ok(HttpExportPage {
+            data: HttpRows { columns, rows },
+            next,
+        })
     }
     async fn run(&self, container: &str, _object: &str, sql: &str) -> Result<HttpRows> {
         let sql = sql.trim();
@@ -1156,11 +1376,19 @@ impl HttpAdapter for QdrantAdapter {
             }
             self.scroll(container, &body).await
         } else if sql.eq_ignore_ascii_case("INFO") {
-            let (s, j) = self.ctx.get_json(&format!("/collections/{}", urlencode(container))).await?;
+            let (s, j) = self
+                .ctx
+                .get_json(&format!("/collections/{}", urlencode(container)))
+                .await?;
             Ctx::check(s, &j, "Qdrant 集合信息")?;
-            let r = j.get("result").filter(|v| v.is_object()).ok_or_else(|| anyhow!("Qdrant 集合信息缺少 result"))?;
+            let r = j
+                .get("result")
+                .filter(|v| v.is_object())
+                .ok_or_else(|| anyhow!("Qdrant 集合信息缺少 result"))?;
             Ok(obj_cols_rows(std::slice::from_ref(r)))
-        } else { bail!("Qdrant 查询需要 JSON scroll 请求体或 INFO"); }
+        } else {
+            bail!("Qdrant 查询需要 JSON scroll 请求体或 INFO");
+        }
     }
 }
 
@@ -1168,7 +1396,10 @@ impl QdrantAdapter {
     async fn scroll(&self, collection: &str, body: &Value) -> Result<HttpRows> {
         let (s, j) = self
             .ctx
-            .post_json(&format!("/collections/{}/points/scroll", urlencode(collection)), body.clone())
+            .post_json(
+                &format!("/collections/{}/points/scroll", urlencode(collection)),
+                body.clone(),
+            )
             .await?;
         Ctx::check(s, &j, "Qdrant scroll")?;
         let points = j
@@ -1222,12 +1453,20 @@ impl HttpAdapter for MilvusAdapter {
             .await?;
         Ctx::check(s, &j, "Milvus 列数据库")?;
         check_milvus_code(&j)?;
-        let names = j.get("data").and_then(Value::as_array)
+        let names = j
+            .get("data")
+            .and_then(Value::as_array)
             .ok_or_else(|| anyhow!("Milvus 列数据库响应缺少 data 数组"))?;
-        names.iter().map(|v| {
-            let name = v.as_str().ok_or_else(|| anyhow!("Milvus 数据库名称不是字符串"))?.to_string();
-            Ok((name.clone(), name))
-        }).collect()
+        names
+            .iter()
+            .map(|v| {
+                let name = v
+                    .as_str()
+                    .ok_or_else(|| anyhow!("Milvus 数据库名称不是字符串"))?
+                    .to_string();
+                Ok((name.clone(), name))
+            })
+            .collect()
     }
     async fn objects(&self, container: &str) -> Result<Vec<String>> {
         let (s, j) = self
@@ -1239,9 +1478,16 @@ impl HttpAdapter for MilvusAdapter {
             .await?;
         Ctx::check(s, &j, "Milvus 列集合")?;
         check_milvus_code(&j)?;
-        j.get("data").and_then(Value::as_array)
+        j.get("data")
+            .and_then(Value::as_array)
             .ok_or_else(|| anyhow!("Milvus 列集合响应缺少 data 数组"))?
-            .iter().map(|v| v.as_str().map(str::to_string).ok_or_else(|| anyhow!("Milvus 集合名称不是字符串"))).collect()
+            .iter()
+            .map(|v| {
+                v.as_str()
+                    .map(str::to_string)
+                    .ok_or_else(|| anyhow!("Milvus 集合名称不是字符串"))
+            })
+            .collect()
     }
     async fn rows(
         &self,
@@ -1256,14 +1502,32 @@ impl HttpAdapter for MilvusAdapter {
         let text = sql.trim();
         if text.starts_with('{') {
             let value: Value = serde_json::from_str(text).context("Milvus 查询需合法 JSON")?;
-            let collection = value.get("collectionName").and_then(Value::as_str)
-                .filter(|name| !name.trim().is_empty()).ok_or_else(|| anyhow!("Milvus 查询需要 collectionName"))?;
-            let filter = value.get("filter").map(|v| v.as_str().ok_or_else(|| anyhow!("Milvus filter 必须为字符串"))).transpose()?.unwrap_or("");
-            return self.query(container, collection, filter,
-                value.get("offset").and_then(Value::as_u64).unwrap_or(0),
-                value.get("limit").and_then(Value::as_u64).unwrap_or(100)).await;
+            let collection = value
+                .get("collectionName")
+                .and_then(Value::as_str)
+                .filter(|name| !name.trim().is_empty())
+                .ok_or_else(|| anyhow!("Milvus 查询需要 collectionName"))?;
+            let filter = value
+                .get("filter")
+                .map(|v| {
+                    v.as_str()
+                        .ok_or_else(|| anyhow!("Milvus filter 必须为字符串"))
+                })
+                .transpose()?
+                .unwrap_or("");
+            return self
+                .query(
+                    container,
+                    collection,
+                    filter,
+                    value.get("offset").and_then(Value::as_u64).unwrap_or(0),
+                    value.get("limit").and_then(Value::as_u64).unwrap_or(100),
+                )
+                .await;
         }
-        if object.is_empty() { bail!("Milvus 查询请使用含 collectionName 和 filter 的 JSON"); }
+        if object.is_empty() {
+            bail!("Milvus 查询请使用含 collectionName 和 filter 的 JSON");
+        }
         self.query(container, object, text, 0, 100).await
     }
 }
@@ -1291,7 +1555,10 @@ impl MilvusAdapter {
             .await?;
         Ctx::check(s, &j, "Milvus 查询")?;
         check_milvus_code(&j)?;
-        let items = j.get("data").and_then(Value::as_array).ok_or_else(|| anyhow!("Milvus 查询响应缺少 data 数组"))?;
+        let items = j
+            .get("data")
+            .and_then(Value::as_array)
+            .ok_or_else(|| anyhow!("Milvus 查询响应缺少 data 数组"))?;
         Ok(obj_cols_rows(items))
     }
 }
@@ -1313,9 +1580,17 @@ impl HttpAdapter for WeaviateAdapter {
     async fn containers(&self) -> Result<Vec<(String, String)>> {
         let (s, j) = self.ctx.get_json("/v1/schema").await?;
         Ctx::check(s, &j, "Weaviate 读取 schema")?;
-        j.get("classes").and_then(Value::as_array)
+        j.get("classes")
+            .and_then(Value::as_array)
             .ok_or_else(|| anyhow!("Weaviate 响应缺少 classes 数组"))?
-            .iter().map(|v| v.get("class").and_then(Value::as_str).map(|name| (name.to_string(), name.to_string())).ok_or_else(|| anyhow!("Weaviate class 缺少名称"))).collect()
+            .iter()
+            .map(|v| {
+                v.get("class")
+                    .and_then(Value::as_str)
+                    .map(|name| (name.to_string(), name.to_string()))
+                    .ok_or_else(|| anyhow!("Weaviate class 缺少名称"))
+            })
+            .collect()
     }
     async fn objects(&self, _container: &str) -> Result<Vec<String>> {
         Ok(vec!["objects".into()])
@@ -1377,7 +1652,13 @@ impl HttpAdapter for WeaviateAdapter {
         limit: u64,
     ) -> Result<HttpExportPage> {
         if limit == 0 {
-            return Ok(HttpExportPage { data: HttpRows { columns: Vec::new(), rows: Vec::new() }, next: None });
+            return Ok(HttpExportPage {
+                data: HttpRows {
+                    columns: Vec::new(),
+                    rows: Vec::new(),
+                },
+                next: None,
+            });
         }
         let page = limit.clamp(1, 1000);
         let mut path = format!(
@@ -1399,7 +1680,13 @@ impl HttpAdapter for WeaviateAdapter {
             .and_then(Value::as_array)
             .ok_or_else(|| anyhow!("Weaviate 导出响应缺少必需的 objects 数组"))?;
         if arr.is_empty() {
-            return Ok(HttpExportPage { data: HttpRows { columns: Vec::new(), rows: Vec::new() }, next: None });
+            return Ok(HttpExportPage {
+                data: HttpRows {
+                    columns: Vec::new(),
+                    rows: Vec::new(),
+                },
+                next: None,
+            });
         }
         let mut items = Vec::with_capacity(arr.len());
         let mut last_id = String::new();
@@ -1411,7 +1698,12 @@ impl HttpAdapter for WeaviateAdapter {
                 .get("id")
                 .and_then(Value::as_str)
                 .filter(|id| !id.trim().is_empty())
-                .ok_or_else(|| anyhow!("Weaviate 导出第 {} 行缺少有效对象 id（必须是非空字符串）", index + 1))?;
+                .ok_or_else(|| {
+                    anyhow!(
+                        "Weaviate 导出第 {} 行缺少有效对象 id（必须是非空字符串）",
+                        index + 1
+                    )
+                })?;
             let mut row = serde_json::Map::new();
             row.insert("id".into(), Value::String(id.to_string()));
             match object.get("properties") {
@@ -1422,7 +1714,10 @@ impl HttpAdapter for WeaviateAdapter {
                 }
                 // 空对象可省略 properties 或返回 null，保持原有 id-only 行语义。
                 None | Some(Value::Null) => {}
-                Some(_) => bail!("Weaviate 导出第 {} 行 properties 必须是对象或 null", index + 1),
+                Some(_) => bail!(
+                    "Weaviate 导出第 {} 行 properties 必须是对象或 null",
+                    index + 1
+                ),
             }
             last_id = id.to_string();
             items.push(Value::Object(row));
@@ -1432,7 +1727,10 @@ impl HttpAdapter for WeaviateAdapter {
                 bail!("Weaviate 导出游标未推进（服务端未按 after 排序返回），拒绝重复读取同一页");
             }
         }
-        Ok(HttpExportPage { data: obj_cols_rows(&items), next: Some(last_id) })
+        Ok(HttpExportPage {
+            data: obj_cols_rows(&items),
+            next: Some(last_id),
+        })
     }
     async fn run(&self, _container: &str, _object: &str, sql: &str) -> Result<HttpRows> {
         let sql = sql.trim();
@@ -1460,7 +1758,11 @@ impl HttpAdapter for WeaviateAdapter {
                 ))
                 .await?;
             Ctx::check(s, &j, "Weaviate 浏览对象")?;
-            let items = j.get("objects").and_then(Value::as_array).cloned().unwrap_or_default();
+            let items = j
+                .get("objects")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
             Ok(obj_cols_rows(&items))
         }
     }
@@ -1524,8 +1826,16 @@ impl HttpAdapter for ChromaAdapter {
             .await?;
         Ctx::check(s, &j, "ChromaDB 浏览")?;
         let ids = str_list(&j, &["ids"]);
-        let docs = j.get("documents").and_then(Value::as_array).cloned().unwrap_or_default();
-        let metas = j.get("metadatas").and_then(Value::as_array).cloned().unwrap_or_default();
+        let docs = j
+            .get("documents")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let metas = j
+            .get("metadatas")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
         let mut items = Vec::with_capacity(ids.len());
         for (i, id) in ids.iter().enumerate() {
             let mut row = serde_json::Map::new();
@@ -1563,7 +1873,11 @@ impl HttpAdapter for ChromaAdapter {
                 .await?;
             Ctx::check(s, &j, "ChromaDB 查询")?;
             let ids = str_list(&j, &["ids"]);
-            let docs = j.get("documents").and_then(Value::as_array).cloned().unwrap_or_default();
+            let docs = j
+                .get("documents")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
             let items = ids
                 .iter()
                 .enumerate()
@@ -1588,7 +1902,11 @@ struct Neo4jAdapter {
 }
 
 impl Neo4jAdapter {
-    async fn cypher(&self, db: &str, statement: &str) -> Result<(Vec<String>, Vec<Vec<Option<String>>>)> {
+    async fn cypher(
+        &self,
+        db: &str,
+        statement: &str,
+    ) -> Result<(Vec<String>, Vec<Vec<Option<String>>>)> {
         let db = if db.is_empty() { self.db.as_str() } else { db };
         let body = serde_json::json!({"statements": [{"statement": statement}]});
         let (s, j) = self
@@ -1598,10 +1916,17 @@ impl Neo4jAdapter {
         Ctx::check(s, &j, "Neo4j Cypher")?;
         if let Some(errs) = j.get("errors").and_then(Value::as_array) {
             if !errs.is_empty() {
-                bail!("Neo4j 错误: {}", errs.first().map(jbody).unwrap_or_default());
+                bail!(
+                    "Neo4j 错误: {}",
+                    errs.first().map(jbody).unwrap_or_default()
+                );
             }
         }
-        let results = j.get("results").and_then(Value::as_array).cloned().unwrap_or_default();
+        let results = j
+            .get("results")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
         let first = results.first().cloned().unwrap_or(Value::Null);
         let cols = str_list(&first, &["columns"]);
         let mut rows = Vec::new();
@@ -1672,7 +1997,10 @@ impl HttpAdapter for Neo4jAdapter {
     }
     async fn run(&self, container: &str, _object: &str, sql: &str) -> Result<HttpRows> {
         let (cols, rows) = self.cypher(container, sql).await?;
-        Ok(HttpRows { columns: cols, rows })
+        Ok(HttpRows {
+            columns: cols,
+            rows,
+        })
     }
 }
 
@@ -1691,15 +2019,18 @@ impl TdengineAdapter {
         } else {
             format!("/rest/sql/{}", urlencode(db))
         };
-        let (s, j) = self
-            .ctx
-            .post_text(&path, sql)
-            .await?;
+        let (s, j) = self.ctx.post_text(&path, sql).await?;
         Ctx::check(s, &j, "TDengine 请求")?;
-        let code = j.get("code").and_then(Value::as_i64)
+        let code = j
+            .get("code")
+            .and_then(Value::as_i64)
             .ok_or_else(|| anyhow!("TDengine 响应缺少 code: {}", jbody(&j)))?;
         if code != 0 {
-            bail!("TDengine 错误 {}: {}", code, j.get("desc").and_then(jtext).unwrap_or_default());
+            bail!(
+                "TDengine 错误 {}: {}",
+                code,
+                j.get("desc").and_then(jtext).unwrap_or_default()
+            );
         }
         let mut cols: Vec<String> = Vec::new();
         if let Some(meta) = j.get("column_meta").and_then(Value::as_array) {
@@ -1717,7 +2048,10 @@ impl TdengineAdapter {
                 }
             }
         }
-        Ok(HttpRows { columns: cols, rows })
+        Ok(HttpRows {
+            columns: cols,
+            rows,
+        })
     }
 }
 
@@ -1803,24 +2137,43 @@ impl IotdbAdapter {
         if cols.is_empty() && j.get("values").is_none() {
             bail!("IoTDB 查询响应缺少结果结构: {}", jbody(&j));
         }
-        let times = j.get("timestamps").or_else(|| j.get("times"))
+        let times = j
+            .get("timestamps")
+            .or_else(|| j.get("times"))
             .and_then(Value::as_array);
-        let cols_matrix: Vec<Vec<Value>> = j.get("values")
+        let cols_matrix: Vec<Vec<Value>> = j
+            .get("values")
             .and_then(Value::as_array)
-            .map(|a| a.iter().map(|c| c.as_array().cloned().unwrap_or_default()).collect())
+            .map(|a| {
+                a.iter()
+                    .map(|c| c.as_array().cloned().unwrap_or_default())
+                    .collect()
+            })
             .unwrap_or_default();
-        let count = cols_matrix.iter().map(Vec::len).max().unwrap_or(0)
+        let count = cols_matrix
+            .iter()
+            .map(Vec::len)
+            .max()
+            .unwrap_or(0)
             .max(times.map_or(0, Vec::len));
         let has_time = times.is_some();
         let mut columns = Vec::new();
-        if has_time { columns.push("Time".into()); }
+        if has_time {
+            columns.push("Time".into());
+        }
         columns.extend(cols);
-        let rows = (0..count).map(|i| {
-            let mut row = Vec::new();
-            if let Some(times) = times { row.push(times.get(i).and_then(jtext)); }
-            for col in &cols_matrix { row.push(col.get(i).and_then(jtext)); }
-            row
-        }).collect();
+        let rows = (0..count)
+            .map(|i| {
+                let mut row = Vec::new();
+                if let Some(times) = times {
+                    row.push(times.get(i).and_then(jtext));
+                }
+                for col in &cols_matrix {
+                    row.push(col.get(i).and_then(jtext));
+                }
+                row
+            })
+            .collect();
         Ok(HttpRows { columns, rows })
     }
 }
@@ -1833,18 +2186,30 @@ impl HttpAdapter for IotdbAdapter {
     }
     async fn containers(&self) -> Result<Vec<(String, String)>> {
         let r = self.query("SHOW DATABASES").await?;
-        let index = r.columns.iter().position(|c| c.eq_ignore_ascii_case("database"))
+        let index = r
+            .columns
+            .iter()
+            .position(|c| c.eq_ignore_ascii_case("database"))
             .unwrap_or(0);
-        Ok(r.rows.iter().filter_map(|r| r.get(index).cloned().flatten())
-            .map(|n| (n.clone(), n)).collect())
+        Ok(r.rows
+            .iter()
+            .filter_map(|r| r.get(index).cloned().flatten())
+            .map(|n| (n.clone(), n))
+            .collect())
     }
     async fn objects(&self, container: &str) -> Result<Vec<String>> {
         let r = self
             .query(&format!("SHOW TIMESERIES {}.** LIMIT 500", container))
             .await?;
-        let index = r.columns.iter().position(|c| c.eq_ignore_ascii_case("timeseries"))
+        let index = r
+            .columns
+            .iter()
+            .position(|c| c.eq_ignore_ascii_case("timeseries"))
             .ok_or_else(|| anyhow!("IoTDB SHOW TIMESERIES 响应缺少 Timeseries 列"))?;
-        Ok(r.rows.iter().filter_map(|r| r.get(index).cloned().flatten()).collect())
+        Ok(r.rows
+            .iter()
+            .filter_map(|r| r.get(index).cloned().flatten())
+            .collect())
     }
     async fn rows(
         &self,
@@ -1854,11 +2219,23 @@ impl HttpAdapter for IotdbAdapter {
         limit: u64,
     ) -> Result<HttpRows> {
         let sql = if object.is_empty() {
-            format!("SELECT * FROM {} LIMIT {} OFFSET {}", container, limit.min(1000), offset)
+            format!(
+                "SELECT * FROM {} LIMIT {} OFFSET {}",
+                container,
+                limit.min(1000),
+                offset
+            )
         } else {
-            let (device, measurement) = object.rsplit_once('.')
+            let (device, measurement) = object
+                .rsplit_once('.')
                 .ok_or_else(|| anyhow!("IoTDB 时间序列必须包含设备路径"))?;
-            format!("SELECT {} FROM {} LIMIT {} OFFSET {}", measurement, device, limit.min(1000), offset)
+            format!(
+                "SELECT {} FROM {} LIMIT {} OFFSET {}",
+                measurement,
+                device,
+                limit.min(1000),
+                offset
+            )
         };
         self.query(&sql).await
     }
@@ -1877,7 +2254,9 @@ impl HttpAdapter for IotdbAdapter {
                 .post_json("/rest/v2/nonQuery", serde_json::json!({"sql": sql}))
                 .await?;
             Ctx::check(s, &j, "IoTDB 执行")?;
-            if j.get("code").is_none() { bail!("IoTDB 执行响应缺少 code"); }
+            if j.get("code").is_none() {
+                bail!("IoTDB 执行响应缺少 code");
+            }
             check_iotdb_code(&j)?;
             Ok(HttpRows {
                 columns: vec!["result".into()],
@@ -1911,7 +2290,9 @@ impl InfluxAdapter {
         if let Some(err) = j.get("error").and_then(jtext) {
             bail!("InfluxDB 错误: {}", err);
         }
-        let results = j.get("results").and_then(Value::as_array)
+        let results = j
+            .get("results")
+            .and_then(Value::as_array)
             .ok_or_else(|| anyhow!("InfluxDB 响应缺少 results 数组"))?;
         for r in results {
             if let Some(err) = r.get("error").and_then(jtext) {
@@ -1939,7 +2320,10 @@ impl InfluxAdapter {
                 }
             }
         }
-        Ok(HttpRows { columns, rows: rows_out })
+        Ok(HttpRows {
+            columns,
+            rows: rows_out,
+        })
     }
 }
 
@@ -1948,8 +2332,12 @@ impl HttpAdapter for InfluxAdapter {
     async fn ping(&self) -> Result<String> {
         // /ping 是未认证健康检查，不能证明密码或查询权限正确。
         self.influxql("", "SHOW DATABASES").await?;
-        let resp = self.ctx.request(reqwest::Method::GET, "/ping")
-            .send().await.context("InfluxDB 请求失败")?;
+        let resp = self
+            .ctx
+            .request(reqwest::Method::GET, "/ping")
+            .send()
+            .await
+            .context("InfluxDB 请求失败")?;
         if !resp.status().is_success() {
             bail!("InfluxDB ping 失败（HTTP {}）", resp.status().as_u16());
         }
@@ -1970,7 +2358,9 @@ impl HttpAdapter for InfluxAdapter {
             .collect())
     }
     async fn objects(&self, container: &str) -> Result<Vec<String>> {
-        let r = self.influxql(container, "SHOW MEASUREMENTS LIMIT 500").await?;
+        let r = self
+            .influxql(container, "SHOW MEASUREMENTS LIMIT 500")
+            .await?;
         Ok(r.rows
             .iter()
             .filter_map(|r| r.first().cloned().flatten())
@@ -2015,15 +2405,27 @@ impl VmAdapter {
         if status != "success" {
             bail!("VictoriaMetrics 错误: {}", jbody(&j));
         }
-        let data = j.get("data").and_then(Value::as_object)
+        let data = j
+            .get("data")
+            .and_then(Value::as_object)
             .ok_or_else(|| anyhow!("VictoriaMetrics 响应缺少 data 对象"))?;
-        let result_type = data.get("resultType").and_then(Value::as_str)
+        let result_type = data
+            .get("resultType")
+            .and_then(Value::as_str)
             .ok_or_else(|| anyhow!("VictoriaMetrics 响应缺少 resultType"))?;
-        let result = data.get("result").and_then(Value::as_array)
+        let result = data
+            .get("result")
+            .and_then(Value::as_array)
             .ok_or_else(|| anyhow!("VictoriaMetrics 响应缺少 result 数组"))?;
-        let columns = vec!["series".to_string(), "value".to_string(), "timestamp".to_string()];
+        let columns = vec![
+            "series".to_string(),
+            "value".to_string(),
+            "timestamp".to_string(),
+        ];
         let sample = |value: &Value| -> Result<(Option<String>, Option<String>)> {
-            let array = value.as_array().filter(|array| array.len() == 2)
+            let array = value
+                .as_array()
+                .filter(|array| array.len() == 2)
                 .ok_or_else(|| anyhow!("VictoriaMetrics sample 需要 timestamp/value 二元组"))?;
             if !array[0].is_number() || !array[1].is_string() {
                 bail!("VictoriaMetrics sample timestamp/value 类型无效");
@@ -2034,17 +2436,27 @@ impl VmAdapter {
             "scalar" | "string" => {
                 let (value, timestamp) = sample(&Value::Array(result.clone()))?;
                 vec![vec![None, value, timestamp]]
-            },
-            "vector" => result.iter().map(|item| {
-                let metric = item.get("metric").filter(|value| value.is_object())
-                    .ok_or_else(|| anyhow!("VictoriaMetrics vector 缺少 metric 对象"))?;
-                let (value, timestamp) = sample(item.get("value")
-                    .ok_or_else(|| anyhow!("VictoriaMetrics vector 缺少 value"))?)?;
-                Ok(vec![Some(metric.to_string()), value, timestamp])
-            }).collect::<Result<Vec<_>>>()?,
+            }
+            "vector" => result
+                .iter()
+                .map(|item| {
+                    let metric = item
+                        .get("metric")
+                        .filter(|value| value.is_object())
+                        .ok_or_else(|| anyhow!("VictoriaMetrics vector 缺少 metric 对象"))?;
+                    let (value, timestamp) = sample(
+                        item.get("value")
+                            .ok_or_else(|| anyhow!("VictoriaMetrics vector 缺少 value"))?,
+                    )?;
+                    Ok(vec![Some(metric.to_string()), value, timestamp])
+                })
+                .collect::<Result<Vec<_>>>()?,
             other => bail!("VictoriaMetrics instant query 不支持 resultType={other}"),
         };
-        Ok(HttpRows { columns, rows: rows_out })
+        Ok(HttpRows {
+            columns,
+            rows: rows_out,
+        })
     }
 }
 
@@ -2056,20 +2468,25 @@ impl HttpAdapter for VmAdapter {
         Ok("VictoriaMetrics".into())
     }
     async fn containers(&self) -> Result<Vec<(String, String)>> {
-        let (s, j) = self
-            .ctx
-            .get_json("/api/v1/label/__name__/values")
-            .await?;
+        let (s, j) = self.ctx.get_json("/api/v1/label/__name__/values").await?;
         Ctx::check(s, &j, "VictoriaMetrics 列指标")?;
         if j.get("status").and_then(Value::as_str) != Some("success") {
             bail!("VictoriaMetrics 列指标错误: {}", jbody(&j));
         }
-        let names = j.get("data").and_then(Value::as_array)
+        let names = j
+            .get("data")
+            .and_then(Value::as_array)
             .ok_or_else(|| anyhow!("VictoriaMetrics 列指标缺少 data 数组"))?;
-        names.iter().take(1000).map(|name| {
-            let name = name.as_str().ok_or_else(|| anyhow!("VictoriaMetrics 指标名必须为字符串"))?;
-            Ok((name.to_string(), name.to_string()))
-        }).collect()
+        names
+            .iter()
+            .take(1000)
+            .map(|name| {
+                let name = name
+                    .as_str()
+                    .ok_or_else(|| anyhow!("VictoriaMetrics 指标名必须为字符串"))?;
+                Ok((name.to_string(), name.to_string()))
+            })
+            .collect()
     }
     async fn objects(&self, _container: &str) -> Result<Vec<String>> {
         Ok(vec!["samples".into()])
@@ -2082,8 +2499,12 @@ impl HttpAdapter for VmAdapter {
         limit: u64,
     ) -> Result<HttpRows> {
         let mut rows = self.instant(container).await?;
-        rows.rows = rows.rows.into_iter().skip(usize::try_from(offset).unwrap_or(usize::MAX))
-            .take(limit.min(1000) as usize).collect();
+        rows.rows = rows
+            .rows
+            .into_iter()
+            .skip(usize::try_from(offset).unwrap_or(usize::MAX))
+            .take(limit.min(1000) as usize)
+            .collect();
         Ok(rows)
     }
     async fn export_page(
@@ -2094,7 +2515,13 @@ impl HttpAdapter for VmAdapter {
         limit: u64,
     ) -> Result<HttpExportPage> {
         if limit == 0 {
-            return Ok(HttpExportPage { data: HttpRows { columns: Vec::new(), rows: Vec::new() }, next: None });
+            return Ok(HttpExportPage {
+                data: HttpRows {
+                    columns: Vec::new(),
+                    rows: Vec::new(),
+                },
+                next: None,
+            });
         }
         let offset: u64 = match token {
             None => 0,
@@ -2114,7 +2541,12 @@ impl HttpAdapter for VmAdapter {
         let next = if count == 0 {
             None
         } else {
-            Some(offset.checked_add(count).ok_or_else(|| anyhow!("导出分页偏移溢出"))?.to_string())
+            Some(
+                offset
+                    .checked_add(count)
+                    .ok_or_else(|| anyhow!("导出分页偏移溢出"))?
+                    .to_string(),
+            )
         };
         Ok(HttpExportPage { data, next })
     }
@@ -2206,11 +2638,17 @@ impl HttpAdapter for TursoAdapter {
             offset
         );
         let (cols, rows) = self.exec(&sql).await?;
-        Ok(HttpRows { columns: cols, rows })
+        Ok(HttpRows {
+            columns: cols,
+            rows,
+        })
     }
     async fn run(&self, _container: &str, _object: &str, sql: &str) -> Result<HttpRows> {
         let (cols, rows) = self.exec(sql).await?;
-        Ok(HttpRows { columns: cols, rows })
+        Ok(HttpRows {
+            columns: cols,
+            rows,
+        })
     }
 }
 
@@ -2227,7 +2665,10 @@ struct D1Adapter {
 
 impl D1Adapter {
     fn api(&self, path: &str) -> String {
-        format!("{}/accounts/{}/d1/{}{}", self.base_api, self.account_id, self.database_id, path)
+        format!(
+            "{}/accounts/{}/d1/{}{}",
+            self.base_api, self.account_id, self.database_id, path
+        )
     }
 
     async fn sql(&self, statement: &str) -> Result<HttpRows> {
@@ -2240,7 +2681,10 @@ impl D1Adapter {
             bail!("D1 错误: {}", jbody(&j));
         }
         let result = if j.get("result").and_then(Value::as_array).is_some() {
-            j.get("result").and_then(Value::as_array).and_then(|a| a.first().cloned()).unwrap_or(Value::Null)
+            j.get("result")
+                .and_then(Value::as_array)
+                .and_then(|a| a.first().cloned())
+                .unwrap_or(Value::Null)
         } else {
             j.get("result").cloned().unwrap_or(Value::Null)
         };
@@ -2275,7 +2719,10 @@ impl D1Adapter {
             .iter()
             .map(|it| cols.iter().map(|c| it.get(c).and_then(jtext)).collect())
             .collect();
-        Ok(HttpRows { columns: cols, rows })
+        Ok(HttpRows {
+            columns: cols,
+            rows,
+        })
     }
 }
 
@@ -2395,7 +2842,12 @@ impl HttpAdapter for PulsarAdapter {
         } else {
             self.topic_stats(container, object).await?
         };
-        result.rows = result.rows.into_iter().skip(usize::try_from(offset).unwrap_or(usize::MAX)).take(limit.min(10000) as usize).collect();
+        result.rows = result
+            .rows
+            .into_iter()
+            .skip(usize::try_from(offset).unwrap_or(usize::MAX))
+            .take(limit.min(10000) as usize)
+            .collect();
         Ok(result)
     }
     async fn export_page(
@@ -2406,7 +2858,13 @@ impl HttpAdapter for PulsarAdapter {
         limit: u64,
     ) -> Result<HttpExportPage> {
         if limit == 0 {
-            return Ok(HttpExportPage { data: HttpRows { columns: Vec::new(), rows: Vec::new() }, next: None });
+            return Ok(HttpExportPage {
+                data: HttpRows {
+                    columns: Vec::new(),
+                    rows: Vec::new(),
+                },
+                next: None,
+            });
         }
         let offset: u64 = match token {
             None => 0,
@@ -2433,7 +2891,12 @@ impl HttpAdapter for PulsarAdapter {
         let next = if count == 0 {
             None
         } else {
-            Some(offset.checked_add(count).ok_or_else(|| anyhow!("导出分页偏移溢出"))?.to_string())
+            Some(
+                offset
+                    .checked_add(count)
+                    .ok_or_else(|| anyhow!("导出分页偏移溢出"))?
+                    .to_string(),
+            )
         };
         Ok(HttpExportPage { data, next })
     }
@@ -2455,13 +2918,15 @@ impl PulsarAdapter {
         for prefix in ["persistent", "non-persistent"] {
             let (s, j) = self
                 .ctx
-                .get_json(&format!("/admin/v2/{}/{}", prefix, ns.split('/').map(urlencode).collect::<Vec<_>>().join("/")))
+                .get_json(&format!(
+                    "/admin/v2/{}/{}",
+                    prefix,
+                    ns.split('/').map(urlencode).collect::<Vec<_>>().join("/")
+                ))
                 .await?;
             Ctx::check(s, &j, "Pulsar 列主题")?;
             for t in str_list(&j, &[]) {
-                if let Some(short) = t
-                    .strip_prefix(&format!("{}://{}/", prefix, ns))
-                {
+                if let Some(short) = t.strip_prefix(&format!("{}://{}/", prefix, ns)) {
                     out.push(format!("{}:{}", &short, prefix));
                 }
             }
@@ -2559,7 +3024,11 @@ impl HttpAdapter for RabbitMgmtAdapter {
             .ctx
             .get_json(&format!(
                 "/api/{}/{}/{}",
-                if kind == "exchange" { "exchanges" } else { "queues" },
+                if kind == "exchange" {
+                    "exchanges"
+                } else {
+                    "queues"
+                },
                 urlencode(container),
                 urlencode(name)
             ))
@@ -2574,7 +3043,11 @@ impl HttpAdapter for RabbitMgmtAdapter {
         }
         Ok(HttpRows {
             columns: vec!["属性".into(), "值".into()],
-            rows: rows.into_iter().skip(usize::try_from(offset).unwrap_or(usize::MAX)).take(limit.min(10000) as usize).collect(),
+            rows: rows
+                .into_iter()
+                .skip(usize::try_from(offset).unwrap_or(usize::MAX))
+                .take(limit.min(10000) as usize)
+                .collect(),
         })
     }
     async fn run(&self, _container: &str, _object: &str, sql: &str) -> Result<HttpRows> {
@@ -2613,10 +3086,7 @@ impl NacosAdapter {
         if self.ctx.user.is_empty() {
             return Ok(None);
         }
-        let url = format!(
-            "{}/nacos/v1/auth/login",
-            self.ctx.base
-        );
+        let url = format!("{}/nacos/v1/auth/login", self.ctx.base);
         let resp = self
             .ctx
             .http
@@ -2656,7 +3126,11 @@ impl HttpAdapter for NacosAdapter {
     }
     async fn containers(&self) -> Result<Vec<(String, String)>> {
         let j = self.get("/nacos/v1/console/namespaces").await?;
-        let arr = j.get("data").and_then(Value::as_array).cloned().unwrap_or_default();
+        let arr = j
+            .get("data")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
         Ok(arr
             .iter()
             .filter_map(|x| {
@@ -2715,7 +3189,11 @@ impl HttpAdapter for NacosAdapter {
                     urlencode(container)
                 ))
                 .await?;
-            let hosts = j.get("hosts").and_then(Value::as_array).cloned().unwrap_or_default();
+            let hosts = j
+                .get("hosts")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
             Ok::<HttpRows, anyhow::Error>(obj_cols_rows(&hosts))
         } else if let Some(cfg) = object.strip_prefix("cfg:") {
             let (data_id, group) = cfg.split_once('|').unwrap_or((cfg, "DEFAULT_GROUP"));
@@ -2733,12 +3211,21 @@ impl HttpAdapter for NacosAdapter {
             };
             Ok(HttpRows {
                 columns: vec!["dataId".into(), "group".into(), "content".into()],
-                rows: vec![vec![Some(data_id.into()), Some(group.into()), Some(content)]],
+                rows: vec![vec![
+                    Some(data_id.into()),
+                    Some(group.into()),
+                    Some(content),
+                ]],
             })
         } else {
             bail!("Nacos 对象需以 svc: 或 cfg: 前缀标识");
         }?;
-        result.rows = result.rows.into_iter().skip(usize::try_from(offset).unwrap_or(usize::MAX)).take(limit.min(10000) as usize).collect();
+        result.rows = result
+            .rows
+            .into_iter()
+            .skip(usize::try_from(offset).unwrap_or(usize::MAX))
+            .take(limit.min(10000) as usize)
+            .collect();
         Ok(result)
     }
     async fn export_page(
@@ -2749,7 +3236,13 @@ impl HttpAdapter for NacosAdapter {
         limit: u64,
     ) -> Result<HttpExportPage> {
         if limit == 0 {
-            return Ok(HttpExportPage { data: HttpRows { columns: Vec::new(), rows: Vec::new() }, next: None });
+            return Ok(HttpExportPage {
+                data: HttpRows {
+                    columns: Vec::new(),
+                    rows: Vec::new(),
+                },
+                next: None,
+            });
         }
         let offset: u64 = match token {
             None => 0,
@@ -2764,7 +3257,11 @@ impl HttpAdapter for NacosAdapter {
                     urlencode(container)
                 ))
                 .await?;
-            let hosts = j.get("hosts").and_then(Value::as_array).cloned().unwrap_or_default();
+            let hosts = j
+                .get("hosts")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
             reject_local_scan("Nacos 服务实例列表", hosts.len())?;
             obj_cols_rows(&hosts)
         } else {
@@ -2781,7 +3278,12 @@ impl HttpAdapter for NacosAdapter {
         let next = if count == 0 {
             None
         } else {
-            Some(offset.checked_add(count).ok_or_else(|| anyhow!("导出分页偏移溢出"))?.to_string())
+            Some(
+                offset
+                    .checked_add(count)
+                    .ok_or_else(|| anyhow!("导出分页偏移溢出"))?
+                    .to_string(),
+            )
         };
         Ok(HttpExportPage { data, next })
     }
@@ -2812,22 +3314,39 @@ impl ConsulAdapter {
 
     fn kv_rows(j: &Value, offset: u64, limit: u64) -> Result<HttpRows> {
         use base64::Engine;
-        let entries = j.as_array().ok_or_else(|| anyhow!("Consul KV 响应不是数组"))?;
+        let entries = j
+            .as_array()
+            .ok_or_else(|| anyhow!("Consul KV 响应不是数组"))?;
         let mut rows = Vec::new();
-        for item in entries.iter().skip(usize::try_from(offset).unwrap_or(usize::MAX)).take(limit.min(10000) as usize) {
-            let key = item.get("Key").and_then(Value::as_str).ok_or_else(|| anyhow!("Consul KV 响应缺少 Key"))?;
+        for item in entries
+            .iter()
+            .skip(usize::try_from(offset).unwrap_or(usize::MAX))
+            .take(limit.min(10000) as usize)
+        {
+            let key = item
+                .get("Key")
+                .and_then(Value::as_str)
+                .ok_or_else(|| anyhow!("Consul KV 响应缺少 Key"))?;
             let value = match item.get("Value") {
                 Some(Value::Null) => None,
                 Some(Value::String(encoded)) => {
-                    let bytes = base64::engine::general_purpose::STANDARD.decode(encoded)
+                    let bytes = base64::engine::general_purpose::STANDARD
+                        .decode(encoded)
                         .context("Consul KV Value 不是合法 base64")?;
                     Some(crate::dbkit::native_db::text_bytes(&bytes))
                 }
                 _ => bail!("Consul KV 响应缺少合法 Value"),
             };
-            rows.push(vec![Some(key.to_owned()), value, item.get("ModifyIndex").and_then(jtext)]);
+            rows.push(vec![
+                Some(key.to_owned()),
+                value,
+                item.get("ModifyIndex").and_then(jtext),
+            ]);
         }
-        Ok(HttpRows { columns: vec!["key".into(), "value".into(), "modify_index".into()], rows })
+        Ok(HttpRows {
+            columns: vec!["key".into(), "value".into(), "modify_index".into()],
+            rows,
+        })
     }
 }
 
@@ -2835,26 +3354,38 @@ impl ConsulAdapter {
 impl HttpAdapter for ConsulAdapter {
     async fn ping(&self) -> Result<String> {
         let j = self.get("/v1/agent/self").await?;
-        let v = j.pointer("/Config/Version").and_then(Value::as_str)
+        let v = j
+            .pointer("/Config/Version")
+            .and_then(Value::as_str)
             .ok_or_else(|| anyhow!("Consul 响应缺少 Config.Version"))?;
         Ok(format!("Consul {}", v))
     }
     async fn containers(&self) -> Result<Vec<(String, String)>> {
         let j = self.get("/v1/catalog/datacenters").await?;
-        let dcs = j.as_array().ok_or_else(|| anyhow!("Consul datacenters 响应不是数组"))?;
-        dcs.iter().map(|v| {
-            let name = v.as_str().ok_or_else(|| anyhow!("Consul datacenter 不是字符串"))?;
-            Ok((name.to_owned(), name.to_owned()))
-        }).collect()
+        let dcs = j
+            .as_array()
+            .ok_or_else(|| anyhow!("Consul datacenters 响应不是数组"))?;
+        dcs.iter()
+            .map(|v| {
+                let name = v
+                    .as_str()
+                    .ok_or_else(|| anyhow!("Consul datacenter 不是字符串"))?;
+                Ok((name.to_owned(), name.to_owned()))
+            })
+            .collect()
     }
     async fn objects(&self, container: &str) -> Result<Vec<String>> {
         let j = self
             .get(&format!("/v1/kv/?keys&dc={}", urlencode(container)))
             .await?;
         let mut out: Vec<String> = Vec::new();
-        let keys = j.as_array().ok_or_else(|| anyhow!("Consul keys 响应不是数组"))?;
+        let keys = j
+            .as_array()
+            .ok_or_else(|| anyhow!("Consul keys 响应不是数组"))?;
         for value in keys {
-            let key = value.as_str().ok_or_else(|| anyhow!("Consul key 不是字符串"))?;
+            let key = value
+                .as_str()
+                .ok_or_else(|| anyhow!("Consul key 不是字符串"))?;
             // 只展示第一层：目录（dir:）与叶子（kv:）
             let first = key.trim_start_matches('/').split('/').next().unwrap_or("");
             if first.is_empty() {
@@ -2902,7 +3433,13 @@ impl HttpAdapter for ConsulAdapter {
         limit: u64,
     ) -> Result<HttpExportPage> {
         if limit == 0 {
-            return Ok(HttpExportPage { data: HttpRows { columns: Vec::new(), rows: Vec::new() }, next: None });
+            return Ok(HttpExportPage {
+                data: HttpRows {
+                    columns: Vec::new(),
+                    rows: Vec::new(),
+                },
+                next: None,
+            });
         }
         let offset: u64 = match token {
             None => 0,
@@ -2929,7 +3466,12 @@ impl HttpAdapter for ConsulAdapter {
         let next = if count == 0 {
             None
         } else {
-            Some(offset.checked_add(count).ok_or_else(|| anyhow!("导出分页偏移溢出"))?.to_string())
+            Some(
+                offset
+                    .checked_add(count)
+                    .ok_or_else(|| anyhow!("导出分页偏移溢出"))?
+                    .to_string(),
+            )
         };
         Ok(HttpExportPage { data, next })
     }
@@ -2937,7 +3479,11 @@ impl HttpAdapter for ConsulAdapter {
         let sql = sql.trim();
         if sql.starts_with('/') {
             let j = self.get(sql).await?;
-            if sql.split('?').next().is_some_and(|path| path.starts_with("/v1/kv/")) {
+            if sql
+                .split('?')
+                .next()
+                .is_some_and(|path| path.starts_with("/v1/kv/"))
+            {
                 Self::kv_rows(&j, 0, 10000)
             } else if let Some(items) = j.as_array() {
                 Ok(obj_cols_rows(items))
@@ -2977,32 +3523,67 @@ pub struct HttpDb {
 }
 
 impl HttpDb {
-    pub(crate) async fn from_adapter(req: &ConnectionRequest, adapter: Box<dyn HttpAdapter>) -> Result<Self> {
+    pub(crate) async fn from_adapter(
+        req: &ConnectionRequest,
+        adapter: Box<dyn HttpAdapter>,
+    ) -> Result<Self> {
         let version = adapter.ping().await?;
         // JDBC ConnectionRequest.database identifies the endpoint/database URL,
         // not the tree namespace. Empty namespace restores the initial session.
-        let database = if req.kind.id() == "h2" || adapter.shares_session_namespace() { String::new() } else { req.database.clone() };
-        Ok(Self { kind: req.kind.clone(), database, version, adapter: std::sync::Arc::from(adapter) })
+        let database = if req.kind.id() == "h2" || adapter.shares_session_namespace() {
+            String::new()
+        } else {
+            req.database.clone()
+        };
+        Ok(Self {
+            kind: req.kind.clone(),
+            database,
+            version,
+            adapter: std::sync::Arc::from(adapter),
+        })
     }
-    pub(crate) fn tunnel_runtime(&self) -> Option<std::sync::Arc<crate::dbkit::http_tunnel::TunnelRuntime>> { self.adapter.tunnel_runtime() }
-    pub(crate) async fn shutdown(&self) { self.adapter.shutdown().await; }
+    pub(crate) fn tunnel_runtime(
+        &self,
+    ) -> Option<std::sync::Arc<crate::dbkit::http_tunnel::TunnelRuntime>> {
+        self.adapter.tunnel_runtime()
+    }
+    pub(crate) async fn shutdown(&self) {
+        self.adapter.shutdown().await;
+    }
     pub(crate) fn shares_session_namespace(&self) -> bool {
         matches!(self.kind.id(), "h2" | "archery") || self.adapter.shares_session_namespace()
     }
     /// Plan through the existing shared HTTP adapter without creating another session.
-    pub(crate) async fn plan_query_page(&self, sql: &str, limit: u64, offset: u64) -> Result<Option<HttpQueryPagePlan>> {
+    pub(crate) async fn plan_query_page(
+        &self,
+        sql: &str,
+        limit: u64,
+        offset: u64,
+    ) -> Result<Option<HttpQueryPagePlan>> {
         self.adapter.plan_query_page(sql, limit, offset).await
     }
     /// Share the existing session; keep each view's namespace.
     pub(crate) fn with_namespace(&self, database: &str) -> Self {
-        Self { adapter: self.adapter.clone(), kind: self.kind.clone(),
-            database: database.into(), version: self.version.clone() }
+        Self {
+            adapter: self.adapter.clone(),
+            kind: self.kind.clone(),
+            database: database.into(),
+            version: self.version.clone(),
+        }
     }
     /// 真实列元数据（若适配器提供）。
-    pub(crate) async fn table_columns(&self, container: &str, object: &str) -> Result<Option<Vec<HttpColumn>>> {
+    pub(crate) async fn table_columns(
+        &self,
+        container: &str,
+        object: &str,
+    ) -> Result<Option<Vec<HttpColumn>>> {
         self.adapter.table_columns(container, object).await
     }
-    pub(crate) async fn archery_table_metadata(&self, database: &str, table: &str) -> Result<Option<crate::dbkit::archery::metadata::Snapshot>> {
+    pub(crate) async fn archery_table_metadata(
+        &self,
+        database: &str,
+        table: &str,
+    ) -> Result<Option<crate::dbkit::archery::metadata::Snapshot>> {
         self.adapter.archery_table_metadata(database, table).await
     }
     pub(crate) async fn archery_completion_data(&self, database: &str) -> Result<Option<Value>> {
@@ -3018,11 +3599,19 @@ impl HttpDb {
     pub(crate) async fn relational_capabilities(&self) -> Result<relational::JdbcCapabilities> {
         self.adapter.relational_capabilities().await
     }
-    pub(crate) async fn relational_metadata(&self, object: &relational::JdbcObjectId) -> Result<relational::JdbcMetadataSnapshot> {
+    pub(crate) async fn relational_metadata(
+        &self,
+        object: &relational::JdbcObjectId,
+    ) -> Result<relational::JdbcMetadataSnapshot> {
         self.adapter.relational_metadata(object).await
     }
-    pub(crate) async fn apply_row_plan(&self, plan: &relational::JdbcRowPlan) -> Result<relational::JdbcMutationOutcome> {
-        if plan.read_only { bail!("READ_ONLY_VIOLATION: effective connection is read-only"); }
+    pub(crate) async fn apply_row_plan(
+        &self,
+        plan: &relational::JdbcRowPlan,
+    ) -> Result<relational::JdbcMutationOutcome> {
+        if plan.read_only {
+            bail!("READ_ONLY_VIOLATION: effective connection is read-only");
+        }
         self.adapter.apply_row_plan(plan).await
     }
     pub async fn connect(kind: DbKind, req: &ConnectionRequest) -> Result<Self> {
@@ -3077,10 +3666,18 @@ impl HttpDb {
             "elasticsearch" => Box::new(EsAdapter { ctx }),
             "solr" => Box::new(SolrAdapter { ctx }),
             "couchdb" => Box::new(CouchDbAdapter { ctx }),
-            "meilisearch" => Box::new(MeiliAdapter { ctx: with_bearer(ctx) }),
-            "qdrant" => Box::new(QdrantAdapter { ctx: with_token_header(ctx, "api-key", "") }),
-            "milvus" => Box::new(MilvusAdapter { ctx: with_milvus_auth(ctx) }),
-            "weaviate" => Box::new(WeaviateAdapter { ctx: with_bearer(ctx) }),
+            "meilisearch" => Box::new(MeiliAdapter {
+                ctx: with_bearer(ctx),
+            }),
+            "qdrant" => Box::new(QdrantAdapter {
+                ctx: with_token_header(ctx, "api-key", ""),
+            }),
+            "milvus" => Box::new(MilvusAdapter {
+                ctx: with_milvus_auth(ctx),
+            }),
+            "weaviate" => Box::new(WeaviateAdapter {
+                ctx: with_bearer(ctx),
+            }),
             "chroma" => Box::new(ChromaAdapter { ctx }),
             "neo4j" => Box::new(Neo4jAdapter {
                 ctx,
@@ -3094,9 +3691,13 @@ impl HttpDb {
             "iotdb" => Box::new(IotdbAdapter {
                 ctx: with_header_auth(ctx),
             }),
-            "influxdb" => Box::new(InfluxAdapter { ctx: if ctx.token().is_some() || ctx.user.is_empty() {
-                with_token_header(ctx, "authorization", "Token ")
-            } else { ctx } }),
+            "influxdb" => Box::new(InfluxAdapter {
+                ctx: if ctx.token().is_some() || ctx.user.is_empty() {
+                    with_token_header(ctx, "authorization", "Token ")
+                } else {
+                    ctx
+                },
+            }),
             "victoriametrics" => Box::new(VmAdapter { ctx }),
             "turso" => Box::new(TursoAdapter {
                 ctx: with_bearer(ctx),
@@ -3107,7 +3708,11 @@ impl HttpDb {
                 let database_id = get("database_id")
                     .ok_or_else(|| anyhow!("Cloudflare D1 需要参数 database_id"))?;
                 for (name, value) in [("account_id", &account_id), ("database_id", &database_id)] {
-                    if value.is_empty() || !value.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
+                    if value.is_empty()
+                        || !value
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+                    {
                         bail!("D1 {} 仅允许字母、数字、下划线和连字符", name);
                     }
                 }
@@ -3115,9 +3720,18 @@ impl HttpDb {
                     None => "https://api.cloudflare.com/client/v4".to_string(),
                     Some(raw) => {
                         let url = reqwest::Url::parse(&raw).context("D1 url 无效")?;
-                        let loopback = url.host_str().is_some_and(|host| host == "localhost" || host.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback()));
-                        if !url.username().is_empty() || url.password().is_some() || url.query().is_some() || url.fragment().is_some()
-                            || !(url.scheme() == "https" || (url.scheme() == "http" && loopback)) {
+                        let loopback = url.host_str().is_some_and(|host| {
+                            host == "localhost"
+                                || host
+                                    .parse::<std::net::IpAddr>()
+                                    .is_ok_and(|ip| ip.is_loopback())
+                        });
+                        if !url.username().is_empty()
+                            || url.password().is_some()
+                            || url.query().is_some()
+                            || url.fragment().is_some()
+                            || !(url.scheme() == "https" || (url.scheme() == "http" && loopback))
+                        {
                             bail!("D1 url 必须是无凭据、query、fragment 的 HTTPS 地址；HTTP 仅允许回环地址");
                         }
                         raw.trim_end_matches('/').to_string()
@@ -3139,7 +3753,9 @@ impl HttpDb {
                 ctx,
                 access_token: std::sync::Mutex::new(None),
             }),
-            "consul" => Box::new(ConsulAdapter { ctx: with_token_header(ctx, "x-consul-token", "") }),
+            "consul" => Box::new(ConsulAdapter {
+                ctx: with_token_header(ctx, "x-consul-token", ""),
+            }),
             other => bail!("未知 HTTP 适配器: {}", other),
         };
 
@@ -3164,17 +3780,31 @@ impl HttpDb {
     }
 
     /// 容器内对象（含类型分类）：适配器支持视图区分时按类型返回，否则全部按表。
-    pub async fn objects_with_types(&self, container: &str) -> Result<Vec<(String, crate::dbkit::models::ObjectType)>> {
+    pub async fn objects_with_types(
+        &self,
+        container: &str,
+    ) -> Result<Vec<(String, crate::dbkit::models::ObjectType)>> {
         let Some(pairs) = self.adapter.object_types(container).await? else {
-            return Ok(self.adapter.objects(container).await?
-                .into_iter().map(|n| (n, crate::dbkit::models::ObjectType::Table)).collect());
+            return Ok(self
+                .adapter
+                .objects(container)
+                .await?
+                .into_iter()
+                .map(|n| (n, crate::dbkit::models::ObjectType::Table))
+                .collect());
         };
-        Ok(pairs.into_iter()
-            .map(|(name, ty)| (name, if ty.eq_ignore_ascii_case("view") {
-                crate::dbkit::models::ObjectType::View
-            } else {
-                crate::dbkit::models::ObjectType::Table
-            }))
+        Ok(pairs
+            .into_iter()
+            .map(|(name, ty)| {
+                (
+                    name,
+                    if ty.eq_ignore_ascii_case("view") {
+                        crate::dbkit::models::ObjectType::View
+                    } else {
+                        crate::dbkit::models::ObjectType::Table
+                    },
+                )
+            })
             .collect())
     }
 
@@ -3187,7 +3817,10 @@ impl HttpDb {
         limit: u64,
     ) -> Result<HttpRows> {
         if limit == 0 && !self.shares_session_namespace() {
-            return Ok(HttpRows { columns: Vec::new(), rows: Vec::new() });
+            return Ok(HttpRows {
+                columns: Vec::new(),
+                rows: Vec::new(),
+            });
         }
         self.adapter.rows(container, object, offset, limit).await
     }
@@ -3207,7 +3840,11 @@ impl HttpDb {
         self.adapter.supports_sql_batch()
     }
 
-    pub(crate) async fn run_sql_batch(&self, container: &str, sql: &str) -> Result<crate::dbkit::models::MultiResult> {
+    pub(crate) async fn run_sql_batch(
+        &self,
+        container: &str,
+        sql: &str,
+    ) -> Result<crate::dbkit::models::MultiResult> {
         self.adapter.run_sql_batch(container, sql).await
     }
 
@@ -3224,7 +3861,9 @@ impl HttpDb {
         // 走流式累加，超过 64 MiB 立刻报错，避免恶意/异常大页撑爆内存。
         EXPORT_MAX_BYTES
             .scope(EXPORT_PAGE_MAX_BYTES, async {
-                self.adapter.export_page(container, object, token, limit).await
+                self.adapter
+                    .export_page(container, object, token, limit)
+                    .await
             })
             .await
     }
@@ -3242,19 +3881,24 @@ impl HttpDb {
 
 fn check_iotdb_code(body: &Value) -> Result<()> {
     if let Some(code) = body.get("code").and_then(Value::as_i64) {
-        if code != 200 { bail!("IoTDB 错误 {}: {}", code, jbody(body)); }
+        if code != 200 {
+            bail!("IoTDB 错误 {}: {}", code, jbody(body));
+        }
     }
     Ok(())
 }
 
 /// IoTDB REST v2 使用 Basic base64(user:password)，不是 x-iotdb-*。
-fn with_header_auth(ctx: Ctx) -> Ctx { ctx }
+fn with_header_auth(ctx: Ctx) -> Ctx {
+    ctx
+}
 
 fn with_token_header(mut ctx: Ctx, header: &'static str, prefix: &str) -> Ctx {
     let token = ctx.token().unwrap_or_else(|| ctx.pass.clone());
     if !token.is_empty() {
         if let Ok(value) = reqwest::header::HeaderValue::from_str(&format!("{}{}", prefix, token)) {
-            ctx.headers.insert(reqwest::header::HeaderName::from_static(header), value);
+            ctx.headers
+                .insert(reqwest::header::HeaderName::from_static(header), value);
         }
     }
     ctx
@@ -3262,7 +3906,11 @@ fn with_token_header(mut ctx: Ctx, header: &'static str, prefix: &str) -> Ctx {
 
 fn with_milvus_auth(mut ctx: Ctx) -> Ctx {
     let token = ctx.token().unwrap_or_else(|| {
-        if ctx.user.is_empty() { ctx.pass.clone() } else { format!("{}:{}", ctx.user, ctx.pass) }
+        if ctx.user.is_empty() {
+            ctx.pass.clone()
+        } else {
+            format!("{}:{}", ctx.user, ctx.pass)
+        }
     });
     if !token.is_empty() {
         if let Ok(value) = reqwest::header::HeaderValue::from_str(&format!("Bearer {}", token)) {

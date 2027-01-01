@@ -85,10 +85,9 @@ fn valid_table_name(name: &str) -> bool {
     let valid_part = |part: &str| {
         !part.is_empty()
             && part.len() <= 64
-            && part
-                .chars()
-                .enumerate()
-                .all(|(i, c)| c == '_' || c.is_ascii_alphanumeric() && (i > 0 || !c.is_ascii_digit()))
+            && part.chars().enumerate().all(|(i, c)| {
+                c == '_' || c.is_ascii_alphanumeric() && (i > 0 || !c.is_ascii_digit())
+            })
     };
     parts.all(valid_part) && parts.clone().count() <= 2
 }
@@ -109,8 +108,7 @@ pub(crate) fn model_id(key: &str) -> Result<String, String> {
                 && part
                     .bytes()
                     .all(|character| character.is_ascii_alphanumeric())
-        })
-    {
+        }) {
         key.to_ascii_lowercase()
     } else {
         format!("h-{}", store::hash(key).trim_start_matches("sha256:"))
@@ -199,7 +197,9 @@ fn parse_fields(content: &str) -> Result<Vec<ModelField>, String> {
         );
     }
     let header = header.unwrap_or(0);
-    let separator = lines.get(header + 1).ok_or("reverse_model_invalid：字段表格缺少分隔行")?;
+    let separator = lines
+        .get(header + 1)
+        .ok_or("reverse_model_invalid：字段表格缺少分隔行")?;
     let separator_cells: Vec<&str> = separator.split('|').map(str::trim).collect();
     if separator_cells.len() != 8
         || !separator_cells[1..7]
@@ -231,7 +231,11 @@ fn parse_fields(content: &str) -> Result<Vec<ModelField>, String> {
         let required = match cells[5] {
             "是" => true,
             "否" => false,
-            _ => return Err(format!("reverse_model_invalid：字段 {field_name} 的「是否必填」只能为 是 或 否")),
+            _ => {
+                return Err(format!(
+                    "reverse_model_invalid：字段 {field_name} 的「是否必填」只能为 是 或 否"
+                ))
+            }
         };
         let note = cells[6];
         if field_name.is_empty()
@@ -248,10 +252,14 @@ fn parse_fields(content: &str) -> Result<Vec<ModelField>, String> {
             return Err("reverse_model_invalid：字段名、中文名、类型或备注为空或超长".into());
         }
         if !valid_table_name(field_name) {
-            return Err(format!("reverse_model_invalid：字段名 {field_name} 不是合法标识符"));
+            return Err(format!(
+                "reverse_model_invalid：字段名 {field_name} 不是合法标识符"
+            ));
         }
         if !names.insert(field_name.to_owned()) {
-            return Err(format!("reverse_model_invalid：字段名 {field_name} 在同一张表中重复"));
+            return Err(format!(
+                "reverse_model_invalid：字段名 {field_name} 在同一张表中重复"
+            ));
         }
         fields.push(ModelField {
             ordinal,
@@ -266,7 +274,10 @@ fn parse_fields(content: &str) -> Result<Vec<ModelField>, String> {
         return Err("reverse_model_invalid：字段表格至少需要一行字段".into());
     }
     fields.sort_by_key(|field| field.ordinal);
-    if fields.windows(2).any(|pair| pair[0].ordinal == pair[1].ordinal) {
+    if fields
+        .windows(2)
+        .any(|pair| pair[0].ordinal == pair[1].ordinal)
+    {
         return Err("reverse_model_invalid：字段序号不能重复".into());
     }
     Ok(fields)
@@ -276,7 +287,9 @@ fn safe_relative(path: &str) -> bool {
     !path.is_empty()
         && !path.contains(['\\', ':', '\0'])
         && !path.starts_with('/')
-        && path.split('/').all(|p| !p.is_empty() && p != "." && p != "..")
+        && path
+            .split('/')
+            .all(|p| !p.is_empty() && p != "." && p != "..")
 }
 
 /// 只读核对 Feature 原件确实存在且唯一；模型关联写入数据库，不再改写 Feature 文档。
@@ -337,7 +350,9 @@ pub(crate) fn prepare_models(
             .as_deref()
             .is_some_and(|reason| !reason.trim().is_empty())
         {
-            return Ok(PreparedModels::NotApplicable(batch.not_applicable.unwrap_or_default()));
+            return Ok(PreparedModels::NotApplicable(
+                batch.not_applicable.unwrap_or_default(),
+            ));
         }
         return Err("reverse_model_invalid：DB模型不能为空；无持久数据设计须给出不适用依据".into());
     }
@@ -357,14 +372,20 @@ pub(crate) fn prepare_models(
             return Err("reverse_model_invalid：tableName 必须是合法表名（字母/数字/下划线，可带一级 schema）".into());
         }
         if !tables.insert(doc.table_name.clone()) {
-            return Err(format!("reverse_model_invalid：数据表 {} 在本批次重复，一表只能对应一个模型", doc.table_name));
+            return Err(format!(
+                "reverse_model_invalid：数据表 {} 在本批次重复，一表只能对应一个模型",
+                doc.table_name
+            ));
         }
         if doc.chinese_name.trim() != doc.chinese_name
             || doc.chinese_name.is_empty()
             || doc.chinese_name.chars().count() > 80
             || doc.chinese_name.chars().any(char::is_control)
         {
-            return Err("reverse_model_invalid：chineseName 必须为非空、无首尾空白、不超过80字的单行中文名".into());
+            return Err(
+                "reverse_model_invalid：chineseName 必须为非空、无首尾空白、不超过80字的单行中文名"
+                    .into(),
+            );
         }
         let description = doc.description.unwrap_or_default();
         let description = description.trim().to_owned();
@@ -378,7 +399,9 @@ pub(crate) fn prepare_models(
             || ids.is_empty()
             || ids.iter().any(|feature| !valid_feature_id(feature))
         {
-            return Err("reverse_model_invalid：featureIds 必须非空、不重复且为真实 Feature 编号".into());
+            return Err(
+                "reverse_model_invalid：featureIds 必须非空、不重复且为真实 Feature 编号".into(),
+            );
         }
         feature_ids.extend(ids.iter().cloned());
         let content_hash = store::hash(
@@ -406,7 +429,11 @@ pub(crate) fn prepare_models(
     Ok(PreparedModels::Ready(prepared))
 }
 
-fn stored_feature_ids(conn: &Connection, project_id: &str, model_id: &str) -> Result<Vec<String>, String> {
+fn stored_feature_ids(
+    conn: &Connection,
+    project_id: &str,
+    model_id: &str,
+) -> Result<Vec<String>, String> {
     let mut stmt = conn
         .prepare("SELECT featureId FROM design_model_feature WHERE projectId=?1 AND modelId=?2 ORDER BY featureId")
         .map_err(|e| e.to_string())?;
@@ -420,7 +447,11 @@ fn stored_feature_ids(conn: &Connection, project_id: &str, model_id: &str) -> Re
     Ok(out)
 }
 
-fn stored_fields(conn: &Connection, project_id: &str, model_id: &str) -> Result<Vec<ModelField>, String> {
+fn stored_fields(
+    conn: &Connection,
+    project_id: &str,
+    model_id: &str,
+) -> Result<Vec<ModelField>, String> {
     let mut stmt = conn
         .prepare(
             "SELECT ordinal, fieldName, chineseName, dataType, required, note
@@ -455,7 +486,9 @@ pub(crate) fn store_models(
 ) -> Result<Value, String> {
     ensure_schema(conn)?;
     let project_exists: Option<i64> = conn
-        .query_row("SELECT 1 FROM project WHERE id=?1", [project_id], |row| row.get(0))
+        .query_row("SELECT 1 FROM project WHERE id=?1", [project_id], |row| {
+            row.get(0)
+        })
         .optional()
         .map_err(|e| e.to_string())?;
     if project_exists.is_none() {
@@ -552,7 +585,15 @@ pub(crate) fn store_models(
                 "SELECT modelKey, tableName, chineseName, description, contentHash
                  FROM design_model WHERE projectId=?1 AND id=?2",
                 params![project_id, model.id],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
+                |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                    ))
+                },
             )
             .map_err(|e| format!("reverse_model_invalid：模型 {} 回读失败：{e}", model.id))?;
         if readback
@@ -564,7 +605,10 @@ pub(crate) fn store_models(
                 model.content_hash.clone(),
             )
         {
-            return Err(format!("reverse_model_invalid：模型 {} 回读不一致", model.id));
+            return Err(format!(
+                "reverse_model_invalid：模型 {} 回读不一致",
+                model.id
+            ));
         }
         let fields = stored_fields(&tx, project_id, &model.id)?;
         if fields.len() != model.fields.len()
@@ -577,7 +621,10 @@ pub(crate) fn store_models(
                     || actual.note != expected.note
             })
         {
-            return Err(format!("reverse_model_invalid：模型 {} 字段回读不一致", model.id));
+            return Err(format!(
+                "reverse_model_invalid：模型 {} 字段回读不一致",
+                model.id
+            ));
         }
         let links = stored_feature_ids(&tx, project_id, &model.id)?;
         if model
@@ -585,7 +632,10 @@ pub(crate) fn store_models(
             .iter()
             .any(|feature| !links.iter().any(|item| item == feature))
         {
-            return Err(format!("reverse_model_invalid：模型 {} Feature 关联回读缺失", model.id));
+            return Err(format!(
+                "reverse_model_invalid：模型 {} Feature 关联回读缺失",
+                model.id
+            ));
         }
         documents.push(json!({
             "modelId": model.id,
@@ -663,11 +713,9 @@ pub(crate) fn list_models(conn: &Connection, project_id: &str) -> Result<Value, 
 /// 需求工作区/设计页只读查询：不读项目 `docs/DB` 文件，全部来自应用数据库。
 #[tauri::command]
 pub async fn design_model_list(project_id: String) -> Result<Value, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        with_conn(|conn| list_models(conn, &project_id))
-    })
-    .await
-    .map_err(|error| format!("DESIGN_MODEL_LIST_WORKER_FAILED: {error}"))?
+    tauri::async_runtime::spawn_blocking(move || with_conn(|conn| list_models(conn, &project_id)))
+        .await
+        .map_err(|error| format!("DESIGN_MODEL_LIST_WORKER_FAILED: {error}"))?
 }
 
 #[cfg(test)]
@@ -680,7 +728,8 @@ mod tests {
             "CREATE TABLE project(id TEXT PRIMARY KEY, name TEXT, type TEXT, rootUri TEXT);",
         )
         .unwrap();
-        conn.execute("INSERT INTO project VALUES('p1','项目','code','.')", []).unwrap();
+        conn.execute("INSERT INTO project VALUES('p1','项目','code','.')", [])
+            .unwrap();
         ensure_schema(&conn).unwrap();
         conn
     }
@@ -756,7 +805,13 @@ mod tests {
         // 第二张表需用另一个稳定键与表名，各自成为独立模型（节点）。
         let receipt2 = store_models(&conn, "p1", "run", &[second]).unwrap();
         assert_eq!(receipt2["documents"][0]["title"], "资料（profile）");
-        assert_eq!(list_models(&conn, "p1").unwrap()["items"].as_array().unwrap().len(), 2);
+        assert_eq!(
+            list_models(&conn, "p1").unwrap()["items"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
     }
 
     #[test]
@@ -764,17 +819,28 @@ mod tests {
         let table = "| 序号 | 字段名 | 中文名 | 类型 | 是否必填 | 备注 |\n| --- | --- | --- | --- | --- | --- |\n| 1 | principal | 本金 | DECIMAL | 是 | 开户金额 |\n";
         assert_eq!(parse_fields(table).unwrap().len(), 1);
         let two = format!("## A\n\n{table}\n## B\n\n{table}");
-        assert!(parse_fields(&two).unwrap_err().contains("一个模型只能对应一张表"));
-        assert!(parse_fields("## 账户\n\n本金明细\n").unwrap_err().contains("字段表格"));
-        assert!(parse_fields(&table.replace("是", "必填")).unwrap_err().contains("是否必填"));
+        assert!(parse_fields(&two)
+            .unwrap_err()
+            .contains("一个模型只能对应一张表"));
+        assert!(parse_fields("## 账户\n\n本金明细\n")
+            .unwrap_err()
+            .contains("字段表格"));
+        assert!(parse_fields(&table.replace("是", "必填"))
+            .unwrap_err()
+            .contains("是否必填"));
         assert!(parse_fields(&table.replace("本金", "")).is_err());
-        assert!(parse_fields(&table.replace("| 1 | principal | 本金 | DECIMAL | 是 | 开户金额 |", "| 1 | principal | 本金 | DECIMAL | 是 |")).is_err());
+        assert!(parse_fields(&table.replace(
+            "| 1 | principal | 本金 | DECIMAL | 是 | 开户金额 |",
+            "| 1 | principal | 本金 | DECIMAL | 是 |"
+        ))
+        .is_err());
     }
 
     #[test]
     fn cr216_models_are_isolated_by_project_and_table_name_unique() {
         let conn = memory_conn();
-        conn.execute("INSERT INTO project VALUES('p2','项目2','code','.')", []).unwrap();
+        conn.execute("INSERT INTO project VALUES('p2','项目2','code','.')", [])
+            .unwrap();
         let first = vec![model("account", "account", "账户")];
         store_models(&conn, "p1", "run", &first).unwrap();
         let other = store_models(&conn, "p2", "run", &first).unwrap();

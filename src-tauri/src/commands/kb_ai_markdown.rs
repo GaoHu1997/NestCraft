@@ -116,10 +116,9 @@ pub fn is_translatable_non_md(relative_uri: &str) -> bool {
 
 pub fn is_supported_graph_source(relative_uri: &str) -> bool {
     let lower = relative_uri.to_ascii_lowercase();
-    if lower
-        .split('/')
-        .any(|part| super::files::is_card_namespace_component(part) || part == "generated" || part == ".recycle")
-    {
+    if lower.split('/').any(|part| {
+        super::files::is_card_namespace_component(part) || part == "generated" || part == ".recycle"
+    }) {
         return false;
     }
     is_native_markdown(relative_uri) || is_translatable_non_md(relative_uri)
@@ -190,9 +189,9 @@ fn checked_original_path(root: &Path, relative_uri: &str) -> Result<PathBuf, Str
     if relative_uri.is_empty()
         || relative_uri.starts_with('/')
         || relative_uri.contains('\\')
-        || relative_uri
-            .split('/')
-            .any(|p| p.is_empty() || p == "." || p == ".." || super::files::is_card_namespace_component(p))
+        || relative_uri.split('/').any(|p| {
+            p.is_empty() || p == "." || p == ".." || super::files::is_card_namespace_component(p)
+        })
     {
         return Err("KB_AI_MD_INVALID_PATH：无效的原文档相对路径".into());
     }
@@ -545,12 +544,7 @@ fn escape_md_cell(value: &str) -> String {
         .join(" ")
 }
 
-fn push_block(
-    blocks: &mut Vec<TranslatedBlock>,
-    heading: &str,
-    body: String,
-    locator: Value,
-) {
+fn push_block(blocks: &mut Vec<TranslatedBlock>, heading: &str, body: String, locator: Value) {
     let trimmed = body.trim();
     if trimmed.is_empty() || blocks.len() >= MAX_BLOCKS_PER_DOC {
         return;
@@ -857,11 +851,7 @@ fn translate_docx(bytes: &[u8], doc_stem: &str) -> Result<Vec<TranslatedBlock>, 
     let root = parse_xml_safe(doc_bytes)?;
     let heading_styles = parse_docx_heading_styles(&parts);
 
-    let body = root
-        .descendants("body")
-        .into_iter()
-        .next()
-        .unwrap_or(&root);
+    let body = root.descendants("body").into_iter().next().unwrap_or(&root);
 
     let mut blocks = Vec::new();
     let mut current_heading = doc_stem.to_string();
@@ -919,10 +909,7 @@ fn translate_docx(bytes: &[u8], doc_stem: &str) -> Result<Vec<TranslatedBlock>, 
                     .first()
                     .and_then(|n| n.attr("val").parse::<usize>().ok())
                     .map(|v| (v + 1).min(6));
-                let heading_lvl = heading_styles
-                    .get(p_style)
-                    .copied()
-                    .or(direct_outline);
+                let heading_lvl = heading_styles.get(p_style).copied().or(direct_outline);
 
                 if let Some(lvl) = heading_lvl {
                     flush_prose(
@@ -1042,7 +1029,11 @@ fn append_gfm_table_blocks<F>(
     let header_line = format!("| {} |", header.join(" | "));
     let sep_line = format!("| {} |", sep.join(" | "));
 
-    let data_rows = if rows.len() > 1 { &rows[1..] } else { &rows[..] };
+    let data_rows = if rows.len() > 1 {
+        &rows[1..]
+    } else {
+        &rows[..]
+    };
     for (chunk_idx, slice) in data_rows.chunks(TABLE_ROWS_PER_BLOCK).enumerate() {
         let start_row = chunk_idx * TABLE_ROWS_PER_BLOCK + 1;
         let end_row = start_row + slice.len().saturating_sub(1);
@@ -1425,12 +1416,7 @@ fn translate_html(bytes: &[u8], doc_stem: &str) -> Result<Vec<TranslatedBlock>, 
     let html = String::from_utf8_lossy(bytes);
     let md = htmd::convert(&html).map_err(|e| format!("KB_AI_MD_HTML：{e}"))?;
     let mut blocks = Vec::new();
-    push_block(
-        &mut blocks,
-        doc_stem,
-        md,
-        json!({ "format": "html" }),
-    );
+    push_block(&mut blocks, doc_stem, md, json!({ "format": "html" }));
     Ok(blocks)
 }
 
@@ -1584,7 +1570,9 @@ fn extract_png_text_chunks(bytes: &[u8]) -> Vec<String> {
         if kind == b"tEXt" && len <= 65536 {
             let chunk = &bytes[data_start..data_end];
             if let Some(sep) = chunk.iter().position(|&b| b == 0) {
-                let val = String::from_utf8_lossy(&chunk[sep + 1..]).trim().to_string();
+                let val = String::from_utf8_lossy(&chunk[sep + 1..])
+                    .trim()
+                    .to_string();
                 if val.chars().count() >= 6 {
                     out.push(val);
                 }
@@ -1772,7 +1760,9 @@ mod tests {
         assert_eq!(blocks.len(), 2);
         assert!(blocks[0].text.contains("# 权限门禁规范"));
         assert!(blocks[1].text.contains("| 指标 | 耗时 | 结论 |"));
-        assert!(blocks[1].text.contains("| 热切入星图 | 14ms | 零全表扫描 |"));
+        assert!(blocks[1]
+            .text
+            .contains("| 热切入星图 | 14ms | 零全表扫描 |"));
         assert!(blocks[1].locator_json.contains(r#""format":"docx""#));
     }
 

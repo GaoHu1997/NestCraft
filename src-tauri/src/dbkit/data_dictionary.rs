@@ -204,7 +204,10 @@ pub fn build_markdown(dto: &DictDatabase, opts: &DictExportOptions) -> String {
     if opts.include("tables") && !dto.tables.is_empty() {
         sb.push_str("\n### 📒 表结构\n");
         for t in &dto.tables {
-            sb.push_str(&format!("\n#### <a id=\"{}\"></a>表名： {}\n", t.name, t.name));
+            sb.push_str(&format!(
+                "\n#### <a id=\"{}\"></a>表名： {}\n",
+                t.name, t.name
+            ));
             sb.push_str(&format!("说明： {}\n\n", t.comment));
             let headers = structure_headers(&t.db_type);
             sb.push_str(&format!(
@@ -212,7 +215,11 @@ pub fn build_markdown(dto: &DictDatabase, opts: &DictExportOptions) -> String {
                 headers.join(" | "),
                 headers
                     .iter()
-                    .map(|h| if h == &"列名" || h == &"列说明" { ":---" } else { ":---:" })
+                    .map(|h| if h == &"列名" || h == &"列说明" {
+                        ":---"
+                    } else {
+                        ":---:"
+                    })
                     .collect::<Vec<_>>()
                     .join("|")
             ));
@@ -229,7 +236,10 @@ pub fn build_markdown(dto: &DictDatabase, opts: &DictExportOptions) -> String {
     if opts.include("views") && !dto.views.is_empty() {
         sb.push_str("\n### 📰 视图\n");
         for v in &dto.views {
-            sb.push_str(&format!("\n#### <a id=\"{}\"></a>视图名： {}\n", v.name, v.name));
+            sb.push_str(&format!(
+                "\n#### <a id=\"{}\"></a>视图名： {}\n",
+                v.name, v.name
+            ));
             sb.push_str(&format!("说明： {}\n\n", v.comment));
             sb.push_str("``` sql\n");
             sb.push_str(v.script.trim_end());
@@ -363,12 +373,16 @@ pub fn build_html(dto: &DictDatabase, opts: &DictExportOptions) -> String {
 
 // ---------------------------------------------------------------- Excel / Word / PDF 在独立模块中
 
-mod xlsx;
 mod docx;
 mod pdf_writer;
+mod xlsx;
 
 /// 按格式导出到目标文件。返回写入的字节数。
-pub fn export_to_file(dto: &DictDatabase, opts: &DictExportOptions, path: &Path) -> anyhow::Result<u64> {
+pub fn export_to_file(
+    dto: &DictDatabase,
+    opts: &DictExportOptions,
+    path: &Path,
+) -> anyhow::Result<u64> {
     let bytes = match opts.format.as_str() {
         "markdown" => build_markdown(dto, opts).into_bytes(),
         "html" => build_html(dto, opts).into_bytes(),
@@ -402,21 +416,36 @@ mod tests {
                     db_type: "MySQL".into(),
                     columns: vec![
                         DictColumn {
-                            order: 1, name: "id".into(), type_name: "bigint".into(),
-                            length: String::new(), primary_key: true, auto_increment: true,
-                            nullable: false, default_value: String::new(),
+                            order: 1,
+                            name: "id".into(),
+                            type_name: "bigint".into(),
+                            length: String::new(),
+                            primary_key: true,
+                            auto_increment: true,
+                            nullable: false,
+                            default_value: String::new(),
                             comment: "主键".into(),
                         },
                         DictColumn {
-                            order: 2, name: "user_name".into(), type_name: "varchar".into(),
-                            length: "50".into(), primary_key: false, auto_increment: false,
-                            nullable: false, default_value: String::new(),
+                            order: 2,
+                            name: "user_name".into(),
+                            type_name: "varchar".into(),
+                            length: "50".into(),
+                            primary_key: false,
+                            auto_increment: false,
+                            nullable: false,
+                            default_value: String::new(),
                             comment: "用户名，含中文说明".into(),
                         },
                         DictColumn {
-                            order: 3, name: "score".into(), type_name: "decimal".into(),
-                            length: "10,2".into(), primary_key: false, auto_increment: false,
-                            nullable: true, default_value: "0.00".into(),
+                            order: 3,
+                            name: "score".into(),
+                            type_name: "decimal".into(),
+                            length: "10,2".into(),
+                            primary_key: false,
+                            auto_increment: false,
+                            nullable: true,
+                            default_value: "0.00".into(),
                             comment: "分数 | 带竖线".into(),
                         },
                     ],
@@ -426,9 +455,15 @@ mod tests {
                     comment: String::new(),
                     db_type: "MySQL".into(),
                     columns: vec![DictColumn {
-                        order: 1, name: "id".into(), type_name: "int".into(),
-                        length: String::new(), primary_key: true, auto_increment: false,
-                        nullable: false, default_value: String::new(), comment: String::new(),
+                        order: 1,
+                        name: "id".into(),
+                        type_name: "int".into(),
+                        length: String::new(),
+                        primary_key: true,
+                        auto_increment: false,
+                        nullable: false,
+                        default_value: String::new(),
+                        comment: String::new(),
                     }],
                 },
             ],
@@ -471,7 +506,9 @@ mod tests {
         assert!(md.contains("[sys_user](#sys_user)"));
         assert!(md.contains("### 📒 表结构"));
         assert!(md.contains("#### <a id=\"sys_user\"></a>表名： sys_user"));
-        assert!(md.contains("| 序号 | 列名 | 数据类型 | 长度 | 主键 | 自增 | 允许空 | 默认值 | 列说明 |"));
+        assert!(md.contains(
+            "| 序号 | 列名 | 数据类型 | 长度 | 主键 | 自增 | 允许空 | 默认值 | 列说明 |"
+        ));
         assert!(md.contains("### 📰 视图"));
         assert!(md.contains("``` sql"));
         assert!(md.contains("CREATE VIEW v_user"));
@@ -493,7 +530,10 @@ mod tests {
         assert!(html.contains("<th>列名</th>"));
         assert!(html.contains("#3574f0"), "应包含设计令牌强调色");
         assert!(html.contains("CREATE VIEW v_user"));
-        assert!(html.contains("&lt;"), "SQL 需转义（如 &lt;）或至少完整转义流程");
+        assert!(
+            html.contains("&lt;"),
+            "SQL 需转义（如 &lt;）或至少完整转义流程"
+        );
     }
 
     /// 读取 zip 内成员为字符串（顺序调用，避免同时借用）。
@@ -517,7 +557,11 @@ mod tests {
         assert!(archive.by_name("xl/workbook.xml").is_ok());
         assert!(archive.by_name("xl/worksheets/sheet3.xml").is_ok());
         let content = zip_read(&mut archive, "xl/workbook.xml");
-        assert_eq!(content.matches("<sheet ").count(), 3, "单 sheet 模式 3 个工作表：{content}");
+        assert_eq!(
+            content.matches("<sheet ").count(),
+            3,
+            "单 sheet 模式 3 个工作表：{content}"
+        );
         assert!(content.contains("name=\"修订日志\""));
         assert!(content.contains("name=\"目录\""));
         assert!(content.contains("name=\"表\""));
@@ -550,7 +594,10 @@ mod tests {
         let bytes = xlsx::build_xlsx(&dto, &o).unwrap();
         let mut archive = zip::ZipArchive::new(std::io::Cursor::new(&bytes)).unwrap();
         let content = zip_read(&mut archive, "xl/workbook.xml");
-        assert!(content.contains("name=\"sys_user~2\""), "重名 sheet 需加序号：{content}");
+        assert!(
+            content.contains("name=\"sys_user~2\""),
+            "重名 sheet 需加序号：{content}"
+        );
     }
 
     #[test]
@@ -591,7 +638,10 @@ mod tests {
         let content = zip_read(&mut archive, "word/document.xml");
         let header_pos = content.find("主键").unwrap();
         let next = &content[header_pos..header_pos + 220];
-        assert!(!next.contains(">自增<"), "Oracle 类型表头不应含自增：{next}");
+        assert!(
+            !next.contains(">自增<"),
+            "Oracle 类型表头不应含自增：{next}"
+        );
     }
 
     #[test]
@@ -618,8 +668,16 @@ mod tests {
         assert!(text.contains("/FontFile2"));
         assert!(text.contains("xref"));
         // 内嵌字体流不能太大（子集生效），也不能太小（字形确实嵌入）
-        assert!(bytes.len() > 20_000, "子集字体 + 内容应 > 20KB，实际 {}", bytes.len());
-        assert!(bytes.len() < 8_000_000, "子集后应远小于完整字体，实际 {}", bytes.len());
+        assert!(
+            bytes.len() > 20_000,
+            "子集字体 + 内容应 > 20KB，实际 {}",
+            bytes.len()
+        );
+        assert!(
+            bytes.len() < 8_000_000,
+            "子集后应远小于完整字体，实际 {}",
+            bytes.len()
+        );
     }
 
     #[test]
@@ -658,8 +716,24 @@ mod tests {
         let centered = structure_centered("MySQL");
         assert_eq!(headers.len(), widths.len());
         assert_eq!(headers.len(), centered.len());
-        assert!((widths.iter().sum::<f64>() - 100.0).abs() < 0.01, "列宽合计应为 100");
-        assert_eq!(headers, vec!["序号", "列名", "数据类型", "长度", "主键", "自增", "允许空", "默认值", "列说明"]);
+        assert!(
+            (widths.iter().sum::<f64>() - 100.0).abs() < 0.01,
+            "列宽合计应为 100"
+        );
+        assert_eq!(
+            headers,
+            vec![
+                "序号",
+                "列名",
+                "数据类型",
+                "长度",
+                "主键",
+                "自增",
+                "允许空",
+                "默认值",
+                "列说明"
+            ]
+        );
 
         let o_headers = structure_headers("Oracle 19c");
         assert!(!o_headers.contains(&"自增"));

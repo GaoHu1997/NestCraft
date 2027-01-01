@@ -365,7 +365,10 @@ pub(super) fn materialize_requirement_context_file(
     run_id: &str,
     snapshots: &Value,
 ) -> Result<Option<String>, String> {
-    let Some(ctx) = snapshots.get("__requirementContext").filter(|v| v.is_object()) else {
+    let Some(ctx) = snapshots
+        .get("__requirementContext")
+        .filter(|v| v.is_object())
+    else {
         return Ok(None);
     };
     let canonical = files::root(root)?;
@@ -400,18 +403,18 @@ pub(crate) fn capture_inputs(
     root: &str,
     definition: &FlowDefinition,
 ) -> Result<(Value, Option<SourceScope>, Option<scope::FrozenScope>), String> {
-    match capture_inputs_inner(root,definition) {
+    match capture_inputs_inner(root, definition) {
         Err(reason) if super::refactor_report::applies(definition) => {
             files::root(root)?;
-            Ok((json!({"__assessmentInputFailure":reason}),None,None))
-        },
+            Ok((json!({"__assessmentInputFailure":reason}), None, None))
+        }
         result => result,
     }
 }
 
 fn capture_inputs_inner(
-    root:&str,
-    definition:&FlowDefinition,
+    root: &str,
+    definition: &FlowDefinition,
 ) -> Result<(Value, Option<SourceScope>, Option<scope::FrozenScope>), String> {
     let mut snapshots = files::snapshots(root, definition)?;
     append_reverse_baseline(root, definition, &mut snapshots, None)?;

@@ -61,7 +61,10 @@ mod tests {
     fn check_output(output: std::process::Output) {
         let stdout = String::from_utf8(output.stdout).unwrap();
         let stderr = String::from_utf8(output.stderr).unwrap();
-        assert!(output.status.success(), "stdout: {stdout}\nstderr: {stderr}");
+        assert!(
+            output.status.success(),
+            "stdout: {stdout}\nstderr: {stderr}"
+        );
         assert!(stdout.contains(OUTPUT), "stdout pipe lost: {stdout}");
         assert!(stderr.contains(ERROR), "stderr pipe lost: {stderr}");
     }
@@ -76,7 +79,12 @@ mod tests {
             .stderr(Stdio::piped())
             .spawn()
             .unwrap();
-        child.stdin.take().unwrap().write_all(INPUT.as_bytes()).unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(INPUT.as_bytes())
+            .unwrap();
         check_output(child.wait_with_output().unwrap());
     }
 
@@ -95,10 +103,11 @@ mod tests {
         input.write_all(INPUT.as_bytes()).await.unwrap();
         input.shutdown().await.unwrap();
         drop(input);
-        let output = tokio::time::timeout(
-            std::time::Duration::from_secs(10),
-            child.wait_with_output(),
-        ).await.unwrap().unwrap();
+        let output =
+            tokio::time::timeout(std::time::Duration::from_secs(10), child.wait_with_output())
+                .await
+                .unwrap()
+                .unwrap();
         check_output(output);
     }
 

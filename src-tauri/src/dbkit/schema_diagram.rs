@@ -1,6 +1,8 @@
 //! Read-only ER metadata. Deliberately independent of editable structure validation.
 use crate::dbkit::db::{quote_ident, Db};
-use crate::dbkit::models::{ColumnInfo, DbKind, ForeignKeyInfo, IndexInfo, ObjectType, TableSchema};
+use crate::dbkit::models::{
+    ColumnInfo, DbKind, ForeignKeyInfo, IndexInfo, ObjectType, TableSchema,
+};
 use anyhow::{anyhow, ensure, Result};
 use futures::{stream, StreamExt};
 use serde::Serialize;
@@ -152,7 +154,8 @@ async fn fallback(db: &Db, kind: DbKind, namespace: &str) -> Result<DiagramMetad
     .map(|(name, _)| {
         let kind = kind.clone();
         async move {
-            let result = crate::dbkit::schema::table_schema_for_page(db, kind, namespace, &name).await;
+            let result =
+                crate::dbkit::schema::table_schema_for_page(db, kind, namespace, &name).await;
             (name, result)
         }
     })
@@ -342,7 +345,8 @@ async fn mysql(pool: &MySqlPool, namespace: &str) -> Result<DiagramMetadata> {
                         mysql_required(&row, "COLUMN_TYPE")?,
                         mysql_required(&row, "IS_NULLABLE")?.eq_ignore_ascii_case("YES"),
                         crate::dbkit::schema::mysql_get(&row, "COLUMN_DEFAULT"),
-                        crate::dbkit::schema::mysql_get(&row, "COLUMN_KEY").as_deref() == Some("PRI"),
+                        crate::dbkit::schema::mysql_get(&row, "COLUMN_KEY").as_deref()
+                            == Some("PRI"),
                     );
                     c.auto_increment = crate::dbkit::schema::mysql_get(&row, "EXTRA")
                         .unwrap_or_default()
@@ -395,7 +399,8 @@ async fn mysql(pool: &MySqlPool, namespace: &str) -> Result<DiagramMetadata> {
                         unique: mysql_required(&row, "NON_UNIQUE")? == "0",
                         method: crate::dbkit::schema::mysql_get(&row, "INDEX_TYPE"),
                         simple: crate::dbkit::schema::mysql_get(&row, "SUB_PART").is_none()
-                            && crate::dbkit::schema::mysql_get(&row, "COLLATION").as_deref() != Some("D"),
+                            && crate::dbkit::schema::mysql_get(&row, "COLLATION").as_deref()
+                                != Some("D"),
                     })
                 })();
                 match parsed {
@@ -768,10 +773,13 @@ async fn sqlite(pool: &SqlitePool, namespace: &str) -> Result<DiagramMetadata> {
                         if row.try_get::<i64, _>("partial")? != 0 {
                             return Ok(None);
                         }
-                        let keys =
-                            crate::dbkit::sql_history::query(&pragma(namespace, "index_xinfo", &name))
-                                .fetch_all(&mut *conn)
-                                .await?;
+                        let keys = crate::dbkit::sql_history::query(&pragma(
+                            namespace,
+                            "index_xinfo",
+                            &name,
+                        ))
+                        .fetch_all(&mut *conn)
+                        .await?;
                         let mut columns = vec![];
                         for key in keys {
                             if key.try_get::<i64, _>("key")? == 0 {

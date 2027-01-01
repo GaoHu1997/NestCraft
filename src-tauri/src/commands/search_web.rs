@@ -1013,15 +1013,27 @@ fn parse_keenable_results(value: &Value, count: usize) -> Vec<Value> {
     arr.into_iter()
         .take(count)
         .filter_map(|r| {
-            let url = r.get("url").and_then(Value::as_str).unwrap_or("").to_string();
+            let url = r
+                .get("url")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
             if url.trim().is_empty() {
                 return None;
             }
             Some(result_json(
-                r.get("title").and_then(Value::as_str).unwrap_or("").to_string(),
+                r.get("title")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
                 url,
-                r.get("snippet").and_then(Value::as_str).unwrap_or("").to_string(),
-                r.get("published_at").and_then(Value::as_str).map(str::to_string),
+                r.get("snippet")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+                r.get("published_at")
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
             ))
         })
         .collect()
@@ -2434,7 +2446,10 @@ mod tests {
             error_detail(r#"{"code":"insufficient_credits","message":"Add credits"}"#).as_deref(),
             Some("insufficient_credits: Add credits")
         );
-        assert_eq!(error_detail(r#"{"detail":"bad request"}"#).as_deref(), Some("bad request"));
+        assert_eq!(
+            error_detail(r#"{"detail":"bad request"}"#).as_deref(),
+            Some("bad request")
+        );
         assert_eq!(error_detail("not json"), None);
     }
 

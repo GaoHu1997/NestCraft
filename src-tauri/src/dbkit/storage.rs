@@ -17,7 +17,9 @@ use sha2::{Digest, Sha256};
 use tokio::sync::{OwnedRwLockWriteGuard, RwLock};
 use zeroize::Zeroizing;
 
-use crate::dbkit::models::{AppSettings, ConnectionConfig, ConnectionMovePosition, Favorite, RecentItem};
+use crate::dbkit::models::{
+    AppSettings, ConnectionConfig, ConnectionMovePosition, Favorite, RecentItem,
+};
 
 /// 便携目录根（exe 所在目录）。
 pub fn portable_root() -> PathBuf {
@@ -54,12 +56,15 @@ fn select_data_root() -> PathBuf {
 /// 纯选择逻辑：系统安装目录下的 `data/` 不能作为可写数据根，便携目录优先。
 fn choose_data_root(portable: &Path, system_install: bool, user: Option<&Path>) -> PathBuf {
     if system_install {
-        return user.map(Path::to_path_buf).unwrap_or_else(|| portable.to_path_buf());
+        return user
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| portable.to_path_buf());
     }
     if portable.is_dir() || writable_dir(portable) {
         return portable.to_path_buf();
     }
-    user.map(Path::to_path_buf).unwrap_or_else(|| portable.to_path_buf())
+    user.map(Path::to_path_buf)
+        .unwrap_or_else(|| portable.to_path_buf())
 }
 
 /// Unix 系统安装目录（deb/rpm 的 /usr/bin 等）。Windows 用可写探测判断。
@@ -78,8 +83,15 @@ fn writable_dir(dir: &Path) -> bool {
         return false;
     }
     let probe = dir.join(format!(".navkit-write-{}", std::process::id()));
-    match fs::OpenOptions::new().create_new(true).write(true).open(&probe) {
-        Ok(_) => { let _ = fs::remove_file(&probe); true }
+    match fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .open(&probe)
+    {
+        Ok(_) => {
+            let _ = fs::remove_file(&probe);
+            true
+        }
         Err(_) => false,
     }
 }
@@ -93,8 +105,14 @@ fn migrate_legacy_data(legacy: &Path, target: &Path) {
     }
     let _ = fs::create_dir_all(target);
     for name in [
-        "config.json", "connections.json", "favorites.json", "recent.json",
-        "jobs.json", "job_history.json", "key.bin", "drivers.json",
+        "config.json",
+        "connections.json",
+        "favorites.json",
+        "recent.json",
+        "jobs.json",
+        "job_history.json",
+        "key.bin",
+        "drivers.json",
     ] {
         let source = legacy.join(name);
         let destination = target.join(name);
@@ -138,11 +156,18 @@ fn user_data_root() -> Option<PathBuf> {
     if cfg!(windows) {
         std::env::var_os("LOCALAPPDATA").map(|p| PathBuf::from(p).join("NavKit"))
     } else if cfg!(target_os = "macos") {
-        std::env::var_os("HOME").map(|p| PathBuf::from(p).join("Library").join("Application Support").join("NavKit"))
+        std::env::var_os("HOME").map(|p| {
+            PathBuf::from(p)
+                .join("Library")
+                .join("Application Support")
+                .join("NavKit")
+        })
     } else {
         std::env::var_os("XDG_DATA_HOME")
             .map(PathBuf::from)
-            .or_else(|| std::env::var_os("HOME").map(|p| PathBuf::from(p).join(".local").join("share")))
+            .or_else(|| {
+                std::env::var_os("HOME").map(|p| PathBuf::from(p).join(".local").join("share"))
+            })
             .map(|p| p.join("navkit"))
     }
 }
@@ -152,15 +177,24 @@ pub fn read_backup_comment(path: &Path) -> Option<String> {
     const HEADER_BYTES: u64 = 64 * 1024;
     let mut file = fs::File::open(path).ok()?;
     let mut prefix = Vec::new();
-    std::io::Read::by_ref(&mut file).take(HEADER_BYTES).read_to_end(&mut prefix).ok()?;
+    std::io::Read::by_ref(&mut file)
+        .take(HEADER_BYTES)
+        .read_to_end(&mut prefix)
+        .ok()?;
     // 截断可能落在多字节 UTF-8 字符中间；只丢掉不完整的尾部。
     let text = match std::str::from_utf8(&prefix) {
         Ok(text) => text,
         Err(error) => std::str::from_utf8(&prefix[..error.valid_up_to()]).ok()?,
     };
-    text.lines().take(12).find_map(|line| line.trim().strip_prefix("-- 注释")).map(|value| {
-        value.trim_start_matches(|c: char| c == ' ' || c == ':' || c == '：').trim().to_string()
-    })
+    text.lines()
+        .take(12)
+        .find_map(|line| line.trim().strip_prefix("-- 注释"))
+        .map(|value| {
+            value
+                .trim_start_matches(|c: char| c == ' ' || c == ':' || c == '：')
+                .trim()
+                .to_string()
+        })
 }
 
 #[cfg(test)]
@@ -169,13 +203,16 @@ mod backup_header_tests {
 
     #[test]
     fn backup_comment_reads_only_bounded_prefix_of_huge_file() {
-        let dir = std::env::temp_dir().join(format!("navkit-backup-header-{}", uuid::Uuid::new_v4()));
+        let dir =
+            std::env::temp_dir().join(format!("navkit-backup-header-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(&dir).unwrap();
         let file = dir.join("big.sql");
         {
             use std::io::Write;
             let mut handle = fs::File::create(&file).unwrap();
-            handle.write_all("-- NavKit 备份文件\r\n-- 注释     : 巨量备份\r\n".as_bytes()).unwrap();
+            handle
+                .write_all("-- NavKit 备份文件\r\n-- 注释     : 巨量备份\r\n".as_bytes())
+                .unwrap();
             // 稀疏扩展文件，避免测试本身占用数 GB 内存/磁盘。
             handle.set_len(3 * 1024 * 1024 * 1024).unwrap();
         }
@@ -185,7 +222,8 @@ mod backup_header_tests {
 
     #[test]
     fn backup_comment_tolerates_truncated_utf8_and_missing_header() {
-        let dir = std::env::temp_dir().join(format!("navkit-backup-header-{}", uuid::Uuid::new_v4()));
+        let dir =
+            std::env::temp_dir().join(format!("navkit-backup-header-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(&dir).unwrap();
         let truncated = dir.join("truncated.sql");
         // 64 KiB 上限恰好切在 3 字节 UTF-8 字符中间，不能把整个文件读失败。
@@ -279,7 +317,12 @@ static KEY_LOCK: Mutex<()> = Mutex::new(());
 /// Check all local encrypted asset families before first-use key creation.
 /// Unreadable or redirected directories cannot prove that a replacement key is safe.
 fn encrypted_assets_exist(root: &Path) -> anyhow::Result<bool> {
-    let directories = [root.to_path_buf(), root.join("models"), root.join("runtime-profiles"), root.join("scheduler")];
+    let directories = [
+        root.to_path_buf(),
+        root.join("models"),
+        root.join("runtime-profiles"),
+        root.join("scheduler"),
+    ];
     let mut observed = 0usize;
     for directory in directories {
         let metadata = match fs::symlink_metadata(&directory) {
@@ -287,17 +330,26 @@ fn encrypted_assets_exist(root: &Path) -> anyhow::Result<bool> {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
             Err(error) => return Err(error.into()),
         };
-        if metadata.file_type().is_symlink() || !metadata.is_dir() { anyhow::bail!("本机加密资产目录不可核验，已拒绝生成替代密钥"); }
-        #[cfg(windows)] {
+        if metadata.file_type().is_symlink() || !metadata.is_dir() {
+            anyhow::bail!("本机加密资产目录不可核验，已拒绝生成替代密钥");
+        }
+        #[cfg(windows)]
+        {
             use std::os::windows::fs::MetadataExt;
-            if metadata.file_attributes() & 0x400 != 0 { anyhow::bail!("本机加密资产目录发生重定向，已拒绝生成替代密钥"); }
+            if metadata.file_attributes() & 0x400 != 0 {
+                anyhow::bail!("本机加密资产目录发生重定向，已拒绝生成替代密钥");
+            }
         }
         for entry in fs::read_dir(&directory)? {
             let entry = entry?;
             observed += 1;
-            if observed > 32768 { anyhow::bail!("本机加密资产核验超限，已拒绝生成替代密钥"); }
+            if observed > 32768 {
+                anyhow::bail!("本机加密资产核验超限，已拒绝生成替代密钥");
+            }
             let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
-            if name.ends_with(".enc") || name.ends_with(".enc.bak") || name.ends_with(".pending") { return Ok(true); }
+            if name.ends_with(".enc") || name.ends_with(".enc.bak") || name.ends_with(".pending") {
+                return Ok(true);
+            }
         }
     }
     Ok(false)
@@ -457,19 +509,35 @@ mod saved_query_tests {
     struct Fixture(PathBuf);
     impl Fixture {
         fn new() -> Self {
-            let root = std::env::temp_dir().join(format!("navkit-saved-query-{}", uuid::Uuid::new_v4()));
-            fs::create_dir_all(&root).unwrap(); Self(root)
+            let root =
+                std::env::temp_dir().join(format!("navkit-saved-query-{}", uuid::Uuid::new_v4()));
+            fs::create_dir_all(&root).unwrap();
+            Self(root)
         }
     }
     impl Drop for Fixture {
         fn drop(&mut self) {
-            assert!(self.0.is_absolute() && self.0.parent() == Some(std::env::temp_dir().as_path()));
-            assert!(self.0.file_name().unwrap().to_string_lossy().starts_with("navkit-saved-query-"));
+            assert!(
+                self.0.is_absolute() && self.0.parent() == Some(std::env::temp_dir().as_path())
+            );
+            assert!(self
+                .0
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with("navkit-saved-query-"));
             fs::remove_dir_all(&self.0).unwrap();
         }
     }
     fn favorite(id: &str, schema: Option<&str>) -> Favorite {
-        Favorite { id: id.into(), name: "同名查询".into(), sql: "SELECT '原文';\r\n-- 保留".into(), connection_id: Some("c".into()), schema: schema.map(str::to_string), timestamp: 42 }
+        Favorite {
+            id: id.into(),
+            name: "同名查询".into(),
+            sql: "SELECT '原文';\r\n-- 保留".into(),
+            connection_id: Some("c".into()),
+            schema: schema.map(str::to_string),
+            timestamp: 42,
+        }
     }
     #[test]
     fn legacy_query_assignment_keeps_id_sql_and_survives_restart() {
@@ -478,78 +546,129 @@ mod saved_query_tests {
         fs::write(fixture.0.join("favorites.json"), legacy).unwrap();
         let store = Store::load_at(&fixture.0);
         let mut query = store.favorites()[0].clone();
-        assert!(query.schema.is_none()); assert_eq!(query.timestamp, 9);
+        assert!(query.schema.is_none());
+        assert_eq!(query.timestamp, 9);
         query.schema = Some("db1".into());
         store.add_favorite(query.clone()).unwrap();
         store.add_favorite(query.clone()).unwrap();
         let loaded = Store::load_at(&fixture.0).favorites();
-        assert_eq!(loaded.len(), 1); assert_eq!(loaded[0].id, "legacy");
-        assert_eq!(loaded[0].sql, "SELECT 1;\r\n"); assert_eq!(loaded[0].schema.as_deref(), Some("db1"));
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].id, "legacy");
+        assert_eq!(loaded[0].sql, "SELECT 1;\r\n");
+        assert_eq!(loaded[0].schema.as_deref(), Some("db1"));
     }
     #[test]
     fn saving_requires_connection_and_database_without_changing_disk_or_memory() {
-        let fixture = Fixture::new(); let store = Store::empty_at(&fixture.0);
+        let fixture = Fixture::new();
+        let store = Store::empty_at(&fixture.0);
         store.add_favorite(favorite("saved", Some("one"))).unwrap();
-        let path = fixture.0.join("favorites.json"); let bytes = fs::read(&path).unwrap();
+        let path = fixture.0.join("favorites.json");
+        let bytes = fs::read(&path).unwrap();
         for connection_id in [None, Some(""), Some(" "), Some("c")] {
             for schema in [None, Some(""), Some(" "), Some("one")] {
-                if connection_id == Some("c") && schema == Some("one") { continue; }
+                if connection_id == Some("c") && schema == Some("one") {
+                    continue;
+                }
                 let mut query = favorite("invalid", schema);
                 query.connection_id = connection_id.map(str::to_string);
-                assert!(store.add_favorite(query).unwrap_err().contains("请选择连接和数据库"));
-                assert_eq!(store.favorites().len(), 1); assert_eq!(fs::read(&path).unwrap(), bytes);
+                assert!(store
+                    .add_favorite(query)
+                    .unwrap_err()
+                    .contains("请选择连接和数据库"));
+                assert_eq!(store.favorites().len(), 1);
+                assert_eq!(fs::read(&path).unwrap(), bytes);
             }
         }
-        let mut moved = favorite("saved", Some("two")); moved.sql = "SELECT moved".into();
-        assert!(store.add_favorite(moved).is_err()); assert_eq!(fs::read(&path).unwrap(), bytes);
-        let mut moved = favorite("saved", Some("one")); moved.connection_id = Some("other".into());
-        assert!(store.add_favorite(moved).is_err()); assert_eq!(fs::read(&path).unwrap(), bytes);
+        let mut moved = favorite("saved", Some("two"));
+        moved.sql = "SELECT moved".into();
+        assert!(store.add_favorite(moved).is_err());
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+        let mut moved = favorite("saved", Some("one"));
+        moved.connection_id = Some("other".into());
+        assert!(store.add_favorite(moved).is_err());
+        assert_eq!(fs::read(&path).unwrap(), bytes);
         let loaded = Store::load_at(&fixture.0).favorites();
-        assert_eq!(loaded.len(), 1); assert_eq!(loaded[0].id, "saved"); assert_eq!(loaded[0].schema.as_deref(), Some("one"));
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].id, "saved");
+        assert_eq!(loaded[0].schema.as_deref(), Some("one"));
     }
     #[test]
     fn stable_id_updates_and_cross_database_names_stay_separate() {
-        let fixture = Fixture::new(); let store = Store::empty_at(&fixture.0);
+        let fixture = Fixture::new();
+        let store = Store::empty_at(&fixture.0);
         store.add_favorite(favorite("a", Some("one"))).unwrap();
         store.add_favorite(favorite("b", Some("two"))).unwrap();
-        let mut edited = favorite("a", Some("one")); edited.sql = "SELECT 2".into();
+        let mut edited = favorite("a", Some("one"));
+        edited.sql = "SELECT 2".into();
         store.add_favorite(edited).unwrap();
-        assert!(store.add_favorite(favorite("duplicate", Some("one"))).is_err());
+        assert!(store
+            .add_favorite(favorite("duplicate", Some("one")))
+            .is_err());
         let loaded = Store::load_at(&fixture.0).favorites();
-        assert_eq!(loaded.len(), 2); assert_eq!(loaded.iter().find(|f| f.id == "a").unwrap().sql, "SELECT 2");
-        assert_eq!(loaded.iter().find(|f| f.id == "b").unwrap().sql, favorite("b", Some("two")).sql);
-        store.remove_favorite("a").unwrap(); assert_eq!(Store::load_at(&fixture.0).favorites()[0].id, "b");
+        assert_eq!(loaded.len(), 2);
+        assert_eq!(loaded.iter().find(|f| f.id == "a").unwrap().sql, "SELECT 2");
+        assert_eq!(
+            loaded.iter().find(|f| f.id == "b").unwrap().sql,
+            favorite("b", Some("two")).sql
+        );
+        store.remove_favorite("a").unwrap();
+        assert_eq!(Store::load_at(&fixture.0).favorites()[0].id, "b");
     }
     #[test]
     fn failed_save_and_delete_do_not_publish_memory_and_can_retry() {
-        let fixture = Fixture::new(); let store = Store::empty_at(&fixture.0);
+        let fixture = Fixture::new();
+        let store = Store::empty_at(&fixture.0);
         store.add_favorite(favorite("a", Some("one"))).unwrap();
         let path = fixture.0.join("favorites.json");
         let retained = fixture.0.join("retained.json");
         let original = fs::read(&path).unwrap();
-        fs::rename(&path, &retained).unwrap(); fs::create_dir(&path).unwrap();
+        fs::rename(&path, &retained).unwrap();
+        fs::create_dir(&path).unwrap();
         assert!(store.add_favorite(favorite("b", Some("two"))).is_err());
         assert!(store.remove_favorite("a").is_err());
-        assert_eq!(store.favorites().len(), 1); assert_eq!(store.favorites()[0].id, "a");
+        assert_eq!(store.favorites().len(), 1);
+        assert_eq!(store.favorites()[0].id, "a");
         assert_eq!(fs::read(&retained).unwrap(), original);
-        fs::remove_dir(&path).unwrap(); fs::rename(&retained, &path).unwrap();
+        fs::remove_dir(&path).unwrap();
+        fs::rename(&retained, &path).unwrap();
         store.add_favorite(favorite("b", Some("two"))).unwrap();
         assert_eq!(Store::load_at(&fixture.0).favorites().len(), 2);
     }
     #[test]
     fn corrupt_file_and_conflicting_ids_are_never_overwritten() {
-        let fixture = Fixture::new(); let path = fixture.0.join("favorites.json");
-        for bytes in [b"broken-json".to_vec(), serde_json::to_vec(&FavoritesFile { items: vec![favorite("a", None), favorite("a", Some("db"))] }).unwrap()] {
-            fs::write(&path, &bytes).unwrap(); let store = Store::load_at(&fixture.0);
+        let fixture = Fixture::new();
+        let path = fixture.0.join("favorites.json");
+        for bytes in [
+            b"broken-json".to_vec(),
+            serde_json::to_vec(&FavoritesFile {
+                items: vec![favorite("a", None), favorite("a", Some("db"))],
+            })
+            .unwrap(),
+        ] {
+            fs::write(&path, &bytes).unwrap();
+            let store = Store::load_at(&fixture.0);
             assert!(store.add_favorite(favorite("new", Some("db"))).is_err());
-            assert!(store.remove_favorite("a").is_err()); assert_eq!(fs::read(&path).unwrap(), bytes);
+            assert!(store.remove_favorite("a").is_err());
+            assert_eq!(fs::read(&path).unwrap(), bytes);
         }
     }
     #[test]
     fn concurrent_favorite_writes_keep_both_records() {
-        let fixture = Fixture::new(); let store = Arc::new(Store::empty_at(&fixture.0));
-        let handles: Vec<_> = (0..8).map(|i| { let store = store.clone(); std::thread::spawn(move || store.add_favorite(favorite(&format!("q{i}"), Some(&format!("db{i}")))).unwrap()) }).collect();
-        for handle in handles { handle.join().unwrap(); }
+        let fixture = Fixture::new();
+        let store = Arc::new(Store::empty_at(&fixture.0));
+        let handles: Vec<_> = (0..8)
+            .map(|i| {
+                let store = store.clone();
+                std::thread::spawn(move || {
+                    store
+                        .add_favorite(favorite(&format!("q{i}"), Some(&format!("db{i}"))))
+                        .unwrap()
+                })
+            })
+            .collect();
+        for handle in handles {
+            handle.join().unwrap();
+        }
         assert_eq!(Store::load_at(&fixture.0).favorites().len(), 8);
     }
 }
@@ -593,19 +712,33 @@ impl Store {
             }
         }
         for cfg in &mut connection_state.file.connections {
-            if cfg.kind.id() == "archery" { cfg.read_only = true; }
+            if cfg.kind.id() == "archery" {
+                cfg.read_only = true;
+            }
         }
         let favorites = match fs::read(root.join("favorites.json")) {
             Ok(bytes) => match serde_json::from_slice::<FavoritesFile>(&bytes) {
                 Ok(file) => {
                     let mut ids = std::collections::HashSet::new();
-                    let duplicate = file.items.iter().any(|f| f.id.is_empty() || !ids.insert(f.id.clone()));
-                    FavoritesState { items: file.items, load_error: duplicate.then(|| "收藏 ID 冲突，已拒绝覆盖原文件".into()) }
+                    let duplicate = file
+                        .items
+                        .iter()
+                        .any(|f| f.id.is_empty() || !ids.insert(f.id.clone()));
+                    FavoritesState {
+                        items: file.items,
+                        load_error: duplicate.then(|| "收藏 ID 冲突，已拒绝覆盖原文件".into()),
+                    }
                 }
-                Err(_) => FavoritesState { items: vec![], load_error: Some("收藏文件解析失败，已拒绝覆盖原文件".into()) },
+                Err(_) => FavoritesState {
+                    items: vec![],
+                    load_error: Some("收藏文件解析失败，已拒绝覆盖原文件".into()),
+                },
             },
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => FavoritesState::default(),
-            Err(_) => FavoritesState { items: vec![], load_error: Some("收藏文件不可读取，已拒绝覆盖原文件".into()) },
+            Err(_) => FavoritesState {
+                items: vec![],
+                load_error: Some("收藏文件不可读取，已拒绝覆盖原文件".into()),
+            },
         };
         let rf = read_json::<RecentFile>(&root.join("recent.json")).unwrap_or_default();
         Store {
@@ -631,7 +764,9 @@ impl Store {
     }
 
     /// 本机密文资产必须使用与连接配置相同的真实数据根目录。
-    pub fn data_root(&self) -> &Path { &self.root }
+    pub fn data_root(&self) -> &Path {
+        &self.root
+    }
 
     pub(crate) fn root(&self) -> &Path {
         &self.root
@@ -665,19 +800,32 @@ impl Store {
         let path = self.root.join("config.json");
         match fs::read(&path) {
             Ok(bytes) => {
-                let disk: serde_json::Value = serde_json::from_slice(&bytes).map_err(|_| "设置文件损坏，拒绝覆盖")?;
-                if !disk.is_object() || disk.get("settings_version").and_then(|v| v.as_u64()).is_some_and(|v| v > 2) { return Err("设置文件版本不支持，拒绝覆盖".into()); }
-                // 迁移备份只在第一次显式保存时产生，读旧不会改盘。
-                if disk.get("settings_version").is_none() && !self.root.join("config.v1.backup.json").exists() {
-                    atomic_write(&self.root.join("config.v1.backup.json"), &bytes).map_err(|_| "设置升级备份失败")?;
+                let disk: serde_json::Value =
+                    serde_json::from_slice(&bytes).map_err(|_| "设置文件损坏，拒绝覆盖")?;
+                if !disk.is_object()
+                    || disk
+                        .get("settings_version")
+                        .and_then(|v| v.as_u64())
+                        .is_some_and(|v| v > 2)
+                {
+                    return Err("设置文件版本不支持，拒绝覆盖".into());
                 }
-            },
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {},
+                // 迁移备份只在第一次显式保存时产生，读旧不会改盘。
+                if disk.get("settings_version").is_none()
+                    && !self.root.join("config.v1.backup.json").exists()
+                {
+                    atomic_write(&self.root.join("config.v1.backup.json"), &bytes)
+                        .map_err(|_| "设置升级备份失败")?;
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(_) => return Err("设置文件不可读，拒绝覆盖".into()),
         }
         write_json_checked(&path, &s).map_err(|_| "设置保存失败，内存未改变")?;
         let verified: AppSettings = read_json(&path).ok_or("设置保存后的读回校验失败")?;
-        if serde_json::to_value(&verified).ok() != serde_json::to_value(&s).ok() { return Err("设置读回不一致，内存未改变".into()); }
+        if serde_json::to_value(&verified).ok() != serde_json::to_value(&s).ok() {
+            return Err("设置读回不一致，内存未改变".into());
+        }
         *g = s;
         Ok(())
     }
@@ -881,34 +1029,71 @@ impl Store {
 
     pub fn checked_favorites(&self) -> Result<Vec<Favorite>, String> {
         let state = self.favorites.lock().unwrap();
-        if let Some(error) = &state.load_error { return Err(error.clone()); }
+        if let Some(error) = &state.load_error {
+            return Err(error.clone());
+        }
         Ok(state.items.clone())
     }
 
     /// 收藏专属事务：锁内准备，真实落盘后才发布内存快照。
-    fn update_favorites(&self, update: impl FnOnce(&mut Vec<Favorite>) -> Result<(), String>) -> Result<Vec<Favorite>, String> {
+    fn update_favorites(
+        &self,
+        update: impl FnOnce(&mut Vec<Favorite>) -> Result<(), String>,
+    ) -> Result<Vec<Favorite>, String> {
         let mut state = self.favorites.lock().unwrap();
-        if let Some(error) = &state.load_error { return Err(error.clone()); }
+        if let Some(error) = &state.load_error {
+            return Err(error.clone());
+        }
         let mut items = state.items.clone();
         update(&mut items)?;
-        write_json_checked(&self.root.join("favorites.json"), &FavoritesFile { items: items.clone() })
-            .map_err(|e| format!("收藏写入失败，原记录已保留：{e}"))?;
+        write_json_checked(
+            &self.root.join("favorites.json"),
+            &FavoritesFile {
+                items: items.clone(),
+            },
+        )
+        .map_err(|e| format!("收藏写入失败，原记录已保留：{e}"))?;
         state.items = items.clone();
         Ok(items)
     }
 
     pub fn add_favorite(&self, favorite: Favorite) -> Result<Vec<Favorite>, String> {
         self.update_favorites(|items| {
-            if favorite.id.is_empty() || favorite.name.trim().is_empty() { return Err("查询 ID 和名称不能为空".into()); }
-            if favorite.connection_id.as_deref().map_or(true, |value| value.trim().is_empty()) || favorite.schema.as_deref().map_or(true, |value| value.trim().is_empty()) {
+            if favorite.id.is_empty() || favorite.name.trim().is_empty() {
+                return Err("查询 ID 和名称不能为空".into());
+            }
+            if favorite
+                .connection_id
+                .as_deref()
+                .map_or(true, |value| value.trim().is_empty())
+                || favorite
+                    .schema
+                    .as_deref()
+                    .map_or(true, |value| value.trim().is_empty())
+            {
                 return Err("保存查询前请选择连接和数据库".into());
             }
             if let Some(previous) = items.iter().find(|f| f.id == favorite.id) {
-                if previous.connection_id.as_deref().is_some_and(|value| !value.trim().is_empty()) && previous.schema.as_deref().is_some_and(|value| !value.trim().is_empty()) && (previous.connection_id != favorite.connection_id || previous.schema != favorite.schema) {
+                if previous
+                    .connection_id
+                    .as_deref()
+                    .is_some_and(|value| !value.trim().is_empty())
+                    && previous
+                        .schema
+                        .as_deref()
+                        .is_some_and(|value| !value.trim().is_empty())
+                    && (previous.connection_id != favorite.connection_id
+                        || previous.schema != favorite.schema)
+                {
                     return Err("查询所属的连接或数据库已变化，请重新打开或另存为".into());
                 }
             }
-            if items.iter().any(|f| f.id != favorite.id && f.name == favorite.name && f.connection_id == favorite.connection_id && f.schema == favorite.schema) {
+            if items.iter().any(|f| {
+                f.id != favorite.id
+                    && f.name == favorite.name
+                    && f.connection_id == favorite.connection_id
+                    && f.schema == favorite.schema
+            }) {
                 return Err("此连接和数据库中已有同名查询".into());
             }
             items.retain(|f| f.id != favorite.id);
@@ -918,7 +1103,10 @@ impl Store {
     }
 
     pub fn remove_favorite(&self, id: &str) -> Result<Vec<Favorite>, String> {
-        self.update_favorites(|items| { items.retain(|f| f.id != id); Ok(()) })
+        self.update_favorites(|items| {
+            items.retain(|f| f.id != id);
+            Ok(())
+        })
     }
 
     pub fn recent(&self) -> Vec<RecentItem> {
@@ -951,9 +1139,18 @@ fn read_execution_settings(path: &Path) -> Option<AppSettings> {
     let mut value: serde_json::Value = read_json(path)?;
     let object = value.as_object_mut()?;
     if !object.contains_key("settings_version") {
-        let old = object.get("query_timeout_secs").and_then(|v| v.as_u64()).unwrap_or(30);
-        for key in ["connect_timeout_secs", "pool_acquire_timeout_secs", "sqlite_busy_timeout_secs"] {
-            object.entry(key).or_insert_with(|| serde_json::json!(old.max(1)));
+        let old = object
+            .get("query_timeout_secs")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(30);
+        for key in [
+            "connect_timeout_secs",
+            "pool_acquire_timeout_secs",
+            "sqlite_busy_timeout_secs",
+        ] {
+            object
+                .entry(key)
+                .or_insert_with(|| serde_json::json!(old.max(1)));
         }
         object.insert("settings_version".into(), serde_json::json!(2));
     }
@@ -1287,7 +1484,9 @@ fn sql_log_cutoff() -> String {
 
 /// 压缩 SQL 执行日志：仅保留 30 天内最近 2000 条。失败时保留原文件，不影响主流程。
 fn compact_sql_log_at(path: &Path) {
-    let Ok(content) = fs::read_to_string(path) else { return };
+    let Ok(content) = fs::read_to_string(path) else {
+        return;
+    };
     let cutoff = sql_log_cutoff();
     let mut entries: Vec<crate::dbkit::models::SqlLogEntry> = content
         .lines()
@@ -1322,25 +1521,37 @@ pub(crate) fn append_sql_logs_at(path: &Path, entries: &[crate::dbkit::models::S
     for entry in entries {
         if bytes > SQL_LOG_COMPACT_BYTES {
             if let Some(mut writer) = output.take() {
-                if writer.flush().is_err() { return; }
+                if writer.flush().is_err() {
+                    return;
+                }
             }
             compact_sql_log_at(path);
             bytes = fs::metadata(path).map(|m| m.len()).unwrap_or(0);
         }
-        let Ok(line) = serde_json::to_string(entry) else { continue };
+        let Ok(line) = serde_json::to_string(entry) else {
+            continue;
+        };
         if output.is_none() {
-            let Ok(file) = fs::OpenOptions::new().create(true).append(true).open(path) else { return };
+            let Ok(file) = fs::OpenOptions::new().create(true).append(true).open(path) else {
+                return;
+            };
             output = Some(std::io::BufWriter::with_capacity(64 * 1024, file));
         }
-        if writeln!(output.as_mut().unwrap(), "{}", line).is_err() { return; }
+        if writeln!(output.as_mut().unwrap(), "{}", line).is_err() {
+            return;
+        }
         bytes = bytes.saturating_add(line.len() as u64 + 1);
     }
-    if let Some(mut writer) = output { let _ = writer.flush(); }
+    if let Some(mut writer) = output {
+        let _ = writer.flush();
+    }
 }
 
 /// 读取 SQL 执行日志（最新优先，最多 limit 条，过滤 30 天前的旧记录）。
 pub fn read_sql_log_at(path: &Path, limit: usize) -> Vec<crate::dbkit::models::SqlLogEntry> {
-    let Ok(content) = fs::read_to_string(path) else { return Vec::new() };
+    let Ok(content) = fs::read_to_string(path) else {
+        return Vec::new();
+    };
     let cutoff = sql_log_cutoff();
     content
         .lines()
@@ -1406,14 +1617,32 @@ mod key_asset_tests {
     use super::*;
     #[test]
     fn lost_key_never_replaces_nested_assets_or_pending_commit() {
-        for asset in ["models/model.enc", "models/model.enc.bak", "runtime-profiles/profile.enc", "runtime-profiles/save.pending", "scheduler/state.enc", "scheduler/template.enc.bak"] {
-            let root = std::env::temp_dir().join(format!("navkit-key-assets-{}", uuid::Uuid::new_v4()));
+        for asset in [
+            "models/model.enc",
+            "models/model.enc.bak",
+            "runtime-profiles/profile.enc",
+            "runtime-profiles/save.pending",
+            "scheduler/state.enc",
+            "scheduler/template.enc.bak",
+        ] {
+            let root =
+                std::env::temp_dir().join(format!("navkit-key-assets-{}", uuid::Uuid::new_v4()));
             let path = root.join(asset);
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::write(&path, b"original ciphertext").unwrap();
             let store = Store::empty_at(&root);
-            assert!(store.ensure_encryption_key().unwrap_err().to_string().contains("拒绝生成替代密钥"), "{asset}");
-            assert!(encrypt_password_at(&root, "new password").is_err(), "{asset}");
+            assert!(
+                store
+                    .ensure_encryption_key()
+                    .unwrap_err()
+                    .to_string()
+                    .contains("拒绝生成替代密钥"),
+                "{asset}"
+            );
+            assert!(
+                encrypt_password_at(&root, "new password").is_err(),
+                "{asset}"
+            );
             assert!(!root.join("key.bin").exists());
             assert_eq!(fs::read(&path).unwrap(), b"original ciphertext");
             fs::remove_dir_all(&root).unwrap();
@@ -1442,15 +1671,28 @@ mod sql_log_tests {
 
     fn entry(ts: &str, sql: &str) -> SqlLogEntry {
         SqlLogEntry {
-            ts: ts.into(), connection_id: "c1".into(), connection_name: "本地 MySQL".into(),
-            kind: "mysql".into(), database: "shop".into(), sql: sql.into(), namespace: String::new(), parameters: Vec::new(), ok: true,
-            elapsed_ms: 42, rows: 3, message: String::new(), origin: "query".into(), operation_id: None, execution_state: None,
+            ts: ts.into(),
+            connection_id: "c1".into(),
+            connection_name: "本地 MySQL".into(),
+            kind: "mysql".into(),
+            database: "shop".into(),
+            sql: sql.into(),
+            namespace: String::new(),
+            parameters: Vec::new(),
+            ok: true,
+            elapsed_ms: 42,
+            rows: 3,
+            message: String::new(),
+            origin: "query".into(),
+            operation_id: None,
+            execution_state: None,
         }
     }
 
     #[test]
     fn append_read_and_age_filter() {
-        let path = std::env::temp_dir().join(format!("navkit-sql-log-{}.jsonl", uuid::Uuid::new_v4()));
+        let path =
+            std::env::temp_dir().join(format!("navkit-sql-log-{}.jsonl", uuid::Uuid::new_v4()));
         append_sql_log_at(&path, &entry("2099-01-01 10:00:00", "SELECT 1"));
         append_sql_log_at(&path, &entry("2099-01-02 10:00:00", "SELECT 2"));
         // 30 天窗口之外的旧记录被过滤（2099 是未来时间，不会过期；这里验证解析与最新优先）
@@ -1464,16 +1706,24 @@ mod sql_log_tests {
         assert!(!path.exists());
     }
 
-
     #[test]
     fn batch_append_matches_single_append_across_compaction_and_clear() {
         let root = std::env::temp_dir().join(format!("navkit-log-batch-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(&root).unwrap();
-        let single = root.join("single.jsonl"); let batch = root.join("batch.jsonl");
-        let seed = entry("2099-01-01 00:00:00", &"x".repeat(SQL_LOG_COMPACT_BYTES as usize));
-        append_sql_log_at(&single, &seed); append_sql_log_at(&batch, &seed);
-        let entries: Vec<_> = (0..8).map(|i| entry("2099-01-02 00:00:00", &format!("SELECT {i} /* 中文 */"))).collect();
-        for value in &entries { append_sql_log_at(&single, value); }
+        let single = root.join("single.jsonl");
+        let batch = root.join("batch.jsonl");
+        let seed = entry(
+            "2099-01-01 00:00:00",
+            &"x".repeat(SQL_LOG_COMPACT_BYTES as usize),
+        );
+        append_sql_log_at(&single, &seed);
+        append_sql_log_at(&batch, &seed);
+        let entries: Vec<_> = (0..8)
+            .map(|i| entry("2099-01-02 00:00:00", &format!("SELECT {i} /* 中文 */")))
+            .collect();
+        for value in &entries {
+            append_sql_log_at(&single, value);
+        }
         append_sql_logs_at(&batch, &entries);
         assert_eq!(fs::read(&single).unwrap(), fs::read(&batch).unwrap());
         clear_sql_log_at(&batch);
@@ -1484,13 +1734,24 @@ mod sql_log_tests {
 
     #[test]
     fn compact_keeps_last_entries_and_drops_garbage_lines() {
-        let path = std::env::temp_dir().join(format!("navkit-sql-log-{}.jsonl", uuid::Uuid::new_v4()));
+        let path =
+            std::env::temp_dir().join(format!("navkit-sql-log-{}.jsonl", uuid::Uuid::new_v4()));
         let mut content = String::from("this-is-not-json\n");
         // 100 条过期记录 + 2100 条新记录；先按 30 天窗口过滤，再按 2000 条上限保留最新
-        let old_base = (chrono::Local::now() - chrono::Duration::days(SQL_LOG_MAX_AGE_DAYS + 10)).format("%Y-%m-%d %H:%M:%S").to_string();
+        let old_base = (chrono::Local::now() - chrono::Duration::days(SQL_LOG_MAX_AGE_DAYS + 10))
+            .format("%Y-%m-%d %H:%M:%S")
+            .to_string();
         let new_base = chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
-        for i in 0..100 { content.push_str(&serde_json::to_string(&entry(&old_base, &format!("OLD {i}"))).unwrap()); content.push('\n'); }
-        for i in 0..2100 { content.push_str(&serde_json::to_string(&entry(&new_base, &format!("NEW {i}"))).unwrap()); content.push('\n'); }
+        for i in 0..100 {
+            content
+                .push_str(&serde_json::to_string(&entry(&old_base, &format!("OLD {i}"))).unwrap());
+            content.push('\n');
+        }
+        for i in 0..2100 {
+            content
+                .push_str(&serde_json::to_string(&entry(&new_base, &format!("NEW {i}"))).unwrap());
+            content.push('\n');
+        }
         std::fs::write(&path, content).unwrap();
         compact_sql_log_at(&path);
         let log = read_sql_log_at(&path, usize::MAX);

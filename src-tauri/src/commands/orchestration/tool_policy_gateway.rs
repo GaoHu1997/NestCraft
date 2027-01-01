@@ -360,7 +360,14 @@ fn read_request(
             return Err("TOOL_POLICY_REQUEST_TIMEOUT".into());
         }
         match socket.read(&mut chunk) {
-            Ok(0) => return Err(if bytes.is_empty() { "TOOL_POLICY_EMPTY_CONNECTION" } else { "TOOL_POLICY_BAD_REQUEST" }.into()),
+            Ok(0) => {
+                return Err(if bytes.is_empty() {
+                    "TOOL_POLICY_EMPTY_CONNECTION"
+                } else {
+                    "TOOL_POLICY_BAD_REQUEST"
+                }
+                .into())
+            }
             Ok(count) => {
                 bytes.extend_from_slice(&chunk[..count]);
                 if bytes.len() > MAX_HEADERS + MAX_REQUEST {
@@ -1199,7 +1206,12 @@ fn serve_one(
     };
     diagnostic.path = diagnostic_path(&request.path);
     diagnostic.method = request.method.clone();
-    diagnostic.raw_path = request.path.chars().filter(|c| c.is_ascii_graphic()).take(200).collect();
+    diagnostic.raw_path = request
+        .path
+        .chars()
+        .filter(|c| c.is_ascii_graphic())
+        .take(200)
+        .collect();
     if !authorized(&request.headers, local_token) {
         diagnostic.status = Some(401);
         write_local_response(

@@ -67,7 +67,10 @@ fn load_font_subset(chars: &std::collections::BTreeSet<char>) -> anyhow::Result<
         };
         match subset_font(&bytes, chars) {
             Ok(mut f) => {
-                f.name = name.trim_end_matches(".ttf").trim_end_matches(".ttc").to_string();
+                f.name = name
+                    .trim_end_matches(".ttf")
+                    .trim_end_matches(".ttc")
+                    .to_string();
                 return Ok(f);
             }
             Err(e) => last_err = format!("{name}: {e}"),
@@ -77,7 +80,10 @@ fn load_font_subset(chars: &std::collections::BTreeSet<char>) -> anyhow::Result<
 }
 
 /// 从 TTF/TTC 字节做子集。
-fn subset_font(bytes: &[u8], chars: &std::collections::BTreeSet<char>) -> anyhow::Result<EmbeddedFont> {
+fn subset_font(
+    bytes: &[u8],
+    chars: &std::collections::BTreeSet<char>,
+) -> anyhow::Result<EmbeddedFont> {
     // TTC 容器：取第一个 face 的偏移
     let mut base = 0usize;
     if bytes.len() >= 12 && &bytes[0..4] == b"ttcf" {
@@ -177,7 +183,8 @@ fn subset_font(bytes: &[u8], chars: &std::collections::BTreeSet<char>) -> anyhow
                         ((code as i32 + delta as i32) & 0xFFFF) as u16
                     } else {
                         // glyphIdArray 索引位置：rangeOffset/2 + (code - start) 相对 range_base 项
-                        let idx_pos = range_base + seg * 2 + range_off + (code - start_code) as usize * 2;
+                        let idx_pos =
+                            range_base + seg * 2 + range_off + (code - start_code) as usize * 2;
                         if idx_pos + 2 > bytes.len() {
                             continue;
                         }
@@ -313,7 +320,8 @@ fn subset_font(bytes: &[u8], chars: &std::collections::BTreeSet<char>) -> anyhow
     offsets.push(glyf_total_len);
     // loca（短格式最大 65535*2，超长自动转长格式）
     let long_loca = glyf_total_len >= 0x20000 || index_to_loc == 1;
-    let mut new_loca: Vec<u8> = Vec::with_capacity((num_glyphs + 1) * if long_loca { 4 } else { 2 });
+    let mut new_loca: Vec<u8> =
+        Vec::with_capacity((num_glyphs + 1) * if long_loca { 4 } else { 2 });
     for off in &offsets {
         if long_loca {
             new_loca.extend_from_slice(&(*off as u32).to_be_bytes());
@@ -323,7 +331,9 @@ fn subset_font(bytes: &[u8], chars: &std::collections::BTreeSet<char>) -> anyhow
     }
 
     // ---- 组装 sfnt ----
-    let keep = ["cmap", "head", "hhea", "hmtx", "maxp", "name", "OS/2", "post"];
+    let keep = [
+        "cmap", "head", "hhea", "hmtx", "maxp", "name", "OS/2", "post",
+    ];
     let mut out_tables: Vec<(String, Vec<u8>)> = Vec::new();
     for tag in &keep {
         if let Some(&(off, len)) = tables.get(*tag) {
@@ -414,7 +424,12 @@ fn read_u32(bytes: &[u8], pos: usize) -> anyhow::Result<u32> {
     if pos + 4 > bytes.len() {
         anyhow::bail!("u32 越界 @{pos}");
     }
-    Ok(u32::from_be_bytes([bytes[pos], bytes[pos + 1], bytes[pos + 2], bytes[pos + 3]]))
+    Ok(u32::from_be_bytes([
+        bytes[pos],
+        bytes[pos + 1],
+        bytes[pos + 2],
+        bytes[pos + 3],
+    ]))
 }
 
 impl EmbeddedFont {
@@ -505,7 +520,15 @@ impl Page {
             PAGE_H - y2_top
         ));
     }
-    fn text(&mut self, font: &EmbeddedFont, x: f64, y_top: f64, size: f64, color: (f64, f64, f64), content: &str) {
+    fn text(
+        &mut self,
+        font: &EmbeddedFont,
+        x: f64,
+        y_top: f64,
+        size: f64,
+        color: (f64, f64, f64),
+        content: &str,
+    ) {
         let mut hex = String::with_capacity(content.len() * 4);
         for ch in content.chars() {
             hex.push_str(&format!("{:04X}", font.char_gid(ch)));
@@ -541,12 +564,25 @@ impl Doc {
         pages.push(Page::new());
         let page = pages.last_mut().unwrap();
         page.text(font, MARGIN, *y + HEAD_SIZE, HEAD_SIZE, COLOR_ACCENT, text);
-        page.line(MARGIN, *y + HEAD_SIZE + 3.0, MARGIN + USABLE, *y + HEAD_SIZE + 3.0, COLOR_ACCENT);
+        page.line(
+            MARGIN,
+            *y + HEAD_SIZE + 3.0,
+            MARGIN + USABLE,
+            *y + HEAD_SIZE + 3.0,
+            COLOR_ACCENT,
+        );
         *y += HEAD_SIZE + 16.0;
     }
 
     /// 通用表格渲染（自动分页，表头重复，列边界竖线按页段绘制）。
-    fn table(&mut self, y: &mut f64, widths: &[f64], headers: &[&str], rows: &[Vec<String>], centered: &[bool]) {
+    fn table(
+        &mut self,
+        y: &mut f64,
+        widths: &[f64],
+        headers: &[&str],
+        rows: &[Vec<String>],
+        centered: &[bool],
+    ) {
         let col_widths: Vec<f64> = widths.iter().map(|p| USABLE * p / 100.0).collect();
         let draw_header = |doc: &mut Doc, y: &mut f64| {
             let header_h = LINE_H + CELL_PAD * 2.0;
@@ -558,7 +594,14 @@ impl Doc {
             page.fill_rect(MARGIN, *y, USABLE, header_h, COLOR_HEAD_BG);
             let mut x = MARGIN;
             for (j, h) in headers.iter().enumerate() {
-                page.text(&doc.font, x + CELL_PAD, *y + CELL_PAD, FONT_SIZE, COLOR_TEXT, h);
+                page.text(
+                    &doc.font,
+                    x + CELL_PAD,
+                    *y + CELL_PAD,
+                    FONT_SIZE,
+                    COLOR_TEXT,
+                    h,
+                );
                 x += col_widths[j];
             }
             *y += header_h;
@@ -587,7 +630,13 @@ impl Doc {
                     page.line(x, segment_top, x, *y, COLOR_BORDER);
                 }
                 page.line(MARGIN, segment_top, MARGIN, *y, COLOR_BORDER);
-                page.line(MARGIN + USABLE, segment_top, MARGIN + USABLE, *y, COLOR_BORDER);
+                page.line(
+                    MARGIN + USABLE,
+                    segment_top,
+                    MARGIN + USABLE,
+                    *y,
+                    COLOR_BORDER,
+                );
                 // 分页：新页 + 重复表头
                 *y = MARGIN;
                 self.pages.push(Page::new());
@@ -623,7 +672,13 @@ impl Doc {
             page.line(x, segment_top, x, *y, COLOR_BORDER);
         }
         page.line(MARGIN, segment_top, MARGIN, *y, COLOR_BORDER);
-        page.line(MARGIN + USABLE, segment_top, MARGIN + USABLE, *y, COLOR_BORDER);
+        page.line(
+            MARGIN + USABLE,
+            segment_top,
+            MARGIN + USABLE,
+            *y,
+            COLOR_BORDER,
+        );
     }
 }
 
@@ -666,11 +721,17 @@ pub fn build_pdf(dto: &DictDatabase, opts: &DictExportOptions) -> anyhow::Result
         }
     }
     collect_chars("修订日志目录表结构视图存储过程第页共返回说明版本号修订日期内容修订人审核人序号列名数据类型长度主键自增允许空默认值是", &mut chars);
-    collect_chars(&format!("{} 数据库设计文档 NavKit 导出时间：数据库名", dto.name), &mut chars);
+    collect_chars(
+        &format!("{} 数据库设计文档 NavKit 导出时间：数据库名", dto.name),
+        &mut chars,
+    );
 
     // 2) 装载字体子集
     let font = load_font_subset(&chars)?;
-    let mut doc = Doc { pages: Vec::new(), font };
+    let mut doc = Doc {
+        pages: Vec::new(),
+        font,
+    };
     doc.new_page();
 
     // 3) 版面
@@ -679,18 +740,38 @@ pub fn build_pdf(dto: &DictDatabase, opts: &DictExportOptions) -> anyhow::Result
         let page = doc.pages.last_mut().unwrap();
         let title = &dto.doc_title;
         let tw = doc.font.text_width(title, TITLE_SIZE);
-        page.text(&doc.font, MARGIN + (USABLE - tw) / 2.0, y, TITLE_SIZE, COLOR_TEXT, title);
+        page.text(
+            &doc.font,
+            MARGIN + (USABLE - tw) / 2.0,
+            y,
+            TITLE_SIZE,
+            COLOR_TEXT,
+            title,
+        );
         y += TITLE_SIZE + 14.0;
         let sub = format!("数据库：{} · 导出时间：{}", dto.name, opts.created_at);
         let sw = doc.font.text_width(&sub, FONT_SIZE);
-        page.text(&doc.font, MARGIN + (USABLE - sw) / 2.0, y, FONT_SIZE, COLOR_MUTED, &sub);
+        page.text(
+            &doc.font,
+            MARGIN + (USABLE - sw) / 2.0,
+            y,
+            FONT_SIZE,
+            COLOR_MUTED,
+            &sub,
+        );
         y += 30.0;
     }
 
     // 修订日志
     doc.heading(&mut y, "修订日志");
     let log_rows: Vec<Vec<String>> = (0..10).map(|_| vec![String::new(); 5]).collect();
-    doc.table(&mut y, &[16.0, 18.0, 40.0, 13.0, 13.0], &super::LOG_HEADERS, &log_rows, &[true, true, false, true, true]);
+    doc.table(
+        &mut y,
+        &[16.0, 18.0, 40.0, 13.0, 13.0],
+        &super::LOG_HEADERS,
+        &log_rows,
+        &[true, true, false, true, true],
+    );
     y += 16.0;
 
     // 目录
@@ -702,7 +783,13 @@ pub fn build_pdf(dto: &DictDatabase, opts: &DictExportOptions) -> anyhow::Result
             .enumerate()
             .map(|(i, t)| vec![(i + 1).to_string(), t.name.clone(), t.comment.clone()])
             .collect();
-        doc.table(&mut y, &[10.0, 45.0, 45.0], &["序号", "表名", "说明"], &rows, &[true, false, false]);
+        doc.table(
+            &mut y,
+            &[10.0, 45.0, 45.0],
+            &["序号", "表名", "说明"],
+            &rows,
+            &[true, false, false],
+        );
         y += 16.0;
     }
 
@@ -719,8 +806,11 @@ pub fn build_pdf(dto: &DictDatabase, opts: &DictExportOptions) -> anyhow::Result
             let headers = super::structure_headers(&t.db_type);
             let widths = super::structure_widths(&t.db_type);
             let centered = super::structure_centered(&t.db_type);
-            let rows: Vec<Vec<String>> =
-                t.columns.iter().map(|c| super::row_cells(c, &t.db_type)).collect();
+            let rows: Vec<Vec<String>> = t
+                .columns
+                .iter()
+                .map(|c| super::row_cells(c, &t.db_type))
+                .collect();
             doc.table(&mut y, &widths, &headers, &rows, &centered);
             y += 18.0;
         }
@@ -733,7 +823,14 @@ pub fn build_pdf(dto: &DictDatabase, opts: &DictExportOptions) -> anyhow::Result
             doc.heading(&mut y, &v.name);
             if !v.comment.is_empty() {
                 let page = doc.pages.last_mut().unwrap();
-                page.text(&doc.font, MARGIN, y, FONT_SIZE, COLOR_MUTED, &format!("说明：{}", v.comment));
+                page.text(
+                    &doc.font,
+                    MARGIN,
+                    y,
+                    FONT_SIZE,
+                    COLOR_MUTED,
+                    &format!("说明：{}", v.comment),
+                );
                 y += LINE_H + 4.0;
             }
             render_code(&mut doc, &mut y, &v.script);
@@ -745,7 +842,14 @@ pub fn build_pdf(dto: &DictDatabase, opts: &DictExportOptions) -> anyhow::Result
             doc.heading(&mut y, &r.name);
             if !r.comment.is_empty() {
                 let page = doc.pages.last_mut().unwrap();
-                page.text(&doc.font, MARGIN, y, FONT_SIZE, COLOR_MUTED, &format!("说明：{}", r.comment));
+                page.text(
+                    &doc.font,
+                    MARGIN,
+                    y,
+                    FONT_SIZE,
+                    COLOR_MUTED,
+                    &format!("说明：{}", r.comment),
+                );
                 y += LINE_H + 4.0;
             }
             render_code(&mut doc, &mut y, &r.script);
@@ -765,7 +869,14 @@ fn render_code(doc: &mut Doc, y: &mut f64, script: &str) {
         }
         let page = doc.pages.last_mut().unwrap();
         page.fill_rect(MARGIN, *y, USABLE, LINE_H, (0.969, 0.973, 0.980));
-        page.text(&doc.font, MARGIN + 6.0, *y + 1.5, FONT_SIZE, COLOR_TEXT, line.trim_end());
+        page.text(
+            &doc.font,
+            MARGIN + 6.0,
+            *y + 1.5,
+            FONT_SIZE,
+            COLOR_TEXT,
+            line.trim_end(),
+        );
         *y += LINE_H;
     }
     *y += 10.0;
@@ -801,11 +912,17 @@ fn assemble(doc: &Doc, title: &str) -> anyhow::Result<Vec<u8>> {
         .map(|id| format!("{id} 0 R"))
         .collect::<Vec<_>>()
         .join(" ");
-    push(&mut out, &mut offsets,
-        "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n");
+    push(
+        &mut out,
+        &mut offsets,
+        "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n",
+    );
     // 2 Pages
-    push(&mut out, &mut offsets,
-        &format!("2 0 obj\n<< /Type /Pages /Kids [{kids}] /Count {n_pages} >>\nendobj\n"));
+    push(
+        &mut out,
+        &mut offsets,
+        &format!("2 0 obj\n<< /Type /Pages /Kids [{kids}] /Count {n_pages} >>\nendobj\n"),
+    );
     // 3 Type0
     push(&mut out, &mut offsets,
         "3 0 obj\n<< /Type /Font /Subtype /Type0 /BaseFont /SimHei /Encoding /Identity-H /DescendantFonts [4 0 R] >>\nendobj\n");
@@ -826,16 +943,23 @@ fn assemble(doc: &Doc, title: &str) -> anyhow::Result<Vec<u8>> {
         runs.push((gid, gid, vec![w]));
     }
     for (start, _end, ws) in &runs {
-        let widths = ws.iter().map(|w| w.to_string()).collect::<Vec<_>>().join(" ");
+        let widths = ws
+            .iter()
+            .map(|w| w.to_string())
+            .collect::<Vec<_>>()
+            .join(" ");
         w_array.push_str(&format!("{start} [{widths}] "));
     }
     w_array.push_str("]");
-    push(&mut out, &mut offsets,
+    push(
+        &mut out,
+        &mut offsets,
         &format!(
             "4 0 obj\n<< /Type /Font /Subtype /CIDFontType2 /BaseFont /SimHei \
              /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> \
              /FontDescriptor 5 0 R /W {w_array} /CIDToGIDMap /Identity >>\nendobj\n"
-        ));
+        ),
+    );
     // 5 FontDescriptor
     let ascent = (font.ascender as f64 * 1000.0 / font.units_per_em as f64).round() as i64;
     let descent = (font.descender as f64 * 1000.0 / font.units_per_em as f64).round() as i64;
@@ -853,7 +977,12 @@ fn assemble(doc: &Doc, title: &str) -> anyhow::Result<Vec<u8>> {
     // 6 FontFile2（二进制流）
     offsets.push(out.len());
     out.extend_from_slice(
-        format!("6 0 obj\n<< /Length {} /Length1 {} >>\nstream\n", font.data.len(), font.data.len()).as_bytes(),
+        format!(
+            "6 0 obj\n<< /Length {} /Length1 {} >>\nstream\n",
+            font.data.len(),
+            font.data.len()
+        )
+        .as_bytes(),
     );
     out.extend_from_slice(&font.data);
     out.extend_from_slice(b"\nendstream\nendobj\n");
@@ -871,19 +1000,25 @@ fn assemble(doc: &Doc, title: &str) -> anyhow::Result<Vec<u8>> {
         out.extend_from_slice(ops.as_bytes());
         out.extend_from_slice(b"\nendstream\nendobj\n");
         // 页
-        push(&mut out, &mut offsets,
+        push(
+            &mut out,
+            &mut offsets,
             &format!(
                 "{page_id} 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {PAGE_W} {PAGE_H}] \
                  /Resources << /Font << /F1 3 0 R >> >> /Contents {content_id} 0 R >>\nendobj\n"
-            ));
+            ),
+        );
     }
     // Info（标题仅 ASCII；非 ASCII 字符以 '?' 占位，元数据用途足够）
-    push(&mut out, &mut offsets,
+    push(
+        &mut out,
+        &mut offsets,
         &format!(
             "{} 0 obj\n<< /Producer (NavKit) /Creator (NavKit) /Title ({}) >>\nendobj\n",
             8 + 2 * n_pages,
             escape_pdf_ascii(title)
-        ));
+        ),
+    );
     let info_id = 8 + 2 * n_pages;
 
     // xref

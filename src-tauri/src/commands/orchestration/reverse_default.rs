@@ -230,8 +230,24 @@ pub(super) fn template(paths: &[String], execution: &Value, review: &Value) -> F
 
 pub(super) fn quality_template(execution: &Value, review: &Value) -> FlowDefinition {
     let mut definition = six_step_template(execution, review);
-    let retained = ["start", "scan", "evidence-interaction", "evidence-service", "evidence-integration", "extract", "documents-fork", "prd", "lld", "db", "ui", "documents-merge", "end"];
-    definition.nodes.retain(|node| retained.contains(&node.id.as_str()));
+    let retained = [
+        "start",
+        "scan",
+        "evidence-interaction",
+        "evidence-service",
+        "evidence-integration",
+        "extract",
+        "documents-fork",
+        "prd",
+        "lld",
+        "db",
+        "ui",
+        "documents-merge",
+        "end",
+    ];
+    definition
+        .nodes
+        .retain(|node| retained.contains(&node.id.as_str()));
     for node in &mut definition.nodes {
         if node.id == "start" {
             node.config["templateVersion"] = json!(9);
@@ -258,10 +274,29 @@ pub(super) fn quality_template(execution: &Value, review: &Value) -> FlowDefinit
     score_config["nonBlocking"] = json!(true);
     score_config["retries"] = json!(0);
     score_config.as_object_mut().unwrap().remove("timeoutSec");
-    definition.nodes.push(FlowNode { id: "score".into(), kind: "exec".into(), title: "⑦ 史诗／特性／用户故事评分".into(), x: 220.0, y: 993.0, config: score_config });
-    definition.edges.retain(|edge| retained.contains(&edge.from.as_str()) && retained.contains(&edge.to.as_str()));
-    for (from, to) in [("extract", "documents-fork"), ("documents-merge", "score"), ("score", "end")] {
-        definition.edges.push(FlowEdge { id: format!("e-{from}-{to}"), from: from.into(), to: to.into(), condition: None, kind: None });
+    definition.nodes.push(FlowNode {
+        id: "score".into(),
+        kind: "exec".into(),
+        title: "⑦ 史诗／特性／用户故事评分".into(),
+        x: 220.0,
+        y: 993.0,
+        config: score_config,
+    });
+    definition.edges.retain(|edge| {
+        retained.contains(&edge.from.as_str()) && retained.contains(&edge.to.as_str())
+    });
+    for (from, to) in [
+        ("extract", "documents-fork"),
+        ("documents-merge", "score"),
+        ("score", "end"),
+    ] {
+        definition.edges.push(FlowEdge {
+            id: format!("e-{from}-{to}"),
+            from: from.into(),
+            to: to.into(),
+            condition: None,
+            kind: None,
+        });
     }
     definition
 }
@@ -2852,7 +2887,8 @@ mod tests {
                  "config":{"reverseOutput":"surface_inventory:v1"}}
             ],
             "edges": [{"id":"start-r03","from":"start","to":"r03"}]
-        })).unwrap();
+        }))
+        .unwrap();
         assert_eq!(
             validate_definition(&no_marker)
                 .iter()
@@ -3309,11 +3345,29 @@ mod tests {
         assert_eq!(current.nodes.len(), 14);
         assert_eq!(current.edges.len(), 18);
         assert!(!current.edges.iter().any(FlowEdge::is_return));
-        assert!(current.nodes.iter().find(|node| node.id == "scan").unwrap().config["prompt"].as_str().unwrap().contains("actions:["));
-        let score = current.nodes.iter().find(|node| node.id == "score").unwrap();
-        assert_eq!(score.config["scoreContract"], "reverse-requirement-score-v2");
+        assert!(current
+            .nodes
+            .iter()
+            .find(|node| node.id == "scan")
+            .unwrap()
+            .config["prompt"]
+            .as_str()
+            .unwrap()
+            .contains("actions:["));
+        let score = current
+            .nodes
+            .iter()
+            .find(|node| node.id == "score")
+            .unwrap();
+        assert_eq!(
+            score.config["scoreContract"],
+            "reverse-requirement-score-v2"
+        );
         assert_eq!(score.config["nonBlocking"], true);
-        assert_eq!(six_step_template(&execution, &json!({})).reverse_template_version(), Some(4));
+        assert_eq!(
+            six_step_template(&execution, &json!({})).reverse_template_version(),
+            Some(4)
+        );
     }
 
     #[test]

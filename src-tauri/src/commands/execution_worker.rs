@@ -667,10 +667,7 @@ pub fn execution_worker_stop(
 }
 /// CR-190：执行状态轮询改为异步执行，避免阻塞 WebView 主线程。
 #[tauri::command]
-pub async fn execution_worker_status(
-    project_id: String,
-    task_id: String,
-) -> Result<Value, String> {
+pub async fn execution_worker_status(project_id: String, task_id: String) -> Result<Value, String> {
     tauri::async_runtime::spawn_blocking(move || task_runtime_status(&project_id, &task_id))
         .await
         .map_err(|error| format!("WORKER_STATUS_WORKER_FAILED: {error}"))?

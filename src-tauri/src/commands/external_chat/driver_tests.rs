@@ -337,14 +337,21 @@ async fn subagent_frame_limit_accepts_large_updates_but_keeps_bound() {
     assert!(result.completed && result.quiescent);
     assert!(observed.lock().unwrap().iter().any(|event| {
         event["sessionUpdate"] == "agent_message_chunk"
-            && event.pointer("/content/text").and_then(Value::as_str).map(str::len) == Some(3 * 1024 * 1024)
+            && event
+                .pointer("/content/text")
+                .and_then(Value::as_str)
+                .map(str::len)
+                == Some(3 * 1024 * 1024)
     }));
     let mut bounded = FrameReader::with_limit(
         WireProtocol::Acp,
         BufReader::new(&b"{\"jsonrpc\":\"2.0\",\"method\":\"x\"}\n"[..]),
         8,
     );
-    assert_eq!(bounded.read(Instant::now() + Duration::from_secs(1)).await, Err(ReadError::FrameTooLarge));
+    assert_eq!(
+        bounded.read(Instant::now() + Duration::from_secs(1)).await,
+        Err(ReadError::FrameTooLarge)
+    );
 }
 
 #[tokio::test]

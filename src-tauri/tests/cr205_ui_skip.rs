@@ -115,7 +115,17 @@ fn non_ui_failure_still_blocks_merge_and_fails_run() {
     finish(&c, &id, "prd", "succeeded", "prd ok");
     finish(&c, &id, "ui", "failed", "");
     let r = run::advance(&c, "p", &id).unwrap();
-    assert_eq!(r.nodes.iter().find(|n| n.node_id == "ui").unwrap().status, "failed");
-    assert_eq!(r.nodes.iter().find(|n| n.node_id == "merge").unwrap().status, "blocked");
+    assert_eq!(
+        r.nodes.iter().find(|n| n.node_id == "ui").unwrap().status,
+        "failed"
+    );
+    assert_eq!(
+        r.nodes
+            .iter()
+            .find(|n| n.node_id == "merge")
+            .unwrap()
+            .status,
+        "blocked"
+    );
     assert_eq!(r.summary.status, "failed");
 }

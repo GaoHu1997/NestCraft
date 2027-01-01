@@ -142,7 +142,11 @@ pub async fn fs_path_exists(root_uri: String, rel_path: String) -> Result<bool, 
 
 /// 复制文件或目录到同根下的新路径；目标不得已存在，目标父目录必须存在。
 #[tauri::command]
-pub async fn fs_copy_path(root_uri: String, from_rel: String, to_rel: String) -> Result<(), String> {
+pub async fn fs_copy_path(
+    root_uri: String,
+    from_rel: String,
+    to_rel: String,
+) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || copy_path_sync(&root_uri, &from_rel, &to_rel))
         .await
         .map_err(|e| e.to_string())?
@@ -177,7 +181,8 @@ fn copy_path_sync(root_uri: &str, from_rel: &str, to_rel: &str) -> Result<(), St
     }
     if meta.is_dir() {
         let from_c = std::fs::canonicalize(&from).map_err(|e| format!("读取源路径失败：{}", e))?;
-        let parent_c = std::fs::canonicalize(to_parent).map_err(|e| format!("目标目录不可访问：{}", e))?;
+        let parent_c =
+            std::fs::canonicalize(to_parent).map_err(|e| format!("目标目录不可访问：{}", e))?;
         if parent_c.starts_with(&from_c) {
             return Err("不能将目录复制到其自身或子目录中".into());
         }
@@ -206,7 +211,8 @@ fn copy_dir_tree(src: &Path, dst: &Path) -> Result<(), String> {
         for ent in rd {
             let ent = ent.map_err(|e| format!("读取目录项失败：{}", e))?;
             let path = ent.path();
-            let meta = std::fs::symlink_metadata(&path).map_err(|e| format!("读取目录项失败：{}", e))?;
+            let meta =
+                std::fs::symlink_metadata(&path).map_err(|e| format!("读取目录项失败：{}", e))?;
             if meta.file_type().is_symlink() {
                 return Err("目录内含符号链接，已拒绝复制".into());
             }
@@ -253,7 +259,11 @@ fn reveal_path_sync(root_uri: &str, rel_path: &str) -> Result<(), String> {
     }
     #[cfg(all(unix, not(target_os = "macos")))]
     {
-        let dir = if clean.is_dir() { clean } else { clean.parent().map(|p| p.to_path_buf()).unwrap_or(clean) };
+        let dir = if clean.is_dir() {
+            clean
+        } else {
+            clean.parent().map(|p| p.to_path_buf()).unwrap_or(clean)
+        };
         std::process::Command::new("xdg-open")
             .arg(&dir)
             .spawn()
@@ -415,7 +425,10 @@ mod tests {
         create_dir_sync(f.uri(), "src/nested".into()).unwrap();
         std::fs::write(f.join("src/nested/x.txt"), "x").unwrap();
         copy_path_sync(&f.uri(), "src", "src-copy").unwrap();
-        assert_eq!(std::fs::read_to_string(f.join("src-copy/nested/x.txt")).unwrap(), "x");
+        assert_eq!(
+            std::fs::read_to_string(f.join("src-copy/nested/x.txt")).unwrap(),
+            "x"
+        );
         assert!(f.join("src/nested/x.txt").is_file());
     }
 

@@ -7,10 +7,21 @@ const GBASE_URL: &str = "https://g1.cdn.gbase.cn/products/30/v9w1iatC0C-EOMRQXuV
 const INCEPTOR_URL: &str = "https://transwarp-ce-1253207870.cos.ap-shanghai.myqcloud.com/%E9%A9%B1%E5%8A%A8%E5%88%97%E8%A1%A8/0919/inceptor-driver-8.37.3.jar";
 const QUARK_URL: &str = "https://transwarp-ce-1253207870.cos.ap-shanghai.myqcloud.com/%E9%A9%B1%E5%8A%A8%E5%88%97%E8%A1%A8/0919/quark-driver-8.37.3.jar";
 const GBASE_ROOT: &str = "gbase-connector-java-9.5.0.10-build1/";
-const GBASE_INNER: &str = "gbase-connector-java-9.5.0.10-build1/gbase-connector-java-9.5.0.10-build1-bin.jar";
+const GBASE_INNER: &str =
+    "gbase-connector-java-9.5.0.10-build1/gbase-connector-java-9.5.0.10-build1-bin.jar";
 const GBASE_README: &str = "gbase-connector-java-9.5.0.10-build1/readme.txt";
-const READ_ME: DownloadSpec = spec(GBASE_URL, 351, "f605f9d63ec37bc4fe39a0b929754cdd4c140533ed471d5132ebada66afaa7c0");
-fn archive_spec() -> DownloadSpec { spec(GBASE_URL, 813_043, "25b71bc345f1bd3a5503593b829c69167153df7a45c45c25487b5372e0fb9832") }
+const READ_ME: DownloadSpec = spec(
+    GBASE_URL,
+    351,
+    "f605f9d63ec37bc4fe39a0b929754cdd4c140533ed471d5132ebada66afaa7c0",
+);
+fn archive_spec() -> DownloadSpec {
+    spec(
+        GBASE_URL,
+        813_043,
+        "25b71bc345f1bd3a5503593b829c69167153df7a45c45c25487b5372e0fb9832",
+    )
+}
 
 pub(super) fn vendor(kind: &str) -> Option<Vendor> {
     match kind {
@@ -44,72 +55,168 @@ pub(super) fn vendor(kind: &str) -> Option<Vendor> {
     }
 }
 pub(super) fn extra_files(kind: &str) -> &'static [&'static str] {
-    if kind == "gbase" { &["official.zip", "release-readme.txt"] } else { &[] }
+    if kind == "gbase" {
+        &["official.zip", "release-readme.txt"]
+    } else {
+        &[]
+    }
 }
 fn admitted(spec: &DownloadSpec) -> bool {
     let gbase = archive_spec();
     let inceptor = vendor("inceptor").unwrap().jar;
-    [gbase, inceptor, vendor("argodb").unwrap().jar].iter().any(|fixed| fixed.url == spec.url && fixed.size == spec.size && fixed.sha256 == spec.sha256)
+    [gbase, inceptor, vendor("argodb").unwrap().jar]
+        .iter()
+        .any(|fixed| {
+            fixed.url == spec.url && fixed.size == spec.size && fixed.sha256 == spec.sha256
+        })
 }
 // These small sources do not require ranges. Inceptor's actual fixed original has text/plain
 // MIME; only this exact URL/size/digest can accept it, never a generic text response or redirect.
 async fn fetch(spec: &DownloadSpec, path: &Path) -> Result<()> {
-    if !admitted(spec) { bail!("未核验的厂商原始下载资产") }
+    if !admitted(spec) {
+        bail!("未核验的厂商原始下载资产")
+    }
     let url = reqwest::Url::parse(spec.url)?;
-    if url.scheme() != "https" || !url.username().is_empty() || url.password().is_some() || url.port().is_some() { bail!("厂商下载 URL 无效") }
-    let client = reqwest::Client::builder().user_agent("NavKit-DriverManager/1.0").no_gzip()
-        .redirect(reqwest::redirect::Policy::none()).connect_timeout(Duration::from_secs(20))
-        .timeout(Duration::from_secs(180)).build()?;
-    let mut request = client.get(url).header(reqwest::header::ACCEPT_ENCODING, "identity").header(reqwest::header::ACCEPT, "application/octet-stream");
-    if matches!(spec.url, INCEPTOR_URL | QUARK_URL) { request = request.header(reqwest::header::REFERER, "https://community.transwarp.cn/"); }
-    let mut response = tokio::time::timeout(Duration::from_secs(40), request.send()).await.context("等待厂商驱动响应超时")?
-        .map_err(reqwest::Error::without_url)?.error_for_status().map_err(reqwest::Error::without_url)?;
-    if response.status() != reqwest::StatusCode::OK { bail!("厂商原件必须返回完整 HTTP 200，不接受重定向或分段") }
-    if response.headers().contains_key(reqwest::header::CONTENT_RANGE)
-        || response.headers().get(reqwest::header::CONTENT_ENCODING).is_some_and(|value| value.as_bytes() != b"identity")
-        || response.content_length().is_some_and(|size| size != spec.size) { bail!("厂商驱动响应大小或编码不符") }
-    let content_type = response.headers().get(reqwest::header::CONTENT_TYPE).and_then(|value| value.to_str().ok()).unwrap_or("").to_ascii_lowercase();
-    if content_type.contains("html") || content_type.contains("xml") || content_type.contains("json")
-        || (content_type.starts_with("text/") && !(matches!(spec.url, INCEPTOR_URL | QUARK_URL) && content_type.split(';').next() == Some("text/plain"))) { bail!("厂商下载返回错误网页而不是固定驱动原件") }
-    let mut file = fs::OpenOptions::new().create_new(true).write(true).open(path)?;
+    if url.scheme() != "https"
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.port().is_some()
+    {
+        bail!("厂商下载 URL 无效")
+    }
+    let client = reqwest::Client::builder()
+        .user_agent("NavKit-DriverManager/1.0")
+        .no_gzip()
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(Duration::from_secs(20))
+        .timeout(Duration::from_secs(180))
+        .build()?;
+    let mut request = client
+        .get(url)
+        .header(reqwest::header::ACCEPT_ENCODING, "identity")
+        .header(reqwest::header::ACCEPT, "application/octet-stream");
+    if matches!(spec.url, INCEPTOR_URL | QUARK_URL) {
+        request = request.header(reqwest::header::REFERER, "https://community.transwarp.cn/");
+    }
+    let mut response = tokio::time::timeout(Duration::from_secs(40), request.send())
+        .await
+        .context("等待厂商驱动响应超时")?
+        .map_err(reqwest::Error::without_url)?
+        .error_for_status()
+        .map_err(reqwest::Error::without_url)?;
+    if response.status() != reqwest::StatusCode::OK {
+        bail!("厂商原件必须返回完整 HTTP 200，不接受重定向或分段")
+    }
+    if response
+        .headers()
+        .contains_key(reqwest::header::CONTENT_RANGE)
+        || response
+            .headers()
+            .get(reqwest::header::CONTENT_ENCODING)
+            .is_some_and(|value| value.as_bytes() != b"identity")
+        || response
+            .content_length()
+            .is_some_and(|size| size != spec.size)
+    {
+        bail!("厂商驱动响应大小或编码不符")
+    }
+    let content_type = response
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if content_type.contains("html")
+        || content_type.contains("xml")
+        || content_type.contains("json")
+        || (content_type.starts_with("text/")
+            && !(matches!(spec.url, INCEPTOR_URL | QUARK_URL)
+                && content_type.split(';').next() == Some("text/plain")))
+    {
+        bail!("厂商下载返回错误网页而不是固定驱动原件")
+    }
+    let mut file = fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .open(path)?;
     let mut received = 0u64;
-    while let Some(chunk) = tokio::time::timeout(Duration::from_secs(15), response.chunk()).await.context("厂商驱动响应读取超时")?.map_err(reqwest::Error::without_url)? {
-        received = received.checked_add(chunk.len() as u64).ok_or_else(|| anyhow!("厂商下载大小溢出"))?;
-        if received > spec.size { bail!("厂商驱动超过固定大小") }
+    while let Some(chunk) = tokio::time::timeout(Duration::from_secs(15), response.chunk())
+        .await
+        .context("厂商驱动响应读取超时")?
+        .map_err(reqwest::Error::without_url)?
+    {
+        received = received
+            .checked_add(chunk.len() as u64)
+            .ok_or_else(|| anyhow!("厂商下载大小溢出"))?;
+        if received > spec.size {
+            bail!("厂商驱动超过固定大小")
+        }
         file.write_all(&chunk)?;
     }
-    file.flush()?; drop(file);
+    file.flush()?;
+    drop(file);
     check_asset(path, spec)
 }
 fn read_archive(archive: &Path, v: &Vendor) -> Result<(Vec<u8>, Vec<u8>)> {
     check_asset(archive, &archive_spec())?;
     let mut zip = zip::ZipArchive::new(fs::File::open(archive)?)?;
-    if zip.len() != 3 { bail!("GBase 官方 ZIP 条目数不符") }
-    let mut names = HashSet::new(); let mut driver = None; let mut readme = None;
+    if zip.len() != 3 {
+        bail!("GBase 官方 ZIP 条目数不符")
+    }
+    let mut names = HashSet::new();
+    let mut driver = None;
+    let mut readme = None;
     for index in 0..zip.len() {
         let mut entry = zip.by_index(index)?;
         let name = entry.name().to_string();
-        if entry.enclosed_name().is_none() || !safe_relative(name.trim_end_matches('/')) || !names.insert(name.clone())
-            || entry.unix_mode().is_some_and(|mode| mode & 0o170000 == 0o120000) { bail!("GBase ZIP 含不安全或重复条目") }
+        if entry.enclosed_name().is_none()
+            || !safe_relative(name.trim_end_matches('/'))
+            || !names.insert(name.clone())
+            || entry
+                .unix_mode()
+                .is_some_and(|mode| mode & 0o170000 == 0o120000)
+        {
+            bail!("GBase ZIP 含不安全或重复条目")
+        }
         match name.as_str() {
-            GBASE_ROOT if entry.is_dir() && entry.size() == 0 => {},
+            GBASE_ROOT if entry.is_dir() && entry.size() == 0 => {}
             GBASE_INNER | GBASE_README if !entry.is_dir() => {
-                let size = if name == GBASE_INNER { v.jar.size } else { READ_ME.size };
-                if entry.size() != size { bail!("GBase ZIP 组件大小不符") }
-                let mut bytes = Vec::new(); entry.by_ref().take(size + 1).read_to_end(&mut bytes)?; // read EOF validates CRC
-                if bytes.len() as u64 != size { bail!("GBase ZIP 组件被截断") }
-                if name == GBASE_INNER { driver = Some(bytes); } else { readme = Some(bytes); }
-            },
+                let size = if name == GBASE_INNER {
+                    v.jar.size
+                } else {
+                    READ_ME.size
+                };
+                if entry.size() != size {
+                    bail!("GBase ZIP 组件大小不符")
+                }
+                let mut bytes = Vec::new();
+                entry.by_ref().take(size + 1).read_to_end(&mut bytes)?; // read EOF validates CRC
+                if bytes.len() as u64 != size {
+                    bail!("GBase ZIP 组件被截断")
+                }
+                if name == GBASE_INNER {
+                    driver = Some(bytes);
+                } else {
+                    readme = Some(bytes);
+                }
+            }
             _ => bail!("GBase ZIP 包含未核验组件"),
         }
     }
-    Ok((driver.ok_or_else(|| anyhow!("GBase ZIP 缺 JAR"))?, readme.ok_or_else(|| anyhow!("GBase ZIP 缺原始 readme"))?))
+    Ok((
+        driver.ok_or_else(|| anyhow!("GBase ZIP 缺 JAR"))?,
+        readme.ok_or_else(|| anyhow!("GBase ZIP 缺原始 readme"))?,
+    ))
 }
 pub(super) fn verify(dir: &Path, v: &Vendor) -> Result<()> {
     if v.kind == "gbase" {
         let (driver, readme) = read_archive(&dir.join("official.zip"), v)?;
         check_asset(&dir.join("release-readme.txt"), &READ_ME)?;
-        if driver != fs::read(dir.join("driver.jar"))? || readme != fs::read(dir.join("release-readme.txt"))? { bail!("GBase 提取文件与官网原 ZIP 不一致") }
+        if driver != fs::read(dir.join("driver.jar"))?
+            || readme != fs::read(dir.join("release-readme.txt"))?
+        {
+            bail!("GBase 提取文件与官网原 ZIP 不一致")
+        }
     }
     Ok(())
 }
@@ -118,36 +225,95 @@ pub(super) async fn download(v: &Vendor, dir: &Path) -> Result<bool> {
         "gbase" => {
             fetch(&archive_spec(), &dir.join("official.zip")).await?;
             let (driver, readme) = read_archive(&dir.join("official.zip"), v)?;
-            fs::write(dir.join("driver.jar"), driver)?; fs::write(dir.join("release-readme.txt"), readme)?;
-            check_asset(&dir.join("driver.jar"), &v.jar)?; check_asset(&dir.join("release-readme.txt"), &READ_ME)?;
-        },
+            fs::write(dir.join("driver.jar"), driver)?;
+            fs::write(dir.join("release-readme.txt"), readme)?;
+            check_asset(&dir.join("driver.jar"), &v.jar)?;
+            check_asset(&dir.join("release-readme.txt"), &READ_ME)?;
+        }
         "inceptor" | "argodb" => fetch(&v.jar, &dir.join("driver.jar")).await?,
         _ => return Ok(false),
     }
     Ok(true)
 }
-pub(super) fn connection_url(req: &ConnectionRequest, kind: &str, pairs: &[(String, String)]) -> Result<String> {
-    if kind == "argodb" && (!req.user.is_empty() || !req.password.is_empty()) { bail!("ArgoDB 托管 auth=noSasl 连接应清空用户名和密码；LDAP/NONE/Kerberos 请显式配置自定义 JDBC，不能静默丢弃凭据") }
-    if matches!(tls_mode(pairs)?, Some(TlsMode::Require | TlsMode::VerifyCa | TlsMode::VerifyFull)) { bail!("此厂商托管连接未核验 TLS，不会降级明文；请显式配置自定义 JDBC") }
-    if pairs.iter().any(|(key, _)| !["ssl", "tls", "sslmode", "ssl-mode", "ssl_verify"].contains(&key.as_str())) { bail!("此厂商扩展认证或命名空间属性请显式配置完整自定义 JDBC") }
+pub(super) fn connection_url(
+    req: &ConnectionRequest,
+    kind: &str,
+    pairs: &[(String, String)],
+) -> Result<String> {
+    if kind == "argodb" && (!req.user.is_empty() || !req.password.is_empty()) {
+        bail!("ArgoDB 托管 auth=noSasl 连接应清空用户名和密码；LDAP/NONE/Kerberos 请显式配置自定义 JDBC，不能静默丢弃凭据")
+    }
+    if matches!(
+        tls_mode(pairs)?,
+        Some(TlsMode::Require | TlsMode::VerifyCa | TlsMode::VerifyFull)
+    ) {
+        bail!("此厂商托管连接未核验 TLS，不会降级明文；请显式配置自定义 JDBC")
+    }
+    if pairs.iter().any(|(key, _)| {
+        !["ssl", "tls", "sslmode", "ssl-mode", "ssl_verify"].contains(&key.as_str())
+    }) {
+        bail!("此厂商扩展认证或命名空间属性请显式配置完整自定义 JDBC")
+    }
     let default = if kind == "gbase" { 5258 } else { 10000 };
-    let database = if req.database.trim().is_empty() { if kind == "gbase" { "test" } else { "default" } } else { plain_name(req.database.trim(), "厂商数据库名")? };
+    let database = if req.database.trim().is_empty() {
+        if kind == "gbase" {
+            "test"
+        } else {
+            "default"
+        }
+    } else {
+        plain_name(req.database.trim(), "厂商数据库名")?
+    };
     let authority = server_authority(req, default)?;
     if kind == "gbase" {
-        Ok(format!("jdbc:gbase://{authority}/{database}?useSSL=false&connectTimeout={0}&socketTimeout={0}", req.timeout_secs.clamp(1, 300) * 1000))
-    } else { let prefix=if kind=="argodb"{"transwarp2"}else{"inceptor2"}; Ok(format!("jdbc:{prefix}://{authority}/{database};auth=noSasl")) }
+        Ok(format!(
+            "jdbc:gbase://{authority}/{database}?useSSL=false&connectTimeout={0}&socketTimeout={0}",
+            req.timeout_secs.clamp(1, 300) * 1000
+        ))
+    } else {
+        let prefix = if kind == "argodb" {
+            "transwarp2"
+        } else {
+            "inceptor2"
+        };
+        Ok(format!(
+            "jdbc:{prefix}://{authority}/{database};auth=noSasl"
+        ))
+    }
 }
 #[cfg(test)]
 mod tests {
     use super::*;
     #[test]
     fn public_vendor_sources_are_exact_assets_not_new_trusted_origins() {
-        assert!(admitted(&archive_spec())); assert!(admitted(&vendor("inceptor").unwrap().jar));
-        for spec in [spec(GBASE_URL, 813_042, archive_spec().sha256), spec(INCEPTOR_URL, 10_719_927, archive_spec().sha256), spec("https://g1.cdn.gbase.cn/other.jar", 813_043, archive_spec().sha256)] { assert!(!admitted(&spec)); }
-        for url in [GBASE_URL, INCEPTOR_URL] { assert!(!super::super::super::trusted_url(&reqwest::Url::parse(url).unwrap()), "do not widen general downloader's allowlist"); }
+        assert!(admitted(&archive_spec()));
+        assert!(admitted(&vendor("inceptor").unwrap().jar));
+        for spec in [
+            spec(GBASE_URL, 813_042, archive_spec().sha256),
+            spec(INCEPTOR_URL, 10_719_927, archive_spec().sha256),
+            spec(
+                "https://g1.cdn.gbase.cn/other.jar",
+                813_043,
+                archive_spec().sha256,
+            ),
+        ] {
+            assert!(!admitted(&spec));
+        }
+        for url in [GBASE_URL, INCEPTOR_URL] {
+            assert!(
+                !super::super::super::trusted_url(&reqwest::Url::parse(url).unwrap()),
+                "do not widen general downloader's allowlist"
+            );
+        }
         assert!(admitted(&vendor("argodb").unwrap().jar));
-        assert_ne!(vendor("argodb").unwrap().jar.sha256, vendor("inceptor").unwrap().jar.sha256);
-        assert_eq!(vendor("argodb").unwrap().class, "io.transwarp.jdbc.QuarkDriver");
+        assert_ne!(
+            vendor("argodb").unwrap().jar.sha256,
+            vendor("inceptor").unwrap().jar.sha256
+        );
+        assert_eq!(
+            vendor("argodb").unwrap().class,
+            "io.transwarp.jdbc.QuarkDriver"
+        );
         assert!(vendor("gbase8s").is_none());
     }
 }

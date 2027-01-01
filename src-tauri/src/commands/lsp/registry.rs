@@ -39,7 +39,13 @@ pub const LSP_PLUGINS: &[LspPluginSpec] = &[
         short_name: "Java (JDT.LS)",
         version: "1.43.0",
         extensions: &["java"],
-        root_markers: &["pom.xml", "build.gradle", "build.gradle.kts", "settings.gradle", ".git"],
+        root_markers: &[
+            "pom.xml",
+            "build.gradle",
+            "build.gradle.kts",
+            "settings.gradle",
+            ".git",
+        ],
         language_id_default: "java",
         supports_implementation: true,
         supports_decompile: true,
@@ -81,7 +87,13 @@ pub const LSP_PLUGINS: &[LspPluginSpec] = &[
         short_name: "Python (basedpyright)",
         version: "1.23.1",
         extensions: &["py", "pyi"],
-        root_markers: &["pyproject.toml", "pyrightconfig.json", "setup.cfg", "requirements.txt", ".git"],
+        root_markers: &[
+            "pyproject.toml",
+            "pyrightconfig.json",
+            "setup.cfg",
+            "requirements.txt",
+            ".git",
+        ],
         language_id_default: "python",
         supports_implementation: true,
         supports_decompile: false,
@@ -109,7 +121,12 @@ pub const LSP_PLUGINS: &[LspPluginSpec] = &[
         short_name: "C / C++ (clangd)",
         version: "19.1.6",
         extensions: &["c", "h", "cpp", "cc", "cxx", "hpp", "hh", "hxx"],
-        root_markers: &["compile_commands.json", "CMakeLists.txt", "Makefile", ".git"],
+        root_markers: &[
+            "compile_commands.json",
+            "CMakeLists.txt",
+            "Makefile",
+            ".git",
+        ],
         language_id_default: "c",
         supports_implementation: true,
         supports_decompile: false,
@@ -193,18 +210,21 @@ pub fn workspace_settings(
 ) -> serde_json::Value {
     match plugin_id {
         "lsp-java" => {
-            let user_settings = ctx
-                .maven_user_settings
-                .as_ref()
-                .map(|p| super::external::strip_windows_verbatim(p).to_string_lossy().to_string());
-            let global_settings = ctx
-                .maven_global_settings
-                .as_ref()
-                .map(|p| super::external::strip_windows_verbatim(p).to_string_lossy().to_string());
-            let gradle_home = ctx
-                .gradle_user_home
-                .as_ref()
-                .map(|p| super::external::strip_windows_verbatim(p).to_string_lossy().to_string());
+            let user_settings = ctx.maven_user_settings.as_ref().map(|p| {
+                super::external::strip_windows_verbatim(p)
+                    .to_string_lossy()
+                    .to_string()
+            });
+            let global_settings = ctx.maven_global_settings.as_ref().map(|p| {
+                super::external::strip_windows_verbatim(p)
+                    .to_string_lossy()
+                    .to_string()
+            });
+            let gradle_home = ctx.gradle_user_home.as_ref().map(|p| {
+                super::external::strip_windows_verbatim(p)
+                    .to_string_lossy()
+                    .to_string()
+            });
 
             let mut maven_cfg = serde_json::Map::new();
             if let Some(us) = user_settings {
@@ -350,9 +370,15 @@ mod tests {
     #[test]
     fn maps_all_required_common_languages() {
         assert_eq!(spec_for_path("src/Pay.java").unwrap().id, "lsp-java");
-        assert_eq!(spec_for_path("jdt://contents/a.jar/Foo.class").unwrap().id, "lsp-java");
+        assert_eq!(
+            spec_for_path("jdt://contents/a.jar/Foo.class").unwrap().id,
+            "lsp-java"
+        );
         assert_eq!(spec_for_path("Order.cs").unwrap().id, "lsp-dotnet");
-        assert_eq!(spec_for_path("csharp-meta://System.String").unwrap().id, "lsp-dotnet");
+        assert_eq!(
+            spec_for_path("csharp-meta://System.String").unwrap().id,
+            "lsp-dotnet"
+        );
         assert_eq!(spec_for_path("worker.py").unwrap().id, "lsp-python");
         assert_eq!(spec_for_path("app.ts").unwrap().id, "lsp-web-ts");
         assert_eq!(spec_for_path("app.js").unwrap().id, "lsp-web-ts");
@@ -374,7 +400,10 @@ mod tests {
         assert_eq!(extension_of(slash_verbatim), "py");
         assert_eq!(spec_for_path(slash_verbatim).unwrap().id, "lsp-python");
         // URI 查询串仍需处理（jdt:// 虚拟文档与 file:// 查询参数）。
-        assert_eq!(extension_of("jdt://contents/a.jar/Foo.class?=project=/D:/repo/x.jar"), "class");
+        assert_eq!(
+            extension_of("jdt://contents/a.jar/Foo.class?=project=/D:/repo/x.jar"),
+            "class"
+        );
         assert_eq!(extension_of("file:///D:/work/demo/Main.java?rev=1"), "java");
     }
 
@@ -390,8 +419,14 @@ mod tests {
         };
         let opts = initialization_options("lsp-java", Path::new("."), &ctx);
         assert_eq!(opts["settings"]["java"]["autobuild"]["enabled"], true);
-        assert_eq!(opts["settings"]["java"]["import"]["maven"]["offline"]["enabled"], true);
-        assert_eq!(opts["settings"]["java"]["import"]["gradle"]["wrapper"]["enabled"], false);
+        assert_eq!(
+            opts["settings"]["java"]["import"]["maven"]["offline"]["enabled"],
+            true
+        );
+        assert_eq!(
+            opts["settings"]["java"]["import"]["gradle"]["wrapper"]["enabled"],
+            false
+        );
         assert_eq!(opts["settings"]["java"]["maven"]["downloadSources"], false);
         assert_eq!(
             opts["settings"]["java"]["configuration"]["maven"]["userSettings"],

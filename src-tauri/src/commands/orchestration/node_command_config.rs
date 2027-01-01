@@ -2,9 +2,9 @@
 //! This is not a chat grant, installation auto-discovery/registration, or a shell
 //! launch path. UI commands never write a node's selected values implicitly.
 use crate::commands::{execution::delivery::verifier, orchestration as orch};
-use rusqlite::Connection;
 #[cfg(test)]
 use rusqlite::params;
+use rusqlite::Connection;
 use serde_json::{json, Value};
 use std::{
     collections::BTreeSet,

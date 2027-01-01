@@ -1139,10 +1139,16 @@ fn validate_row_edits(edits: &[DatabaseRowEdit]) -> Result<(), String> {
             || edit.key_columns.len() != edit.key_values.len()
             || edit.key_columns.len() > 64
         {
-            return Err(format!("第 {} 项更新无效：需要主键列/值与要设置的列", index + 1));
+            return Err(format!(
+                "第 {} 项更新无效：需要主键列/值与要设置的列",
+                index + 1
+            ));
         }
         if identifier_problem(&edit.set_column)
-            || edit.key_columns.iter().any(|column| identifier_problem(column))
+            || edit
+                .key_columns
+                .iter()
+                .any(|column| identifier_problem(column))
         {
             return Err(format!("第 {} 项更新的列名无效", index + 1));
         }
@@ -1150,7 +1156,10 @@ fn validate_row_edits(edits: &[DatabaseRowEdit]) -> Result<(), String> {
             .set_value
             .as_ref()
             .is_some_and(|value| value.len() > MAX_QUERY_BYTES)
-            || edit.key_values.iter().any(|value| value.len() > MAX_QUERY_BYTES)
+            || edit
+                .key_values
+                .iter()
+                .any(|value| value.len() > MAX_QUERY_BYTES)
         {
             return Err(format!("第 {} 项更新的值超出 1 MB 限制", index + 1));
         }
@@ -1956,14 +1965,10 @@ mod tests {
     fn insert_validation_rejects_mismatched_rows_and_duplicate_columns() {
         let columns = vec!["id".to_string(), "name".to_string()];
         assert!(validate_insert_rows(&columns, &[vec![Some("1".into())]]).is_err());
-        assert!(validate_insert_rows(
-            &columns,
-            &[vec![Some("1".into()), Some("x".into())]]
-        )
-        .is_ok());
         assert!(
-            validate_insert_rows(&["id".into(), "id".into()], &[vec![None, None]]).is_err()
+            validate_insert_rows(&columns, &[vec![Some("1".into()), Some("x".into())]]).is_ok()
         );
+        assert!(validate_insert_rows(&["id".into(), "id".into()], &[vec![None, None]]).is_err());
         assert!(validate_insert_rows(&[], &[vec![]]).is_err());
         assert!(validate_insert_rows(&columns, &[]).is_err());
         assert!(validate_insert_rows(&["bad\nname".into()], &[vec![None]]).is_err());

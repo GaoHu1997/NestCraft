@@ -41,10 +41,10 @@ pub mod tools;
 #[path = "kb_transfers.rs"]
 pub mod transfers;
 // CR-137 / CR-169：知识卡片层与隐藏多格式 Markdown 中转层
-#[path = "kb_ai_markdown.rs"]
-pub(crate) mod ai_markdown;
 #[path = "kb_ai.rs"]
 pub mod ai;
+#[path = "kb_ai_markdown.rs"]
+pub(crate) mod ai_markdown;
 #[path = "kb_cards.rs"]
 pub mod cards;
 #[path = "kb_edit.rs"]
@@ -2649,7 +2649,13 @@ mod tests {
                  INSERT INTO kb_snap_generation VALUES(7,'kb','active');",
             )
             .unwrap();
-        let note = saved_note(&f.conn, "kb", "doc.md", "# 标题\n\n保存后的新正文".into(), None);
+        let note = saved_note(
+            &f.conn,
+            "kb",
+            "doc.md",
+            "# 标题\n\n保存后的新正文".into(),
+            None,
+        );
         assert!(note.index_error.is_none());
         let (active, epoch, fence): (Option<i64>, i64, i64) = f
             .conn
@@ -2664,9 +2670,11 @@ mod tests {
         assert_eq!(fence, 5);
         let state: String = f
             .conn
-            .query_row("SELECT state FROM kb_snap_generation WHERE id=7", [], |row| {
-                row.get(0)
-            })
+            .query_row(
+                "SELECT state FROM kb_snap_generation WHERE id=7",
+                [],
+                |row| row.get(0),
+            )
             .unwrap();
         assert_eq!(state, "retired");
     }

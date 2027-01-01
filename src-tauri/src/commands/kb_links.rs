@@ -583,7 +583,10 @@ fn links_table_ready(conn: &rusqlite::Connection) -> bool {
 }
 
 #[tauri::command]
-pub async fn kb_links_backlinks(library_id: String, note_id: String) -> Result<Vec<Backlink>, String> {
+pub async fn kb_links_backlinks(
+    library_id: String,
+    note_id: String,
+) -> Result<Vec<Backlink>, String> {
     tauri::async_runtime::spawn_blocking(move || {
         if let Ok(Some(res)) = crate::db::with_read_conn(|conn| {
             if links_table_ready(conn) {
@@ -603,7 +606,10 @@ pub async fn kb_links_backlinks(library_id: String, note_id: String) -> Result<V
     .map_err(|e| e.to_string())?
 }
 #[tauri::command]
-pub async fn kb_links_outgoing(library_id: String, note_id: String) -> Result<Vec<Outgoing>, String> {
+pub async fn kb_links_outgoing(
+    library_id: String,
+    note_id: String,
+) -> Result<Vec<Outgoing>, String> {
     tauri::async_runtime::spawn_blocking(move || {
         if let Ok(Some(res)) = crate::db::with_read_conn(|conn| {
             if links_table_ready(conn) {

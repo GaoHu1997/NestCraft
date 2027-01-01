@@ -984,7 +984,8 @@ mod tests {
     fn navigation_extracts_ipc_routes_sql_tables_and_http_decorators() {
         let rust_src = "tauri::generate_handler![cmd_one, cmd_two]\nlet app = Router::new().route(\"/api/items\", get(list));\nCREATE TABLE IF NOT EXISTS task_item (id TEXT PRIMARY KEY);\n";
         let web_src = "const router = createBrowserRouter([{ path: '/home' }]);\nconst view = <Route path=\"/detail\" />;\n";
-        let api_src = "@app.post(\"/v1/orders\")\ndef create_order(): pass\n@GetMapping(\"/v1/orders\")\n";
+        let api_src =
+            "@app.post(\"/v1/orders\")\ndef create_order(): pass\n@GetMapping(\"/v1/orders\")\n";
         let (root, _frozen, s) = navigation_fixture(&[
             ("src-tauri/src/lib.rs", rust_src.into()),
             ("src/router.tsx", web_src.into()),

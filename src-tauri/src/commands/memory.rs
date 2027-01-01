@@ -985,7 +985,9 @@ pub fn run_extraction_for_session(session_id: &str) -> Result<MergeReport, Strin
     let guard = crate::db::conn()?;
     let conn = guard.as_ref().ok_or("db not initialized")?;
     // 模型调用期间可能关闭开关：持有同一个 DB 锁重检、提交，禁止检查后解锁再落库。
-    let Some(report) = commit_extraction_for_session(conn, project_id.as_deref(), session_id, &extracted)? else {
+    let Some(report) =
+        commit_extraction_for_session(conn, project_id.as_deref(), session_id, &extracted)?
+    else {
         return Ok(MergeReport::default());
     };
     sync_personal(conn)?;
@@ -1178,13 +1180,19 @@ pub fn move_item_scope(
     memory_store::soft_delete(conn, id)?;
     rebuild_profile(conn, &old_scope)?;
     rebuild_profile(conn, target_scope)?;
-    let latest = memory_store::list(conn, Some(target_scope), Some(&item.kind), Some("active"), 50)?
-        .into_iter()
-        .find(|cand| normalize_for_match(&cand.content) == normalize_for_match(&item.content))
-        .unwrap_or(MemoryItem {
-            scope: target_scope.to_string(),
-            ..item
-        });
+    let latest = memory_store::list(
+        conn,
+        Some(target_scope),
+        Some(&item.kind),
+        Some("active"),
+        50,
+    )?
+    .into_iter()
+    .find(|cand| normalize_for_match(&cand.content) == normalize_for_match(&item.content))
+    .unwrap_or(MemoryItem {
+        scope: target_scope.to_string(),
+        ..item
+    });
     Ok((latest, report))
 }
 
@@ -1268,26 +1276,58 @@ mod scope_fix_tests {
         assert!(injection_enabled(&f.c, "global"));
         assert!(extraction_enabled_for_session(&f.c, "s", "project:p"));
 
-        f.c.execute("INSERT INTO setting_default VALUES('global','memory.extract.enabled','0',1)", []).unwrap();
+        f.c.execute(
+            "INSERT INTO setting_default VALUES('global','memory.extract.enabled','0',1)",
+            [],
+        )
+        .unwrap();
         assert!(!extraction_enabled_for_session(&f.c, "s", "project:p"));
-        f.c.execute("UPDATE setting_default SET value='1' WHERE key='memory.extract.enabled'", []).unwrap();
-        f.c.execute("INSERT INTO setting_default VALUES('global','memory.inject.enabled','false',1)", []).unwrap();
+        f.c.execute(
+            "UPDATE setting_default SET value='1' WHERE key='memory.extract.enabled'",
+            [],
+        )
+        .unwrap();
+        f.c.execute(
+            "INSERT INTO setting_default VALUES('global','memory.inject.enabled','false',1)",
+            [],
+        )
+        .unwrap();
         assert!(!extraction_enabled_for_session(&f.c, "s", "project:p"));
-        assert!(extraction_enabled(&f.c), "memory.extract.enabled remains independent");
+        assert!(
+            extraction_enabled(&f.c),
+            "memory.extract.enabled remains independent"
+        );
 
-        assert!(commit_extraction_for_session(&f.c, Some("p"), "s", &extracted)
+        assert!(
+            commit_extraction_for_session(&f.c, Some("p"), "s", &extracted)
+                .unwrap()
+                .is_none()
+        );
+        assert!(memory_store::list(&f.c, Some("session:s"), None, None, 10)
             .unwrap()
-            .is_none());
-        assert!(memory_store::list(&f.c, Some("session:s"), None, None, 10).unwrap().is_empty());
-        assert!(memory_store::list(&f.c, Some("project:p"), None, None, 10).unwrap().is_empty());
-        assert!(memory_store::list(&f.c, Some("global"), None, None, 10).unwrap().is_empty());
+            .is_empty());
+        assert!(memory_store::list(&f.c, Some("project:p"), None, None, 10)
+            .unwrap()
+            .is_empty());
+        assert!(memory_store::list(&f.c, Some("global"), None, None, 10)
+            .unwrap()
+            .is_empty());
 
-        f.c.execute("UPDATE setting_default SET value='true' WHERE key='memory.inject.enabled'", []).unwrap();
+        f.c.execute(
+            "UPDATE setting_default SET value='true' WHERE key='memory.inject.enabled'",
+            [],
+        )
+        .unwrap();
         let report = commit_extraction_for_session(&f.c, Some("p"), "s", &extracted)
             .unwrap()
             .expect("restoring injection re-enables extraction commits");
         assert_eq!(report.added, 1);
-        assert_eq!(memory_store::list(&f.c, Some("session:s"), None, None, 10).unwrap().len(), 1);
+        assert_eq!(
+            memory_store::list(&f.c, Some("session:s"), None, None, 10)
+                .unwrap()
+                .len(),
+            1
+        );
     }
 
     struct Fixture {
@@ -1550,7 +1590,9 @@ mod scope_fix_tests {
             ]"#,
         );
         assert_eq!(items.len(), 5);
-        let report = merge_routed_with_session(&f.c, Some("proj-a"), Some("sess-1"), &items, Some("sess-1")).unwrap();
+        let report =
+            merge_routed_with_session(&f.c, Some("proj-a"), Some("sess-1"), &items, Some("sess-1"))
+                .unwrap();
         assert_eq!(report.added, 5);
 
         // 全局个人记忆：仅高重要度(>=3)且own信任的真正个人偏好进入 global，其余低重要度/external 自动降级到 session:sess-1
@@ -1558,39 +1600,67 @@ mod scope_fix_tests {
         assert_eq!(globals.len(), 1);
         assert!(globals[0].content.contains("TypeScript"));
 
-        let projects = memory_store::list(&f.c, Some("project:proj-a"), None, Some("active"), 50).unwrap();
+        let projects =
+            memory_store::list(&f.c, Some("project:proj-a"), None, Some("active"), 50).unwrap();
         assert_eq!(projects.len(), 1);
         assert!(projects[0].content.contains("rusqlite"));
 
-        let sessions = memory_store::list(&f.c, Some("session:sess-1"), None, Some("active"), 50).unwrap();
+        let sessions =
+            memory_store::list(&f.c, Some("session:sess-1"), None, Some("active"), 50).unwrap();
         assert_eq!(sessions.len(), 3);
 
         // 同步到个人知识库：只有 global 的 1 条记忆 + 1 份个人画像写入 Markdown，session 与 project 均不得泄露进知识库
         assert_eq!(f.sync_with(sync_personal_metadata_at), 2);
         let kb_dir = f.root.join("knowledge/memory/记忆");
-        let files: Vec<_> = std::fs::read_dir(&kb_dir).unwrap().filter_map(Result::ok).collect();
+        let files: Vec<_> = std::fs::read_dir(&kb_dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .collect();
         assert_eq!(files.len(), 1);
         let md = std::fs::read_to_string(files[0].path()).unwrap();
         assert!(md.contains("TypeScript"));
         assert!(!md.contains("502") && !md.contains("rusqlite"));
 
         // 将会话临时记忆提炼晋升到项目记忆，再晋升到全局个人记忆
-        let scratch_id = sessions.iter().find(|i| i.content.contains("502")).unwrap().id.clone();
+        let scratch_id = sessions
+            .iter()
+            .find(|i| i.content.contains("502"))
+            .unwrap()
+            .id
+            .clone();
         let (promoted_proj, _) = move_item_scope(&f.c, &scratch_id, "project:proj-a").unwrap();
         assert_eq!(promoted_proj.scope, "project:proj-a");
         assert_eq!(
-            memory_store::list(&f.c, Some("session:sess-1"), None, Some("active"), 50).unwrap().len(),
+            memory_store::list(&f.c, Some("session:sess-1"), None, Some("active"), 50)
+                .unwrap()
+                .len(),
             2
         );
         assert_eq!(
-            memory_store::list(&f.c, Some("project:proj-a"), None, Some("active"), 50).unwrap().len(),
+            memory_store::list(&f.c, Some("project:proj-a"), None, Some("active"), 50)
+                .unwrap()
+                .len(),
             2
         );
 
         // 一键清理会话临时记忆不影响项目记忆与全局个人记忆
         memory_store::delete_by_scope(&f.c, "session:sess-1", true).unwrap();
-        assert!(memory_store::list(&f.c, Some("session:sess-1"), None, Some("active"), 50).unwrap().is_empty());
-        assert_eq!(memory_store::list(&f.c, Some("project:proj-a"), None, Some("active"), 50).unwrap().len(), 2);
-        assert_eq!(memory_store::list(&f.c, Some("global"), None, Some("active"), 50).unwrap().len(), 1);
+        assert!(
+            memory_store::list(&f.c, Some("session:sess-1"), None, Some("active"), 50)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            memory_store::list(&f.c, Some("project:proj-a"), None, Some("active"), 50)
+                .unwrap()
+                .len(),
+            2
+        );
+        assert_eq!(
+            memory_store::list(&f.c, Some("global"), None, Some("active"), 50)
+                .unwrap()
+                .len(),
+            1
+        );
     }
 }

@@ -1,8 +1,8 @@
 //! CR-200：项目新会话草稿存储、首条消息提升与旧空白会话备份迁移测试。
 //! 仅内存 SQLite / 临时目录夹具，不访问真实用户数据库。
 
-use super::*;
 use super::cr200::{self, NewSessionDraft, PromoteDraftOptions};
+use super::*;
 
 fn fixture() -> rusqlite::Connection {
     let conn = super::tests::page_conn();
@@ -77,7 +77,13 @@ fn cr200_draft_roundtrip_revision_cas_and_blank_clear() {
     let mut stale = loaded.clone();
     stale.text = "旧窗口写入".into();
     assert!(cr200::save_project_draft(&conn, "p1", stale, Some(loaded.revision - 1)).is_err());
-    assert_eq!(cr200::read_project_draft(&conn, "p1").unwrap().unwrap().text, "未发送正文");
+    assert_eq!(
+        cr200::read_project_draft(&conn, "p1")
+            .unwrap()
+            .unwrap()
+            .text,
+        "未发送正文"
+    );
     // 正确版本可更新。
     let mut next = loaded.clone();
     next.text = "更新后的正文".into();
@@ -156,7 +162,19 @@ fn cr200_promote_creates_one_session_consumes_draft_and_uses_saved_config() {
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?, row.get(6)?, row.get(7)?)),
         )
         .unwrap();
-    assert_eq!(session, ("新会话".into(), Some("p1".into()), String::new(), Some("p".into()), Some("fixture-model".into()), Some("medium".into()), Some("platform".into()), "platform:limited".into()));
+    assert_eq!(
+        session,
+        (
+            "新会话".into(),
+            Some("p1".into()),
+            String::new(),
+            Some("p".into()),
+            Some("fixture-model".into()),
+            Some("medium".into()),
+            Some("platform".into()),
+            "platform:limited".into()
+        )
+    );
     assert_eq!(session_count(&conn), 1);
     assert!(cr200::read_project_draft(&conn, "p1").unwrap().is_none());
     // 第二次提升（同 revision）失败且不再创建会话。
@@ -226,7 +244,13 @@ fn cr200_promote_conflict_leaves_draft_and_creates_no_session() {
     .unwrap_err();
     assert!(error.contains("new_draft_conflict"), "{error}");
     assert_eq!(session_count(&conn), 0);
-    assert_eq!(cr200::read_project_draft(&conn, "p1").unwrap().unwrap().text, "并发草稿");
+    assert_eq!(
+        cr200::read_project_draft(&conn, "p1")
+            .unwrap()
+            .unwrap()
+            .text,
+        "并发草稿"
+    );
 }
 
 #[test]
@@ -234,13 +258,20 @@ fn cr200_promote_two_concurrent_revisions_only_one_wins() {
     let file = std::env::temp_dir().join(format!("cr200-{}.db", uuid::Uuid::new_v4()));
     {
         let source = fixture();
-        cr200::save_project_draft(&source, "p1", draft("并发提升"), None).unwrap().unwrap();
-        source.execute("VACUUM INTO ?1", [file.to_string_lossy().as_ref()]).unwrap();
+        cr200::save_project_draft(&source, "p1", draft("并发提升"), None)
+            .unwrap()
+            .unwrap();
+        source
+            .execute("VACUUM INTO ?1", [file.to_string_lossy().as_ref()])
+            .unwrap();
     }
     // 读取当前 revision 后，两个连接都尝试提升同一版本；只允许一个成功。
     let revision: i64 = {
         let c = rusqlite::Connection::open(&file).unwrap();
-        cr200::read_project_draft(&c, "p1").unwrap().unwrap().revision
+        cr200::read_project_draft(&c, "p1")
+            .unwrap()
+            .unwrap()
+            .revision
     };
     let workers: Vec<_> = (0..4)
         .map(|_| {
@@ -263,11 +294,17 @@ fn cr200_promote_two_concurrent_revisions_only_one_wins() {
             })
         })
         .collect();
-    let wins = workers.into_iter().map(|w| w.join().unwrap()).filter(|ok| *ok).count();
+    let wins = workers
+        .into_iter()
+        .map(|w| w.join().unwrap())
+        .filter(|ok| *ok)
+        .count();
     assert_eq!(wins, 1);
     let c = rusqlite::Connection::open(&file).unwrap();
     assert_eq!(
-        c.query_row("SELECT COUNT(*) FROM session", [], |row| row.get::<_, i64>(0)).unwrap(),
+        c.query_row("SELECT COUNT(*) FROM session", [], |row| row
+            .get::<_, i64>(0))
+            .unwrap(),
         1
     );
     assert!(cr200::read_project_draft(&c, "p1").unwrap().is_none());
@@ -289,12 +326,21 @@ fn cr200_migration_cleans_blank_migrates_latest_draft_backs_up_and_is_idempotent
     seed_old(&conn, "keep-msg", Some("p1"), "新会话", "", 30);
     conn.execute("INSERT INTO message(id,sessionId,role,content,createdAt) VALUES('m1','keep-msg','user','hi',30)", []).unwrap();
     seed_old(&conn, "keep-exec", Some("p1"), "执行 FEAT-001", "", 31);
-    conn.execute("UPDATE session SET sessionRole='executor',featureId='FEAT-001' WHERE id='keep-exec'", []).unwrap();
+    conn.execute(
+        "UPDATE session SET sessionRole='executor',featureId='FEAT-001' WHERE id='keep-exec'",
+        [],
+    )
+    .unwrap();
     seed_old(&conn, "keep-title", Some("p1"), "用户命名空会话", "", 32);
     seed_old(&conn, "keep-pin", Some("p1"), "新会话", "", 33);
-    conn.execute("UPDATE session SET pinnedAt=99 WHERE id='keep-pin'", []).unwrap();
+    conn.execute("UPDATE session SET pinnedAt=99 WHERE id='keep-pin'", [])
+        .unwrap();
     seed_old(&conn, "keep-server", Some("p1"), "新会话", "", 34);
-    conn.execute("UPDATE session SET serverId='host1' WHERE id='keep-server'", []).unwrap();
+    conn.execute(
+        "UPDATE session SET serverId='host1' WHERE id='keep-server'",
+        [],
+    )
+    .unwrap();
     seed_old(&conn, "p2-blank", Some("p2"), "新会话", "", 40);
 
     let (removed_blank, migrated_draft, skipped, backup) =
@@ -313,7 +359,16 @@ fn cr200_migration_cleans_blank_migrates_latest_draft_backs_up_and_is_idempotent
         .unwrap()
         .map(|item| item.unwrap())
         .collect();
-    assert_eq!(ids, vec!["keep-exec", "keep-msg", "keep-pin", "keep-server", "keep-title"]);
+    assert_eq!(
+        ids,
+        vec![
+            "keep-exec",
+            "keep-msg",
+            "keep-pin",
+            "keep-server",
+            "keep-title"
+        ]
+    );
     // p1 最新带草稿旧会话迁移为项目草稿；p2 无草稿；内容可恢复。
     let p1_draft = cr200::read_project_draft(&conn, "p1").unwrap().unwrap();
     assert_eq!(p1_draft.text, "最新旧草稿");
@@ -376,7 +431,8 @@ fn cr209_v2_migration_cleans_residual_blank_sessions_after_v1_done() {
     seed_old(&conn, "keep-msg", Some("default"), "新会话", "", 12);
     conn.execute("INSERT INTO message(id,sessionId,role,content,createdAt) VALUES('m-keep','keep-msg','user','hi',12)", []).unwrap();
 
-    let (removed_blank, migrated_draft, skipped, backup) = cr200::migrate_cr200(&conn, &dir).unwrap();
+    let (removed_blank, migrated_draft, skipped, backup) =
+        cr200::migrate_cr200(&conn, &dir).unwrap();
     assert_eq!((removed_blank, migrated_draft, skipped), (2, 0, 0));
     let backup = backup.unwrap();
     assert!(backup.exists());

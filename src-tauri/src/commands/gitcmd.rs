@@ -84,7 +84,7 @@ fn split_branch_header(raw: &str) -> (Option<&str>, &str) {
         return (None, raw);
     };
     /* 正常情况下 header 由 NUL 结束（`-z`）；个别版本用换行结束。取两者中更早的那个，
-       避免「换行结束的 header + NUL 结束的条目」被整体当成 header。 */
+    避免「换行结束的 header + NUL 结束的条目」被整体当成 header。 */
     let nul = rest.find('\0');
     let newline = rest.find('\n');
     match (nul, newline) {
@@ -114,7 +114,10 @@ fn parse_branch_header(header: &str) -> (Option<String>, Option<String>, Option<
         return (None, None, None, None);
     }
     let (name_part, track_part) = match header.find(" [") {
-        Some(index) => (&header[..index], Some(header[index + 2..].trim_end_matches(']'))),
+        Some(index) => (
+            &header[..index],
+            Some(header[index + 2..].trim_end_matches(']')),
+        ),
         None => (header, None),
     };
     let (branch, upstream) = match name_part.split_once("...") {
@@ -791,7 +794,12 @@ mod cr163_tests {
     fn parse_header_covers_diverged_no_upstream_and_detached() {
         assert_eq!(
             parse_branch_header("main...origin/main [ahead 2, behind 3]"),
-            (Some("main".into()), Some("origin/main".into()), Some(2), Some(3))
+            (
+                Some("main".into()),
+                Some("origin/main".into()),
+                Some(2),
+                Some(3)
+            )
         );
         assert_eq!(
             parse_branch_header("feature/x"),

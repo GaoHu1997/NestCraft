@@ -53,8 +53,12 @@ impl MockClickHouse {
         listener.set_nonblocking(true).unwrap();
         let addr = listener.local_addr().unwrap();
 
-        let names_line = serde_json::to_string(&columns.iter().map(|s| (*s).to_string()).collect::<Vec<_>>()).unwrap();
-        let types_line = serde_json::to_string(&types.iter().map(|s| (*s).to_string()).collect::<Vec<_>>()).unwrap();
+        let names_line =
+            serde_json::to_string(&columns.iter().map(|s| (*s).to_string()).collect::<Vec<_>>())
+                .unwrap();
+        let types_line =
+            serde_json::to_string(&types.iter().map(|s| (*s).to_string()).collect::<Vec<_>>())
+                .unwrap();
         let describe = format!("{}\n{}\n", names_line, types_line).into_bytes();
         let mut data = describe.clone();
         for row in rows {
@@ -75,7 +79,13 @@ impl MockClickHouse {
                         let _ = socket.set_nonblocking(false);
                         let _ = socket.set_read_timeout(Some(Duration::from_secs(10)));
                         let _ = socket.set_write_timeout(Some(Duration::from_secs(10)));
-                        let _ = handle_connection(&mut socket, &ddl, &describe, &data, thread_requests.as_ref());
+                        let _ = handle_connection(
+                            &mut socket,
+                            &ddl,
+                            &describe,
+                            &data,
+                            thread_requests.as_ref(),
+                        );
                     }
                     Err(ref error) if error.kind() == std::io::ErrorKind::WouldBlock => {
                         std::thread::sleep(Duration::from_millis(2));
@@ -84,7 +94,12 @@ impl MockClickHouse {
                 }
             }
         });
-        Self { addr, stop, handle: Some(handle), requests }
+        Self {
+            addr,
+            stop,
+            handle: Some(handle),
+            requests,
+        }
     }
 
     fn client(&self) -> ClickHouseClient {
@@ -123,7 +138,9 @@ fn find_header_end(buf: &[u8]) -> Option<usize> {
 fn header_value(head: &str, name: &str) -> Option<String> {
     head.lines().skip(1).find_map(|line| {
         let (key, value) = line.split_once(':')?;
-        key.trim().eq_ignore_ascii_case(name).then(|| value.trim().to_string())
+        key.trim()
+            .eq_ignore_ascii_case(name)
+            .then(|| value.trim().to_string())
     })
 }
 
@@ -140,7 +157,10 @@ fn read_request(socket: &mut TcpStream) -> std::io::Result<Option<Vec<u8>>> {
             break position;
         }
         if buf.len() > 1024 * 1024 {
-            return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "请求头过大"));
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "请求头过大",
+            ));
         }
     };
     let head = String::from_utf8_lossy(&buf[..header_end]).to_string();
@@ -169,7 +189,11 @@ fn response_for(sql: &str, ddl: &str, describe: &[u8], data: &[u8]) -> Vec<u8> {
     }
     if upper.starts_with("SELECT") {
         // LIMIT 0 只读列名/类型；其余 SELECT 才是真正读取数据行。
-        return if upper.contains("LIMIT 0") { describe.to_vec() } else { data.to_vec() };
+        return if upper.contains("LIMIT 0") {
+            describe.to_vec()
+        } else {
+            data.to_vec()
+        };
     }
     b"mock: unexpected query\n".to_vec()
 }
@@ -181,7 +205,9 @@ fn handle_connection(
     data: &[u8],
     requests: &Mutex<Vec<String>>,
 ) -> std::io::Result<()> {
-    let Some(body) = read_request(socket)? else { return Ok(()) };
+    let Some(body) = read_request(socket)? else {
+        return Ok(());
+    };
     let body = String::from_utf8_lossy(&body);
     let sql = body.lines().next().unwrap_or("").trim().to_string();
     requests.lock().unwrap().push(sql.clone());
@@ -232,7 +258,8 @@ fn options(file: String, format: &str, limit: Option<u64>) -> ExportOptions {
 
 fn task_options(options: ExportOptions) -> ExportTaskOptions {
     ExportTaskOptions {
-        sql_batch_rows: 0, sql_batch_bytes: 0,
+        sql_batch_rows: 0,
+        sql_batch_bytes: 0,
         options,
         task_id: format!("ch-e2e-{}", uuid::Uuid::new_v4().simple()),
     }
@@ -260,14 +287,21 @@ async fn json_csv_sql_exports_preserve_utf8_and_large_numbers_over_chunked_http(
 
     // JSON：必须读回合法 JSON，换行是真实换行而不是字面量反斜杠 n。
     let json_path = dir.file("events.json");
-    let count = run_export_task(&db, &kind, &task_options(options(json_path.clone(), "json", None)))
-        .await
-        .unwrap();
+    let count = run_export_task(
+        &db,
+        &kind,
+        &task_options(options(json_path.clone(), "json", None)),
+    )
+    .await
+    .unwrap();
     assert_eq!(count, 2);
     let text = std::fs::read_to_string(&json_path).unwrap();
     assert!(text.starts_with("[\n"), "JSON 开头必须是真实换行: {text:?}");
     assert!(text.ends_with("\n]\n"), "JSON 结尾必须是真实换行: {text:?}");
-    assert!(!text.contains("\\n"), "JSON 导出不能把换行写成字面量反斜杠 n: {text:?}");
+    assert!(
+        !text.contains("\\n"),
+        "JSON 导出不能把换行写成字面量反斜杠 n: {text:?}"
+    );
     let value: serde_json::Value = serde_json::from_str(&text).unwrap();
     let rows = value.as_array().unwrap();
     assert_eq!(rows.len(), 2);
@@ -292,9 +326,13 @@ async fn json_csv_sql_exports_preserve_utf8_and_large_numbers_over_chunked_http(
 
     // CSV：NULL 编码为 \N，UTF-8 与 38 位十进制不被截断/舍入。
     let csv_path = dir.file("events.csv");
-    let count = run_export_task(&db, &kind, &task_options(options(csv_path.clone(), "csv", None)))
-        .await
-        .unwrap();
+    let count = run_export_task(
+        &db,
+        &kind,
+        &task_options(options(csv_path.clone(), "csv", None)),
+    )
+    .await
+    .unwrap();
     assert_eq!(count, 2);
     assert_eq!(
         std::fs::read_to_string(&csv_path).unwrap(),
@@ -303,9 +341,13 @@ async fn json_csv_sql_exports_preserve_utf8_and_large_numbers_over_chunked_http(
 
     // SQL：数值保持裸字面量，字符串正确引用，NULL 保持 NULL。
     let sql_path = dir.file("events.sql");
-    let count = run_export_task(&db, &kind, &task_options(options(sql_path.clone(), "sql", None)))
-        .await
-        .unwrap();
+    let count = run_export_task(
+        &db,
+        &kind,
+        &task_options(options(sql_path.clone(), "sql", None)),
+    )
+    .await
+    .unwrap();
     assert_eq!(count, 2);
     let sql = std::fs::read_to_string(&sql_path).unwrap();
     let lines: Vec<&str> = sql.lines().collect();
@@ -324,24 +366,26 @@ async fn json_csv_sql_exports_preserve_utf8_and_large_numbers_over_chunked_http(
 async fn view_sql_and_limit_zero_never_request_data_rows() {
     let dir = TempDir::new();
     let view_ddl = "CREATE MATERIALIZED VIEW default.mv ENGINE = Memory AS SELECT 1 AS id";
-    let mock = MockClickHouse::new(
-        view_ddl,
-        &["id"],
-        &["UInt64"],
-        &[r#"[1]"#.to_string()],
-    );
+    let mock = MockClickHouse::new(view_ddl, &["id"], &["UInt64"], &[r#"[1]"#.to_string()]);
     let db = Db::ClickHouse(mock.client());
     let kind = DbKind::of("clickhouse");
 
     // SQL 导出视图：只输出真实 DDL，不向视图请求数据行。
     let view_path = dir.file("view.sql");
-    let count = run_export_task(&db, &kind, &task_options(options(view_path.clone(), "sql", None)))
-        .await
-        .unwrap();
+    let count = run_export_task(
+        &db,
+        &kind,
+        &task_options(options(view_path.clone(), "sql", None)),
+    )
+    .await
+    .unwrap();
     assert_eq!(count, 0);
     let text = std::fs::read_to_string(&view_path).unwrap();
     assert!(text.contains(view_ddl), "必须保留真实视图定义: {text:?}");
-    assert!(!text.contains("INSERT INTO"), "视图 SQL 不得生成数据 INSERT: {text:?}");
+    assert!(
+        !text.contains("INSERT INTO"),
+        "视图 SQL 不得生成数据 INSERT: {text:?}"
+    );
     assert!(
         mock.requests().iter().all(|sql| !is_data_select(sql)),
         "视图 SQL 导出不得发起数据 SELECT: {:?}",
@@ -350,9 +394,13 @@ async fn view_sql_and_limit_zero_never_request_data_rows() {
 
     // limit 0：建立空文件，但绝不发起数据 SELECT。
     let empty_path = dir.file("empty.json");
-    let count = run_export_task(&db, &kind, &task_options(options(empty_path.clone(), "json", Some(0))))
-        .await
-        .unwrap();
+    let count = run_export_task(
+        &db,
+        &kind,
+        &task_options(options(empty_path.clone(), "json", Some(0))),
+    )
+    .await
+    .unwrap();
     assert_eq!(count, 0);
     assert_eq!(std::fs::read_to_string(&empty_path).unwrap(), "[\n\n]\n");
     let requests = mock.requests();
@@ -381,7 +429,12 @@ async fn oversized_record_fails_without_publishing_or_leaving_temp_files() {
     let kind = DbKind::of("clickhouse");
     let target = dir.file("big.csv");
 
-    let result = run_export_task(&db, &kind, &task_options(options(target.clone(), "csv", None))).await;
+    let result = run_export_task(
+        &db,
+        &kind,
+        &task_options(options(target.clone(), "csv", None)),
+    )
+    .await;
     let error = format!("{}", result.unwrap_err());
     assert!(error.contains("超过上限"), "应因单条记录超限失败: {error}");
     // 必须真的发出了数据 SELECT 并在解析该行时触发上限，而不是元数据阶段提前失败。
@@ -397,5 +450,8 @@ async fn oversized_record_fails_without_publishing_or_leaving_temp_files() {
         .filter_map(|entry| entry.ok())
         .map(|entry| entry.file_name().to_string_lossy().to_string())
         .collect();
-    assert!(leftovers.is_empty(), "失败后不得残留目标或临时文件: {leftovers:?}");
+    assert!(
+        leftovers.is_empty(),
+        "失败后不得残留目标或临时文件: {leftovers:?}"
+    );
 }

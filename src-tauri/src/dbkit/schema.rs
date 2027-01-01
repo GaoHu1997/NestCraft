@@ -7,10 +7,10 @@ use sqlx::mysql::MySqlRow;
 use sqlx::postgres::PgRow;
 use sqlx::{Column, Row, TypeInfo, ValueRef};
 
-use crate::dbkit::db::{quote_ident, qualified, Db};
+use crate::dbkit::db::{qualified, quote_ident, Db};
 use crate::dbkit::models::{
-    ColumnInfo, DbKind, ForeignKeyInfo, IndexInfo, ObjectInfo, ObjectType, PageRequest,
-    PageResult, ResultColumn, RowInsert, RowUpdate, TableSchema, TreeNode,
+    ColumnInfo, DbKind, ForeignKeyInfo, IndexInfo, ObjectInfo, ObjectType, PageRequest, PageResult,
+    ResultColumn, RowInsert, RowUpdate, TableSchema, TreeNode,
 };
 
 /// 从一行中按列名取字符串（元数据专用解码）。
@@ -129,159 +129,161 @@ pub async fn table_option_choices(db: &Db, kind: DbKind) -> Result<TableOptionCh
 pub async fn list_databases(db: &Db, kind: DbKind) -> Result<Vec<(String, String)>> {
     let __sql_history_context = crate::dbkit::sql_history::db_context(db);
     crate::dbkit::sql_history::scope(__sql_history_context, async {
-    if let Db::Http(h) = db {
-        return h.containers().await;
-    }
-    if let Db::Redis(r) = db {
-        return r.databases().await;
-    }
-    if let Db::Mongo(m) = db {
-        return m.databases().await;
-    }
-    if matches!(db, Db::ClickHouse(_) | Db::Odbc(_) | Db::Mssql(_)) {
-        return generic_list_databases(db, &kind).await;
-    }
-    let mut out = Vec::new();
-    match db {
-        Db::Sqlite(_pool) => {
-            // SQLite 单库：固定返回 main（此前误把表/视图当数据库列出）。
-            out.push(("main".to_string(), "main".to_string()));
+        if let Db::Http(h) = db {
+            return h.containers().await;
         }
-        Db::Mysql(pool) => {
-            let rows = crate::dbkit::sql_history::query("SHOW DATABASES").fetch_all(pool).await?;
-            for r in &rows {
-                let name = mysql_get(r, "Database").unwrap_or_default();
-                if !name.is_empty() {
-                    out.push((name.clone(), name));
+        if let Db::Redis(r) = db {
+            return r.databases().await;
+        }
+        if let Db::Mongo(m) = db {
+            return m.databases().await;
+        }
+        if matches!(db, Db::ClickHouse(_) | Db::Odbc(_) | Db::Mssql(_)) {
+            return generic_list_databases(db, &kind).await;
+        }
+        let mut out = Vec::new();
+        match db {
+            Db::Sqlite(_pool) => {
+                // SQLite 单库：固定返回 main（此前误把表/视图当数据库列出）。
+                out.push(("main".to_string(), "main".to_string()));
+            }
+            Db::Mysql(pool) => {
+                let rows = crate::dbkit::sql_history::query("SHOW DATABASES")
+                    .fetch_all(pool)
+                    .await?;
+                for r in &rows {
+                    let name = mysql_get(r, "Database").unwrap_or_default();
+                    if !name.is_empty() {
+                        out.push((name.clone(), name));
+                    }
                 }
             }
-        }
-        Db::Postgres(pool) => {
-            let rows = crate::dbkit::sql_history::query(
-                "SELECT nspname FROM pg_namespace \
+            Db::Postgres(pool) => {
+                let rows = crate::dbkit::sql_history::query(
+                    "SELECT nspname FROM pg_namespace \
                  WHERE nspname NOT LIKE 'pg_%' AND nspname <> 'information_schema' \
                  ORDER BY nspname",
-            )
-            .fetch_all(pool)
-            .await?;
-            for r in &rows {
-                let name = pg_get(r, "nspname").unwrap_or_default();
-                if !name.is_empty() {
-                    out.push((name.clone(), name));
+                )
+                .fetch_all(pool)
+                .await?;
+                for r in &rows {
+                    let name = pg_get(r, "nspname").unwrap_or_default();
+                    if !name.is_empty() {
+                        out.push((name.clone(), name));
+                    }
                 }
             }
+            _ => {}
         }
-        _ => {}
-    }
-    let _ = kind;
-    Ok(out)
-
-    }).await
+        let _ = kind;
+        Ok(out)
+    })
+    .await
 }
 
 /// 列出某个数据库 / 模式下的表与视图。
-pub async fn list_tables(
-    db: &Db,
-    kind: DbKind,
-    schema: &str,
-) -> Result<Vec<(String, ObjectType)>> {
+pub async fn list_tables(db: &Db, kind: DbKind, schema: &str) -> Result<Vec<(String, ObjectType)>> {
     let __sql_history_context = crate::dbkit::sql_history::db_context(db);
     crate::dbkit::sql_history::scope(__sql_history_context, async {
-    if let Db::Http(h) = db {
-        // 支持 HTTP/JDBC 类关系源时按类型分类（H2 / JDBC 已实现），视图不再混入表。
-        return Ok(h.objects_with_types(schema).await?);
-    }
-    if let Db::Redis(r) = db {
-        // 库节点形如 db0：扫描键作为「表」展示
-        let dbn = schema
-            .strip_prefix("db")
-            .and_then(|n| n.parse::<i64>().ok())
-            .unwrap_or(0);
-        let keys = r.keys(dbn, "*", 500).await?;
-        return Ok(keys.into_iter().map(|k| (k, ObjectType::Table)).collect());
-    }
-    if let Db::Mongo(m) = db {
-        let colls = m.collections(schema).await?;
-        return Ok(colls.into_iter().map(|n| (n, ObjectType::Table)).collect());
-    }
-    if matches!(db, Db::ClickHouse(_) | Db::Odbc(_) | Db::Mssql(_)) {
-        return generic_list_tables(db, &kind, schema).await;
-    }
-    let mut out = Vec::new();
-    match db {
-        Db::Sqlite(pool) => {
-            let rows = crate::dbkit::sql_history::query(
-                "SELECT name, type FROM sqlite_master \
+        if let Db::Http(h) = db {
+            // 支持 HTTP/JDBC 类关系源时按类型分类（H2 / JDBC 已实现），视图不再混入表。
+            return Ok(h.objects_with_types(schema).await?);
+        }
+        if let Db::Redis(r) = db {
+            // 库节点形如 db0：扫描键作为「表」展示
+            let dbn = schema
+                .strip_prefix("db")
+                .and_then(|n| n.parse::<i64>().ok())
+                .unwrap_or(0);
+            let keys = r.keys(dbn, "*", 500).await?;
+            return Ok(keys.into_iter().map(|k| (k, ObjectType::Table)).collect());
+        }
+        if let Db::Mongo(m) = db {
+            let colls = m.collections(schema).await?;
+            return Ok(colls.into_iter().map(|n| (n, ObjectType::Table)).collect());
+        }
+        if matches!(db, Db::ClickHouse(_) | Db::Odbc(_) | Db::Mssql(_)) {
+            return generic_list_tables(db, &kind, schema).await;
+        }
+        let mut out = Vec::new();
+        match db {
+            Db::Sqlite(pool) => {
+                let rows = crate::dbkit::sql_history::query(
+                    "SELECT name, type FROM sqlite_master \
                  WHERE type IN ('table','view') AND name NOT LIKE 'sqlite_%' ORDER BY name",
-            )
-            .fetch_all(pool)
-            .await?;
-            for r in &rows {
-                let vals = crate::dbkit::values::sqlite_row_values(r, 2);
-                let name = vals.first().cloned().flatten().unwrap_or_default();
-                let ty = vals.get(1).cloned().flatten().unwrap_or_default();
-                out.push((
-                    name,
-                    if ty == "view" { ObjectType::View } else { ObjectType::Table },
-                ));
+                )
+                .fetch_all(pool)
+                .await?;
+                for r in &rows {
+                    let vals = crate::dbkit::values::sqlite_row_values(r, 2);
+                    let name = vals.first().cloned().flatten().unwrap_or_default();
+                    let ty = vals.get(1).cloned().flatten().unwrap_or_default();
+                    out.push((
+                        name,
+                        if ty == "view" {
+                            ObjectType::View
+                        } else {
+                            ObjectType::Table
+                        },
+                    ));
+                }
             }
-        }
-        Db::Mysql(pool) => {
-            let sql = format!(
-                "SELECT TABLE_NAME, TABLE_TYPE FROM information_schema.TABLES \
+            Db::Mysql(pool) => {
+                let sql = format!(
+                    "SELECT TABLE_NAME, TABLE_TYPE FROM information_schema.TABLES \
                  WHERE TABLE_SCHEMA = {} ORDER BY TABLE_NAME",
-                crate::dbkit::db::quote_literal(schema)
-            );
-            let rows = crate::dbkit::sql_history::query(&sql).fetch_all(pool).await?;
-            for r in &rows {
-                let name = mysql_get(r, "TABLE_NAME").unwrap_or_default();
-                let ty = mysql_get(r, "TABLE_TYPE").unwrap_or_default();
-                out.push((
-                    name,
-                    if ty.eq_ignore_ascii_case("VIEW") {
-                        ObjectType::View
-                    } else {
-                        ObjectType::Table
-                    },
-                ));
+                    crate::dbkit::db::quote_literal(schema)
+                );
+                let rows = crate::dbkit::sql_history::query(&sql)
+                    .fetch_all(pool)
+                    .await?;
+                for r in &rows {
+                    let name = mysql_get(r, "TABLE_NAME").unwrap_or_default();
+                    let ty = mysql_get(r, "TABLE_TYPE").unwrap_or_default();
+                    out.push((
+                        name,
+                        if ty.eq_ignore_ascii_case("VIEW") {
+                            ObjectType::View
+                        } else {
+                            ObjectType::Table
+                        },
+                    ));
+                }
             }
-        }
-        Db::Postgres(pool) => {
-            let sql = format!(
-                "SELECT c.relname, c.relkind::text AS relkind FROM pg_class c \
+            Db::Postgres(pool) => {
+                let sql = format!(
+                    "SELECT c.relname, c.relkind::text AS relkind FROM pg_class c \
                  JOIN pg_namespace n ON n.oid = c.relnamespace \
                  WHERE n.nspname = {} AND c.relkind IN ('r','v','m','p') \
                  ORDER BY c.relname",
-                crate::dbkit::db::quote_literal(schema)
-            );
-            let rows = crate::dbkit::sql_history::query(&sql).fetch_all(pool).await?;
-            for r in &rows {
-                let name = pg_get(r, "relname").unwrap_or_default();
-                let kindc = pg_get(r, "relkind").unwrap_or_default();
-                out.push((
-                    name,
-                    if kindc == "r" || kindc == "p" {
-                        ObjectType::Table
-                    } else {
-                        ObjectType::View
-                    },
-                ));
+                    crate::dbkit::db::quote_literal(schema)
+                );
+                let rows = crate::dbkit::sql_history::query(&sql)
+                    .fetch_all(pool)
+                    .await?;
+                for r in &rows {
+                    let name = pg_get(r, "relname").unwrap_or_default();
+                    let kindc = pg_get(r, "relkind").unwrap_or_default();
+                    out.push((
+                        name,
+                        if kindc == "r" || kindc == "p" {
+                            ObjectType::Table
+                        } else {
+                            ObjectType::View
+                        },
+                    ));
+                }
             }
+            _ => {}
         }
-        _ => {}
-    }
-    let _ = kind;
-    Ok(out)
-
-    }).await
+        let _ = kind;
+        Ok(out)
+    })
+    .await
 }
 
 /// 列出某模式下的对象及其统计信息（对象标签页网格数据）。
-pub async fn list_objects(
-    db: &Db,
-    kind: DbKind,
-    schema: &str,
-) -> Result<Vec<ObjectInfo>> {
+pub async fn list_objects(db: &Db, kind: DbKind, schema: &str) -> Result<Vec<ObjectInfo>> {
     let __sql_history_context = crate::dbkit::sql_history::db_context(db);
     crate::dbkit::sql_history::scope(__sql_history_context, async {
     if let Db::Http(_) | Db::Redis(_) | Db::Mongo(_) = db {
@@ -554,21 +556,27 @@ pub fn make_node(
 }
 
 /// 读取表的完整结构。
-pub async fn table_schema(
+pub async fn table_schema(db: &Db, kind: DbKind, schema: &str, table: &str) -> Result<TableSchema> {
+    table_schema_impl(db, kind, schema, table, true).await
+}
+
+/// 分页及其筛选只需列和主键，不应为了目录顺便扫描整表统计行数。
+pub async fn table_schema_for_page(
     db: &Db,
     kind: DbKind,
     schema: &str,
     table: &str,
 ) -> Result<TableSchema> {
-    table_schema_impl(db, kind, schema, table, true).await
-}
-
-/// 分页及其筛选只需列和主键，不应为了目录顺便扫描整表统计行数。
-pub async fn table_schema_for_page(db: &Db, kind: DbKind, schema: &str, table: &str) -> Result<TableSchema> {
     table_schema_impl(db, kind, schema, table, false).await
 }
 
-async fn table_schema_impl(db: &Db, kind: DbKind, schema: &str, table: &str, include_row_count: bool) -> Result<TableSchema> {
+async fn table_schema_impl(
+    db: &Db,
+    kind: DbKind,
+    schema: &str,
+    table: &str,
+    include_row_count: bool,
+) -> Result<TableSchema> {
     let __sql_history_context = crate::dbkit::sql_history::db_context(db);
     crate::dbkit::sql_history::scope(__sql_history_context, async {
     if let Db::Http(h) = db {
@@ -780,249 +788,335 @@ async fn table_schema_impl(db: &Db, kind: DbKind, schema: &str, table: &str, inc
     }).await
 }
 
-#[path="schema_page.rs"]
+#[path = "schema_page.rs"]
 mod pagination;
 /// 列类型是否为数字（Keyset 锚点值是否需要数字校验）。
 pub(crate) use pagination::is_numeric_type;
-#[path="table_workflows_filter.rs"]
-mod typed_table_filter;
-#[path="table_workflows_filter_comparisons.rs"]
+#[path = "table_workflows_filter_comparisons.rs"]
 mod sensitive_table_filter;
+#[path = "table_workflows_filter.rs"]
+mod typed_table_filter;
 
 // 仅静态方言测试使用明确的文本 fixture；实际分页必须读取真实列目录。
 #[cfg(test)]
 fn filter_clause(kind: &DbKind, lines: &[crate::dbkit::models::FilterLine]) -> Result<String> {
-    let types = lines.iter().flat_map(|l| &l.conds).map(|c| (c.column.clone(), typed_table_filter::FilterType::Text)).collect();
+    let types = lines
+        .iter()
+        .flat_map(|l| &l.conds)
+        .map(|c| (c.column.clone(), typed_table_filter::FilterType::Text))
+        .collect();
     sensitive_table_filter::clause(kind, lines, &types)
 }
 
 /// 兼容旧单列排序；显式空数组表示清除，绝不回退旧字段。
 fn order_clause(kind: &DbKind, req: &PageRequest) -> String {
     let rules = req.order_rules.clone().unwrap_or_else(|| {
-        req.order_by.as_ref().filter(|c| !c.is_empty()).map(|c| vec![crate::dbkit::models::SortRule {
-            column: c.clone(), ascending: req.ascending,
-        }]).unwrap_or_default()
+        req.order_by
+            .as_ref()
+            .filter(|c| !c.is_empty())
+            .map(|c| {
+                vec![crate::dbkit::models::SortRule {
+                    column: c.clone(),
+                    ascending: req.ascending,
+                }]
+            })
+            .unwrap_or_default()
     });
-    let parts: Vec<String> = rules.iter().filter(|r| !r.column.is_empty()).map(|r| {
-        format!("{} {}", quote_ident(kind, &r.column), if r.ascending { "ASC" } else { "DESC" })
-    }).collect();
-    if parts.is_empty() { String::new() } else { format!(" ORDER BY {}", parts.join(", ")) }
+    let parts: Vec<String> = rules
+        .iter()
+        .filter(|r| !r.column.is_empty())
+        .map(|r| {
+            format!(
+                "{} {}",
+                quote_ident(kind, &r.column),
+                if r.ascending { "ASC" } else { "DESC" }
+            )
+        })
+        .collect();
+    if parts.is_empty() {
+        String::new()
+    } else {
+        format!(" ORDER BY {}", parts.join(", "))
+    }
 }
 
 /// 分页读取表数据。
 ///
 /// 列结构一律取自表元数据（table_schema），而不是从返回行推导 ——
 /// 否则空表 / 筛选无结果时网格没有表头，也无法插入数据。
-pub async fn page_table(
-    db: &Db,
-    kind: DbKind,
-    req: &PageRequest,
-) -> Result<PageResult> {
+pub async fn page_table(db: &Db, kind: DbKind, req: &PageRequest) -> Result<PageResult> {
     let mut __sql_history_context = crate::dbkit::sql_history::db_context(db);
-    __sql_history_context.origin="page".into();
+    __sql_history_context.origin = "page".into();
     crate::dbkit::sql_history::scope(__sql_history_context, async {
-    let start = std::time::Instant::now();
-    if let Db::Http(h) = db {
-        let mut r = http_page_table(h, req).await?;
-        r.elapsed_ms = start.elapsed().as_millis() as u64;
-        return Ok(r);
-    }
-    if let Db::Redis(r) = db {
-        let mut r = redis_key_page(r, req).await?;
-        r.elapsed_ms = start.elapsed().as_millis() as u64;
-        return Ok(r);
-    }
-    if let Db::Mongo(m) = db {
-        let mut r = mongo_doc_page(m, req).await?;
-        r.elapsed_ms = start.elapsed().as_millis() as u64;
-        return Ok(r);
-    }
-    if matches!(db, Db::ClickHouse(_) | Db::Odbc(_) | Db::Mssql(_)) {
-        let mut r = generic_page_table(db, &kind, req).await?;
-        r.elapsed_ms = start.elapsed().as_millis() as u64;
-        return Ok(r);
-    }
-    let full = if let Db::Sqlite(pool) = db {
-        pagination::sqlite_full(pool, &req.schema, &req.table).await?
-    } else {
-        qualified(&kind, &req.schema, &req.table)
-    };
-    let where_sql = sensitive_table_filter::typed_clause(db, &kind, req).await?;
-    let order_sql = order_clause(&kind, req);
+        let start = std::time::Instant::now();
+        if let Db::Http(h) = db {
+            let mut r = http_page_table(h, req).await?;
+            r.elapsed_ms = start.elapsed().as_millis() as u64;
+            return Ok(r);
+        }
+        if let Db::Redis(r) = db {
+            let mut r = redis_key_page(r, req).await?;
+            r.elapsed_ms = start.elapsed().as_millis() as u64;
+            return Ok(r);
+        }
+        if let Db::Mongo(m) = db {
+            let mut r = mongo_doc_page(m, req).await?;
+            r.elapsed_ms = start.elapsed().as_millis() as u64;
+            return Ok(r);
+        }
+        if matches!(db, Db::ClickHouse(_) | Db::Odbc(_) | Db::Mssql(_)) {
+            let mut r = generic_page_table(db, &kind, req).await?;
+            r.elapsed_ms = start.elapsed().as_millis() as u64;
+            return Ok(r);
+        }
+        let full = if let Db::Sqlite(pool) = db {
+            pagination::sqlite_full(pool, &req.schema, &req.table).await?
+        } else {
+            qualified(&kind, &req.schema, &req.table)
+        };
+        let where_sql = sensitive_table_filter::typed_clause(db, &kind, req).await?;
+        let order_sql = order_clause(&kind, req);
 
-    // 表元数据先取：列定义 + 主键（失败则退回按行推导）。Keyset 判断依赖主键与列类型。
-    let meta = table_schema_for_page(db, kind.clone(), &req.schema, &req.table).await.ok();
-    let meta_cols: Vec<ResultColumn> = meta
-        .as_ref()
-        .map(|m| {
-            m.columns
+        // 表元数据先取：列定义 + 主键（失败则退回按行推导）。Keyset 判断依赖主键与列类型。
+        let meta = table_schema_for_page(db, kind.clone(), &req.schema, &req.table)
+            .await
+            .ok();
+        let meta_cols: Vec<ResultColumn> = meta
+            .as_ref()
+            .map(|m| {
+                m.columns
+                    .iter()
+                    .map(|c| ResultColumn {
+                        name: c.name.clone(),
+                        data_type: c.data_type.clone(),
+                        nullable: c.nullable,
+                        primary_key: c.primary_key,
+                        auto_increment: c.auto_increment,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let meta_pks: Vec<String> = meta
+            .as_ref()
+            .map(crate::dbkit::design::ordered_primary_key)
+            .transpose()?
+            .unwrap_or_default();
+        let col_count = meta_cols.len();
+
+        // Keyset：单列唯一主键 + 有效锚点时启用（锚点已定位起点，忽略 OFFSET）；否则按 OFFSET。
+        let keyset = pagination::keyset_for_page(&kind, req, &meta_pks, &meta_cols);
+        let keyset_req = keyset.as_ref().map(|_| {
+            let mut r = req.clone();
+            r.offset = 0;
+            r
+        });
+        let rows_req: &crate::dbkit::models::PageRequest = keyset_req.as_ref().unwrap_or(req);
+        let rows_where = keyset.as_ref().map(|(pred, _)| {
+            if where_sql.trim().is_empty() {
+                format!(" WHERE ({pred})")
+            } else {
+                format!("{} AND ({pred})", where_sql)
+            }
+        });
+        let rows_sql = pagination::rows_sql(
+            &kind,
+            rows_req,
+            &full,
+            rows_where.as_deref().unwrap_or(where_sql.as_str()),
+            &order_sql,
+        );
+
+        let (rows, total, pks) = match db {
+            Db::Sqlite(pool) => {
+                let total: Option<i64> = if req.include_total {
+                    let count_sql = format!("SELECT COUNT(*) FROM {}{}", full, where_sql);
+                    Some(
+                        crate::dbkit::sql_history::query_scalar(&count_sql)
+                            .fetch_one(pool)
+                            .await?,
+                    )
+                } else {
+                    None
+                };
+                let sql = &rows_sql;
+                let fetched = crate::dbkit::sql_history::query(&sql)
+                    .fetch_all(pool)
+                    .await?;
+                let out_rows = if let Some(first) = fetched.first() {
+                    let n = first.columns().len();
+                    let mut out = Vec::with_capacity(fetched.len());
+                    for r in &fetched {
+                        out.push(crate::dbkit::values::sqlite_row_values(r, n));
+                    }
+                    out
+                } else {
+                    Vec::new()
+                };
+                // 主键（元数据缺失时退回 PRAGMA）
+                let mut pks = meta_pks.clone();
+                if pks.is_empty() {
+                    let namespace = if req.schema.is_empty() {
+                        "main"
+                    } else {
+                        &req.schema
+                    };
+                    let pk_sql = format!(
+                        "PRAGMA {}.table_info({})",
+                        quote_ident(&kind, namespace),
+                        quote_ident(&kind, &req.table)
+                    );
+                    let pkrows = crate::dbkit::sql_history::query(&pk_sql)
+                        .fetch_all(pool)
+                        .await?;
+                    let mut ordered = Vec::new();
+                    for row in pkrows {
+                        let ordinal: i64 = row.try_get("pk")?;
+                        if ordinal > 0 {
+                            ordered.push((ordinal, row.try_get::<String, _>("name")?));
+                        }
+                    }
+                    ordered.sort_by_key(|part| part.0);
+                    anyhow::ensure!(
+                        ordered
+                            .iter()
+                            .enumerate()
+                            .all(|(index, part)| part.0 == index as i64 + 1),
+                        "STRUCTURE_METADATA_KEY_ORDER_UNPROVEN"
+                    );
+                    pks = ordered.into_iter().map(|part| part.1).collect();
+                }
+                (out_rows, total.map(|n| n.max(0) as u64), pks)
+            }
+            Db::Mysql(pool) => {
+                let total: Option<i64> = if req.include_total {
+                    let count_sql = format!("SELECT COUNT(*) FROM {}{}", full, where_sql);
+                    Some(
+                        crate::dbkit::sql_history::query_scalar(&count_sql)
+                            .fetch_one(pool)
+                            .await?,
+                    )
+                } else {
+                    None
+                };
+                let sql = &rows_sql;
+                let rows = crate::dbkit::sql_history::query(&sql)
+                    .fetch_all(pool)
+                    .await?;
+                let out_rows = if let Some(first) = rows.first() {
+                    let n = first.columns().len();
+                    let mut out = Vec::with_capacity(rows.len());
+                    for r in &rows {
+                        out.push(crate::dbkit::values::my_row_values(r, n));
+                    }
+                    out
+                } else {
+                    Vec::new()
+                };
+                let pks = if meta_pks.is_empty() {
+                    primary_keys_mysql(pool, &req.schema, &req.table).await?
+                } else {
+                    meta_pks
+                };
+                (out_rows, total.map(|n| n.max(0) as u64), pks)
+            }
+            Db::Postgres(pool) => {
+                let total: Option<i64> = if req.include_total {
+                    let count_sql = format!("SELECT COUNT(*) FROM {}{}", full, where_sql);
+                    Some(
+                        crate::dbkit::sql_history::query_scalar(&count_sql)
+                            .fetch_one(pool)
+                            .await?,
+                    )
+                } else {
+                    None
+                };
+                let sql = &rows_sql;
+                // MONEY 的二进制值没有区域小数位；在同一物理连接上取服务端数值文本。
+                let mut connection = pool.acquire().await?;
+                let rows = crate::dbkit::sql_history::query(&sql)
+                    .fetch_all(&mut *connection)
+                    .await?;
+                let out_rows = if let Some(first) = rows.first() {
+                    let n = first.columns().len();
+                    let mut out = Vec::with_capacity(rows.len());
+                    for r in &rows {
+                        let mut values = crate::dbkit::values::pg_row_values(r, n);
+                        crate::dbkit::values::pg_resolve_money_values(
+                            &mut connection,
+                            r,
+                            &mut values,
+                        )
+                        .await?;
+                        out.push(values);
+                    }
+                    out
+                } else {
+                    Vec::new()
+                };
+                let pks = if meta_pks.is_empty() {
+                    primary_keys_pg(pool, &req.schema, &req.table).await?
+                } else {
+                    meta_pks
+                };
+                (out_rows, total.map(|n| n.max(0) as u64), pks)
+            }
+            _ => (Vec::new(), None, Vec::new()),
+        };
+
+        let mut rows = rows;
+        let (total, total_exact, has_more) = pagination::finish(rows_req, &mut rows, total);
+        // 列结构：优先元数据；没有元数据时按行推导（兜底）。
+        let columns = if !meta_cols.is_empty() {
+            meta_cols
+        } else if let Some(first) = rows.first() {
+            first
                 .iter()
-                .map(|c| ResultColumn {
-                    name: c.name.clone(),
-                    data_type: c.data_type.clone(),
-                    nullable: c.nullable,
-                    primary_key: c.primary_key,
-                    auto_increment: c.auto_increment,
+                .enumerate()
+                .map(|(i, _)| ResultColumn {
+                    name: format!("列{}", i + 1),
+                    data_type: String::new(),
+                    nullable: true,
+                    primary_key: false,
+                    auto_increment: false,
                 })
                 .collect()
-        })
-        .unwrap_or_default();
-    let meta_pks: Vec<String> = meta.as_ref().map(crate::dbkit::design::ordered_primary_key).transpose()?.unwrap_or_default();
-    let col_count = meta_cols.len();
-
-    // Keyset：单列唯一主键 + 有效锚点时启用（锚点已定位起点，忽略 OFFSET）；否则按 OFFSET。
-    let keyset = pagination::keyset_for_page(&kind, req, &meta_pks, &meta_cols);
-    let keyset_req = keyset.as_ref().map(|_| { let mut r = req.clone(); r.offset = 0; r });
-    let rows_req: &crate::dbkit::models::PageRequest = keyset_req.as_ref().unwrap_or(req);
-    let rows_where = keyset.as_ref().map(|(pred, _)| {
-        if where_sql.trim().is_empty() { format!(" WHERE ({pred})") } else { format!("{} AND ({pred})", where_sql) }
-    });
-    let rows_sql = pagination::rows_sql(&kind, rows_req, &full, rows_where.as_deref().unwrap_or(where_sql.as_str()), &order_sql);
-
-    let (rows, total, pks) = match db {
-        Db::Sqlite(pool) => {
-            let total: Option<i64> = if req.include_total {
-                let count_sql = format!("SELECT COUNT(*) FROM {}{}", full, where_sql);
-                Some(crate::dbkit::sql_history::query_scalar(&count_sql).fetch_one(pool).await?)
-            } else { None };
-            let sql = &rows_sql;
-            let fetched = crate::dbkit::sql_history::query(&sql).fetch_all(pool).await?;
-            let out_rows = if let Some(first) = fetched.first() {
-                let n = first.columns().len();
-                let mut out = Vec::with_capacity(fetched.len());
-                for r in &fetched {
-                    out.push(crate::dbkit::values::sqlite_row_values(r, n));
+        } else {
+            Vec::new()
+        };
+        // 行宽对齐列数（元数据比 SELECT * 多出表达式列时不至于越界）。
+        let width = columns.len().max(col_count);
+        let rows: Vec<Vec<Option<String>>> = rows
+            .into_iter()
+            .map(|mut r| {
+                if width > r.len() {
+                    r.resize(width, None);
                 }
-                out
-            } else {
-                Vec::new()
-            };
-            // 主键（元数据缺失时退回 PRAGMA）
-            let mut pks = meta_pks.clone();
-            if pks.is_empty() {
-                let namespace = if req.schema.is_empty() { "main" } else { &req.schema };
-                let pk_sql = format!("PRAGMA {}.table_info({})", quote_ident(&kind, namespace), quote_ident(&kind, &req.table));
-                let pkrows = crate::dbkit::sql_history::query(&pk_sql).fetch_all(pool).await?;
-                let mut ordered = Vec::new();
-                for row in pkrows {
-                    let ordinal: i64 = row.try_get("pk")?;
-                    if ordinal > 0 { ordered.push((ordinal, row.try_get::<String, _>("name")?)); }
-                }
-                ordered.sort_by_key(|part| part.0);
-                anyhow::ensure!(ordered.iter().enumerate().all(|(index, part)| part.0 == index as i64 + 1), "STRUCTURE_METADATA_KEY_ORDER_UNPROVEN");
-                pks = ordered.into_iter().map(|part| part.1).collect();
-            }
-            (out_rows, total.map(|n| n.max(0) as u64), pks)
-        }
-        Db::Mysql(pool) => {
-            let total: Option<i64> = if req.include_total {
-                let count_sql = format!("SELECT COUNT(*) FROM {}{}", full, where_sql);
-                Some(crate::dbkit::sql_history::query_scalar(&count_sql).fetch_one(pool).await?)
-            } else { None };
-            let sql = &rows_sql;
-            let rows = crate::dbkit::sql_history::query(&sql).fetch_all(pool).await?;
-            let out_rows = if let Some(first) = rows.first() {
-                let n = first.columns().len();
-                let mut out = Vec::with_capacity(rows.len());
-                for r in &rows {
-                    out.push(crate::dbkit::values::my_row_values(r, n));
-                }
-                out
-            } else {
-                Vec::new()
-            };
-            let pks = if meta_pks.is_empty() {
-                primary_keys_mysql(pool, &req.schema, &req.table).await?
-            } else {
-                meta_pks
-            };
-            (out_rows, total.map(|n| n.max(0) as u64), pks)
-        }
-        Db::Postgres(pool) => {
-            let total: Option<i64> = if req.include_total {
-                let count_sql = format!("SELECT COUNT(*) FROM {}{}", full, where_sql);
-                Some(crate::dbkit::sql_history::query_scalar(&count_sql).fetch_one(pool).await?)
-            } else { None };
-            let sql = &rows_sql;
-            // MONEY 的二进制值没有区域小数位；在同一物理连接上取服务端数值文本。
-            let mut connection = pool.acquire().await?;
-            let rows = crate::dbkit::sql_history::query(&sql).fetch_all(&mut *connection).await?;
-            let out_rows = if let Some(first) = rows.first() {
-                let n = first.columns().len();
-                let mut out = Vec::with_capacity(rows.len());
-                for r in &rows {
-                    let mut values = crate::dbkit::values::pg_row_values(r, n);
-                    crate::dbkit::values::pg_resolve_money_values(&mut connection, r, &mut values).await?;
-                    out.push(values);
-                }
-                out
-            } else {
-                Vec::new()
-            };
-            let pks = if meta_pks.is_empty() {
-                primary_keys_pg(pool, &req.schema, &req.table).await?
-            } else {
-                meta_pks
-            };
-            (out_rows, total.map(|n| n.max(0) as u64), pks)
-        }
-            _ => (Vec::new(), None, Vec::new()),
-    };
-
-    let mut rows = rows;
-    let (total, total_exact, has_more) = pagination::finish(rows_req, &mut rows, total);
-    // 列结构：优先元数据；没有元数据时按行推导（兜底）。
-    let columns = if !meta_cols.is_empty() {
-        meta_cols
-    } else if let Some(first) = rows.first() {
-        first
-            .iter()
-            .enumerate()
-            .map(|(i, _)| ResultColumn {
-                name: format!("列{}", i + 1),
-                data_type: String::new(),
-                nullable: true,
-                primary_key: false,
-                auto_increment: false,
+                r
             })
-            .collect()
-    } else {
-        Vec::new()
-    };
-    // 行宽对齐列数（元数据比 SELECT * 多出表达式列时不至于越界）。
-    let width = columns.len().max(col_count);
-    let rows: Vec<Vec<Option<String>>> = rows
-        .into_iter()
-        .map(|mut r| {
-            if width > r.len() {
-                r.resize(width, None);
-            }
-            r
+            .collect();
+
+        // 单列唯一键且还有下一页时，给出下一页锚点（本页最后一行排序列值）。
+        let next_after: Option<Vec<Option<String>>> = match (&keyset, has_more) {
+            (Some((_, key_col)), Some(true)) => columns
+                .iter()
+                .position(|c| &c.name == key_col)
+                .and_then(|index| rows.last().and_then(|row| row.get(index).cloned()))
+                .map(|value| vec![value]),
+            _ => None,
+        };
+
+        Ok(PageResult {
+            columns,
+            rows,
+            total,
+            total_exact,
+            has_more,
+            primary_keys: pks,
+            elapsed_ms: start.elapsed().as_millis() as u64,
+            next_after,
         })
-        .collect();
-
-    // 单列唯一键且还有下一页时，给出下一页锚点（本页最后一行排序列值）。
-    let next_after: Option<Vec<Option<String>>> = match (&keyset, has_more) {
-        (Some((_, key_col)), Some(true)) => columns
-            .iter()
-            .position(|c| &c.name == key_col)
-            .and_then(|index| rows.last().and_then(|row| row.get(index).cloned()))
-            .map(|value| vec![value]),
-        _ => None,
-    };
-
-    Ok(PageResult {
-        columns,
-        rows,
-        total,
-        total_exact,
-        has_more,
-        primary_keys: pks,
-        elapsed_ms: start.elapsed().as_millis() as u64,
-        next_after,
     })
-
-    }).await
+    .await
 }
 
 /// MySQL 主键列。
@@ -1033,18 +1127,22 @@ async fn primary_keys_mysql(
 ) -> Result<Vec<String>> {
     let rows = crate::dbkit::sql_history::query("SELECT COLUMN_NAME FROM information_schema.KEY_COLUMN_USAGE WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND CONSTRAINT_NAME = 'PRIMARY' ORDER BY ORDINAL_POSITION")
         .bind(schema).bind(table).fetch_all(pool).await?;
-    rows.iter().map(|row| mysql_get(row, "COLUMN_NAME").filter(|name| !name.is_empty()).ok_or_else(|| anyhow!("STRUCTURE_METADATA_FIELD_UNPROVEN"))).collect()
+    rows.iter()
+        .map(|row| {
+            mysql_get(row, "COLUMN_NAME")
+                .filter(|name| !name.is_empty())
+                .ok_or_else(|| anyhow!("STRUCTURE_METADATA_FIELD_UNPROVEN"))
+        })
+        .collect()
 }
 
 /// PostgreSQL 主键列。
-async fn primary_keys_pg(
-    pool: &sqlx::PgPool,
-    schema: &str,
-    table: &str,
-) -> Result<Vec<String>> {
+async fn primary_keys_pg(pool: &sqlx::PgPool, schema: &str, table: &str) -> Result<Vec<String>> {
     let rows = crate::dbkit::sql_history::query("SELECT a.attname::text AS column_name FROM pg_index i JOIN pg_class c ON c.oid = i.indrelid JOIN pg_namespace n ON n.oid = c.relnamespace JOIN LATERAL unnest(i.indkey::smallint[]) WITH ORDINALITY k(attnum,ordinal) ON true JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum = k.attnum WHERE n.nspname = $1 AND c.relname = $2 AND i.indisprimary ORDER BY k.ordinal")
         .bind(schema).bind(table).fetch_all(pool).await?;
-    rows.iter().map(|row| row.try_get::<String, _>("column_name").map_err(Into::into)).collect()
+    rows.iter()
+        .map(|row| row.try_get::<String, _>("column_name").map_err(Into::into))
+        .collect()
 }
 
 /// 生成 `col = value` / `col IS NULL` 的 WHERE 条件（NULL 用 IS NULL，否则永远不匹配）。
@@ -1060,78 +1158,78 @@ pub(crate) fn where_condition(kind: &DbKind, col: &str, val: &Option<String>) ->
 pub async fn update_row(db: &Db, kind: DbKind, req: &RowUpdate) -> Result<u64> {
     let __sql_history_context = crate::dbkit::sql_history::db_context(db);
     crate::dbkit::sql_history::scope(__sql_history_context, async {
-    if let Db::Http(_) | Db::Redis(_) | Db::Mongo(_) = db {
-        return Err(anyhow::anyhow!(
-            "该数据源类型不支持行编辑，请在查询标签页执行对应命令"
-        ));
-    }
-    if req.changes.is_empty() {
-        return Ok(0);
-    }
-    let full = qualified(&kind, &req.schema, &req.table);
-    let mut sets = Vec::new();
-    for (col, val) in &req.changes {
-        let v = match val {
-            Some(s) => crate::dbkit::db::quote_literal(s),
-            None => "NULL".to_string(),
-        };
-        sets.push(format!("{} = {}", quote_ident(&kind, col), v));
-    }
-    let mut conds = Vec::new();
-    for (col, val) in &req.primary_keys {
-        conds.push(where_condition(&kind, col, val));
-    }
-    if conds.is_empty() {
-        // 无主键时按「旧行全列匹配」定位（与常见客户端一致）。
-        for (col, val) in &req.old_values {
+        if let Db::Http(_) | Db::Redis(_) | Db::Mongo(_) = db {
+            return Err(anyhow::anyhow!(
+                "该数据源类型不支持行编辑，请在查询标签页执行对应命令"
+            ));
+        }
+        if req.changes.is_empty() {
+            return Ok(0);
+        }
+        let full = qualified(&kind, &req.schema, &req.table);
+        let mut sets = Vec::new();
+        for (col, val) in &req.changes {
+            let v = match val {
+                Some(s) => crate::dbkit::db::quote_literal(s),
+                None => "NULL".to_string(),
+            };
+            sets.push(format!("{} = {}", quote_ident(&kind, col), v));
+        }
+        let mut conds = Vec::new();
+        for (col, val) in &req.primary_keys {
             conds.push(where_condition(&kind, col, val));
         }
-    }
-    if conds.is_empty() {
-        return Err(anyhow!("缺少主键条件，无法更新该行"));
-    }
-    let sql = format!(
-        "UPDATE {} SET {} WHERE {}",
-        full,
-        sets.join(", "),
-        conds.join(" AND ")
-    );
-    exec_affected(db, &kind, &sql).await
-
-    }).await
+        if conds.is_empty() {
+            // 无主键时按「旧行全列匹配」定位（与常见客户端一致）。
+            for (col, val) in &req.old_values {
+                conds.push(where_condition(&kind, col, val));
+            }
+        }
+        if conds.is_empty() {
+            return Err(anyhow!("缺少主键条件，无法更新该行"));
+        }
+        let sql = format!(
+            "UPDATE {} SET {} WHERE {}",
+            full,
+            sets.join(", "),
+            conds.join(" AND ")
+        );
+        exec_affected(db, &kind, &sql).await
+    })
+    .await
 }
 
 /// 插入一行。
 pub async fn insert_row(db: &Db, kind: DbKind, req: &RowInsert) -> Result<u64> {
     let __sql_history_context = crate::dbkit::sql_history::db_context(db);
     crate::dbkit::sql_history::scope(__sql_history_context, async {
-    if let Db::Http(_) | Db::Redis(_) | Db::Mongo(_) = db {
-        return Err(anyhow::anyhow!(
-            "该数据源类型不支持行编辑，请在查询标签页执行对应命令"
-        ));
-    }
-    let full = qualified(&kind, &req.schema, &req.table);
-    let cols: Vec<String> = req.columns.iter().map(|c| quote_ident(&kind, c)).collect();
-    let vals: Vec<String> = req
-        .values
-        .iter()
-        .map(|v| match v {
-            Some(s) => crate::dbkit::db::quote_literal(s),
-            None => "NULL".to_string(),
-        })
-        .collect();
-    if cols.is_empty() {
-        return Err(anyhow!("没有可插入的列"));
-    }
-    let sql = format!(
-        "INSERT INTO {} ({}) VALUES ({})",
-        full,
-        cols.join(", "),
-        vals.join(", ")
-    );
-    exec_affected(db, &kind, &sql).await
-
-    }).await
+        if let Db::Http(_) | Db::Redis(_) | Db::Mongo(_) = db {
+            return Err(anyhow::anyhow!(
+                "该数据源类型不支持行编辑，请在查询标签页执行对应命令"
+            ));
+        }
+        let full = qualified(&kind, &req.schema, &req.table);
+        let cols: Vec<String> = req.columns.iter().map(|c| quote_ident(&kind, c)).collect();
+        let vals: Vec<String> = req
+            .values
+            .iter()
+            .map(|v| match v {
+                Some(s) => crate::dbkit::db::quote_literal(s),
+                None => "NULL".to_string(),
+            })
+            .collect();
+        if cols.is_empty() {
+            return Err(anyhow!("没有可插入的列"));
+        }
+        let sql = format!(
+            "INSERT INTO {} ({}) VALUES ({})",
+            full,
+            cols.join(", "),
+            vals.join(", ")
+        );
+        exec_affected(db, &kind, &sql).await
+    })
+    .await
 }
 
 /// 删除一行。
@@ -1144,23 +1242,23 @@ pub async fn delete_row(
 ) -> Result<u64> {
     let __sql_history_context = crate::dbkit::sql_history::db_context(db);
     crate::dbkit::sql_history::scope(__sql_history_context, async {
-    if let Db::Http(_) | Db::Redis(_) | Db::Mongo(_) = db {
-        return Err(anyhow::anyhow!(
-            "该数据源类型不支持行编辑，请在查询标签页执行对应命令"
-        ));
-    }
-    let full = qualified(&kind, schema, table);
-    let mut conds = Vec::new();
-    for (col, val) in primary_keys {
-        conds.push(where_condition(&kind, col, val));
-    }
-    if conds.is_empty() {
-        return Err(anyhow!("缺少主键条件，无法删除该行"));
-    }
-    let sql = format!("DELETE FROM {} WHERE {}", full, conds.join(" AND "));
-    exec_affected(db, &kind, &sql).await
-
-    }).await
+        if let Db::Http(_) | Db::Redis(_) | Db::Mongo(_) = db {
+            return Err(anyhow::anyhow!(
+                "该数据源类型不支持行编辑，请在查询标签页执行对应命令"
+            ));
+        }
+        let full = qualified(&kind, schema, table);
+        let mut conds = Vec::new();
+        for (col, val) in primary_keys {
+            conds.push(where_condition(&kind, col, val));
+        }
+        if conds.is_empty() {
+            return Err(anyhow!("缺少主键条件，无法删除该行"));
+        }
+        let sql = format!("DELETE FROM {} WHERE {}", full, conds.join(" AND "));
+        exec_affected(db, &kind, &sql).await
+    })
+    .await
 }
 
 /// 执行 DDL / DML 并返回影响行数。
@@ -1168,66 +1266,84 @@ pub async fn delete_row(
 pub async fn view_definition(db: &Db, kind: DbKind, schema: &str, view: &str) -> Result<String> {
     let __sql_history_context = crate::dbkit::sql_history::db_context(db);
     crate::dbkit::sql_history::scope(__sql_history_context, async {
-    if let Db::Http(_) | Db::Redis(_) | Db::Mongo(_) = db {
-        return Err(anyhow::anyhow!("该数据源类型不支持视图定义查看"));
-    }
-    if matches!(db, Db::ClickHouse(_) | Db::Odbc(_) | Db::Mssql(_)) {
-        return generic_view_definition(db, &kind, schema, view).await;
-    }
-    match db {
-        Db::Sqlite(pool) => {
-            let rows = crate::dbkit::sql_history::query(
-                "SELECT sql FROM sqlite_master WHERE type = 'view' AND name = ?",
-            )
-            .bind(view)
-            .fetch_all(pool)
-            .await?;
-            rows.first()
-                .and_then(|r| crate::dbkit::values::sqlite_row_values(r, 1).first().cloned().flatten())
-                .filter(|s| !s.is_empty())
-                .ok_or_else(|| anyhow::anyhow!("视图不存在"))
+        if let Db::Http(_) | Db::Redis(_) | Db::Mongo(_) = db {
+            return Err(anyhow::anyhow!("该数据源类型不支持视图定义查看"));
         }
-        Db::Mysql(pool) => {
-            let full = crate::dbkit::db::qualified(&kind, schema, view);
-            let rows = crate::dbkit::sql_history::query(&format!("SHOW CREATE VIEW {}", full)).fetch_all(pool).await?;
-            let r = rows.first().ok_or_else(|| anyhow::anyhow!("视图不存在"))?;
-            let cols = r.columns();
-            let vals = crate::dbkit::values::my_row_values(r, cols.len());
-            // SHOW CREATE VIEW 列序：View / Create View / character_set_client / collation_connection
-            let ddl = vals.get(1).cloned().flatten().unwrap_or_default();
-            if ddl.is_empty() {
-                return Err(anyhow::anyhow!("视图定义为空"));
+        if matches!(db, Db::ClickHouse(_) | Db::Odbc(_) | Db::Mssql(_)) {
+            return generic_view_definition(db, &kind, schema, view).await;
+        }
+        match db {
+            Db::Sqlite(pool) => {
+                let rows = crate::dbkit::sql_history::query(
+                    "SELECT sql FROM sqlite_master WHERE type = 'view' AND name = ?",
+                )
+                .bind(view)
+                .fetch_all(pool)
+                .await?;
+                rows.first()
+                    .and_then(|r| {
+                        crate::dbkit::values::sqlite_row_values(r, 1)
+                            .first()
+                            .cloned()
+                            .flatten()
+                    })
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| anyhow::anyhow!("视图不存在"))
             }
-            Ok(crate::dbkit::transfer::strip_definer(&ddl))
-        }
-        Db::Postgres(pool) => {
-            let full = crate::dbkit::db::qualified(&kind, schema, view);
-            let sql = format!(
-                "SELECT pg_get_viewdef('{}'::regclass, true) AS def",
-                full.replace('\'', "''")
-            );
-            let rows = crate::dbkit::sql_history::query(&sql).fetch_all(pool).await?;
-            let def = rows
-                .first()
-                .and_then(|r| crate::dbkit::values::pg_row_values(r, 1).first().cloned().flatten())
-                .unwrap_or_default();
-            if def.is_empty() {
-                return Err(anyhow::anyhow!("视图不存在"));
+            Db::Mysql(pool) => {
+                let full = crate::dbkit::db::qualified(&kind, schema, view);
+                let rows = crate::dbkit::sql_history::query(&format!("SHOW CREATE VIEW {}", full))
+                    .fetch_all(pool)
+                    .await?;
+                let r = rows.first().ok_or_else(|| anyhow::anyhow!("视图不存在"))?;
+                let cols = r.columns();
+                let vals = crate::dbkit::values::my_row_values(r, cols.len());
+                // SHOW CREATE VIEW 列序：View / Create View / character_set_client / collation_connection
+                let ddl = vals.get(1).cloned().flatten().unwrap_or_default();
+                if ddl.is_empty() {
+                    return Err(anyhow::anyhow!("视图定义为空"));
+                }
+                Ok(crate::dbkit::transfer::strip_definer(&ddl))
             }
-            Ok(format!(
-                "CREATE OR REPLACE VIEW {} AS {}",
-                full,
-                def.trim_end_matches(';').trim()
-            ))
-        }
+            Db::Postgres(pool) => {
+                let full = crate::dbkit::db::qualified(&kind, schema, view);
+                let sql = format!(
+                    "SELECT pg_get_viewdef('{}'::regclass, true) AS def",
+                    full.replace('\'', "''")
+                );
+                let rows = crate::dbkit::sql_history::query(&sql)
+                    .fetch_all(pool)
+                    .await?;
+                let def = rows
+                    .first()
+                    .and_then(|r| {
+                        crate::dbkit::values::pg_row_values(r, 1)
+                            .first()
+                            .cloned()
+                            .flatten()
+                    })
+                    .unwrap_or_default();
+                if def.is_empty() {
+                    return Err(anyhow::anyhow!("视图不存在"));
+                }
+                Ok(format!(
+                    "CREATE OR REPLACE VIEW {} AS {}",
+                    full,
+                    def.trim_end_matches(';').trim()
+                ))
+            }
             _ => Err(anyhow::anyhow!("不支持的连接类型")),
-    }
-
-    }).await
+        }
+    })
+    .await
 }
 
 fn mysql_table_status_sql(kind: &DbKind, schema: &str, table: &str) -> String {
-    format!("SHOW TABLE STATUS FROM {} WHERE Name = {}", quote_ident(kind, schema), crate::dbkit::db::quote_literal(table))
+    format!(
+        "SHOW TABLE STATUS FROM {} WHERE Name = {}",
+        quote_ident(kind, schema),
+        crate::dbkit::db::quote_literal(table)
+    )
 }
 
 /// 表状态信息（信息面板「表信息」）：行 / 引擎 / 各类长度 / 时间 / 排序规则等。
@@ -1328,114 +1444,116 @@ pub async fn table_status(
 }
 
 /// 表的建表语句（信息面板「DDL」）。
-pub async fn table_ddl(
-    db: &Db,
-    kind: DbKind,
-    schema: &str,
-    table: &str,
-) -> Result<String> {
+pub async fn table_ddl(db: &Db, kind: DbKind, schema: &str, table: &str) -> Result<String> {
     let __sql_history_context = crate::dbkit::sql_history::db_context(db);
     crate::dbkit::sql_history::scope(__sql_history_context, async {
-    if kind.id() == "archery" {
-        if let Db::Http(http) = db {
-            if let Some(snapshot) = http.archery_table_metadata(schema, table).await? { return Ok(snapshot.ddl); }
+        if kind.id() == "archery" {
+            if let Db::Http(http) = db {
+                if let Some(snapshot) = http.archery_table_metadata(schema, table).await? {
+                    return Ok(snapshot.ddl);
+                }
+            }
+            return Err(anyhow!("Archery 只读结构适配器不可用"));
         }
-        return Err(anyhow!("Archery 只读结构适配器不可用"));
-    }
-    match db {
-        Db::Mysql(pool) => {
-            let full = crate::dbkit::db::qualified(&kind, schema, table);
-            let rows = crate::dbkit::sql_history::query(&format!("SHOW CREATE TABLE {}", full))
+        match db {
+            Db::Mysql(pool) => {
+                let full = crate::dbkit::db::qualified(&kind, schema, table);
+                let rows = crate::dbkit::sql_history::query(&format!("SHOW CREATE TABLE {}", full))
+                    .fetch_all(pool)
+                    .await?;
+                let r = rows.first().ok_or_else(|| anyhow::anyhow!("表不存在"))?;
+                let cols = r.columns();
+                let vals = crate::dbkit::values::my_row_values(r, cols.len());
+                // SHOW CREATE TABLE 列序：Table / Create Table
+                vals.get(1)
+                    .cloned()
+                    .flatten()
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| anyhow::anyhow!("表定义获取失败"))
+            }
+            Db::Sqlite(pool) => {
+                let rows = crate::dbkit::sql_history::query(
+                    "SELECT sql FROM sqlite_master WHERE type IN ('table','view') AND name = ?",
+                )
+                .bind(table)
                 .fetch_all(pool)
                 .await?;
-            let r = rows.first().ok_or_else(|| anyhow::anyhow!("表不存在"))?;
-            let cols = r.columns();
-            let vals = crate::dbkit::values::my_row_values(r, cols.len());
-            // SHOW CREATE TABLE 列序：Table / Create Table
-            vals.get(1)
-                .cloned()
-                .flatten()
-                .filter(|s| !s.is_empty())
-                .ok_or_else(|| anyhow::anyhow!("表定义获取失败"))
-        }
-        Db::Sqlite(pool) => {
-            let rows = crate::dbkit::sql_history::query(
-                "SELECT sql FROM sqlite_master WHERE type IN ('table','view') AND name = ?",
-            )
-            .bind(table)
-            .fetch_all(pool)
-            .await?;
-            rows.first()
-                .and_then(|r| crate::dbkit::values::sqlite_row_values(r, 1).first().cloned().flatten())
-                .filter(|s| !s.is_empty())
-                .ok_or_else(|| anyhow::anyhow!("表不存在"))
-        }
-        _ => {
-            // 其余类型由表结构生成 CREATE TABLE（PG / ClickHouse / ODBC / MSSQL）
-            let s = table_schema_for_page(db, kind.clone(), schema, table).await?;
-            if s.columns.is_empty() {
-                return Err(anyhow::anyhow!("表不存在"));
+                rows.first()
+                    .and_then(|r| {
+                        crate::dbkit::values::sqlite_row_values(r, 1)
+                            .first()
+                            .cloned()
+                            .flatten()
+                    })
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| anyhow::anyhow!("表不存在"))
             }
-            let q = |name: &str| crate::dbkit::db::quote_ident(&kind, name);
-            let full = crate::dbkit::db::qualified(&kind, schema, table);
-            let mut cols_sql: Vec<String> = s
-                .columns
-                .iter()
-                .map(|c| {
-                    let mut seg = format!("  {} {}", q(&c.name), c.data_type);
-                    if !c.nullable {
-                        seg.push_str(" NOT NULL");
-                    }
-                    if let Some(d) = &c.default {
-                        seg.push_str(&format!(" DEFAULT {}", d));
-                    }
-                    seg
-                })
-                .collect();
-            let pks: Vec<String> = s
-                .columns
-                .iter()
-                .filter(|c| c.primary_key)
-                .map(|c| q(&c.name))
-                .collect();
-            if !pks.is_empty() {
-                cols_sql.push(format!("  PRIMARY KEY ({})", pks.join(", ")));
+            _ => {
+                // 其余类型由表结构生成 CREATE TABLE（PG / ClickHouse / ODBC / MSSQL）
+                let s = table_schema_for_page(db, kind.clone(), schema, table).await?;
+                if s.columns.is_empty() {
+                    return Err(anyhow::anyhow!("表不存在"));
+                }
+                let q = |name: &str| crate::dbkit::db::quote_ident(&kind, name);
+                let full = crate::dbkit::db::qualified(&kind, schema, table);
+                let mut cols_sql: Vec<String> = s
+                    .columns
+                    .iter()
+                    .map(|c| {
+                        let mut seg = format!("  {} {}", q(&c.name), c.data_type);
+                        if !c.nullable {
+                            seg.push_str(" NOT NULL");
+                        }
+                        if let Some(d) = &c.default {
+                            seg.push_str(&format!(" DEFAULT {}", d));
+                        }
+                        seg
+                    })
+                    .collect();
+                let pks: Vec<String> = s
+                    .columns
+                    .iter()
+                    .filter(|c| c.primary_key)
+                    .map(|c| q(&c.name))
+                    .collect();
+                if !pks.is_empty() {
+                    cols_sql.push(format!("  PRIMARY KEY ({})", pks.join(", ")));
+                }
+                Ok(format!(
+                    "CREATE TABLE {} (\n{}\n)",
+                    full,
+                    cols_sql.join(",\n")
+                ))
             }
-            Ok(format!(
-                "CREATE TABLE {} (\n{}\n)",
-                full,
-                cols_sql.join(",\n")
-            ))
         }
-    }
-
-    }).await
+    })
+    .await
 }
 
 pub async fn exec_affected(db: &Db, _kind: &DbKind, sql: &str) -> Result<u64> {
     let __sql_history_context = crate::dbkit::sql_history::db_context(db);
     crate::dbkit::sql_history::scope(__sql_history_context, async {
-    if matches!(db, Db::ClickHouse(_) | Db::Odbc(_)) {
-        return db.generic_exec(sql).await;
-    }
-    match db {
-        Db::Sqlite(pool) => {
-            let res = crate::dbkit::sql_history::query(sql).execute(pool).await?;
-            Ok(res.rows_affected())
+        if matches!(db, Db::ClickHouse(_) | Db::Odbc(_)) {
+            return db.generic_exec(sql).await;
         }
-        Db::Mysql(pool) => {
-            let res = crate::dbkit::sql_history::query(sql).execute(pool).await?;
-            Ok(res.rows_affected())
+        match db {
+            Db::Sqlite(pool) => {
+                let res = crate::dbkit::sql_history::query(sql).execute(pool).await?;
+                Ok(res.rows_affected())
+            }
+            Db::Mysql(pool) => {
+                let res = crate::dbkit::sql_history::query(sql).execute(pool).await?;
+                Ok(res.rows_affected())
+            }
+            Db::Postgres(pool) => {
+                let res = crate::dbkit::sql_history::query(sql).execute(pool).await?;
+                Ok(res.rows_affected())
+            }
+            Db::Mssql(_) | Db::Http(_) => db.generic_exec(sql).await,
+            _ => Err(anyhow!("当前适配器不支持此 SQL 写入操作，没有执行")),
         }
-        Db::Postgres(pool) => {
-            let res = crate::dbkit::sql_history::query(sql).execute(pool).await?;
-            Ok(res.rows_affected())
-        }
-        Db::Mssql(_) | Db::Http(_) => db.generic_exec(sql).await,
-        _ => Err(anyhow!("当前适配器不支持此 SQL 写入操作，没有执行")),
-    }
-
-    }).await
+    })
+    .await
 }
 
 /// 读取表的原始行（导出用，不分页）。
@@ -1449,7 +1567,20 @@ pub async fn fetch_all_rows(
 ) -> Result<(Vec<String>, Vec<Vec<Option<String>>>)> {
     let __sql_history_context = crate::dbkit::sql_history::db_context(db);
     crate::dbkit::sql_history::scope(__sql_history_context, async {
-    if matches!(db, Db::ClickHouse(_) | Db::Odbc(_)) {
+        if matches!(db, Db::ClickHouse(_) | Db::Odbc(_)) {
+            let full = qualified(&kind, schema, table);
+            let where_sql = match where_clause {
+                Some(w) if !w.trim().is_empty() => format!(" WHERE {}", w),
+                _ => String::new(),
+            };
+            let limit_sql = match limit {
+                Some(l) => format!(" LIMIT {}", l),
+                None => String::new(),
+            };
+            return db
+                .generic_rows(&format!("SELECT * FROM {}{}{}", full, where_sql, limit_sql))
+                .await;
+        }
         let full = qualified(&kind, schema, table);
         let where_sql = match where_clause {
             Some(w) if !w.trim().is_empty() => format!(" WHERE {}", w),
@@ -1459,69 +1590,78 @@ pub async fn fetch_all_rows(
             Some(l) => format!(" LIMIT {}", l),
             None => String::new(),
         };
-        return db
-            .generic_rows(&format!("SELECT * FROM {}{}{}", full, where_sql, limit_sql))
-            .await;
-    }
-    let full = qualified(&kind, schema, table);
-    let where_sql = match where_clause {
-        Some(w) if !w.trim().is_empty() => format!(" WHERE {}", w),
-        _ => String::new(),
-    };
-    let limit_sql = match limit {
-        Some(l) => format!(" LIMIT {}", l),
-        None => String::new(),
-    };
-    let sql = format!("SELECT * FROM {}{}{}", full, where_sql, limit_sql);
-    match db {
-        Db::Sqlite(pool) => {
-            let fetched = crate::dbkit::sql_history::query(&sql).fetch_all(pool).await?;
-            let mut names = Vec::new();
-            let mut rows_out = Vec::new();
-            if let Some(first) = fetched.first() {
-                names = first.columns().iter().map(|c| c.name().to_string()).collect();
+        let sql = format!("SELECT * FROM {}{}{}", full, where_sql, limit_sql);
+        match db {
+            Db::Sqlite(pool) => {
+                let fetched = crate::dbkit::sql_history::query(&sql)
+                    .fetch_all(pool)
+                    .await?;
+                let mut names = Vec::new();
+                let mut rows_out = Vec::new();
+                if let Some(first) = fetched.first() {
+                    names = first
+                        .columns()
+                        .iter()
+                        .map(|c| c.name().to_string())
+                        .collect();
+                }
+                for r in &fetched {
+                    rows_out.push(crate::dbkit::values::sqlite_row_values(r, names.len()));
+                }
+                Ok((names, rows_out))
             }
-            for r in &fetched {
-                rows_out.push(crate::dbkit::values::sqlite_row_values(r, names.len()));
+            Db::Mysql(pool) => {
+                let rows = crate::dbkit::sql_history::query(&sql)
+                    .fetch_all(pool)
+                    .await?;
+                let mut out = Vec::new();
+                let names: Vec<String> = rows
+                    .first()
+                    .map(|first| {
+                        first
+                            .columns()
+                            .iter()
+                            .map(|c| c.name().to_string())
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                for r in &rows {
+                    out.push(crate::dbkit::values::my_row_values(r, names.len()));
+                }
+                Ok((names, out))
             }
-            Ok((names, rows_out))
-        }
-        Db::Mysql(pool) => {
-            let rows = crate::dbkit::sql_history::query(&sql).fetch_all(pool).await?;
-            let mut out = Vec::new();
-            let names: Vec<String> = rows
-                .first()
-                .map(|first| first.columns().iter().map(|c| c.name().to_string()).collect())
-                .unwrap_or_default();
-            for r in &rows {
-                out.push(crate::dbkit::values::my_row_values(r, names.len()));
+            Db::Postgres(pool) => {
+                let mut connection = pool.acquire().await?;
+                let rows = crate::dbkit::sql_history::query(&sql)
+                    .fetch_all(&mut *connection)
+                    .await?;
+                let mut out = Vec::new();
+                let names: Vec<String> = rows
+                    .first()
+                    .map(|first| {
+                        first
+                            .columns()
+                            .iter()
+                            .map(|c| c.name().to_string())
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                for r in &rows {
+                    let mut values = crate::dbkit::values::pg_row_values(r, names.len());
+                    crate::dbkit::values::pg_resolve_money_values(&mut connection, r, &mut values)
+                        .await?;
+                    out.push(values);
+                }
+                Ok((names, out))
             }
-            Ok((names, out))
-        }
-        Db::Postgres(pool) => {
-            let mut connection = pool.acquire().await?;
-            let rows = crate::dbkit::sql_history::query(&sql).fetch_all(&mut *connection).await?;
-            let mut out = Vec::new();
-            let names: Vec<String> = rows
-                .first()
-                .map(|first| first.columns().iter().map(|c| c.name().to_string()).collect())
-                .unwrap_or_default();
-            for r in &rows {
-                let mut values = crate::dbkit::values::pg_row_values(r, names.len());
-                crate::dbkit::values::pg_resolve_money_values(&mut connection, r, &mut values).await?;
-                out.push(values);
-            }
-            Ok((names, out))
-        }
             _ => Ok((Vec::new(), Vec::new())),
-    }
-
-    }).await
+        }
+    })
+    .await
 }
 
 // ================================================================ 通用 SQL 实现（ClickHouse / ODBC / SQL Server 等）
 // 所有数据都经 db.generic_* 文本化取出，再按方言组织目录查询。
-
 
 #[path = "schema_namespaces.rs"]
 mod namespaces;
@@ -1530,9 +1670,9 @@ mod namespaces;
 async fn generic_list_databases(db: &Db, kind: &DbKind) -> Result<Vec<(String, String)>> {
     let __sql_history_context = crate::dbkit::sql_history::db_context(db);
     crate::dbkit::sql_history::scope(__sql_history_context, async {
-    namespaces::list_with(kind, |sql| db.generic_rows(sql)).await
-
-    }).await
+        namespaces::list_with(kind, |sql| db.generic_rows(sql)).await
+    })
+    .await
 }
 
 /// 列出表与视图：方言优先，其余走 information_schema 兜底。
@@ -1696,229 +1836,98 @@ async fn generic_table_schema(
     generic_table_schema_impl(db, kind, schema, table, true).await
 }
 
-async fn generic_table_schema_impl(db: &Db, kind: &DbKind, schema: &str, table: &str, include_row_count: bool) -> Result<TableSchema> {
+async fn generic_table_schema_impl(
+    db: &Db,
+    kind: &DbKind,
+    schema: &str,
+    table: &str,
+    include_row_count: bool,
+) -> Result<TableSchema> {
     let __sql_history_context = crate::dbkit::sql_history::db_context(db);
     crate::dbkit::sql_history::scope(__sql_history_context, async {
-    let mut out = TableSchema {
-        table: table.to_string(),
-        database: schema.to_string(),
-        columns: Vec::new(),
-        indexes: Vec::new(),
-        foreign_keys: Vec::new(),
-        comment: None,
-        engine: None,
-        collation: None,
-        row_count: None,
-    };
-    match kind.id() {
-        "clickhouse" => {
-            let full = crate::dbkit::db::qualified(&kind, schema, table);
-            let (cols, rows) = db
-                .generic_rows(&format!("DESCRIBE TABLE {}", full))
-                .await?;
-            let idx = |n: &str| cols.iter().position(|c| c.eq_ignore_ascii_case(n));
-            let i_name = idx("name").unwrap_or(0);
-            let i_type = idx("type").unwrap_or(1);
-            let i_dt = idx("default_type");
-            let i_de = idx("default_expression");
-            let i_cm = idx("comment");
-            for r in &rows {
-                let name = r.get(i_name).cloned().flatten().unwrap_or_default();
-                let ty = r.get(i_type).cloned().flatten().unwrap_or_default();
-                if name.is_empty() {
-                    continue;
-                }
-                let default = match (
-                    r.get(i_dt.unwrap_or(2)).cloned().flatten().unwrap_or_default(),
-                    i_de.and_then(|i| r.get(i)).cloned().flatten(),
-                ) {
-                    (dt, Some(de)) if dt.eq_ignore_ascii_case("DEFAULT") => Some(de),
-                    _ => None,
-                };
-                out.columns.push(ColumnInfo {
-                    name,
-                    data_type: ty
-                        .trim_start_matches("Nullable(")
-                        .trim_end_matches(')')
-                        .to_string(),
-                    nullable: ty.starts_with("Nullable("),
-                    default,
-                    primary_key: false,
-                    auto_increment: false,
-                    comment: i_cm
-                        .and_then(|i| r.get(i))
-                        .cloned()
-                        .flatten()
-                        .filter(|s| !s.is_empty()),
-                    length: None,
-                    precision: None,
-                    scale: None,
-                });
-            }
-            if include_row_count {
-                let cnt = db.generic_scalar(&format!("SELECT count() FROM {}", full)).await?;
-                out.row_count = cnt.and_then(|s| s.trim().parse().ok());
-            }
-        }
-        "sqlserver" | "mssql" => {
-            let identity = crate::dbkit::object_identity::SqlServerObject::parse(schema, table)?;
-            let (_cols, rows) = db.generic_rows(&identity.columns_query(kind)).await?;
-            for r in &rows {
-                let name = r.first().cloned().flatten().unwrap_or_default();
-                if name.is_empty() {
-                    continue;
-                }
-                out.columns.push(ColumnInfo {
-                    name,
-                    data_type: r.get(1).cloned().flatten().unwrap_or_default(),
-                    nullable: r
-                        .get(2)
-                        .cloned()
-                        .flatten()
-                        .map(|v| v.eq_ignore_ascii_case("YES"))
-                        .unwrap_or(true),
-                    default: r
-                        .get(3)
-                        .cloned()
-                        .flatten()
-                        .filter(|s| !s.trim().is_empty()),
-                    primary_key: false,
-                    auto_increment: false,
-                    comment: None,
-                    length: None,
-                    precision: None,
-                    scale: None,
-                });
-            }
-            // 主键
-            let (_, pk_rows) = db
-                .generic_rows(&identity.primary_key_query(kind))
-                .await?;
-            let pk_names: Vec<String> = pk_rows
-                .iter()
-                .filter_map(|r| r.first().cloned().flatten())
-                .collect();
-            for c in out.columns.iter_mut() {
-                if pk_names.iter().any(|p| p.eq_ignore_ascii_case(&c.name)) {
-                    c.primary_key = true;
-                }
-            }
-            let full = crate::dbkit::db::qualified(&kind, schema, table);
-            if include_row_count {
-                let cnt = db.generic_scalar(&format!("SELECT COUNT(*) FROM {}", full)).await?;
-                out.row_count = cnt.and_then(|s| s.trim().parse().ok());
-            }
-        }
-        "oracle" | "dameng" => {
-            let upper = table.to_uppercase().replace('\'', "''");
-            let (_cols, rows) = db
-                .generic_rows(&format!(
-                    "SELECT COLUMN_NAME, DATA_TYPE, NULLABLE, DATA_DEFAULT, CHAR_LENGTH \
-                     FROM ALL_TAB_COLUMNS WHERE OWNER = USER AND TABLE_NAME = '{}' \
-                     ORDER BY COLUMN_ID",
-                    upper
-                ))
-                .await?;
-            for r in &rows {
-                let name = r.first().cloned().flatten().unwrap_or_default();
-                if name.is_empty() {
-                    continue;
-                }
-                out.columns.push(ColumnInfo {
-                    name,
-                    data_type: r.get(1).cloned().flatten().unwrap_or_default(),
-                    nullable: r
-                        .get(2)
-                        .cloned()
-                        .flatten()
-                        .map(|v| v.eq_ignore_ascii_case("Y"))
-                        .unwrap_or(true),
-                    default: r
-                        .get(3)
-                        .cloned()
-                        .flatten()
-                        .filter(|s| !s.trim().is_empty()),
-                    primary_key: false,
-                    auto_increment: false,
-                    comment: None,
-                    length: r
-                        .get(4)
-                        .cloned()
-                        .flatten()
-                        .and_then(|s| s.trim().parse().ok()),
-                    precision: None,
-                    scale: None,
-                });
-            }
-            // 主键
-            let (_, pk_rows) = db
-                .generic_rows(&format!(
-                    "SELECT cc.COLUMN_NAME FROM ALL_CONSTRAINTS c \
-                     JOIN ALL_CONS_COLUMNS cc ON c.CONSTRAINT_NAME = cc.CONSTRAINT_NAME \
-                     AND c.OWNER = cc.OWNER \
-                     WHERE c.CONSTRAINT_TYPE = 'P' AND c.OWNER = USER AND c.TABLE_NAME = '{}' \
-                     ORDER BY cc.POSITION",
-                    upper
-                ))
-                .await
-                .unwrap_or((Vec::new(), Vec::new()));
-            let pk_names: Vec<String> = pk_rows
-                .iter()
-                .filter_map(|r| r.first().cloned().flatten())
-                .collect();
-            for c in out.columns.iter_mut() {
-                if pk_names.iter().any(|p| p.eq_ignore_ascii_case(&c.name)) {
-                    c.primary_key = true;
-                }
-            }
-            let full = crate::dbkit::db::qualified(&kind, schema, table);
-            if include_row_count {
-                let cnt = db.generic_scalar(&format!("SELECT COUNT(*) FROM {}", full)).await?;
-                out.row_count = cnt.and_then(|s| s.trim().parse().ok());
-            }
-        }
-        "hive" | "inceptor" | "argodb" | "spark" | "impala" | "kyuubi" => {
-            let full = crate::dbkit::db::qualified(&kind, schema, table);
-            let (_cols, rows) = db.generic_rows(&format!("DESCRIBE {}", full)).await?;
-            for r in &rows {
-                let name = r.first().cloned().flatten().unwrap_or_default();
-                if name.is_empty() || name.starts_with('#') {
-                    continue;
-                }
-                out.columns.push(ColumnInfo {
-                    name,
-                    data_type: r.get(1).cloned().flatten().unwrap_or_default(),
-                    nullable: true,
-                    default: None,
-                    primary_key: false,
-                    auto_increment: false,
-                    comment: r.get(2).cloned().flatten().filter(|s| !s.is_empty()),
-                    length: None,
-                    precision: None,
-                    scale: None,
-                });
-            }
-            if include_row_count {
-                let cnt = db.generic_scalar(&format!("SELECT COUNT(*) FROM {}", full)).await?;
-                out.row_count = cnt.and_then(|s| s.trim().parse().ok());
-            }
-        }
-        _ => {
-            // 通用兜底：SELECT * WHERE 1=0 只取列名（几乎所有 SQL 数据源都支持）
-            let full = crate::dbkit::db::qualified(&kind, schema, table);
-            if let Db::Odbc(odbc) = db {
-                // 从已动态验证的 SQLDescribeCol 类型码取结构；主键未知仍保持未知。
-                // 否则源 BLOB 虽已正确读成 HEX，反向同步仍会错误创建 TEXT。
-                let result = odbc.query_rows(&format!("SELECT * FROM {} WHERE 1 = 0", full)).await?;
-                out.columns = result.column_info;
-            } else {
-                let (cols, _rows) = db.generic_rows(&format!("SELECT * FROM {} WHERE 1 = 0", full)).await?;
-                for name in cols {
+        let mut out = TableSchema {
+            table: table.to_string(),
+            database: schema.to_string(),
+            columns: Vec::new(),
+            indexes: Vec::new(),
+            foreign_keys: Vec::new(),
+            comment: None,
+            engine: None,
+            collation: None,
+            row_count: None,
+        };
+        match kind.id() {
+            "clickhouse" => {
+                let full = crate::dbkit::db::qualified(&kind, schema, table);
+                let (cols, rows) = db.generic_rows(&format!("DESCRIBE TABLE {}", full)).await?;
+                let idx = |n: &str| cols.iter().position(|c| c.eq_ignore_ascii_case(n));
+                let i_name = idx("name").unwrap_or(0);
+                let i_type = idx("type").unwrap_or(1);
+                let i_dt = idx("default_type");
+                let i_de = idx("default_expression");
+                let i_cm = idx("comment");
+                for r in &rows {
+                    let name = r.get(i_name).cloned().flatten().unwrap_or_default();
+                    let ty = r.get(i_type).cloned().flatten().unwrap_or_default();
+                    if name.is_empty() {
+                        continue;
+                    }
+                    let default = match (
+                        r.get(i_dt.unwrap_or(2))
+                            .cloned()
+                            .flatten()
+                            .unwrap_or_default(),
+                        i_de.and_then(|i| r.get(i)).cloned().flatten(),
+                    ) {
+                        (dt, Some(de)) if dt.eq_ignore_ascii_case("DEFAULT") => Some(de),
+                        _ => None,
+                    };
                     out.columns.push(ColumnInfo {
                         name,
-                        data_type: String::new(),
-                        nullable: true,
-                        default: None,
+                        data_type: ty
+                            .trim_start_matches("Nullable(")
+                            .trim_end_matches(')')
+                            .to_string(),
+                        nullable: ty.starts_with("Nullable("),
+                        default,
+                        primary_key: false,
+                        auto_increment: false,
+                        comment: i_cm
+                            .and_then(|i| r.get(i))
+                            .cloned()
+                            .flatten()
+                            .filter(|s| !s.is_empty()),
+                        length: None,
+                        precision: None,
+                        scale: None,
+                    });
+                }
+                if include_row_count {
+                    let cnt = db
+                        .generic_scalar(&format!("SELECT count() FROM {}", full))
+                        .await?;
+                    out.row_count = cnt.and_then(|s| s.trim().parse().ok());
+                }
+            }
+            "sqlserver" | "mssql" => {
+                let identity =
+                    crate::dbkit::object_identity::SqlServerObject::parse(schema, table)?;
+                let (_cols, rows) = db.generic_rows(&identity.columns_query(kind)).await?;
+                for r in &rows {
+                    let name = r.first().cloned().flatten().unwrap_or_default();
+                    if name.is_empty() {
+                        continue;
+                    }
+                    out.columns.push(ColumnInfo {
+                        name,
+                        data_type: r.get(1).cloned().flatten().unwrap_or_default(),
+                        nullable: r
+                            .get(2)
+                            .cloned()
+                            .flatten()
+                            .map(|v| v.eq_ignore_ascii_case("YES"))
+                            .unwrap_or(true),
+                        default: r.get(3).cloned().flatten().filter(|s| !s.trim().is_empty()),
                         primary_key: false,
                         auto_increment: false,
                         comment: None,
@@ -1927,76 +1936,263 @@ async fn generic_table_schema_impl(db: &Db, kind: &DbKind, schema: &str, table: 
                         scale: None,
                     });
                 }
+                // 主键
+                let (_, pk_rows) = db.generic_rows(&identity.primary_key_query(kind)).await?;
+                let pk_names: Vec<String> = pk_rows
+                    .iter()
+                    .filter_map(|r| r.first().cloned().flatten())
+                    .collect();
+                for c in out.columns.iter_mut() {
+                    if pk_names.iter().any(|p| p.eq_ignore_ascii_case(&c.name)) {
+                        c.primary_key = true;
+                    }
+                }
+                let full = crate::dbkit::db::qualified(&kind, schema, table);
+                if include_row_count {
+                    let cnt = db
+                        .generic_scalar(&format!("SELECT COUNT(*) FROM {}", full))
+                        .await?;
+                    out.row_count = cnt.and_then(|s| s.trim().parse().ok());
+                }
             }
-            if include_row_count {
-                let cnt = db.generic_scalar(&format!("SELECT COUNT(*) FROM {}", full)).await?;
-                out.row_count = cnt.and_then(|s| s.trim().parse().ok());
+            "oracle" | "dameng" => {
+                let upper = table.to_uppercase().replace('\'', "''");
+                let (_cols, rows) = db
+                    .generic_rows(&format!(
+                        "SELECT COLUMN_NAME, DATA_TYPE, NULLABLE, DATA_DEFAULT, CHAR_LENGTH \
+                     FROM ALL_TAB_COLUMNS WHERE OWNER = USER AND TABLE_NAME = '{}' \
+                     ORDER BY COLUMN_ID",
+                        upper
+                    ))
+                    .await?;
+                for r in &rows {
+                    let name = r.first().cloned().flatten().unwrap_or_default();
+                    if name.is_empty() {
+                        continue;
+                    }
+                    out.columns.push(ColumnInfo {
+                        name,
+                        data_type: r.get(1).cloned().flatten().unwrap_or_default(),
+                        nullable: r
+                            .get(2)
+                            .cloned()
+                            .flatten()
+                            .map(|v| v.eq_ignore_ascii_case("Y"))
+                            .unwrap_or(true),
+                        default: r.get(3).cloned().flatten().filter(|s| !s.trim().is_empty()),
+                        primary_key: false,
+                        auto_increment: false,
+                        comment: None,
+                        length: r
+                            .get(4)
+                            .cloned()
+                            .flatten()
+                            .and_then(|s| s.trim().parse().ok()),
+                        precision: None,
+                        scale: None,
+                    });
+                }
+                // 主键
+                let (_, pk_rows) = db
+                    .generic_rows(&format!(
+                        "SELECT cc.COLUMN_NAME FROM ALL_CONSTRAINTS c \
+                     JOIN ALL_CONS_COLUMNS cc ON c.CONSTRAINT_NAME = cc.CONSTRAINT_NAME \
+                     AND c.OWNER = cc.OWNER \
+                     WHERE c.CONSTRAINT_TYPE = 'P' AND c.OWNER = USER AND c.TABLE_NAME = '{}' \
+                     ORDER BY cc.POSITION",
+                        upper
+                    ))
+                    .await
+                    .unwrap_or((Vec::new(), Vec::new()));
+                let pk_names: Vec<String> = pk_rows
+                    .iter()
+                    .filter_map(|r| r.first().cloned().flatten())
+                    .collect();
+                for c in out.columns.iter_mut() {
+                    if pk_names.iter().any(|p| p.eq_ignore_ascii_case(&c.name)) {
+                        c.primary_key = true;
+                    }
+                }
+                let full = crate::dbkit::db::qualified(&kind, schema, table);
+                if include_row_count {
+                    let cnt = db
+                        .generic_scalar(&format!("SELECT COUNT(*) FROM {}", full))
+                        .await?;
+                    out.row_count = cnt.and_then(|s| s.trim().parse().ok());
+                }
+            }
+            "hive" | "inceptor" | "argodb" | "spark" | "impala" | "kyuubi" => {
+                let full = crate::dbkit::db::qualified(&kind, schema, table);
+                let (_cols, rows) = db.generic_rows(&format!("DESCRIBE {}", full)).await?;
+                for r in &rows {
+                    let name = r.first().cloned().flatten().unwrap_or_default();
+                    if name.is_empty() || name.starts_with('#') {
+                        continue;
+                    }
+                    out.columns.push(ColumnInfo {
+                        name,
+                        data_type: r.get(1).cloned().flatten().unwrap_or_default(),
+                        nullable: true,
+                        default: None,
+                        primary_key: false,
+                        auto_increment: false,
+                        comment: r.get(2).cloned().flatten().filter(|s| !s.is_empty()),
+                        length: None,
+                        precision: None,
+                        scale: None,
+                    });
+                }
+                if include_row_count {
+                    let cnt = db
+                        .generic_scalar(&format!("SELECT COUNT(*) FROM {}", full))
+                        .await?;
+                    out.row_count = cnt.and_then(|s| s.trim().parse().ok());
+                }
+            }
+            _ => {
+                // 通用兜底：SELECT * WHERE 1=0 只取列名（几乎所有 SQL 数据源都支持）
+                let full = crate::dbkit::db::qualified(&kind, schema, table);
+                if let Db::Odbc(odbc) = db {
+                    // 从已动态验证的 SQLDescribeCol 类型码取结构；主键未知仍保持未知。
+                    // 否则源 BLOB 虽已正确读成 HEX，反向同步仍会错误创建 TEXT。
+                    let result = odbc
+                        .query_rows(&format!("SELECT * FROM {} WHERE 1 = 0", full))
+                        .await?;
+                    out.columns = result.column_info;
+                } else {
+                    let (cols, _rows) = db
+                        .generic_rows(&format!("SELECT * FROM {} WHERE 1 = 0", full))
+                        .await?;
+                    for name in cols {
+                        out.columns.push(ColumnInfo {
+                            name,
+                            data_type: String::new(),
+                            nullable: true,
+                            default: None,
+                            primary_key: false,
+                            auto_increment: false,
+                            comment: None,
+                            length: None,
+                            precision: None,
+                            scale: None,
+                        });
+                    }
+                }
+                if include_row_count {
+                    let cnt = db
+                        .generic_scalar(&format!("SELECT COUNT(*) FROM {}", full))
+                        .await?;
+                    out.row_count = cnt.and_then(|s| s.trim().parse().ok());
+                }
             }
         }
-    }
-    Ok(out)
-
-    }).await
+        Ok(out)
+    })
+    .await
 }
 
 /// 分页读取表数据。
 async fn generic_page_table(db: &Db, kind: &DbKind, req: &PageRequest) -> Result<PageResult> {
     let __sql_history_context = crate::dbkit::sql_history::db_context(db);
     crate::dbkit::sql_history::scope(__sql_history_context, async {
-    if kind.protocol() == crate::dbkit::models::Protocol::Mssql {
-        crate::dbkit::object_identity::SqlServerObject::parse(&req.schema, &req.table)?;
-    }
-    let full = crate::dbkit::db::qualified(&kind, &req.schema, &req.table);
-    let where_sql = sensitive_table_filter::typed_clause(db, kind, req).await?;
-    let order_sql = order_clause(kind, req);
-    let total: Option<u64> = if req.include_total {
-        Some(db.generic_scalar(&format!("SELECT COUNT(*) FROM {}{}", full, where_sql))
-            .await?.and_then(|s| s.trim().parse().ok()).unwrap_or(0))
-    } else { None };
-    let hive_family = matches!(
-        kind.id(),
-        "hive" | "inceptor" | "argodb" | "spark" | "impala" | "kyuubi"
-    );
-    // Access and InterSystems TOP has no OFFSET; fetch through offset + limit and
-    // skip only after the database has applied the requested filters and ordering.
-    let top_family = matches!(kind.id(), "access" | "iris" | "cache");
-    let rows_sql = pagination::rows_sql(kind, req, &full, &where_sql, &order_sql);
-    let (cols, mut rows) = db.generic_rows(&rows_sql).await?;
-    if (hive_family || top_family) && req.offset > 0 {
-        rows = rows.into_iter().skip(usize::try_from(req.offset).unwrap_or(usize::MAX)).collect();
-    }
-    let mssql_columns = if kind.protocol() == crate::dbkit::models::Protocol::Mssql {
-        let identity = crate::dbkit::object_identity::SqlServerObject::parse(&req.schema, &req.table)?;
-        let (_, metadata) = db.generic_rows(&identity.columns_query(kind)).await?;
-        metadata.into_iter().map(|row| {
-            let name = row.first().cloned().flatten().ok_or_else(|| anyhow::anyhow!("SQL Server 列目录缺少名称"))?;
-            let data_type = row.get(1).cloned().flatten().filter(|ty| !ty.is_empty()).ok_or_else(|| anyhow::anyhow!("SQL Server 列目录缺少真实类型"))?;
-            let nullable = row.get(2).and_then(Option::as_deref).map(|value| value.eq_ignore_ascii_case("YES")).unwrap_or(true);
-            Ok(ResultColumn { name, data_type, nullable, primary_key: false, auto_increment: false })
-        }).collect::<Result<Vec<_>>>()?
-    } else { Vec::new() };
-    let columns = cols
-        .into_iter()
-        .map(|c| {
-            if kind.protocol() == crate::dbkit::models::Protocol::Mssql {
-                return mssql_columns.iter().find(|column| column.name == c).cloned().ok_or_else(|| anyhow::anyhow!("SQL Server 结果列与目录不一致：{}", c));
-            }
-            Ok(ResultColumn { name: c, data_type: String::new(), nullable: true, primary_key: false, auto_increment: false })
+        if kind.protocol() == crate::dbkit::models::Protocol::Mssql {
+            crate::dbkit::object_identity::SqlServerObject::parse(&req.schema, &req.table)?;
+        }
+        let full = crate::dbkit::db::qualified(&kind, &req.schema, &req.table);
+        let where_sql = sensitive_table_filter::typed_clause(db, kind, req).await?;
+        let order_sql = order_clause(kind, req);
+        let total: Option<u64> = if req.include_total {
+            Some(
+                db.generic_scalar(&format!("SELECT COUNT(*) FROM {}{}", full, where_sql))
+                    .await?
+                    .and_then(|s| s.trim().parse().ok())
+                    .unwrap_or(0),
+            )
+        } else {
+            None
+        };
+        let hive_family = matches!(
+            kind.id(),
+            "hive" | "inceptor" | "argodb" | "spark" | "impala" | "kyuubi"
+        );
+        // Access and InterSystems TOP has no OFFSET; fetch through offset + limit and
+        // skip only after the database has applied the requested filters and ordering.
+        let top_family = matches!(kind.id(), "access" | "iris" | "cache");
+        let rows_sql = pagination::rows_sql(kind, req, &full, &where_sql, &order_sql);
+        let (cols, mut rows) = db.generic_rows(&rows_sql).await?;
+        if (hive_family || top_family) && req.offset > 0 {
+            rows = rows
+                .into_iter()
+                .skip(usize::try_from(req.offset).unwrap_or(usize::MAX))
+                .collect();
+        }
+        let mssql_columns = if kind.protocol() == crate::dbkit::models::Protocol::Mssql {
+            let identity =
+                crate::dbkit::object_identity::SqlServerObject::parse(&req.schema, &req.table)?;
+            let (_, metadata) = db.generic_rows(&identity.columns_query(kind)).await?;
+            metadata
+                .into_iter()
+                .map(|row| {
+                    let name = row
+                        .first()
+                        .cloned()
+                        .flatten()
+                        .ok_or_else(|| anyhow::anyhow!("SQL Server 列目录缺少名称"))?;
+                    let data_type = row
+                        .get(1)
+                        .cloned()
+                        .flatten()
+                        .filter(|ty| !ty.is_empty())
+                        .ok_or_else(|| anyhow::anyhow!("SQL Server 列目录缺少真实类型"))?;
+                    let nullable = row
+                        .get(2)
+                        .and_then(Option::as_deref)
+                        .map(|value| value.eq_ignore_ascii_case("YES"))
+                        .unwrap_or(true);
+                    Ok(ResultColumn {
+                        name,
+                        data_type,
+                        nullable,
+                        primary_key: false,
+                        auto_increment: false,
+                    })
+                })
+                .collect::<Result<Vec<_>>>()?
+        } else {
+            Vec::new()
+        };
+        let columns = cols
+            .into_iter()
+            .map(|c| {
+                if kind.protocol() == crate::dbkit::models::Protocol::Mssql {
+                    return mssql_columns
+                        .iter()
+                        .find(|column| column.name == c)
+                        .cloned()
+                        .ok_or_else(|| anyhow::anyhow!("SQL Server 结果列与目录不一致：{}", c));
+                }
+                Ok(ResultColumn {
+                    name: c,
+                    data_type: String::new(),
+                    nullable: true,
+                    primary_key: false,
+                    auto_increment: false,
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let (total, total_exact, has_more) = pagination::finish(req, &mut rows, total);
+        Ok(PageResult {
+            columns,
+            rows,
+            total,
+            total_exact,
+            has_more,
+            primary_keys: Vec::new(),
+            elapsed_ms: 0,
+            next_after: None,
         })
-        .collect::<Result<Vec<_>>>()?;
-    let (total, total_exact, has_more) = pagination::finish(req, &mut rows, total);
-    Ok(PageResult {
-        columns,
-        rows,
-        total,
-        total_exact,
-        has_more,
-        primary_keys: Vec::new(),
-        elapsed_ms: 0,
-        next_after: None,
     })
-
-    }).await
+    .await
 }
 
 /// 视图定义。
@@ -2008,67 +2204,67 @@ async fn generic_view_definition(
 ) -> Result<String> {
     let __sql_history_context = crate::dbkit::sql_history::db_context(db);
     crate::dbkit::sql_history::scope(__sql_history_context, async {
-    match kind.id() {
-        "clickhouse" => {
-            let full = crate::dbkit::db::qualified(&kind, schema, view);
-            let (_, rows) = db
-                .generic_rows(&format!("SHOW CREATE TABLE {}", full))
-                .await?;
-            rows.first()
-                .and_then(|r| r.first().cloned().flatten())
-                .filter(|s| !s.is_empty())
-                .ok_or_else(|| anyhow::anyhow!("视图不存在"))
-        }
-        "hive" | "inceptor" | "argodb" | "spark" | "impala" | "kyuubi" => {
-            let full = crate::dbkit::db::qualified(&kind, schema, view);
-            let (_, rows) = db
-                .generic_rows(&format!("SHOW CREATE TABLE {}", full))
-                .await?;
-            let text = rows
-                .iter()
-                .filter_map(|r| r.first().cloned().flatten())
-                .collect::<Vec<_>>()
-                .join("\r\n");
-            if text.is_empty() {
-                Err(anyhow::anyhow!("视图不存在"))
-            } else {
-                Ok(text)
+        match kind.id() {
+            "clickhouse" => {
+                let full = crate::dbkit::db::qualified(&kind, schema, view);
+                let (_, rows) = db
+                    .generic_rows(&format!("SHOW CREATE TABLE {}", full))
+                    .await?;
+                rows.first()
+                    .and_then(|r| r.first().cloned().flatten())
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| anyhow::anyhow!("视图不存在"))
             }
-        }
-        "sqlserver" | "mssql" => {
-            let identity = crate::dbkit::object_identity::SqlServerObject::parse(schema, view)?;
-            let (_, rows) = db.generic_rows(&identity.view_query(kind)).await?;
-            rows.first()
-                .and_then(|r| r.first().cloned().flatten())
-                .filter(|s| !s.trim().is_empty())
-                .ok_or_else(|| anyhow::anyhow!("视图不存在"))
-        }
-        "dameng" => {
-            let upper = view.to_uppercase().replace('\'', "''");
-            let (_, rows) = db
-                .generic_rows(&format!(
-                    "SELECT TEXT FROM ALL_VIEWS WHERE VIEW_NAME = '{}'",
-                    upper
-                ))
-                .await?;
-            let text = rows
-                .first()
-                .and_then(|r| r.first().cloned().flatten())
-                .unwrap_or_default();
-            if text.is_empty() {
-                Err(anyhow::anyhow!("视图不存在"))
-            } else {
-                Ok(format!(
-                    "CREATE VIEW {} AS {}",
-                    crate::dbkit::db::quote_ident(&kind, view),
-                    text
-                ))
+            "hive" | "inceptor" | "argodb" | "spark" | "impala" | "kyuubi" => {
+                let full = crate::dbkit::db::qualified(&kind, schema, view);
+                let (_, rows) = db
+                    .generic_rows(&format!("SHOW CREATE TABLE {}", full))
+                    .await?;
+                let text = rows
+                    .iter()
+                    .filter_map(|r| r.first().cloned().flatten())
+                    .collect::<Vec<_>>()
+                    .join("\r\n");
+                if text.is_empty() {
+                    Err(anyhow::anyhow!("视图不存在"))
+                } else {
+                    Ok(text)
+                }
             }
+            "sqlserver" | "mssql" => {
+                let identity = crate::dbkit::object_identity::SqlServerObject::parse(schema, view)?;
+                let (_, rows) = db.generic_rows(&identity.view_query(kind)).await?;
+                rows.first()
+                    .and_then(|r| r.first().cloned().flatten())
+                    .filter(|s| !s.trim().is_empty())
+                    .ok_or_else(|| anyhow::anyhow!("视图不存在"))
+            }
+            "dameng" => {
+                let upper = view.to_uppercase().replace('\'', "''");
+                let (_, rows) = db
+                    .generic_rows(&format!(
+                        "SELECT TEXT FROM ALL_VIEWS WHERE VIEW_NAME = '{}'",
+                        upper
+                    ))
+                    .await?;
+                let text = rows
+                    .first()
+                    .and_then(|r| r.first().cloned().flatten())
+                    .unwrap_or_default();
+                if text.is_empty() {
+                    Err(anyhow::anyhow!("视图不存在"))
+                } else {
+                    Ok(format!(
+                        "CREATE VIEW {} AS {}",
+                        crate::dbkit::db::quote_ident(&kind, view),
+                        text
+                    ))
+                }
+            }
+            _ => Err(anyhow::anyhow!("该数据源类型不支持视图定义查看")),
         }
-        _ => Err(anyhow::anyhow!("该数据源类型不支持视图定义查看")),
-    }
-
-    }).await
+    })
+    .await
 }
 
 // ================================================================ HTTP / Redis / MongoDB 树与数据页适配
@@ -2081,7 +2277,9 @@ async fn http_table_schema(
     table: &str,
 ) -> Result<TableSchema> {
     if kind.id() == "archery" {
-        if let Some(snapshot) = h.archery_table_metadata(schema, table).await? { return snapshot.table_schema(); }
+        if let Some(snapshot) = h.archery_table_metadata(schema, table).await? {
+            return snapshot.table_schema();
+        }
         return Err(anyhow!("Archery 只读结构适配器不可用"));
     }
     let mut out = TableSchema {
@@ -2132,12 +2330,26 @@ async fn http_table_schema(
 }
 
 /// HTTP 类数据源：分页浏览。
-async fn http_page_table(h: &crate::dbkit::http_db::HttpDb, req: &PageRequest) -> Result<PageResult> {
+async fn http_page_table(
+    h: &crate::dbkit::http_db::HttpDb,
+    req: &PageRequest,
+) -> Result<PageResult> {
     // 支持精确计数的适配器在 include_total 时执行 COUNT；其余保持“多取一行探测”的下界语义。
-    let counted = if req.include_total { h.count(&req.schema, &req.table).await? } else { None };
+    let counted = if req.include_total {
+        h.count(&req.schema, &req.table).await?
+    } else {
+        None
+    };
     let mut probe_req = req.clone();
     probe_req.include_total = false;
-    let mut r = h.rows(&req.schema, &req.table, req.offset, pagination::fetch_limit(&probe_req)).await?;
+    let mut r = h
+        .rows(
+            &req.schema,
+            &req.table,
+            req.offset,
+            pagination::fetch_limit(&probe_req),
+        )
+        .await?;
     if req.limit == 0 {
         if let Some(metadata) = h.table_columns(&req.schema, &req.table).await? {
             r.columns = metadata.into_iter().map(|column| column.name).collect();
@@ -2193,7 +2405,11 @@ async fn redis_table_schema(
     for name in ["key", "type", "ttl", "value"] {
         out.columns.push(ColumnInfo {
             name: name.to_string(),
-            data_type: if name == "ttl" { "int".to_string() } else { "string".to_string() },
+            data_type: if name == "ttl" {
+                "int".to_string()
+            } else {
+                "string".to_string()
+            },
             nullable: false,
             default: None,
             primary_key: name == "key",
@@ -2204,13 +2420,21 @@ async fn redis_table_schema(
             scale: None,
         });
     }
-    out.comment = Some(format!("type={} ttl={} value={} 字符", ty, ttl, value.chars().count()));
+    out.comment = Some(format!(
+        "type={} ttl={} value={} 字符",
+        ty,
+        ttl,
+        value.chars().count()
+    ));
     let _ = kind;
     Ok(out)
 }
 
 /// Redis：单键数据页。
-async fn redis_key_page(r: &crate::dbkit::redis_db::RedisDb, req: &PageRequest) -> Result<PageResult> {
+async fn redis_key_page(
+    r: &crate::dbkit::redis_db::RedisDb,
+    req: &PageRequest,
+) -> Result<PageResult> {
     let dbn = req
         .schema
         .strip_prefix("db")
@@ -2248,12 +2472,16 @@ async fn redis_key_page(r: &crate::dbkit::redis_db::RedisDb, req: &PageRequest) 
                 auto_increment: false,
             },
         ],
-        rows: if req.limit == 0 || req.offset > 0 { Vec::new() } else { vec![vec![
-            Some(req.table.clone()),
-            Some(ty),
-            Some(ttl.to_string()),
-            Some(value),
-        ]] },
+        rows: if req.limit == 0 || req.offset > 0 {
+            Vec::new()
+        } else {
+            vec![vec![
+                Some(req.table.clone()),
+                Some(ty),
+                Some(ttl.to_string()),
+                Some(value),
+            ]]
+        },
         total: 1,
         total_exact: true,
         has_more: if req.limit == 0 { None } else { Some(false) },
@@ -2307,17 +2535,28 @@ async fn mongo_table_schema(
 }
 
 /// MongoDB：文档分页。
-async fn mongo_doc_page(m: &crate::dbkit::mongo_db::MongoDb, req: &PageRequest) -> Result<PageResult> {
+async fn mongo_doc_page(
+    m: &crate::dbkit::mongo_db::MongoDb,
+    req: &PageRequest,
+) -> Result<PageResult> {
     // MongoDB interprets a wire limit of zero as unlimited. Sample at most one document
     // for inferred columns on an empty UI page, then discard that bounded sample.
-    let query_limit = if req.limit == 0 { 1 } else { pagination::fetch_limit(req) };
+    let query_limit = if req.limit == 0 {
+        1
+    } else {
+        pagination::fetch_limit(req)
+    };
     let (cols, mut rows) = m
         .find_docs(&req.schema, &req.table, "", req.offset, query_limit)
         .await?;
-    if req.limit == 0 { rows.clear(); }
+    if req.limit == 0 {
+        rows.clear();
+    }
     let counted = if req.include_total {
         Some(m.count(&req.schema, &req.table, "").await?)
-    } else { None };
+    } else {
+        None
+    };
     let (total, total_exact, has_more) = pagination::finish(req, &mut rows, counted);
     let columns: Vec<ResultColumn> = cols
         .into_iter()
@@ -2358,14 +2597,18 @@ mod filter_sort_tests {
 
     /// 单条件行（最常见：一行一条）。
     fn one(c: FilterCondition) -> FilterLine {
-        FilterLine { logic: FilterLogic::And, conds: vec![c] }
+        FilterLine {
+            logic: FilterLogic::And,
+            conds: vec![c],
+        }
     }
 
     fn request() -> PageRequest {
         serde_json::from_value(serde_json::json!({
             "connection_id": "test", "schema": "", "table": "items", "offset": 0, "limit": 20,
             "order_by": "id", "ascending": true
-        })).unwrap()
+        }))
+        .unwrap()
     }
 
     #[test]
@@ -2374,14 +2617,27 @@ mod filter_sort_tests {
         assert_eq!(req.filter_logic, FilterLogic::And);
         assert!(req.order_rules.is_none());
         // 旧请求（无逐条 logic）仍可反序列化，行内连接方式缺省为 None
-        assert!(serde_json::from_value::<FilterCondition>(serde_json::json!({
-            "column": "a", "operator": "=", "value": "1"
-        })).unwrap().logic.is_none());
+        assert!(
+            serde_json::from_value::<FilterCondition>(serde_json::json!({
+                "column": "a", "operator": "=", "value": "1"
+            }))
+            .unwrap()
+            .logic
+            .is_none()
+        );
         // 条件行缺省 logic = AND
-        assert_eq!(serde_json::from_value::<FilterLine>(serde_json::json!({
-            "conds": [{ "column": "a", "operator": "=", "value": "1" }]
-        })).unwrap().logic, FilterLogic::And);
-        assert_eq!(order_clause(&DbKind::of("sqlite"), &req), " ORDER BY \"id\" ASC");
+        assert_eq!(
+            serde_json::from_value::<FilterLine>(serde_json::json!({
+                "conds": [{ "column": "a", "operator": "=", "value": "1" }]
+            }))
+            .unwrap()
+            .logic,
+            FilterLogic::And
+        );
+        assert_eq!(
+            order_clause(&DbKind::of("sqlite"), &req),
+            " ORDER BY \"id\" ASC"
+        );
         req.order_rules = Some(vec![]);
         assert_eq!(order_clause(&DbKind::of("sqlite"), &req), "");
         assert!(serde_json::from_value::<FilterLogic>(serde_json::json!("OR 1=1")).is_err());
@@ -2391,16 +2647,26 @@ mod filter_sort_tests {
     fn line_groups_follow_sql_bracket_text() {
         let sqlite = DbKind::of("sqlite");
         // 行与行默认 AND 连接
-        let lines = vec![one(filter("a", "=", "1", false)), one(filter("b", "=", "2", false))];
-        assert_eq!(filter_clause(&sqlite, &lines).unwrap(),
-            " WHERE (\"a\" COLLATE NOCASE = '1' AND \"b\" COLLATE NOCASE = '2')");
+        let lines = vec![
+            one(filter("a", "=", "1", false)),
+            one(filter("b", "=", "2", false)),
+        ];
+        assert_eq!(
+            filter_clause(&sqlite, &lines).unwrap(),
+            " WHERE (\"a\" COLLATE NOCASE = '1' AND \"b\" COLLATE NOCASE = '2')"
+        );
         // 行间 OR
         let or_lines = vec![
             one(filter("a", "=", "1", false)),
-            FilterLine { logic: FilterLogic::Or, conds: vec![filter("b", "=", "2", false)] },
+            FilterLine {
+                logic: FilterLogic::Or,
+                conds: vec![filter("b", "=", "2", false)],
+            },
         ];
-        assert_eq!(filter_clause(&sqlite, &or_lines).unwrap(),
-            " WHERE (\"a\" COLLATE NOCASE = '1' OR \"b\" COLLATE NOCASE = '2')");
+        assert_eq!(
+            filter_clause(&sqlite, &or_lines).unwrap(),
+            " WHERE (\"a\" COLLATE NOCASE = '1' OR \"b\" COLLATE NOCASE = '2')"
+        );
         // 用户示例：a = 1 AND (b = 2 OR c = 3) AND d = 4 → 三行，中一行两条 OR 括起
         let group = vec![
             one(filter("a", "=", "1", false)),
@@ -2408,7 +2674,10 @@ mod filter_sort_tests {
                 logic: FilterLogic::And,
                 conds: vec![
                     filter("b", "=", "2", false),
-                    FilterCondition { logic: Some(FilterLogic::Or), ..filter("c", "=", "3", false) },
+                    FilterCondition {
+                        logic: Some(FilterLogic::Or),
+                        ..filter("c", "=", "3", false)
+                    },
                 ],
             },
             one(filter("d", "=", "4", false)),
@@ -2421,10 +2690,16 @@ mod filter_sort_tests {
                 logic: FilterLogic::And,
                 conds: vec![
                     filter("b", "=", "2", false),
-                    FilterCondition { logic: Some(FilterLogic::And), ..filter("c", "=", "3", false) },
+                    FilterCondition {
+                        logic: Some(FilterLogic::And),
+                        ..filter("c", "=", "3", false)
+                    },
                 ],
             },
-            FilterLine { logic: FilterLogic::Or, conds: vec![filter("d", "=", "4", false)] },
+            FilterLine {
+                logic: FilterLogic::Or,
+                conds: vec![filter("d", "=", "4", false)],
+            },
         ];
         assert_eq!(filter_clause(&sqlite, &group_and).unwrap(),
             " WHERE ((\"b\" COLLATE NOCASE = '2' AND \"c\" COLLATE NOCASE = '3') OR \"d\" COLLATE NOCASE = '4')");
@@ -2433,19 +2708,30 @@ mod filter_sort_tests {
             logic: FilterLogic::And,
             conds: vec![filter("a", "=", "1", false), filter("b", "=", "2", false)],
         }];
-        assert_eq!(filter_clause(&sqlite, &legacy).unwrap(),
-            " WHERE (\"a\" COLLATE NOCASE = '1' AND \"b\" COLLATE NOCASE = '2')");
+        assert_eq!(
+            filter_clause(&sqlite, &legacy).unwrap(),
+            " WHERE (\"a\" COLLATE NOCASE = '1' AND \"b\" COLLATE NOCASE = '2')"
+        );
     }
 
     #[test]
     fn empty_lines_are_skipped() {
         let sqlite = DbKind::of("sqlite");
         let lines = vec![
-            FilterLine { logic: FilterLogic::And, conds: vec![] },
+            FilterLine {
+                logic: FilterLogic::And,
+                conds: vec![],
+            },
             one(filter("a", "=", "1", false)),
         ];
-        assert_eq!(filter_clause(&sqlite, &lines).unwrap(), " WHERE (\"a\" COLLATE NOCASE = '1')");
-        let all_empty = vec![FilterLine { logic: FilterLogic::And, conds: vec![] }];
+        assert_eq!(
+            filter_clause(&sqlite, &lines).unwrap(),
+            " WHERE (\"a\" COLLATE NOCASE = '1')"
+        );
+        let all_empty = vec![FilterLine {
+            logic: FilterLogic::And,
+            conds: vec![],
+        }];
         assert_eq!(filter_clause(&sqlite, &all_empty).unwrap(), "");
     }
 
@@ -2453,33 +2739,68 @@ mod filter_sort_tests {
     fn sql_dialects_and_safe_quoting() {
         let pg = DbKind::of("postgresql");
         // 目录实际 PostgreSQL id 为 postgresql 或 postgres；协议通过目录决定。
-        let pg = if pg.is_pg_family() { pg } else { DbKind::of("postgres") };
+        let pg = if pg.is_pg_family() {
+            pg
+        } else {
+            DbKind::of("postgres")
+        };
         let conditions = vec![FilterLine {
             logic: FilterLogic::And,
             conds: vec![
                 filter("name", "LIKE", "Ab%", false),
-                FilterCondition { logic: Some(FilterLogic::Or), ..filter("note", "is null", "ignored", false) },
+                FilterCondition {
+                    logic: Some(FilterLogic::Or),
+                    ..filter("note", "is null", "ignored", false)
+                },
             ],
         }];
         let sql = filter_clause(&pg, &conditions).unwrap();
-        assert!(sql.contains(" ILIKE 'Ab%' ESCAPE '\\' OR \"note\" IS NULL"), "{sql}");
+        assert!(
+            sql.contains(" ILIKE 'Ab%' ESCAPE '\\' OR \"note\" IS NULL"),
+            "{sql}"
+        );
         assert!(sql.starts_with(" WHERE (") && sql.ends_with(')'));
-        let mysql = filter_clause(&DbKind::of("mysql"), &[one(filter("na`me", "=", "O'Reilly", true))]).unwrap();
-        assert_eq!(mysql, " WHERE (CONVERT(`na``me` USING utf8mb4) COLLATE utf8mb4_bin = 'O''Reilly')");
+        let mysql = filter_clause(
+            &DbKind::of("mysql"),
+            &[one(filter("na`me", "=", "O'Reilly", true))],
+        )
+        .unwrap();
+        assert_eq!(
+            mysql,
+            " WHERE (CONVERT(`na``me` USING utf8mb4) COLLATE utf8mb4_bin = 'O''Reilly')"
+        );
         assert!(filter_clause(&pg, &[one(filter("name", "= 1 OR", "x", false))]).is_err());
         let mut req = request();
-        req.order_rules = Some(vec![SortRule { column: "group".into(), ascending: false }, SortRule { column: "id\"quoted".into(), ascending: true }]);
-        assert_eq!(order_clause(&DbKind::of("sqlite"), &req), " ORDER BY \"group\" DESC, \"id\"\"quoted\" ASC");
+        req.order_rules = Some(vec![
+            SortRule {
+                column: "group".into(),
+                ascending: false,
+            },
+            SortRule {
+                column: "id\"quoted".into(),
+                ascending: true,
+            },
+        ]);
+        assert_eq!(
+            order_clause(&DbKind::of("sqlite"), &req),
+            " ORDER BY \"group\" DESC, \"id\"\"quoted\" ASC"
+        );
     }
 
     #[test]
     fn mysql_table_status_uses_database_identifier_not_missing_db_column() {
-        assert_eq!(mysql_table_status_sql(&DbKind::of("mysql"), "db`name", "O'Reilly"),
-            "SHOW TABLE STATUS FROM `db``name` WHERE Name = 'O''Reilly'");
+        assert_eq!(
+            mysql_table_status_sql(&DbKind::of("mysql"), "db`name", "O'Reilly"),
+            "SHOW TABLE STATUS FROM `db``name` WHERE Name = 'O''Reilly'"
+        );
     }
 
     async fn fixture() -> Db {
-        let pool = sqlx::sqlite::SqlitePoolOptions::new().max_connections(1).connect("sqlite::memory:").await.unwrap();
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
         crate::dbkit::sql_history::query("CREATE TABLE items (id INTEGER PRIMARY KEY, team TEXT, score INTEGER, name TEXT COLLATE NOCASE, note TEXT)").execute(&pool).await.unwrap();
         crate::dbkit::sql_history::query("INSERT INTO items VALUES (1,'a',1,'Abc',NULL),(2,'a',2,'abc','x'),(3,'b',1,'a*c','x'),(4,'a',2,'','x')").execute(&pool).await.unwrap();
         Db::Sqlite(pool)
@@ -2494,7 +2815,10 @@ mod filter_sort_tests {
             logic: FilterLogic::And,
             conds: vec![
                 filter("team", "=", "b", false),
-                FilterCondition { logic: Some(FilterLogic::And), ..filter("score", ">", "1", false) },
+                FilterCondition {
+                    logic: Some(FilterLogic::And),
+                    ..filter("score", ">", "1", false)
+                },
             ],
         }];
         let and = page_table(&db, DbKind::of("sqlite"), &req).await.unwrap();
@@ -2503,13 +2827,32 @@ mod filter_sort_tests {
         // 两行 OR：team='b' OR score>1 → 3 条
         req.filters = vec![
             one(filter("team", "=", "b", false)),
-            FilterLine { logic: FilterLogic::Or, conds: vec![filter("score", ">", "1", false)] },
+            FilterLine {
+                logic: FilterLogic::Or,
+                conds: vec![filter("score", ">", "1", false)],
+            },
         ];
-        req.order_rules = Some(vec![SortRule { column: "score".into(), ascending: false }, SortRule { column: "id".into(), ascending: false }]);
+        req.order_rules = Some(vec![
+            SortRule {
+                column: "score".into(),
+                ascending: false,
+            },
+            SortRule {
+                column: "id".into(),
+                ascending: false,
+            },
+        ]);
         req.limit = 2;
         let first = page_table(&db, DbKind::of("sqlite"), &req).await.unwrap();
         assert_eq!(first.total, 3);
-        assert_eq!(first.rows.iter().map(|r| r[0].as_deref().unwrap()).collect::<Vec<_>>(), vec!["4", "2"]);
+        assert_eq!(
+            first
+                .rows
+                .iter()
+                .map(|r| r[0].as_deref().unwrap())
+                .collect::<Vec<_>>(),
+            vec!["4", "2"]
+        );
         req.offset = 2;
         let next = page_table(&db, DbKind::of("sqlite"), &req).await.unwrap();
         assert_eq!(next.total, 3);
@@ -2521,32 +2864,52 @@ mod filter_sort_tests {
         let db = fixture().await;
         let mut req = request();
         for (op, value, sensitive, expected) in [
-            ("like", "Ab%", true, 1), ("like", "Ab%", false, 2),
-            ("=", "Abc", true, 1), ("=", "Abc", false, 2),
-            ("like", "a*c", true, 1), ("not like", "Ab%", true, 3),
-            ("=", "", false, 1), ("is null", "ignored", false, 0),
+            ("like", "Ab%", true, 1),
+            ("like", "Ab%", false, 2),
+            ("=", "Abc", true, 1),
+            ("=", "Abc", false, 2),
+            ("like", "a*c", true, 1),
+            ("not like", "Ab%", true, 3),
+            ("=", "", false, 1),
+            ("is null", "ignored", false, 0),
         ] {
             req.filters = vec![one(filter("name", op, value, sensitive))];
             let result = page_table(&db, DbKind::of("sqlite"), &req).await.unwrap();
             assert_eq!(result.total, expected, "{op} {value} sensitive={sensitive}");
         }
         req.filters = vec![one(filter("note", "is null", "", false))];
-        assert_eq!(page_table(&db, DbKind::of("sqlite"), &req).await.unwrap().total, 1);
+        assert_eq!(
+            page_table(&db, DbKind::of("sqlite"), &req)
+                .await
+                .unwrap()
+                .total,
+            1
+        );
     }
 
     /// Run explicitly with NAVKIT_TEST_PG_URL; saved product connections are never used.
     #[tokio::test]
     #[ignore = "requires an explicitly supplied isolated PostgreSQL test connection"]
     async fn real_pg_catalog_classifies_internal_char_and_column_flags() -> Result<()> {
-        let url = std::env::var("NAVKIT_TEST_PG_URL")
-            .map_err(|_| anyhow!("set NAVKIT_TEST_PG_URL to an isolated PostgreSQL test connection"))?;
-        let pool = sqlx::postgres::PgPoolOptions::new().max_connections(1).connect(&url).await?;
+        let url = std::env::var("NAVKIT_TEST_PG_URL").map_err(|_| {
+            anyhow!("set NAVKIT_TEST_PG_URL to an isolated PostgreSQL test connection")
+        })?;
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .connect(&url)
+            .await?;
         let kind = DbKind::of("postgresql");
-        let kind = if kind.is_pg_family() { kind } else { DbKind::of("postgres") };
+        let kind = if kind.is_pg_family() {
+            kind
+        } else {
+            DbKind::of("postgres")
+        };
         let schema = format!("navkit_catalog_test_{}", uuid::Uuid::new_v4().simple());
         let quoted = quote_ident(&kind, &schema);
         // Exactly one pool connection keeps isolated DDL and catalog reads in the same transaction.
-        crate::dbkit::sql_history::query("BEGIN").execute(&pool).await?;
+        crate::dbkit::sql_history::query("BEGIN")
+            .execute(&pool)
+            .await?;
         let db = Db::Postgres(pool.clone());
         let result: Result<()> = async {
             crate::dbkit::sql_history::query(&format!("CREATE SCHEMA {quoted}")).execute(&pool).await?;
@@ -2583,21 +2946,37 @@ mod filter_sort_tests {
             Ok(())
         }.await;
         // Cleanup runs on both success and assertion/query error; verify the UUID schema vanished.
-        crate::dbkit::sql_history::query("ROLLBACK").execute(&pool).await?;
-        let exists: bool = crate::dbkit::sql_history::query_scalar("SELECT EXISTS (SELECT 1 FROM pg_namespace WHERE nspname = $1)")
-            .bind(&schema).fetch_one(&pool).await?;
-        anyhow::ensure!(!exists, "temporary test schema leaked after rollback: {schema}");
+        crate::dbkit::sql_history::query("ROLLBACK")
+            .execute(&pool)
+            .await?;
+        let exists: bool = crate::dbkit::sql_history::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM pg_namespace WHERE nspname = $1)",
+        )
+        .bind(&schema)
+        .fetch_one(&pool)
+        .await?;
+        anyhow::ensure!(
+            !exists,
+            "temporary test schema leaked after rollback: {schema}"
+        );
         pool.close().await;
         result
     }
 
     #[tokio::test]
-    async fn sqlite_text_and_numeric_affinity_survive_case_collation_and_mixed_logic() -> Result<()> {
-        let pool = sqlx::sqlite::SqlitePoolOptions::new().max_connections(1).connect("sqlite::memory:").await?;
+    async fn sqlite_text_and_numeric_affinity_survive_case_collation_and_mixed_logic() -> Result<()>
+    {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await?;
         crate::dbkit::sql_history::query("CREATE TABLE items (id INTEGER PRIMARY KEY, amount INTEGER, code TEXT, label TEXT COLLATE NOCASE)")
             .execute(&pool).await?;
-        crate::dbkit::sql_history::query("INSERT INTO items VALUES (1,1,'01','Abc'),(2,2,'1','abc'),(3,10,'10','Other')")
-            .execute(&pool).await?;
+        crate::dbkit::sql_history::query(
+            "INSERT INTO items VALUES (1,1,'01','Abc'),(2,2,'1','abc'),(3,10,'10','Other')",
+        )
+        .execute(&pool)
+        .await?;
         let db = Db::Sqlite(pool);
         let mut req = request();
         for (column, op, value, sensitive, expected_ids) in [
@@ -2611,18 +2990,36 @@ mod filter_sort_tests {
         ] {
             req.filters = vec![one(filter(column, op, value, sensitive))];
             let result = page_table(&db, DbKind::of("sqlite"), &req).await?;
-            let ids: Vec<&str> = result.rows.iter().map(|r| r[0].as_deref().unwrap()).collect();
-            anyhow::ensure!(ids == expected_ids, "{column} {op} {value} sensitive={sensitive}: {ids:?}");
+            let ids: Vec<&str> = result
+                .rows
+                .iter()
+                .map(|r| r[0].as_deref().unwrap())
+                .collect();
+            anyhow::ensure!(
+                ids == expected_ids,
+                "{column} {op} {value} sensitive={sensitive}: {ids:?}"
+            );
         }
         let mut text = filter("label", "=", "ABC", false);
         text.logic = Some(FilterLogic::And);
         // (code='01' AND label='ABC') OR amount>2 → 行 1、3
         req.filters = vec![
-            FilterLine { logic: FilterLogic::And, conds: vec![filter("code", "=", "01", false), text] },
-            FilterLine { logic: FilterLogic::Or, conds: vec![filter("amount", ">", "2", false)] },
+            FilterLine {
+                logic: FilterLogic::And,
+                conds: vec![filter("code", "=", "01", false), text],
+            },
+            FilterLine {
+                logic: FilterLogic::Or,
+                conds: vec![filter("amount", ">", "2", false)],
+            },
         ];
         let result = page_table(&db, DbKind::of("sqlite"), &req).await?;
-        anyhow::ensure!(result.total == 2 && result.rows[0][0].as_deref() == Some("1") && result.rows[1][0].as_deref() == Some("3"), "mixed text/numeric groups did not retain affinity");
+        anyhow::ensure!(
+            result.total == 2
+                && result.rows[0][0].as_deref() == Some("1")
+                && result.rows[1][0].as_deref() == Some("3"),
+            "mixed text/numeric groups did not retain affinity"
+        );
         Ok(())
     }
 
@@ -2635,11 +3032,21 @@ mod filter_sort_tests {
         or_note.logic = Some(FilterLogic::Or);
         req.filters = vec![
             one(filter("team", "=", "a", false)),
-            FilterLine { logic: FilterLogic::And, conds: vec![filter("score", ">", "1", false), or_note] },
+            FilterLine {
+                logic: FilterLogic::And,
+                conds: vec![filter("score", ">", "1", false), or_note],
+            },
         ];
         let result = page_table(&db, DbKind::of("sqlite"), &req).await.unwrap();
         assert_eq!(result.total, 3);
-        assert_eq!(result.rows.iter().map(|r| r[0].as_deref().unwrap()).collect::<Vec<_>>(), vec!["1", "2", "4"]);
+        assert_eq!(
+            result
+                .rows
+                .iter()
+                .map(|r| r[0].as_deref().unwrap())
+                .collect::<Vec<_>>(),
+            vec!["1", "2", "4"]
+        );
         // 行内两条改成 AND 连接 → team='a' AND (score>1 AND note IS NULL) → 空
         req.filters[1].conds[1].logic = Some(FilterLogic::And);
         let result = page_table(&db, DbKind::of("sqlite"), &req).await.unwrap();

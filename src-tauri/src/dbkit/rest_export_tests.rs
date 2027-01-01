@@ -42,10 +42,18 @@ struct Reply {
 }
 
 fn reply(code: u16, value: Value) -> Reply {
-    Reply { code, body: serde_json::to_vec(&value).unwrap(), headers: vec![] }
+    Reply {
+        code,
+        body: serde_json::to_vec(&value).unwrap(),
+        headers: vec![],
+    }
 }
 fn empty(code: u16) -> Reply {
-    Reply { code, body: Vec::new(), headers: vec![] }
+    Reply {
+        code,
+        body: Vec::new(),
+        headers: vec![],
+    }
 }
 
 struct Mock {
@@ -104,16 +112,29 @@ impl Mock {
                 }
             }
         });
-        Self { port, state, stop, worker: Some(worker) }
+        Self {
+            port,
+            state,
+            stop,
+            worker: Some(worker),
+        }
     }
     fn req(&self, kind: &str) -> ConnectionRequest {
         ConnectionRequest {
             kind: DbKind::of(kind),
             host: "127.0.0.1".into(),
             port: self.port,
-            user: if kind == "salesforce" { "token".into() } else { "user".into() },
+            user: if kind == "salesforce" {
+                "token".into()
+            } else {
+                "user".into()
+            },
             password: "test-token".into(),
-            database: if kind == "salesforce" { "v59.0".into() } else { "default".into() },
+            database: if kind == "salesforce" {
+                "v59.0".into()
+            } else {
+                "default".into()
+            },
             file: String::new(),
             params: "ssl=false".into(),
             timeout_secs: 15,
@@ -143,7 +164,9 @@ impl Drop for Mock {
     }
 }
 
-fn read_request(stream: &mut std::net::TcpStream) -> Result<(String, String, HashMap<String, String>), ()> {
+fn read_request(
+    stream: &mut std::net::TcpStream,
+) -> Result<(String, String, HashMap<String, String>), ()> {
     let mut data = Vec::new();
     let end = loop {
         let mut block = [0u8; 4096];
@@ -168,7 +191,10 @@ fn read_request(stream: &mut std::net::TcpStream) -> Result<(String, String, Has
         .filter_map(|l| l.split_once(':'))
         .map(|(k, v)| (k.trim().to_ascii_lowercase(), v.trim().to_string()))
         .collect();
-    let len: usize = headers.get("content-length").and_then(|s| s.parse().ok()).unwrap_or(0);
+    let len: usize = headers
+        .get("content-length")
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0);
     while data.len() < end + len {
         let mut block = [0u8; 4096];
         let n = stream.read(&mut block).map_err(|_| ())?;
@@ -233,10 +259,13 @@ fn salesforce(s: &mut State, method: &str, url: &reqwest::Url) -> Reply {
     }
     match (segs[3], method) {
         ("sobjects", "GET") if segs.len() == 6 && segs[4] == "Account" && segs[5] == "describe" => {
-            reply(200, json!({"name":"Account","fields":[
+            reply(
+                200,
+                json!({"name":"Account","fields":[
                 {"name":"Id","type":"id","nillable":false},
                 {"name":"Name","type":"string","nillable":false},
-                {"name":"Nullable","type":"string","nillable":true}]}))
+                {"name":"Nullable","type":"string","nillable":true}]}),
+            )
         }
         ("query", "GET") if segs.len() == 5 => {
             let id = segs[4].to_string();
@@ -246,13 +275,19 @@ fn salesforce(s: &mut State, method: &str, url: &reqwest::Url) -> Reply {
             };
             let chunk = queue.pop_front().unwrap_or_default();
             if queue.is_empty() {
-                return reply(200, json!({"totalSize": s.sf_total, "done": true, "records": chunk}));
+                return reply(
+                    200,
+                    json!({"totalSize": s.sf_total, "done": true, "records": chunk}),
+                );
             }
             s.sf_serial += 1;
             let next_id = format!("q{}", s.sf_serial);
             s.sf_cursors.insert(next_id.clone(), queue);
-            reply(200, json!({"totalSize": s.sf_total, "done": false, "records": chunk,
-                "nextRecordsUrl": format!("/services/data/v59.0/query/{next_id}")}))
+            reply(
+                200,
+                json!({"totalSize": s.sf_total, "done": false, "records": chunk,
+                "nextRecordsUrl": format!("/services/data/v59.0/query/{next_id}")}),
+            )
         }
         ("query", "GET") if segs.len() == 4 => {
             s.sf_last_query = url
@@ -263,17 +298,26 @@ fn salesforce(s: &mut State, method: &str, url: &reqwest::Url) -> Reply {
             let mut pages = s.sf_pages.clone();
             let first = pages.pop_front().unwrap_or_default();
             if s.sf_bad_next {
-                return reply(200, json!({"totalSize": s.sf_total, "done": false, "records": first,
-                    "nextRecordsUrl": "http://127.0.0.1:1/stolen"}));
+                return reply(
+                    200,
+                    json!({"totalSize": s.sf_total, "done": false, "records": first,
+                    "nextRecordsUrl": "http://127.0.0.1:1/stolen"}),
+                );
             }
             if pages.is_empty() {
-                return reply(200, json!({"totalSize": s.sf_total, "done": true, "records": first}));
+                return reply(
+                    200,
+                    json!({"totalSize": s.sf_total, "done": true, "records": first}),
+                );
             }
             s.sf_serial += 1;
             let id = format!("q{}", s.sf_serial);
             s.sf_cursors.insert(id.clone(), pages);
-            reply(200, json!({"totalSize": s.sf_total, "done": false, "records": first,
-                "nextRecordsUrl": format!("/services/data/v59.0/query/{id}")}))
+            reply(
+                200,
+                json!({"totalSize": s.sf_total, "done": false, "records": first,
+                "nextRecordsUrl": format!("/services/data/v59.0/query/{id}")}),
+            )
         }
         _ => reply(404, json!({"error": "unknown Salesforce route"})),
     }
@@ -282,7 +326,10 @@ fn salesforce(s: &mut State, method: &str, url: &reqwest::Url) -> Reply {
 fn hbase(s: &mut State, method: &str, url: &reqwest::Url) -> Reply {
     let segs: Vec<&str> = url.path_segments().map(|p| p.collect()).unwrap_or_default();
     if method == "GET" && segs.len() == 2 && segs[1] == "schema" {
-        return reply(200, json!({"name": segs[0], "ColumnSchema": [{"name": "cf"}]}));
+        return reply(
+            200,
+            json!({"name": segs[0], "ColumnSchema": [{"name": "cf"}]}),
+        );
     }
     if method == "PUT" && segs.len() == 2 && segs[1] == "scanner" {
         s.hb_serial += 1;
@@ -331,7 +378,9 @@ async fn hbase_adapter(mock: &Mock) -> Box<dyn HttpAdapter> {
     hbase_connect(&mock.req("hbase")).await.unwrap()
 }
 async fn salesforce_adapter(mock: &Mock) -> Box<dyn HttpAdapter> {
-    crate::dbkit::salesforce_rest::connect(&mock.req("salesforce")).await.unwrap()
+    crate::dbkit::salesforce_rest::connect(&mock.req("salesforce"))
+        .await
+        .unwrap()
 }
 
 fn account(i: usize) -> Value {
@@ -346,19 +395,26 @@ fn account(i: usize) -> Value {
 #[tokio::test]
 async fn salesforce_export_paginates_beyond_browse_window_and_selects_all_columns() {
     let records: Vec<Value> = (0..2505).map(account).collect();
-    let chunks = records.chunks(1000).map(|chunk|chunk.to_vec()).collect();
+    let chunks = records.chunks(1000).map(|chunk| chunk.to_vec()).collect();
     let mock = Mock::salesforce(chunks, records.len());
     let adapter = salesforce_adapter(&mock).await;
 
     // 浏览窗口照样受限，但导出必须越过它。
     assert!(adapter.rows("v59.0", "Account", 2001, 10).await.is_err());
-    let describe_before = mock.actions().iter().filter(|(_, path)| path.ends_with("/describe")).count();
+    let describe_before = mock
+        .actions()
+        .iter()
+        .filter(|(_, path)| path.ends_with("/describe"))
+        .count();
 
     let mut collected = Vec::new();
     let mut token: Option<String> = None;
     let mut pages = 0;
     loop {
-        let page = adapter.export_page("v59.0", "Account", token.as_deref(), 1000).await.unwrap();
+        let page = adapter
+            .export_page("v59.0", "Account", token.as_deref(), 1000)
+            .await
+            .unwrap();
         collected.extend(page.data.rows.iter().cloned());
         token = page.next;
         pages += 1;
@@ -369,20 +425,40 @@ async fn salesforce_export_paginates_beyond_browse_window_and_selects_all_column
     assert_eq!(collected.len(), 2505);
     assert_eq!(collected[0][1].as_deref(), Some("name-0"));
     assert_eq!(collected[2504][1].as_deref(), Some("name-2504"));
-    assert!(collected.iter().all(|row|row[2].is_none()));
-    assert_eq!(mock.actions().iter().filter(|(_,path)|path.ends_with("/describe")).count() - describe_before,1,"冻结首次 describe 字段，不得每页改变结构");
-    assert!(pages >= 3, "expected real multi-page pagination, got {pages}");
+    assert!(collected.iter().all(|row| row[2].is_none()));
+    assert_eq!(
+        mock.actions()
+            .iter()
+            .filter(|(_, path)| path.ends_with("/describe"))
+            .count()
+            - describe_before,
+        1,
+        "冻结首次 describe 字段，不得每页改变结构"
+    );
+    assert!(
+        pages >= 3,
+        "expected real multi-page pagination, got {pages}"
+    );
 
     let query = mock.last_query();
-    assert!(query.contains("SELECT Id,Name,Nullable FROM Account"), "{query}");
-    assert!(!query.contains("LIMIT") && !query.contains("OFFSET"), "{query}");
+    assert!(
+        query.contains("SELECT Id,Name,Nullable FROM Account"),
+        "{query}"
+    );
+    assert!(
+        !query.contains("LIMIT") && !query.contains("OFFSET"),
+        "{query}"
+    );
 }
 
 #[tokio::test]
 async fn salesforce_limit_zero_returns_metadata_without_query() {
     let mock = Mock::salesforce(vec![vec![account(0)]], 1);
     let adapter = salesforce_adapter(&mock).await;
-    let page = adapter.export_page("v59.0", "Account", None, 0).await.unwrap();
+    let page = adapter
+        .export_page("v59.0", "Account", None, 0)
+        .await
+        .unwrap();
     assert_eq!(page.data.columns, vec!["Id", "Name", "Nullable"]);
     assert!(page.data.rows.is_empty());
     assert!(page.next.is_none());
@@ -395,9 +471,16 @@ async fn salesforce_rejects_cross_origin_next_records_url() {
     let mock = Mock::salesforce(vec![vec![account(0)], vec![account(1)]], 2);
     mock.set_bad_next();
     let adapter = salesforce_adapter(&mock).await;
-    let error = adapter.export_page("v59.0", "Account", None, 1000).await.err().expect("应当拒绝跨域游标");
+    let error = adapter
+        .export_page("v59.0", "Account", None, 1000)
+        .await
+        .err()
+        .expect("应当拒绝跨域游标");
     let text = format!("{error:#}");
-    assert!(text.contains("nextRecordsUrl") || text.contains("origin"), "{text}");
+    assert!(
+        text.contains("nextRecordsUrl") || text.contains("origin"),
+        "{text}"
+    );
 }
 
 #[tokio::test]
@@ -421,7 +504,10 @@ async fn hbase_export_merges_cross_page_rows_and_cleans_scanner() {
     let mut token: Option<String> = None;
     let mut pages = 0;
     loop {
-        let page = adapter.export_page("default", "t1", token.as_deref(), 1000).await.unwrap();
+        let page = adapter
+            .export_page("default", "t1", token.as_deref(), 1000)
+            .await
+            .unwrap();
         let columns = page.data.columns.clone();
         for row in &page.data.rows {
             let key = row[0].clone().unwrap();
@@ -441,7 +527,11 @@ async fn hbase_export_merges_cross_page_rows_and_cleans_scanner() {
     }
     assert_eq!(merged["r1"]["cf:a"].as_str(), "1");
     assert_eq!(merged["r2"]["cf:a"].as_str(), "2");
-    assert_eq!(merged["r2"]["cf:b"].as_str(), "3", "跨 scanner 页的同一 row cells 必须合并");
+    assert_eq!(
+        merged["r2"]["cf:b"].as_str(),
+        "3",
+        "跨 scanner 页的同一 row cells 必须合并"
+    );
     assert_eq!(merged["r3"]["cf:a"].as_str(), "4");
     assert_eq!(mock.scanners(), 0, "EOF 后必须删除 scanner");
 }
@@ -449,27 +539,43 @@ async fn hbase_export_merges_cross_page_rows_and_cleans_scanner() {
 #[tokio::test]
 async fn hbase_finish_export_deletes_scanner_on_early_stop() {
     let batches = vec![
-        HbBatch::Rows(vec![hb_row("a", vec![hb_cell("a", "1", 1)]), hb_row("b", vec![hb_cell("a", "2", 1)])]),
+        HbBatch::Rows(vec![
+            hb_row("a", vec![hb_cell("a", "1", 1)]),
+            hb_row("b", vec![hb_cell("a", "2", 1)]),
+        ]),
         HbBatch::Rows(vec![hb_row("c", vec![hb_cell("a", "3", 1)])]),
     ];
     let mock = Mock::hbase(batches);
     let adapter = hbase_adapter(&mock).await;
-    let page = adapter.export_page("default", "t1", None, 1000).await.unwrap();
+    let page = adapter
+        .export_page("default", "t1", None, 1000)
+        .await
+        .unwrap();
     let token = page.next.expect("应返回下一页游标");
     assert_eq!(mock.scanners(), 1);
     adapter.finish_export(Some(&token)).await.unwrap();
     assert_eq!(mock.scanners(), 0, "提前停止必须删除 scanner");
-    assert!(adapter.export_page("default", "t1", Some(&token), 1000).await.is_err());
+    assert!(adapter
+        .export_page("default", "t1", Some(&token), 1000)
+        .await
+        .is_err());
 }
 
 #[tokio::test]
 async fn hbase_export_error_deletes_scanner() {
     let mock = Mock::hbase(vec![HbBatch::Fail(500)]);
     let adapter = hbase_adapter(&mock).await;
-    let error = adapter.export_page("default", "t1", None, 1000).await.err().expect("scanner 读取失败应报错");
+    let error = adapter
+        .export_page("default", "t1", None, 1000)
+        .await
+        .err()
+        .expect("scanner 读取失败应报错");
     assert!(format!("{error:#}").contains("REST HTTP 500"));
     assert_eq!(mock.scanners(), 0, "错误后必须删除 scanner");
-    assert!(mock.actions().iter().any(|(m, p)| m == "DELETE" && p.contains("/scanner/")));
+    assert!(mock
+        .actions()
+        .iter()
+        .any(|(m, p)| m == "DELETE" && p.contains("/scanner/")));
 }
 
 #[tokio::test]
@@ -487,139 +593,231 @@ async fn hbase_limit_zero_and_oversized_token_rejected() {
     assert_eq!(mock.scanners(), 0);
 
     let oversized = "x".repeat(64 * 1024 + 1);
-    assert!(adapter.export_page("default", "t1", Some(&oversized), 10).await.is_err());
+    assert!(adapter
+        .export_page("default", "t1", Some(&oversized), 10)
+        .await
+        .is_err());
 }
 
 #[tokio::test]
 async fn salesforce_missing_or_unknown_fields_are_not_silently_lost() {
-    for missing in [true,false] {
-        let mut row=account(0);
-        if missing {row.as_object_mut().unwrap().remove("Name");}
-        else {row.as_object_mut().unwrap().insert("Undescribed".into(),json!("lost"));}
-        let mock=Mock::salesforce(vec![vec![row]],1);
-        let adapter=salesforce_adapter(&mock).await;
-        assert!(adapter.export_page("v59.0","Account",None,1000).await.is_err());
+    for missing in [true, false] {
+        let mut row = account(0);
+        if missing {
+            row.as_object_mut().unwrap().remove("Name");
+        } else {
+            row.as_object_mut()
+                .unwrap()
+                .insert("Undescribed".into(), json!("lost"));
+        }
+        let mock = Mock::salesforce(vec![vec![row]], 1);
+        let adapter = salesforce_adapter(&mock).await;
+        assert!(adapter
+            .export_page("v59.0", "Account", None, 1000)
+            .await
+            .is_err());
     }
 }
 
 #[tokio::test]
 async fn salesforce_done_cannot_hide_missing_records() {
-    let mock=Mock::salesforce(vec![vec![account(0)]],2);
-    let adapter=salesforce_adapter(&mock).await;
-    let error=adapter.export_page("v59.0","Account",None,1000).await.err().unwrap();
+    let mock = Mock::salesforce(vec![vec![account(0)]], 2);
+    let adapter = salesforce_adapter(&mock).await;
+    let error = adapter
+        .export_page("v59.0", "Account", None, 1000)
+        .await
+        .err()
+        .unwrap();
     assert!(format!("{error:#}").contains("totalSize"));
 }
 
 #[tokio::test]
 async fn salesforce_cursor_is_bounded_and_object_bound_without_extra_requests() {
-    let mock=Mock::salesforce(vec![vec![account(0)],vec![account(1)]],2);
-    let adapter=salesforce_adapter(&mock).await;
-    let first=adapter.export_page("v59.0","Account",None,1).await.unwrap();
-    let before=mock.actions().len();
-    assert!(adapter.export_page("v59.0","Contact",first.next.as_deref(),1).await.is_err());
-    assert!(adapter.export_page("v59.0","Account",Some(&"x".repeat(64*1024+1)),1).await.is_err());
-    assert_eq!(mock.actions().len(),before);
+    let mock = Mock::salesforce(vec![vec![account(0)], vec![account(1)]], 2);
+    let adapter = salesforce_adapter(&mock).await;
+    let first = adapter
+        .export_page("v59.0", "Account", None, 1)
+        .await
+        .unwrap();
+    let before = mock.actions().len();
+    assert!(adapter
+        .export_page("v59.0", "Contact", first.next.as_deref(), 1)
+        .await
+        .is_err());
+    assert!(adapter
+        .export_page("v59.0", "Account", Some(&"x".repeat(64 * 1024 + 1)), 1)
+        .await
+        .is_err());
+    assert_eq!(mock.actions().len(), before);
     // Salesforce query locators have no DELETE contract. Stopping is local and
     // must not consume pages merely to dispose the locator (server TTL handles it).
     adapter.finish_export(first.next.as_deref()).await.unwrap();
-    assert_eq!(mock.actions().len(),before);
+    assert_eq!(mock.actions().len(), before);
 }
 
 #[tokio::test]
 async fn salesforce_response_over_16_mib_is_an_error() {
-    let mut row=account(0);row["Name"]=json!("x".repeat(16*1024*1024+1));
-    let mock=Mock::salesforce(vec![vec![row]],1);
-    let adapter=salesforce_adapter(&mock).await;
-    let error=adapter.export_page("v59.0","Account",None,1000).await.err().unwrap();
+    let mut row = account(0);
+    row["Name"] = json!("x".repeat(16 * 1024 * 1024 + 1));
+    let mock = Mock::salesforce(vec![vec![row]], 1);
+    let adapter = salesforce_adapter(&mock).await;
+    let error = adapter
+        .export_page("v59.0", "Account", None, 1000)
+        .await
+        .err()
+        .unwrap();
     let text = format!("{error:#}");
-    assert!(text.contains("REST 响应超过 16 MiB；未截断为成功结果"), "{text}");
+    assert!(
+        text.contains("REST 响应超过 16 MiB；未截断为成功结果"),
+        "{text}"
+    );
 }
 
 #[tokio::test]
 async fn hbase_stale_and_wrong_table_tokens_do_not_advance_or_delete_scanner() {
-    let mock=Mock::hbase(vec![
-        HbBatch::Rows(vec![hb_row("a",vec![hb_cell("a","1",1)]),hb_row("b",vec![hb_cell("a","2",1)])]),
-        HbBatch::Rows(vec![hb_row("c",vec![hb_cell("a","3",1)])]),
+    let mock = Mock::hbase(vec![
+        HbBatch::Rows(vec![
+            hb_row("a", vec![hb_cell("a", "1", 1)]),
+            hb_row("b", vec![hb_cell("a", "2", 1)]),
+        ]),
+        HbBatch::Rows(vec![hb_row("c", vec![hb_cell("a", "3", 1)])]),
     ]);
-    let adapter=hbase_adapter(&mock).await;
-    let first=adapter.export_page("default","t1",None,1).await.unwrap();
-    let before=mock.actions().len();
-    assert!(adapter.export_page("default","t2",first.next.as_deref(),1).await.is_err());
-    assert_eq!(mock.actions().len(),before);
-    let second=adapter.export_page("default","t1",first.next.as_deref(),1).await.unwrap();
-    let before=mock.actions().len();
-    assert!(adapter.export_page("default","t1",first.next.as_deref(),1).await.is_err());
+    let adapter = hbase_adapter(&mock).await;
+    let first = adapter.export_page("default", "t1", None, 1).await.unwrap();
+    let before = mock.actions().len();
+    assert!(adapter
+        .export_page("default", "t2", first.next.as_deref(), 1)
+        .await
+        .is_err());
+    assert_eq!(mock.actions().len(), before);
+    let second = adapter
+        .export_page("default", "t1", first.next.as_deref(), 1)
+        .await
+        .unwrap();
+    let before = mock.actions().len();
+    assert!(adapter
+        .export_page("default", "t1", first.next.as_deref(), 1)
+        .await
+        .is_err());
     assert!(adapter.finish_export(first.next.as_deref()).await.is_err());
-    assert_eq!(mock.actions().len(),before);
-    assert_eq!(mock.scanners(),1);
+    assert_eq!(mock.actions().len(), before);
+    assert_eq!(mock.scanners(), 1);
     adapter.finish_export(second.next.as_deref()).await.unwrap();
     adapter.finish_export(second.next.as_deref()).await.unwrap();
-    assert_eq!(mock.scanners(),0);
+    assert_eq!(mock.scanners(), 0);
 }
 
 #[tokio::test]
 async fn hbase_does_not_discard_overreturned_rows_for_page_limit() {
-    let mock=Mock::hbase(vec![HbBatch::Rows((0..101).map(|i|hb_row(&format!("r{i:04}"),vec![hb_cell("a",&i.to_string(),1)])).collect())]);
-    let adapter=hbase_adapter(&mock).await;
-    let first=adapter.export_page("default","t1",None,1).await.unwrap();
-    assert_eq!(first.data.rows.len(),100,"请求大小不是全表截断边界");
-    let last=adapter.export_page("default","t1",first.next.as_deref(),1).await.unwrap();
-    assert_eq!(last.data.rows.len(),1);
-    assert_eq!(last.data.rows[0][0].as_deref(),Some("r0100"));
-    assert!(last.next.is_none());assert_eq!(mock.scanners(),0);
+    let mock = Mock::hbase(vec![HbBatch::Rows(
+        (0..101)
+            .map(|i| hb_row(&format!("r{i:04}"), vec![hb_cell("a", &i.to_string(), 1)]))
+            .collect(),
+    )]);
+    let adapter = hbase_adapter(&mock).await;
+    let first = adapter.export_page("default", "t1", None, 1).await.unwrap();
+    assert_eq!(first.data.rows.len(), 100, "请求大小不是全表截断边界");
+    let last = adapter
+        .export_page("default", "t1", first.next.as_deref(), 1)
+        .await
+        .unwrap();
+    assert_eq!(last.data.rows.len(), 1);
+    assert_eq!(last.data.rows[0][0].as_deref(), Some("r0100"));
+    assert!(last.next.is_none());
+    assert_eq!(mock.scanners(), 0);
 }
 
 #[tokio::test]
 async fn hbase_bad_cell_and_nonadvancing_row_delete_scanner() {
-    let invalid=json!({"column":STANDARD.encode(b"cf:a"),"$":"!invalid base64!","timestamp":1});
-    let cases=vec![
-        vec![hb_row("a",vec![invalid])],
-        vec![hb_row("b",vec![hb_cell("a","1",1)]),hb_row("a",vec![hb_cell("a","2",1)])],
-        vec![hb_row("a",vec![hb_cell("a","1",1),hb_cell("a","2",1)])],
+    let invalid = json!({"column":STANDARD.encode(b"cf:a"),"$":"!invalid base64!","timestamp":1});
+    let cases = vec![
+        vec![hb_row("a", vec![invalid])],
+        vec![
+            hb_row("b", vec![hb_cell("a", "1", 1)]),
+            hb_row("a", vec![hb_cell("a", "2", 1)]),
+        ],
+        vec![hb_row(
+            "a",
+            vec![hb_cell("a", "1", 1), hb_cell("a", "2", 1)],
+        )],
     ];
     for rows in cases {
-        let mock=Mock::hbase(vec![HbBatch::Rows(rows)]);
-        let adapter=hbase_adapter(&mock).await;
-        assert!(adapter.export_page("default","t1",None,1000).await.is_err());
-        assert_eq!(mock.scanners(),0);
+        let mock = Mock::hbase(vec![HbBatch::Rows(rows)]);
+        let adapter = hbase_adapter(&mock).await;
+        assert!(adapter
+            .export_page("default", "t1", None, 1000)
+            .await
+            .is_err());
+        assert_eq!(mock.scanners(), 0);
     }
 }
 
 #[tokio::test]
 async fn hbase_response_over_16_mib_deletes_scanner() {
-    let value="x".repeat(13*1024*1024);
-    let mock=Mock::hbase(vec![HbBatch::Rows(vec![hb_row("a",vec![hb_cell("a",&value,1)])])]);
-    let adapter=hbase_adapter(&mock).await;
-    let error=adapter.export_page("default","t1",None,1000).await.err().unwrap();
+    let value = "x".repeat(13 * 1024 * 1024);
+    let mock = Mock::hbase(vec![HbBatch::Rows(vec![hb_row(
+        "a",
+        vec![hb_cell("a", &value, 1)],
+    )])]);
+    let adapter = hbase_adapter(&mock).await;
+    let error = adapter
+        .export_page("default", "t1", None, 1000)
+        .await
+        .err()
+        .unwrap();
     let text = format!("{error:#}");
-    assert!(text.contains("REST 响应超过 16 MiB；未截断为成功结果"), "{text}");
-    assert_eq!(mock.scanners(),0);
+    assert!(
+        text.contains("REST 响应超过 16 MiB；未截断为成功结果"),
+        "{text}"
+    );
+    assert_eq!(mock.scanners(), 0);
 }
 
 #[tokio::test]
 async fn hbase_cross_page_pending_row_obeys_16_mib_bound() {
-    let value="x".repeat(6*1024*1024);
-    let mock=Mock::hbase((0..3).map(|i|HbBatch::Rows(vec![hb_row("a",vec![hb_cell(&format!("c{i}"),&value,1)])])).collect());
-    let adapter=hbase_adapter(&mock).await;
-    let error=adapter.export_page("default","t1",None,1000).await.err().unwrap();
-    assert!(format!("{error:#}").contains("单行"));assert_eq!(mock.scanners(),0);
+    let value = "x".repeat(6 * 1024 * 1024);
+    let mock = Mock::hbase(
+        (0..3)
+            .map(|i| {
+                HbBatch::Rows(vec![hb_row(
+                    "a",
+                    vec![hb_cell(&format!("c{i}"), &value, 1)],
+                )])
+            })
+            .collect(),
+    );
+    let adapter = hbase_adapter(&mock).await;
+    let error = adapter
+        .export_page("default", "t1", None, 1000)
+        .await
+        .err()
+        .unwrap();
+    assert!(format!("{error:#}").contains("单行"));
+    assert_eq!(mock.scanners(), 0);
 }
 
 #[tokio::test]
 async fn hbase_sparse_expansion_obeys_serialized_page_bound() {
     // Each wire batch is tiny, but 1200 distinct sparse columns expanded into
     // 1200 full rows exceed 16 MiB. Reject before allocating that matrix.
-    let rows=(0..1201).map(|i|hb_row(&format!("r{i:04}"),vec![hb_cell(&format!("c{i}"),"x",1)])).collect();
-    let mock=Mock::hbase(vec![HbBatch::Rows(rows)]);
-    let adapter=hbase_adapter(&mock).await;
-    let result=adapter.export_page("default","t1",None,1000).await;
+    let rows = (0..1201)
+        .map(|i| hb_row(&format!("r{i:04}"), vec![hb_cell(&format!("c{i}"), "x", 1)]))
+        .collect();
+    let mock = Mock::hbase(vec![HbBatch::Rows(rows)]);
+    let adapter = hbase_adapter(&mock).await;
+    let result = adapter.export_page("default", "t1", None, 1000).await;
     // 1200^2 nulls still fit (~7 MiB); a larger page is tested below.
-    let page=result.unwrap();adapter.finish_export(page.next.as_deref()).await.unwrap();
-    assert_eq!(mock.scanners(),0);
-    let rows=(0..2001).map(|i|hb_row(&format!("r{i:04}"),vec![hb_cell(&format!("c{i}"),"x",1)])).collect();
-    let mock=Mock::hbase(vec![HbBatch::Rows(rows)]);
-    let adapter=hbase_adapter(&mock).await;
-    assert!(adapter.export_page("default","t1",None,1000).await.is_err());
-    assert_eq!(mock.scanners(),0);
+    let page = result.unwrap();
+    adapter.finish_export(page.next.as_deref()).await.unwrap();
+    assert_eq!(mock.scanners(), 0);
+    let rows = (0..2001)
+        .map(|i| hb_row(&format!("r{i:04}"), vec![hb_cell(&format!("c{i}"), "x", 1)]))
+        .collect();
+    let mock = Mock::hbase(vec![HbBatch::Rows(rows)]);
+    let adapter = hbase_adapter(&mock).await;
+    assert!(adapter
+        .export_page("default", "t1", None, 1000)
+        .await
+        .is_err());
+    assert_eq!(mock.scanners(), 0);
 }
-

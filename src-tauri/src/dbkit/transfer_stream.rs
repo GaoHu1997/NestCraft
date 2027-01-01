@@ -37,10 +37,18 @@ pub struct TransferLimits {
     pub spill_budget_bytes: Option<String>,
 }
 
-fn default_batch_rows() -> u64 { DEFAULT_BATCH_ROWS }
-fn default_batch_bytes() -> u64 { DEFAULT_BATCH_BYTES }
-fn default_max_record_bytes() -> u64 { DEFAULT_MAX_RECORD_BYTES }
-fn default_queue_batches() -> u32 { DEFAULT_QUEUE_BATCHES }
+fn default_batch_rows() -> u64 {
+    DEFAULT_BATCH_ROWS
+}
+fn default_batch_bytes() -> u64 {
+    DEFAULT_BATCH_BYTES
+}
+fn default_max_record_bytes() -> u64 {
+    DEFAULT_MAX_RECORD_BYTES
+}
+fn default_queue_batches() -> u32 {
+    DEFAULT_QUEUE_BATCHES
+}
 
 impl Default for TransferLimits {
     fn default() -> Self {
@@ -90,15 +98,26 @@ impl<R: Read> DecodeReader<R> {
         let lower = encoding.to_ascii_lowercase();
         let decoder = match lower.as_str() {
             "" | "utf-8" | "utf8" => Some(encoding_rs::UTF_8.new_decoder_with_bom_removal()),
-            "gbk" | "gb2312" | "gb18030" => Some(encoding_rs::GB18030.new_decoder_without_bom_handling()),
+            "gbk" | "gb2312" | "gb18030" => {
+                Some(encoding_rs::GB18030.new_decoder_without_bom_handling())
+            }
             "big5" => Some(encoding_rs::BIG5.new_decoder_without_bom_handling()),
             "latin1" | "iso-8859-1" => None,
             _ => bail!("不支持的编码: {}", encoding),
         };
         Ok(Self {
-            inner, decoder, inbuf: vec![0; READ_CHUNK], inpos: 0, inlen: 0,
-            out: vec![0; READ_CHUNK], outpos: 0, outlen: 0,
-            needs_input: true, eof: false, decoder_finished: false, decode_failed: false,
+            inner,
+            decoder,
+            inbuf: vec![0; READ_CHUNK],
+            inpos: 0,
+            inlen: 0,
+            out: vec![0; READ_CHUNK],
+            outpos: 0,
+            outlen: 0,
+            needs_input: true,
+            eof: false,
+            decoder_finished: false,
+            decode_failed: false,
         })
     }
 
@@ -120,14 +139,19 @@ impl<R: Read> DecodeReader<R> {
     }
 
     fn invalid_data() -> io::Error {
-        io::Error::new(io::ErrorKind::InvalidData, "文件包含无效或截断的多字节字节序列，请选择正确编码")
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            "文件包含无效或截断的多字节字节序列，请选择正确编码",
+        )
     }
 }
 
 impl<R: Read> Read for DecodeReader<R> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         // Read 的空缓冲调用不能触发底层 I/O、消费输出或推进解码器。
-        if buf.is_empty() { return Ok(0); }
+        if buf.is_empty() {
+            return Ok(0);
+        }
         loop {
             if self.outpos < self.outlen {
                 let n = (self.outlen - self.outpos).min(buf.len());
@@ -135,27 +159,40 @@ impl<R: Read> Read for DecodeReader<R> {
                 self.outpos += n;
                 return Ok(n);
             }
-            if self.decode_failed { return Err(Self::invalid_data()); }
-            if self.decoder_finished { return Ok(0); }
+            if self.decode_failed {
+                return Err(Self::invalid_data());
+            }
+            if self.decoder_finished {
+                return Ok(0);
+            }
             self.outpos = 0;
             self.outlen = 0;
-            if self.needs_input && !self.eof { self.fill_more()?; }
+            if self.needs_input && !self.eof {
+                self.fill_more()?;
+            }
             if let Some(decoder) = self.decoder.as_mut() {
                 let (result, read, written) = decoder.decode_to_utf8_without_replacement(
-                    &self.inbuf[self.inpos..self.inlen], &mut self.out, self.eof,
+                    &self.inbuf[self.inpos..self.inlen],
+                    &mut self.out,
+                    self.eof,
                 );
                 self.inpos += read;
                 self.outlen = written;
                 match result {
                     encoding_rs::DecoderResult::InputEmpty => {
                         // EOF 仍须以 last=true 调用一次；只有成功 flush 才可返回 0。
-                        if self.eof { self.decoder_finished = true; }
-                        else { self.needs_input = true; }
+                        if self.eof {
+                            self.decoder_finished = true;
+                        } else {
+                            self.needs_input = true;
+                        }
                     }
                     encoding_rs::DecoderResult::OutputFull => {
                         // 先排空输出，再将未消费输入和解码器内部待输出内容继续解码。
                         self.needs_input = false;
-                        if read == 0 && written == 0 { self.decode_failed = true; }
+                        if read == 0 && written == 0 {
+                            self.decode_failed = true;
+                        }
                     }
                     encoding_rs::DecoderResult::Malformed(_, _) => self.decode_failed = true,
                 }
@@ -164,7 +201,9 @@ impl<R: Read> Read for DecodeReader<R> {
                 while self.inpos < self.inlen {
                     let byte = self.inbuf[self.inpos];
                     let needed = if byte < 0x80 { 1 } else { 2 };
-                    if self.outlen + needed > self.out.len() { break; }
+                    if self.outlen + needed > self.out.len() {
+                        break;
+                    }
                     if needed == 1 {
                         self.out[self.outlen] = byte;
                     } else {
@@ -199,7 +238,9 @@ impl CsvStream {
     pub fn open(path: &str, encoding: &str, delimiter: char, has_header: bool) -> Result<Self> {
         let file = File::open(path).with_context(|| format!("无法打开文件: {path}"))?;
         let meta = file.metadata()?;
-        if !meta.is_file() { bail!("导入文件必须是普通文件"); }
+        if !meta.is_file() {
+            bail!("导入文件必须是普通文件");
+        }
         let reader = DecodeReader::new(BufReader::new(file), encoding)?;
         let mut rdr = csv::ReaderBuilder::new()
             .delimiter(delimiter as u8)
@@ -221,18 +262,28 @@ impl CsvStream {
                 }
             }
         }
-        Ok(Self { rdr: rdr, names, first, done: false })
+        Ok(Self {
+            rdr: rdr,
+            names,
+            first,
+            done: false,
+        })
     }
 
     pub fn next_batch(&mut self, limits: &TransferLimits) -> Result<Option<CsvBatch>> {
-        if self.done { return Ok(None); }
+        if self.done {
+            return Ok(None);
+        }
         let mut rows = Vec::new();
         let mut bytes = 0u64;
         let mut record = self.first.take();
         loop {
             if record.is_none() {
                 match self.rdr.records().next() {
-                    None => { self.done = true; break; }
+                    None => {
+                        self.done = true;
+                        break;
+                    }
                     Some(rec) => record = Some(rec.context("CSV 记录无效")?),
                 }
             }
@@ -240,7 +291,10 @@ impl CsvStream {
             let row: Vec<String> = rec.iter().map(str::to_string).collect();
             let row_bytes: u64 = row.iter().map(|c| c.len() as u64 + 1).sum();
             if row_bytes > limits.max_record_bytes {
-                bail!("CSV 单条记录超过上限 {} 字节，已停止导入（未修改目标）", limits.max_record_bytes);
+                bail!(
+                    "CSV 单条记录超过上限 {} 字节，已停止导入（未修改目标）",
+                    limits.max_record_bytes
+                );
             }
             bytes += row_bytes;
             rows.push(row);
@@ -248,7 +302,11 @@ impl CsvStream {
                 break;
             }
         }
-        if rows.is_empty() { Ok(None) } else { Ok(Some(CsvBatch { rows, bytes })) }
+        if rows.is_empty() {
+            Ok(None)
+        } else {
+            Ok(Some(CsvBatch { rows, bytes }))
+        }
     }
 }
 
@@ -267,11 +325,21 @@ impl JsonStream {
     pub fn open(path: &str, encoding: &str, max_record_bytes: u64) -> Result<Self> {
         let file = File::open(path).with_context(|| format!("无法打开文件: {path}"))?;
         let reader = DecodeReader::new(BufReader::new(file), encoding)?;
-        Ok(Self { rdr: BufReader::new(reader), names: Vec::new(), started: false, finished: false, pending: Vec::new(), max_record_bytes, had_value: false })
+        Ok(Self {
+            rdr: BufReader::new(reader),
+            names: Vec::new(),
+            started: false,
+            finished: false,
+            pending: Vec::new(),
+            max_record_bytes,
+            had_value: false,
+        })
     }
 
     fn read_byte(&mut self) -> Result<Option<u8>> {
-        if let Some(b) = self.pending.pop() { return Ok(Some(b)); }
+        if let Some(b) = self.pending.pop() {
+            return Ok(Some(b));
+        }
         let mut one = [0u8; 1];
         match self.rdr.read(&mut one)? {
             0 => Ok(None),
@@ -279,7 +347,9 @@ impl JsonStream {
         }
     }
 
-    fn push_back(&mut self, b: u8) { self.pending.push(b); }
+    fn push_back(&mut self, b: u8) {
+        self.pending.push(b);
+    }
 
     fn skip_ws(&mut self) -> Result<Option<u8>> {
         loop {
@@ -293,7 +363,9 @@ impl JsonStream {
 
     /// 读取下一个 JSON 值；数组结束后返回 None。
     pub fn next_value(&mut self) -> Result<Option<serde_json::Value>> {
-        if self.finished { return Ok(None); }
+        if self.finished {
+            return Ok(None);
+        }
         if !self.started {
             match self.skip_ws()? {
                 Some(b'[') => self.started = true,
@@ -303,12 +375,17 @@ impl JsonStream {
         }
         let mut next = self.skip_ws()?;
         if next == Some(b',') {
-            if !self.had_value { bail!("JSON 数组出现多余逗号"); }
+            if !self.had_value {
+                bail!("JSON 数组出现多余逗号");
+            }
             next = self.skip_ws()?;
         }
         match next {
             None => bail!("JSON 数组未闭合"),
-            Some(b']') => { self.finished = true; return Ok(None); }
+            Some(b']') => {
+                self.finished = true;
+                return Ok(None);
+            }
             Some(b',') => bail!("JSON 数组出现多余逗号"),
             Some(b) => self.push_back(b),
         }
@@ -318,35 +395,60 @@ impl JsonStream {
         let mut in_string = false;
         let mut escape = false;
         loop {
-            let Some(b) = self.read_byte()? else { bail!("JSON 值未结束（文件提前结束）") };
+            let Some(b) = self.read_byte()? else {
+                bail!("JSON 值未结束（文件提前结束）")
+            };
             if in_string {
                 buf.push(b);
-                if escape { escape = false; }
-                else if b == b'\\' { escape = true; }
-                else if b == b'"' { in_string = false; }
+                if escape {
+                    escape = false;
+                } else if b == b'\\' {
+                    escape = true;
+                } else if b == b'"' {
+                    in_string = false;
+                }
                 continue;
             }
             match b {
-                b'"' => { in_string = true; buf.push(b); }
-                b'{' => { depth_obj += 1; buf.push(b); }
+                b'"' => {
+                    in_string = true;
+                    buf.push(b);
+                }
+                b'{' => {
+                    depth_obj += 1;
+                    buf.push(b);
+                }
                 b'}' => {
                     depth_obj -= 1;
                     buf.push(b);
-                    if depth_obj == 0 && depth_arr == 0 { break; }
+                    if depth_obj == 0 && depth_arr == 0 {
+                        break;
+                    }
                 }
-                b'[' => { depth_arr += 1; buf.push(b); }
+                b'[' => {
+                    depth_arr += 1;
+                    buf.push(b);
+                }
                 b']' => {
                     if depth_arr == 0 {
                         // 当前值直接结束（如原始数字或字符串后紧跟数组结束）。
-                        if buf.is_empty() { self.finished = true; return Ok(None); }
+                        if buf.is_empty() {
+                            self.finished = true;
+                            return Ok(None);
+                        }
                         self.push_back(b);
                         break;
                     }
                     depth_arr -= 1;
                     buf.push(b);
-                    if depth_obj == 0 && depth_arr == 0 { break; }
+                    if depth_obj == 0 && depth_arr == 0 {
+                        break;
+                    }
                 }
-                b',' if depth_obj == 0 && depth_arr == 0 => { self.push_back(b); break; }
+                b',' if depth_obj == 0 && depth_arr == 0 => {
+                    self.push_back(b);
+                    break;
+                }
                 _ if b.is_ascii_whitespace() && depth_obj == 0 && depth_arr == 0 => {
                     if !buf.is_empty() {
                         // 数字/布尔/null 后的分隔符。
@@ -357,11 +459,15 @@ impl JsonStream {
                 _ => buf.push(b),
             }
             if buf.len() as u64 > self.max_record_bytes {
-                bail!("JSON 单条对象超过上限 {} 字节，已停止导入（未修改目标）", self.max_record_bytes);
+                bail!(
+                    "JSON 单条对象超过上限 {} 字节，已停止导入（未修改目标）",
+                    self.max_record_bytes
+                );
             }
         }
         let text = String::from_utf8(buf).context("JSON 不是有效的 UTF-8")?;
-        let value: serde_json::Value = serde_json::from_str(text.trim()).context("JSON 对象解析失败")?;
+        let value: serde_json::Value =
+            serde_json::from_str(text.trim()).context("JSON 对象解析失败")?;
         self.had_value = true;
         Ok(Some(value))
     }
@@ -371,32 +477,56 @@ impl JsonStream {
         let mut stream = Self::open(path, encoding, max_record_bytes)?;
         let mut names = Vec::new();
         while let Some(value) = stream.next_value()? {
-            let map = value.as_object().ok_or_else(|| anyhow::anyhow!("JSON 每一行都必须是对象"))?;
+            let map = value
+                .as_object()
+                .ok_or_else(|| anyhow::anyhow!("JSON 每一行都必须是对象"))?;
             for key in map.keys() {
-                if !names.contains(key) { names.push(key.clone()); }
+                if !names.contains(key) {
+                    names.push(key.clone());
+                }
             }
         }
         Ok(names)
     }
 
-    pub fn next_batch(&mut self, limits: &TransferLimits) -> Result<Option<Vec<Vec<Option<String>>>>> {
+    pub fn next_batch(
+        &mut self,
+        limits: &TransferLimits,
+    ) -> Result<Option<Vec<Vec<Option<String>>>>> {
         let mut rows = Vec::new();
         let mut bytes = 0u64;
         while (rows.len() as u64) < limits.batch_rows && bytes < limits.batch_bytes {
-            let Some(value) = self.next_value()? else { break };
-            let map = value.as_object().ok_or_else(|| anyhow::anyhow!("JSON 每一行都必须是对象"))?;
+            let Some(value) = self.next_value()? else {
+                break;
+            };
+            let map = value
+                .as_object()
+                .ok_or_else(|| anyhow::anyhow!("JSON 每一行都必须是对象"))?;
             for key in map.keys() {
-                if !self.names.contains(key) { self.names.push(key.clone()); }
+                if !self.names.contains(key) {
+                    self.names.push(key.clone());
+                }
             }
-            let row: Vec<Option<String>> = self.names.iter().map(|n| match value.get(n) {
-                None | Some(serde_json::Value::Null) => None,
-                Some(serde_json::Value::String(s)) => Some(s.clone()),
-                Some(v) => Some(v.to_string()),
-            }).collect();
-            bytes += row.iter().map(|c| c.as_ref().map_or(1, |s| s.len() as u64 + 1)).sum::<u64>();
+            let row: Vec<Option<String>> = self
+                .names
+                .iter()
+                .map(|n| match value.get(n) {
+                    None | Some(serde_json::Value::Null) => None,
+                    Some(serde_json::Value::String(s)) => Some(s.clone()),
+                    Some(v) => Some(v.to_string()),
+                })
+                .collect();
+            bytes += row
+                .iter()
+                .map(|c| c.as_ref().map_or(1, |s| s.len() as u64 + 1))
+                .sum::<u64>();
             rows.push(row);
         }
-        if rows.is_empty() { Ok(None) } else { Ok(Some(rows)) }
+        if rows.is_empty() {
+            Ok(None)
+        } else {
+            Ok(Some(rows))
+        }
     }
 }
 
@@ -413,24 +543,41 @@ pub async fn fetch_page(
 ) -> Result<(Vec<String>, Vec<Vec<Option<String>>>)> {
     let __sql_history_context = crate::dbkit::sql_history::db_context(db);
     crate::dbkit::sql_history::scope(__sql_history_context, async {
-    crate::dbkit::transfer::fetch_transfer_page(db, kind, schema, table, clause, order_cols, offset, limit).await
-
-    }).await
+        crate::dbkit::transfer::fetch_transfer_page(
+            db, kind, schema, table, clause, order_cols, offset, limit,
+        )
+        .await
+    })
+    .await
 }
 
 /// 计算分页顺序：优先使用主键列，没有主键时返回空（按驱动顺序）。
-pub async fn order_columns(db: &Db, kind: &DbKind, schema: &str, table: &str) -> Result<Vec<String>> {
+pub async fn order_columns(
+    db: &Db,
+    kind: &DbKind,
+    schema: &str,
+    table: &str,
+) -> Result<Vec<String>> {
     let __sql_history_context = crate::dbkit::sql_history::db_context(db);
     crate::dbkit::sql_history::scope(__sql_history_context, async {
-    let meta = crate::dbkit::schema::table_schema(db, kind.clone(), schema, table).await?;
-    Ok(meta.columns.iter().filter(|c| c.primary_key).map(|c| c.name.clone()).collect())
-
-    }).await
+        let meta = crate::dbkit::schema::table_schema(db, kind.clone(), schema, table).await?;
+        Ok(meta
+            .columns
+            .iter()
+            .filter(|c| c.primary_key)
+            .map(|c| c.name.clone())
+            .collect())
+    })
+    .await
 }
 
-pub fn table_ref(kind: &DbKind, schema: &str, table: &str) -> String { qualified(kind, schema, table) }
+pub fn table_ref(kind: &DbKind, schema: &str, table: &str) -> String {
+    qualified(kind, schema, table)
+}
 
-pub fn exists(path: &str) -> bool { Path::new(path).is_file() }
+pub fn exists(path: &str) -> bool {
+    Path::new(path).is_file()
+}
 
 // 说明：`queue_batches` 作为下游（前端一次只消费若干批）的预算上限保留在限制结构中；
 // 后端当前以同步批处理 + 事务提交实现背压，不额外起后台预取任务。
@@ -485,9 +632,12 @@ mod tests {
     #[test]
     fn json_stream_reads_array_elements_incrementally() {
         let path = temp_file("d.json", br#"[{"id":1,"name":"a"}, {"id":2,"name":"b"}]"#);
-        let names = JsonStream::scan_names(path.to_str().unwrap(), "utf-8", DEFAULT_MAX_RECORD_BYTES).unwrap();
+        let names =
+            JsonStream::scan_names(path.to_str().unwrap(), "utf-8", DEFAULT_MAX_RECORD_BYTES)
+                .unwrap();
         assert_eq!(names, vec!["id", "name"]);
-        let mut s = JsonStream::open(path.to_str().unwrap(), "utf-8", DEFAULT_MAX_RECORD_BYTES).unwrap();
+        let mut s =
+            JsonStream::open(path.to_str().unwrap(), "utf-8", DEFAULT_MAX_RECORD_BYTES).unwrap();
         s.names = names;
         let mut limits = TransferLimits::default();
         limits.batch_rows = 1;
@@ -501,13 +651,21 @@ mod tests {
     #[test]
     fn json_stream_rejects_non_array() {
         let path = temp_file("e.json", br#"{"id":1}"#);
-        let mut s = JsonStream::open(path.to_str().unwrap(), "utf-8", DEFAULT_MAX_RECORD_BYTES).unwrap();
+        let mut s =
+            JsonStream::open(path.to_str().unwrap(), "utf-8", DEFAULT_MAX_RECORD_BYTES).unwrap();
         assert!(s.next_value().is_err());
     }
 
     #[test]
     fn limits_are_clamped() {
-        let l = TransferLimits { batch_rows: 0, batch_bytes: 1, max_record_bytes: 1, queue_batches: 0, spill_budget_bytes: None }.normalized();
+        let l = TransferLimits {
+            batch_rows: 0,
+            batch_bytes: 1,
+            max_record_bytes: 1,
+            queue_batches: 0,
+            spill_budget_bytes: None,
+        }
+        .normalized();
         assert_eq!(l.batch_rows, 1);
         assert_eq!(l.batch_bytes, 64 * 1024);
         assert_eq!(l.max_record_bytes, 1024 * 1024);
@@ -535,7 +693,13 @@ mod tests {
     impl ChunkReader {
         fn new(bytes: &[u8], chunk: usize) -> Self {
             assert!(chunk > 0);
-            Self { bytes: bytes.to_vec(), pos: 0, chunk, calls: 0, interrupt_every_other: false }
+            Self {
+                bytes: bytes.to_vec(),
+                pos: 0,
+                chunk,
+                calls: 0,
+                interrupt_every_other: false,
+            }
         }
     }
 
@@ -543,9 +707,15 @@ mod tests {
         fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
             self.calls += 1;
             assert!(!buf.is_empty(), "DecodeReader must not forward empty reads");
-            assert!(buf.len() <= READ_CHUNK, "input requests must remain bounded");
+            assert!(
+                buf.len() <= READ_CHUNK,
+                "input requests must remain bounded"
+            );
             if self.interrupt_every_other && self.calls % 2 == 1 {
-                return Err(io::Error::new(io::ErrorKind::Interrupted, "test interruption"));
+                return Err(io::Error::new(
+                    io::ErrorKind::Interrupted,
+                    "test interruption",
+                ));
             }
             let n = buf.len().min(self.chunk).min(self.bytes.len() - self.pos);
             buf[..n].copy_from_slice(&self.bytes[self.pos..self.pos + n]);
@@ -554,7 +724,12 @@ mod tests {
         }
     }
 
-    fn decode_in_chunks(bytes: &[u8], encoding: &str, input_chunk: usize, output_chunk: usize) -> Vec<u8> {
+    fn decode_in_chunks(
+        bytes: &[u8],
+        encoding: &str,
+        input_chunk: usize,
+        output_chunk: usize,
+    ) -> Vec<u8> {
         let mut reader = DecodeReader::new(ChunkReader::new(bytes, input_chunk), encoding).unwrap();
         let mut buf = vec![0; output_chunk];
         assert!(!buf.is_empty());
@@ -567,7 +742,10 @@ mod tests {
                 assert!(!reader.decode_failed);
                 let calls = reader.inner.calls;
                 assert_eq!(reader.read(&mut buf).unwrap(), 0);
-                assert_eq!(reader.inner.calls, calls, "finished readers must not poll the source again");
+                assert_eq!(
+                    reader.inner.calls, calls,
+                    "finished readers must not poll the source again"
+                );
                 return output;
             }
             output.extend_from_slice(&buf[..n]);
@@ -586,14 +764,23 @@ mod tests {
                 Ok(n) => output.extend_from_slice(&buf[..n]),
                 Err(error) => {
                     assert_eq!(error.kind(), io::ErrorKind::InvalidData);
-                    assert_eq!(output, prefix, "valid prefix must be delivered, but bytes after the error must not");
+                    assert_eq!(
+                        output, prefix,
+                        "valid prefix must be delivered, but bytes after the error must not"
+                    );
                     assert!(reader.decode_failed);
                     let calls = reader.inner.calls;
                     for _ in 0..3 {
-                        assert_eq!(reader.read(&mut buf).unwrap_err().kind(), io::ErrorKind::InvalidData);
+                        assert_eq!(
+                            reader.read(&mut buf).unwrap_err().kind(),
+                            io::ErrorKind::InvalidData
+                        );
                     }
                     assert_eq!(reader.read(&mut []).unwrap(), 0);
-                    assert_eq!(reader.inner.calls, calls, "decode failure must remain sticky without reading more input");
+                    assert_eq!(
+                        reader.inner.calls, calls,
+                        "decode failure must remain sticky without reading more input"
+                    );
                     return;
                 }
             }
@@ -606,7 +793,10 @@ mod tests {
         let text = "A\0中🙂\r\néZ";
         for input_chunk in 1..=5 {
             for output_chunk in 1..=7 {
-                assert_eq!(decode_in_chunks(text.as_bytes(), "utf-8", input_chunk, output_chunk), text.as_bytes());
+                assert_eq!(
+                    decode_in_chunks(text.as_bytes(), "utf-8", input_chunk, output_chunk),
+                    text.as_bytes()
+                );
             }
         }
     }
@@ -619,7 +809,10 @@ mod tests {
         for encoding in ["", "utf8", "UTF-8"] {
             for input_chunk in 1..=3 {
                 for output_chunk in 1..=4 {
-                    assert_eq!(decode_in_chunks(&bytes, encoding, input_chunk, output_chunk), text.as_bytes());
+                    assert_eq!(
+                        decode_in_chunks(&bytes, encoding, input_chunk, output_chunk),
+                        text.as_bytes()
+                    );
                 }
             }
             assert!(decode_in_chunks(&[], encoding, 1, 1).is_empty());
@@ -632,18 +825,26 @@ mod tests {
         for encoding in ["utf-8", "gbk", "gb18030", "big5"] {
             assert_decode_failure(&[0xFF, 0xFE, b'A', 0], encoding, 1, b"");
         }
-        assert_eq!(decode_in_chunks(&[0xEF, 0xBB, 0xBF, b'A'], "latin1", 1, 1), "ï»¿A".as_bytes());
+        assert_eq!(
+            decode_in_chunks(&[0xEF, 0xBB, 0xBF, b'A'], "latin1", 1, 1),
+            "ï»¿A".as_bytes()
+        );
     }
 
     #[test]
     fn decode_reader_gb18030_four_byte_sequence_split_at_every_boundary() {
         // 81 30 81 30 is GB18030 U+0080; the other pairs are GBK 中文.
-        let bytes = [b'A', 0x81, 0x30, 0x81, 0x30, 0xD6, 0xD0, 0xCE, 0xC4, 0, b'Z'];
+        let bytes = [
+            b'A', 0x81, 0x30, 0x81, 0x30, 0xD6, 0xD0, 0xCE, 0xC4, 0, b'Z',
+        ];
         let expected = "A\u{80}中文\0Z".as_bytes();
         for encoding in ["gb18030", "gbk", "gb2312", "GB18030"] {
             for input_chunk in 1..=5 {
                 for output_chunk in 1..=5 {
-                    assert_eq!(decode_in_chunks(&bytes, encoding, input_chunk, output_chunk), expected);
+                    assert_eq!(
+                        decode_in_chunks(&bytes, encoding, input_chunk, output_chunk),
+                        expected
+                    );
                 }
             }
         }
@@ -656,7 +857,10 @@ mod tests {
         let expected = "中文Ê\u{304}\0".as_bytes();
         for input_chunk in 1..=4 {
             for output_chunk in 1..=5 {
-                assert_eq!(decode_in_chunks(&bytes, "big5", input_chunk, output_chunk), expected);
+                assert_eq!(
+                    decode_in_chunks(&bytes, "big5", input_chunk, output_chunk),
+                    expected
+                );
             }
         }
     }
@@ -668,12 +872,18 @@ mod tests {
         for encoding in ["latin1", "iso-8859-1", "ISO-8859-1"] {
             for input_chunk in [1, 2, 17, 256] {
                 for output_chunk in [1, 7, 65] {
-                    assert_eq!(decode_in_chunks(&bytes, encoding, input_chunk, output_chunk), expected.as_bytes());
+                    assert_eq!(
+                        decode_in_chunks(&bytes, encoding, input_chunk, output_chunk),
+                        expected.as_bytes()
+                    );
                 }
             }
         }
         // The C1 range is ISO-8859-1, not WHATWG Windows-1252 (0x80 must not become €).
-        assert_eq!(decode_in_chunks(&[0, 0x80, 0x9F, 0xFF], "latin1", 1, 1), "\0\u{80}\u{9f}ÿ".as_bytes());
+        assert_eq!(
+            decode_in_chunks(&[0, 0x80, 0x9F, 0xFF], "latin1", 1, 1),
+            "\0\u{80}\u{9f}ÿ".as_bytes()
+        );
     }
 
     #[test]
@@ -685,10 +895,27 @@ mod tests {
         let mut byte = [0; 1];
         assert_eq!(reader.read(&mut byte).unwrap(), 1);
         assert_eq!(byte, [b'a']);
-        let state = (reader.inpos, reader.inlen, reader.outpos, reader.outlen, reader.needs_input, reader.eof);
+        let state = (
+            reader.inpos,
+            reader.inlen,
+            reader.outpos,
+            reader.outlen,
+            reader.needs_input,
+            reader.eof,
+        );
         let calls = reader.inner.calls;
         assert_eq!(reader.read(&mut []).unwrap(), 0);
-        assert_eq!((reader.inpos, reader.inlen, reader.outpos, reader.outlen, reader.needs_input, reader.eof), state);
+        assert_eq!(
+            (
+                reader.inpos,
+                reader.inlen,
+                reader.outpos,
+                reader.outlen,
+                reader.needs_input,
+                reader.eof
+            ),
+            state
+        );
         assert_eq!(reader.inner.calls, calls);
         let mut rest = [0; 8];
         assert_eq!(reader.read(&mut rest).unwrap(), 3);
@@ -709,7 +936,9 @@ mod tests {
         let mut buf = [0; 2];
         for _ in 0..64 {
             let n = reader.read(&mut buf).unwrap();
-            if n == 0 { break; }
+            if n == 0 {
+                break;
+            }
             output.extend_from_slice(&buf[..n]);
         }
         assert!(reader.decoder_finished);
@@ -722,7 +951,9 @@ mod tests {
         for suffix in [&[0xC2][..], &[0xE4, 0xB8][..], &[0xF0, 0x9F, 0x92][..]] {
             let mut bytes = b"ok:".to_vec();
             bytes.extend_from_slice(suffix);
-            for chunk in [1, 2, 8] { assert_decode_failure(&bytes, "utf-8", chunk, b"ok:"); }
+            for chunk in [1, 2, 8] {
+                assert_decode_failure(&bytes, "utf-8", chunk, b"ok:");
+            }
         }
         assert_decode_failure(&[0xEF], "utf-8", 1, b"");
         assert_decode_failure(&[0xEF, 0xBB], "utf-8", 1, b"");
@@ -731,28 +962,37 @@ mod tests {
     #[test]
     fn decode_reader_flushes_truncated_gbk_big5_and_gb18030() {
         for (encoding, suffix) in [
-            ("gbk", &[0xD6][..]), ("gb2312", &[0xCE][..]),
-            ("big5", &[0xA4][..]), ("gb18030", &[0x81, 0x30][..]),
+            ("gbk", &[0xD6][..]),
+            ("gb2312", &[0xCE][..]),
+            ("big5", &[0xA4][..]),
+            ("gb18030", &[0x81, 0x30][..]),
             ("gb18030", &[0x81, 0x30, 0x81][..]),
         ] {
             let mut bytes = b"ok:".to_vec();
             bytes.extend_from_slice(suffix);
-            for chunk in [1, 2, 8] { assert_decode_failure(&bytes, encoding, chunk, b"ok:"); }
+            for chunk in [1, 2, 8] {
+                assert_decode_failure(&bytes, encoding, chunk, b"ok:");
+            }
         }
     }
 
     #[test]
     fn decode_reader_delivers_valid_prefix_then_sticky_invalid_data() {
         for (encoding, suffix) in [
-            ("utf-8", &[0xFF][..]), ("utf-8", &[0xE4, b'X'][..]),
-            ("utf-8", &[0xC0, 0xAF][..]), ("utf-8", &[0xED, 0xA0, 0x80][..]),
+            ("utf-8", &[0xFF][..]),
+            ("utf-8", &[0xE4, b'X'][..]),
+            ("utf-8", &[0xC0, 0xAF][..]),
+            ("utf-8", &[0xED, 0xA0, 0x80][..]),
             ("utf-8", &[0xF4, 0x90, 0x80, 0x80][..]),
-            ("gbk", &[0xFF][..]), ("big5", &[0xFF][..]),
+            ("gbk", &[0xFF][..]),
+            ("big5", &[0xFF][..]),
         ] {
             let mut bytes = b"ok:".to_vec();
             bytes.extend_from_slice(suffix);
             bytes.extend_from_slice(b"must-not-be-delivered");
-            for chunk in [1, 2, 64] { assert_decode_failure(&bytes, encoding, chunk, b"ok:"); }
+            for chunk in [1, 2, 64] {
+                assert_decode_failure(&bytes, encoding, chunk, b"ok:");
+            }
         }
     }
 
@@ -789,10 +1029,18 @@ mod tests {
         }
     }
 
-    fn assert_large_decode_bounded(encoding: &str, input_pattern: &[u8], output_pattern: &[u8], repeats: usize) {
+    fn assert_large_decode_bounded(
+        encoding: &str,
+        input_pattern: &[u8],
+        output_pattern: &[u8],
+        repeats: usize,
+    ) {
         let source = RepeatingReader {
-            pattern: input_pattern.to_vec(), remaining: input_pattern.len() * repeats,
-            offset: 0, calls: 0, max_requested: 0,
+            pattern: input_pattern.to_vec(),
+            remaining: input_pattern.len() * repeats,
+            offset: 0,
+            calls: 0,
+            max_requested: 0,
         };
         let mut reader = DecodeReader::new(source, encoding).unwrap();
         let input_ptr = reader.inbuf.as_ptr();
@@ -802,9 +1050,14 @@ mod tests {
         let expected_bytes = output_pattern.len() * repeats;
         for _ in 0..expected_bytes / buf.len() + 1024 {
             let n = reader.read(&mut buf).unwrap();
-            if n == 0 { break; }
+            if n == 0 {
+                break;
+            }
             if total == 0 {
-                assert!(reader.inner.offset <= READ_CHUNK, "the first read must not drain the source");
+                assert!(
+                    reader.inner.offset <= READ_CHUNK,
+                    "the first read must not drain the source"
+                );
                 assert!(reader.inner.remaining > READ_CHUNK);
             }
             for (i, byte) in buf[..n].iter().enumerate() {
@@ -816,8 +1069,16 @@ mod tests {
             assert_eq!(reader.inbuf.capacity(), READ_CHUNK);
             assert_eq!(reader.out.len(), READ_CHUNK);
             assert_eq!(reader.out.capacity(), READ_CHUNK);
-            assert_eq!(reader.inbuf.as_ptr(), input_ptr, "input buffer must be reused");
-            assert_eq!(reader.out.as_ptr(), output_ptr, "output buffer must be reused");
+            assert_eq!(
+                reader.inbuf.as_ptr(),
+                input_ptr,
+                "input buffer must be reused"
+            );
+            assert_eq!(
+                reader.out.as_ptr(),
+                output_ptr,
+                "output buffer must be reused"
+            );
             assert!(reader.inpos <= reader.inlen && reader.inlen <= READ_CHUNK);
             assert!(reader.outpos <= reader.outlen && reader.outlen <= READ_CHUNK);
         }
@@ -826,22 +1087,40 @@ mod tests {
         assert!(!reader.decode_failed);
         assert_eq!(reader.inner.remaining, 0);
         assert!(reader.inner.max_requested <= READ_CHUNK);
-        assert_eq!(reader.inner.calls, (input_pattern.len() * repeats + READ_CHUNK - 1) / READ_CHUNK + 1);
+        assert_eq!(
+            reader.inner.calls,
+            (input_pattern.len() * repeats + READ_CHUNK - 1) / READ_CHUNK + 1
+        );
     }
 
     #[test]
     fn decode_reader_large_latin1_stream_uses_fixed_buffers() {
         // 8 MiB of source expands to 12 MiB of UTF-8 without accumulating either.
-        assert_large_decode_bounded("latin1", &[0, 0x80, 0xFF, b'\n'], &[0, 0xC2, 0x80, 0xC3, 0xBF, b'\n'], 2 * 1024 * 1024);
+        assert_large_decode_bounded(
+            "latin1",
+            &[0, 0x80, 0xFF, b'\n'],
+            &[0, 0xC2, 0x80, 0xC3, 0xBF, b'\n'],
+            2 * 1024 * 1024,
+        );
     }
 
     #[test]
     fn decode_reader_large_big5_stream_uses_fixed_buffers() {
-        assert_large_decode_bounded("big5", &[0x88, 0x62, 0xA4, 0xA4, 0], "Ê\u{304}中\0".as_bytes(), 512 * 1024);
+        assert_large_decode_bounded(
+            "big5",
+            &[0x88, 0x62, 0xA4, 0xA4, 0],
+            "Ê\u{304}中\0".as_bytes(),
+            512 * 1024,
+        );
     }
 
     #[test]
     fn decode_reader_large_gb18030_stream_uses_fixed_buffers() {
-        assert_large_decode_bounded("gb18030", &[0x81, 0x30, 0x81, 0x30, 0xD6, 0xD0, 0], "\u{80}中\0".as_bytes(), 512 * 1024);
+        assert_large_decode_bounded(
+            "gb18030",
+            &[0x81, 0x30, 0x81, 0x30, 0xD6, 0xD0, 0],
+            "\u{80}中\0".as_bytes(),
+            512 * 1024,
+        );
     }
 }

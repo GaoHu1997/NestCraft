@@ -234,7 +234,9 @@ async fn archery_query_export_streams_over_100_mib_preserves_rows_and_query_rang
     assert!(text.contains("\"中文,\"\"引号\"\"\n换行\""));
     assert!(text.ends_with("\\N\r\n"));
     assert_eq!(
-        crate::dbkit::transfer::task_progress(&task).unwrap().processed,
+        crate::dbkit::transfer::task_progress(&task)
+            .unwrap()
+            .processed,
         120
     );
     server.assert_count(count).await;
@@ -589,7 +591,10 @@ fn archery_sql_gate_admits_common_queries_and_rejects_unproved_syntax() {
     for sql in REJECTED_QUERIES {
         let error = validate_sql(sql).expect_err(sql);
         assert_eq!(
-            error.downcast_ref::<crate::dbkit::error::AppError>().unwrap().code,
+            error
+                .downcast_ref::<crate::dbkit::error::AppError>()
+                .unwrap()
+                .code,
             "ARCHERY_READ_ONLY",
             "{sql}"
         );
@@ -753,7 +758,10 @@ async fn archery_resource_get_expiry_clears_session_without_fallback_or_replay()
         let adapter = Archery::connect(&server.request()).await.unwrap();
         let error = adapter.containers().await.unwrap_err();
         assert_eq!(
-            error.downcast_ref::<crate::dbkit::error::AppError>().unwrap().code,
+            error
+                .downcast_ref::<crate::dbkit::error::AppError>()
+                .unwrap()
+                .code,
             "ARCHERY_SESSION_EXPIRED"
         );
         assert!(!error.to_string().contains("secret-LDAP"));
@@ -781,7 +789,10 @@ async fn archery_resource_rows_reject_malformed_shapes_without_data_queries() {
         let adapter = Archery::connect(&server.request()).await.unwrap();
         let error = adapter.containers().await.unwrap_err();
         assert_eq!(
-            error.downcast_ref::<crate::dbkit::error::AppError>().unwrap().code,
+            error
+                .downcast_ref::<crate::dbkit::error::AppError>()
+                .unwrap()
+                .code,
             "ARCHERY_RESPONSE"
         );
         server.assert_count(3).await;
@@ -849,7 +860,10 @@ async fn archery_writes_mutations_and_export_send_zero_requests() {
     for sql in REJECTED_QUERIES {
         let error = adapter.run("db", "", sql).await.expect_err(sql);
         assert_eq!(
-            error.downcast_ref::<crate::dbkit::error::AppError>().unwrap().code,
+            error
+                .downcast_ref::<crate::dbkit::error::AppError>()
+                .unwrap()
+                .code,
             "ARCHERY_READ_ONLY"
         );
     }
@@ -905,7 +919,10 @@ async fn archery_401_redirect_and_html_expire_session_without_sql_replay() {
         let adapter = Archery::connect(&server.request()).await.unwrap();
         let error = adapter.run("db", "", "SELECT 1").await.unwrap_err();
         assert_eq!(
-            error.downcast_ref::<crate::dbkit::error::AppError>().unwrap().code,
+            error
+                .downcast_ref::<crate::dbkit::error::AppError>()
+                .unwrap()
+                .code,
             "ARCHERY_SESSION_EXPIRED"
         );
         assert!(!format!("{error:#}").contains("secret-LDAP"));
@@ -921,7 +938,10 @@ async fn archery_auth_and_permission_errors_hide_server_echoes() {
     let server = Server::start(replies).await;
     let error = Archery::connect(&server.request()).await.err().unwrap();
     assert_eq!(
-        error.downcast_ref::<crate::dbkit::error::AppError>().unwrap().code,
+        error
+            .downcast_ref::<crate::dbkit::error::AppError>()
+            .unwrap()
+            .code,
         "ARCHERY_AUTH"
     );
     assert!(!format!("{error:#}").contains("secret-LDAP"));
@@ -950,7 +970,10 @@ async fn archery_missing_csrf_and_incomplete_two_factor_sessions_fail_closed() {
     let server = Server::start(no_csrf).await;
     let error = Archery::connect(&server.request()).await.err().unwrap();
     assert_eq!(
-        error.downcast_ref::<crate::dbkit::error::AppError>().unwrap().code,
+        error
+            .downcast_ref::<crate::dbkit::error::AppError>()
+            .unwrap()
+            .code,
         "ARCHERY_CSRF"
     );
     server.assert_count(1).await;
@@ -959,7 +982,10 @@ async fn archery_missing_csrf_and_incomplete_two_factor_sessions_fail_closed() {
     let server = Server::start(two_factor).await;
     let error = Archery::connect(&server.request()).await.err().unwrap();
     assert_eq!(
-        error.downcast_ref::<crate::dbkit::error::AppError>().unwrap().code,
+        error
+            .downcast_ref::<crate::dbkit::error::AppError>()
+            .unwrap()
+            .code,
         "ARCHERY_AUTH_UNSUPPORTED"
     );
     assert!(!format!("{error:#}").contains("temporary-two-factor-session"));
@@ -980,7 +1006,10 @@ async fn archery_deleted_session_cookie_expires_without_sql_replay() {
     let adapter = Archery::connect(&server.request()).await.unwrap();
     let error = adapter.run("db", "", "SELECT 1").await.unwrap_err();
     assert_eq!(
-        error.downcast_ref::<crate::dbkit::error::AppError>().unwrap().code,
+        error
+            .downcast_ref::<crate::dbkit::error::AppError>()
+            .unwrap()
+            .code,
         "ARCHERY_SESSION_EXPIRED"
     );
     assert!(adapter.run("db", "", "SELECT 1").await.is_err());
@@ -1002,7 +1031,10 @@ async fn archery_missing_auth_data_or_new_session_cookie_cannot_query() {
         let server = Server::start(replies).await;
         let error = Archery::connect(&server.request()).await.err().unwrap();
         assert_eq!(
-            error.downcast_ref::<crate::dbkit::error::AppError>().unwrap().code,
+            error
+                .downcast_ref::<crate::dbkit::error::AppError>()
+                .unwrap()
+                .code,
             "ARCHERY_AUTH_UNSUPPORTED"
         );
         server.assert_count(2).await;
@@ -1044,7 +1076,10 @@ async fn archery_timeout_is_not_retried_and_requires_reconnection() {
     use_short_request_timeout(&mut adapter);
     let error = adapter.run("db", "", "SELECT 1").await.unwrap_err();
     assert_eq!(
-        error.downcast_ref::<crate::dbkit::error::AppError>().unwrap().code,
+        error
+            .downcast_ref::<crate::dbkit::error::AppError>()
+            .unwrap()
+            .code,
         "ARCHERY_NETWORK"
     );
     assert!(adapter.run("db", "", "SELECT 1").await.is_err());
@@ -1134,18 +1169,23 @@ async fn archery_http_facade_uses_shared_session_for_database_switch_and_rejects
     assert!(http.shares_session_namespace());
     let scoped = http.with_namespace("db-two");
     let registry = crate::dbkit::db::DbRegistry::default();
-    registry
-        .write()
-        .insert("conn@db-two".into(), Arc::new(crate::dbkit::db::Db::Http(scoped)));
-    let result = crate::dbkit::db::execute(&registry, "conn@db-two", "SELECT NULL", req.kind.clone())
-        .await
-        .unwrap();
-    assert_eq!(result.sets[0].rows, vec![vec![None]]);
-    assert!(
-        crate::dbkit::db::execute(&registry, "conn@db-two", "SELECT 1;DELETE FROM t", req.kind)
-            .await
-            .is_err()
+    registry.write().insert(
+        "conn@db-two".into(),
+        Arc::new(crate::dbkit::db::Db::Http(scoped)),
     );
+    let result =
+        crate::dbkit::db::execute(&registry, "conn@db-two", "SELECT NULL", req.kind.clone())
+            .await
+            .unwrap();
+    assert_eq!(result.sets[0].rows, vec![vec![None]]);
+    assert!(crate::dbkit::db::execute(
+        &registry,
+        "conn@db-two",
+        "SELECT 1;DELETE FROM t",
+        req.kind
+    )
+    .await
+    .is_err());
     assert!(http.rows("db-two", "users", 0, 0).await.is_err());
     assert!(http.table_columns("db-two", "users").await.is_err());
     assert!(http.export_page("db-two", "users", None, 0).await.is_err());
@@ -1347,7 +1387,10 @@ async fn archery_page_probe_errors_do_not_relogin_retry_or_fallback() {
             );
         } else {
             let error = result.unwrap_err();
-            let code = &error.downcast_ref::<crate::dbkit::error::AppError>().unwrap().code;
+            let code = &error
+                .downcast_ref::<crate::dbkit::error::AppError>()
+                .unwrap()
+                .code;
             assert_eq!(
                 code,
                 if mode == "timeout" {

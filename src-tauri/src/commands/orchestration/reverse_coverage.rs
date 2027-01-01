@@ -1905,13 +1905,17 @@ fn merge_fact_pages(c: &mut Check, pages: &[Value], kind: &str, snapshots: &Valu
         }
     }
     for field in fields {
-        if *field == "actionDispositions" && !normalized.iter().any(|page| page.get(*field).is_some()) {
+        if *field == "actionDispositions"
+            && !normalized.iter().any(|page| page.get(*field).is_some())
+        {
             continue;
         }
         let mut result = Vec::new();
         let mut seen = BTreeMap::<String, Value>::new();
         for (i, page) in normalized.iter().enumerate() {
-            if matches!(*field, "issueReceipts" | "actionDispositions") && page.get(*field).is_none() {
+            if matches!(*field, "issueReceipts" | "actionDispositions")
+                && page.get(*field).is_none()
+            {
                 continue;
             }
             let mut page_ids = BTreeSet::new();
@@ -1945,8 +1949,13 @@ fn merge_fact_pages(c: &mut Check, pages: &[Value], kind: &str, snapshots: &Valu
                         c.fail("duplicate_page_id", &loc, format!("同页重复：{id}"));
                     }
                     if let Some(previous) = seen.get(&id) {
-                        if matches!(*field, "checkedPaths" | "dispositions" | "actionDispositions" | "issueReceipts")
-                            || previous != row
+                        if matches!(
+                            *field,
+                            "checkedPaths"
+                                | "dispositions"
+                                | "actionDispositions"
+                                | "issueReceipts"
+                        ) || previous != row
                         {
                             c.fail(
                                 "page_id_conflict",
@@ -2617,13 +2626,35 @@ mod tests {
 
     #[test]
     fn bug070_logical_items_accept_concise_business_nouns_and_reject_placeholders() {
-        for valid in ["批次号", "发送方", "接收方", "初始化", "本金", "利率", "batchNo"] {
+        for valid in [
+            "批次号",
+            "发送方",
+            "接收方",
+            "初始化",
+            "本金",
+            "利率",
+            "batchNo",
+        ] {
             let mut row = json!({"logicalDesign":{"inputs":[valid]}});
-            assert!(normalize_standard_fields(&mut row).is_ok(), "should accept {valid}");
+            assert!(
+                normalize_standard_fields(&mut row).is_ok(),
+                "should accept {valid}"
+            );
             assert_eq!(row["logicalDesign"]["inputs"][0], valid);
         }
         for invalid in [
-            "字段", "参数", "结果", "步骤", "条件", "N/A", "null", "TODO", "1.", "12.", "--", "不适用：",
+            "字段",
+            "参数",
+            "结果",
+            "步骤",
+            "条件",
+            "N/A",
+            "null",
+            "TODO",
+            "1.",
+            "12.",
+            "--",
+            "不适用：",
         ] {
             let mut row = json!({"logicalDesign":{"inputs":[invalid]}});
             let err = normalize_standard_fields(&mut row).unwrap_err();

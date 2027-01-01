@@ -127,28 +127,58 @@ fn run_writer(receive: std::sync::mpsc::Receiver<WriteEvent>) {
     const MAX_ENTRIES: usize = 128;
     const MAX_BYTES: usize = 256 * 1024;
     fn payload(entry: &SqlLogEntry) -> usize {
-        entry.sql.len().saturating_add(entry.message.len()).saturating_add(512)
-            .saturating_add(entry.parameters.iter().map(|p| p.value.len().saturating_add(p.type_name.len()).saturating_add(64)).fold(0usize, usize::saturating_add))
+        entry
+            .sql
+            .len()
+            .saturating_add(entry.message.len())
+            .saturating_add(512)
+            .saturating_add(
+                entry
+                    .parameters
+                    .iter()
+                    .map(|p| {
+                        p.value
+                            .len()
+                            .saturating_add(p.type_name.len())
+                            .saturating_add(64)
+                    })
+                    .fold(0usize, usize::saturating_add),
+            )
     }
     let mut pending = None;
     loop {
-        let event = match pending.take() { Some(event) => event, None => match receive.recv() { Ok(event) => event, Err(_) => break } };
+        let event = match pending.take() {
+            Some(event) => event,
+            None => match receive.recv() {
+                Ok(event) => event,
+                Err(_) => break,
+            },
+        };
         match event {
             WriteEvent::Entry(path, entry) => {
                 let mut bytes = payload(&entry);
                 let mut batch = vec![entry];
                 while batch.len() < MAX_ENTRIES && bytes < MAX_BYTES {
                     match receive.try_recv() {
-                        Ok(WriteEvent::Entry(next_path, next)) if next_path == path && payload(&next) <= MAX_BYTES.saturating_sub(bytes) => {
-                            bytes = bytes.saturating_add(payload(&next)); batch.push(next);
+                        Ok(WriteEvent::Entry(next_path, next))
+                            if next_path == path
+                                && payload(&next) <= MAX_BYTES.saturating_sub(bytes) =>
+                        {
+                            bytes = bytes.saturating_add(payload(&next));
+                            batch.push(next);
                         }
-                        Ok(next) => { pending = Some(next); break; }
+                        Ok(next) => {
+                            pending = Some(next);
+                            break;
+                        }
                         Err(_) => break,
                     }
                 }
                 persist_batch(&batch, &path);
             }
-            WriteEvent::Flush(done) => { let _ = done.send(()); }
+            WriteEvent::Flush(done) => {
+                let _ = done.send(());
+            }
         }
     }
 }
@@ -265,7 +295,8 @@ impl Drop for Guard {
     fn drop(&mut self) {
         if let Some(mut entry) = self.entry.take() {
             entry.elapsed_ms = self.started.elapsed().as_millis().min(u64::MAX as u128) as u64;
-            entry.execution_state = Some(crate::dbkit::execution_contracts::ExecutionState::Unknown);
+            entry.execution_state =
+                Some(crate::dbkit::execution_contracts::ExecutionState::Unknown);
             entry.message="Database execution/response was not fully observed; dropping the future or stream does not confirm cancellation or rollback".into();
             persist(&entry, &self.context);
         }

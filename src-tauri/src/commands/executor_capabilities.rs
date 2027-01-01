@@ -198,19 +198,64 @@ pub(crate) fn configuration_permissions(id: &str) -> Result<Vec<PermissionOption
     };
     Ok(match id {
         "mimo" => vec![
-            option("default", "build", "默认模式", "需要手动确认每个操作，适合谨慎使用"),
-            option("agent", "build", "代理模式", "自动接受文件创建/编辑，减少确认步骤"),
-            option("full", "build", "全自动", "完全自动化，绕过所有权限检查【谨慎使用】"),
+            option(
+                "default",
+                "build",
+                "默认模式",
+                "需要手动确认每个操作，适合谨慎使用",
+            ),
+            option(
+                "agent",
+                "build",
+                "代理模式",
+                "自动接受文件创建/编辑，减少确认步骤",
+            ),
+            option(
+                "full",
+                "build",
+                "全自动",
+                "完全自动化，绕过所有权限检查【谨慎使用】",
+            ),
         ],
         "kimi" => vec![
-            option("default", "default", "默认模式", "需要手动确认每个操作，适合谨慎使用"),
-            option("agent", "yolo", "代理模式", "自动接受文件创建/编辑，减少确认步骤"),
-            option("full", "auto", "全自动", "完全自动化，绕过所有权限检查【谨慎使用】"),
+            option(
+                "default",
+                "default",
+                "默认模式",
+                "需要手动确认每个操作，适合谨慎使用",
+            ),
+            option(
+                "agent",
+                "yolo",
+                "代理模式",
+                "自动接受文件创建/编辑，减少确认步骤",
+            ),
+            option(
+                "full",
+                "auto",
+                "全自动",
+                "完全自动化，绕过所有权限检查【谨慎使用】",
+            ),
         ],
         "dsh" => vec![
-            option("default", "workspace-write", "默认模式", "需要手动确认每个操作，适合谨慎使用"),
-            option("agent", "workspace-write-allow", "代理模式", "自动接受文件创建/编辑，减少确认步骤"),
-            option("full", "danger-full-access", "全自动", "完全自动化，绕过所有权限检查【谨慎使用】"),
+            option(
+                "default",
+                "workspace-write",
+                "默认模式",
+                "需要手动确认每个操作，适合谨慎使用",
+            ),
+            option(
+                "agent",
+                "workspace-write-allow",
+                "代理模式",
+                "自动接受文件创建/编辑，减少确认步骤",
+            ),
+            option(
+                "full",
+                "danger-full-access",
+                "全自动",
+                "完全自动化，绕过所有权限检查【谨慎使用】",
+            ),
         ],
         _ => return Err("unknownExternalExecutor".into()),
     })
@@ -462,7 +507,9 @@ pub(crate) fn resolve_provider_selection(
         providers
             .iter()
             .find(|p| p.id == provider_id)
-            .map(|p| crate::commands::dispatch::sanitize_provider_headers(p.headers_json.as_deref()))
+            .map(|p| {
+                crate::commands::dispatch::sanitize_provider_headers(p.headers_json.as_deref())
+            })
             .unwrap_or_default()
     };
     let fingerprint_bytes = if custom_headers.is_empty() {

@@ -90,7 +90,9 @@ impl PinnedDir {
         Ok(Self { pin })
     }
     pub(super) fn read(&self, file: &Path) -> Result<String, String> {
-        let relative = file.strip_prefix(&self.pin.path).map_err(|_| "PATH_ESCAPE")?;
+        let relative = file
+            .strip_prefix(&self.pin.path)
+            .map_err(|_| "PATH_ESCAPE")?;
         let mut components = relative.components();
         if !matches!(components.next(), Some(std::path::Component::Normal(_)))
             || components.next().is_some()
@@ -270,7 +272,11 @@ fn read_entries(root: &Path, fingerprint: &Fingerprint) -> Result<Vec<Entry>, St
             .parent()
             .ok_or("REQUIREMENTS_PATH_INVALID")?
             .to_path_buf();
-        if pinned_dir.as_ref().map(|(dir, _)| dir != &parent).unwrap_or(true) {
+        if pinned_dir
+            .as_ref()
+            .map(|(dir, _)| dir != &parent)
+            .unwrap_or(true)
+        {
             if let Some((_, previous)) = pinned_dir.take() {
                 previous.verify()?;
             }

@@ -786,7 +786,8 @@ async fn stream_with_policy(
                             last_model_error = msg.clone();
                             if model_attempts < MODEL_WRITE_RETRY_LIMIT {
                                 phase = Phase::WaitModelCatalog;
-                                retry_at = Some(tokio::time::Instant::now() + MODEL_WRITE_RETRY_DELAY);
+                                retry_at =
+                                    Some(tokio::time::Instant::now() + MODEL_WRITE_RETRY_DELAY);
                                 catalog_deadline.get_or_insert_with(|| {
                                     tokio::time::Instant::now() + MODEL_CATALOG_WAIT
                                 });
@@ -814,7 +815,8 @@ async fn stream_with_policy(
                             }
                             expected = 2;
                             phase = Phase::NewSession;
-                            startup_deadline = tokio::time::Instant::now() + Duration::from_secs(90);
+                            startup_deadline =
+                                tokio::time::Instant::now() + Duration::from_secs(90);
                             write(
                                 &mut stdin,
                                 request(
@@ -936,7 +938,8 @@ async fn stream_with_policy(
                         session_model = Some(model.to_string());
                     }
                     if phase == Phase::WaitModelCatalog && !requested_model.is_empty() {
-                        if let Some(write) = model_write_for(&options, &available, requested_model) {
+                        if let Some(write) = model_write_for(&options, &available, requested_model)
+                        {
                             model_attempts += 1;
                             pending_write = Some(write.clone());
                             send_model_write(
@@ -953,7 +956,8 @@ async fn stream_with_policy(
                         && model_option(&options).and_then(|option| option["currentValue"].as_str())
                             == Some(requested_model)
                     {
-                        send_prompt(&mut stdin, session.as_deref().unwrap_or_default(), prompt).await?;
+                        send_prompt(&mut stdin, session.as_deref().unwrap_or_default(), prompt)
+                            .await?;
                         expected = 4;
                         phase = Phase::Prompt;
                     }

@@ -66,16 +66,22 @@ pub(crate) fn prepare_platform_tools(
     let broker_feature = if dsh_broker {
         let guard = crate::db::conn()?;
         let conn = guard.as_ref().ok_or("会话数据库不可用")?;
-        let (project, feature): (Option<String>, Option<String>) = conn.query_row(
-            "SELECT projectId,featureId FROM session WHERE id=?1", [session_id],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        ).map_err(|_| "DSH MCP broker 会话范围不可读取")?;
+        let (project, feature): (Option<String>, Option<String>) = conn
+            .query_row(
+                "SELECT projectId,featureId FROM session WHERE id=?1",
+                [session_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .map_err(|_| "DSH MCP broker 会话范围不可读取")?;
         if project.as_deref() != project_id {
             return Err("DSH MCP broker 会话项目不匹配，未发布工具".into());
         }
         feature
-    } else { None };
-    if let Some((dir, project, feature)) = super::built_in_workbench_config(app, project_id, broker_feature.as_deref())?
+    } else {
+        None
+    };
+    if let Some((dir, project, feature)) =
+        super::built_in_workbench_config(app, project_id, broker_feature.as_deref())?
     {
         rows = super::merge_built_in_workbench(
             rows,
@@ -99,25 +105,32 @@ pub(crate) fn prepare_platform_tools(
                 crate::commands::platform_agent::ParentPermissionSnapshot::capture(
                     conn, session_id, permission,
                 )?,
-                if dsh_broker { super::mcp_broker::snapshot(conn)? } else { Vec::new() },
+                if dsh_broker {
+                    super::mcp_broker::snapshot(conn)?
+                } else {
+                    Vec::new()
+                },
             )
         };
         let wire_catalog = super::mcp_broker::wire_catalog(&catalog)?;
-        let authority = crate::commands::cli_ssh_approval::CliApprovalBridge::start_with_parent_and_mcp_app(
-            context,
-            &turn,
-            &parent,
-            None,
-            channel.clone(),
-            abort,
-            None,
-            dsh_broker.then(|| (app.clone(), catalog)),
-        )?;
+        let authority =
+            crate::commands::cli_ssh_approval::CliApprovalBridge::start_with_parent_and_mcp_app(
+                context,
+                &turn,
+                &parent,
+                None,
+                channel.clone(),
+                abort,
+                None,
+                dsh_broker.then(|| (app.clone(), catalog)),
+            )?;
         if let Some(workbench) = rows.iter_mut().find(|row| row.builtin) {
             workbench.env.extend(authority.environment());
             if dsh_broker {
                 workbench.env.insert("DSH_MCP_BROKER".into(), "1".into());
-                workbench.env.insert("DSH_MCP_BROKER_TOOLS".into(), wire_catalog);
+                workbench
+                    .env
+                    .insert("DSH_MCP_BROKER_TOOLS".into(), wire_catalog);
             }
         }
         bridge = Some(authority);
@@ -368,7 +381,15 @@ pub(crate) fn prepare_provider_with_tools(
     app: Option<&tauri::AppHandle>,
     allowed_patterns: &[String],
 ) -> Result<ExternalProviderConfig, String> {
-    prepare_provider_with_endpoint(selection, data_root, session_id, permission, app, allowed_patterns, None)
+    prepare_provider_with_endpoint(
+        selection,
+        data_root,
+        session_id,
+        permission,
+        app,
+        allowed_patterns,
+        None,
+    )
 }
 
 /// An orchestration attempt owns its route lease; it is never an ordinary chat session.
@@ -381,21 +402,43 @@ pub(crate) fn prepare_provider_with_tools_for_attempt(
     app: &tauri::AppHandle,
     allowed_patterns: &[String],
     cancel: &tokio::sync::watch::Receiver<bool>,
-) -> Result<(ExternalProviderConfig, Option<crate::commands::model_routing_gateway::SubagentRouteLease>), String> {
+) -> Result<
+    (
+        ExternalProviderConfig,
+        Option<crate::commands::model_routing_gateway::SubagentRouteLease>,
+    ),
+    String,
+> {
     if *cancel.borrow() || cancel.has_changed().is_err() {
         return Err("cancelled：编排执行已停止".into());
     }
     let (endpoint, lease) = if let Some(candidate) = &selection.route_candidate {
         let (target, lease) = crate::commands::model_routing_gateway::endpoint_for_subagent(
-            app.clone(), attempt_id, attempt_id, 1, cancel,
+            app.clone(),
+            attempt_id,
+            attempt_id,
+            1,
+            cancel,
         )?;
         target.register_model(candidate.clone());
-        let base = target.cli_base_url(if selection.model_api == ModelApi::AnthropicMessages { "claude" } else { "grok" });
+        let base = target.cli_base_url(if selection.model_api == ModelApi::AnthropicMessages {
+            "claude"
+        } else {
+            "grok"
+        });
         (Some((base, target.token)), Some(lease))
     } else {
         (None, None)
     };
-    let config = prepare_provider_with_endpoint(selection, data_root, attempt_id, permission, Some(app), allowed_patterns, endpoint)?;
+    let config = prepare_provider_with_endpoint(
+        selection,
+        data_root,
+        attempt_id,
+        permission,
+        Some(app),
+        allowed_patterns,
+        endpoint,
+    )?;
     Ok((config, lease))
 }
 
@@ -431,13 +474,11 @@ pub(crate) fn prepare_provider_with_tools_for_subagent(
             cancel,
         )?;
         target.register_model(candidate.clone());
-        let base = target.cli_base_url(
-            if selection.model_api == ModelApi::AnthropicMessages {
-                "claude"
-            } else {
-                "grok"
-            },
-        );
+        let base = target.cli_base_url(if selection.model_api == ModelApi::AnthropicMessages {
+            "claude"
+        } else {
+            "grok"
+        });
         (Some((base, target.token)), Some(lease))
     } else {
         (None, None)
@@ -571,12 +612,10 @@ fn prepare_provider_with_endpoint(
             config
                 .env
                 .insert("MIMOCODE_MCP_TOOL_SEARCH".into(), "0".into());
-            config
-                .env
-                .insert(
-                    "MIMOCODE_DANGEROUSLY_SKIP_PERMISSIONS".into(),
-                    if permission_mode == "full" { "1" } else { "0" }.into(),
-                );
+            config.env.insert(
+                "MIMOCODE_DANGEROUSLY_SKIP_PERMISSIONS".into(),
+                if permission_mode == "full" { "1" } else { "0" }.into(),
+            );
             config.args.push("acp".into());
             config.expected_model =
                 format!("{}/{}", selection.native_provider_id, selection.model_id);
@@ -782,7 +821,11 @@ fn mimo_platform_permissions(
             }
             // MiMo 的 ACP 适配用 `<server>_<tool>` 注册 MCP 工具。先禁止原生工具，
             // 只允许直接调用平台 MCP 工具。CR-162：默认逐次审批，代理/全自动按所选档位放行。
-            rules[&format!("{name}_*")] = json!(if permission_mode == "default" { "ask" } else { "allow" });
+            rules[&format!("{name}_*")] = json!(if permission_mode == "default" {
+                "ask"
+            } else {
+                "allow"
+            });
         }
     }
     if permission_mode == "full" {
@@ -1102,10 +1145,7 @@ fn provider_payload(
             if !custom_headers.is_empty() {
                 provider_entry["headers"] = json!(custom_headers);
             }
-            providers.insert(
-                provider.clone(),
-                provider_entry,
-            );
+            providers.insert(provider.clone(), provider_entry);
             // JSON 是合法 YAML；不允许字符串插值生成标签或可执行 !!js。
             let mut patch = vec![
                 json!({"id":"llm-pi-ai","config":{"providers":providers}}),

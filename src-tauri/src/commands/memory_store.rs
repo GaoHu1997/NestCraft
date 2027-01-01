@@ -231,12 +231,18 @@ pub fn delete_by_scope(conn: &Connection, scope: &str, hard: bool) -> Result<usi
 }
 
 /// CR-167：按作用域前缀汇总统计（用于顶层三层记忆概览：global / project:* / session:*）。
-pub fn tier_overview(conn: &Connection, project_id: Option<&str>, session_id: Option<&str>) -> Result<Value, String> {
+pub fn tier_overview(
+    conn: &Connection,
+    project_id: Option<&str>,
+    session_id: Option<&str>,
+) -> Result<Value, String> {
     let active_in = |sql: &str, arg: Option<&str>| -> Result<i64, String> {
         if let Some(a) = arg {
-            conn.query_row(sql, [a], |r| r.get(0)).map_err(|e| e.to_string())
+            conn.query_row(sql, [a], |r| r.get(0))
+                .map_err(|e| e.to_string())
         } else {
-            conn.query_row(sql, [], |r| r.get(0)).map_err(|e| e.to_string())
+            conn.query_row(sql, [], |r| r.get(0))
+                .map_err(|e| e.to_string())
         }
     };
     let global_active = active_in(

@@ -378,9 +378,7 @@ pub async fn disconnect(host_id: &str) {
             .filter(|(_, t)| t.host_id == host_id)
             .map(|(k, _)| k.clone())
             .collect();
-        keys.into_iter()
-            .filter_map(|k| terms.remove(&k))
-            .collect()
+        keys.into_iter().filter_map(|k| terms.remove(&k)).collect()
     };
     for term in orphan_terms {
         let _ = term.control_tx.send(TermControl::Close);
@@ -625,11 +623,7 @@ fn active_term_session(
 }
 
 /// 向终端写入输入。
-pub async fn term_write(
-    host_id: &str,
-    term_id: &str,
-    data: &str,
-) -> Result<(), String> {
+pub async fn term_write(host_id: &str, term_id: &str, data: &str) -> Result<(), String> {
     let (conn, channel_id) = active_term_session(host_id, term_id)?;
     let handle = lock_conn(&conn, "终端输入", TERM_WRITE_WAIT_MS).await?;
     tokio::time::timeout(
@@ -641,12 +635,7 @@ pub async fn term_write(
     .map_err(|_| "终端输入：写入失败".to_string())
 }
 
-pub async fn term_resize(
-    host_id: &str,
-    term_id: &str,
-    cols: u32,
-    rows: u32,
-) -> Result<(), String> {
+pub async fn term_resize(host_id: &str, term_id: &str, cols: u32, rows: u32) -> Result<(), String> {
     let (conn, control_tx) = {
         let terms = TERMS.lock().map_err(|_| "终端会话表不可用")?;
         let t = terms.get(term_id).ok_or("终端不存在")?;
@@ -782,7 +771,8 @@ async fn get_or_init_sftp(
     if !conn.is_open() {
         return Err(format!("{stage}：SSH连接已断开或撤销"));
     }
-    let mut guard = lock_with_timeout(&conn.sftp, stage, CHANNEL_OPEN_MS + CHANNEL_SETUP_MS).await?;
+    let mut guard =
+        lock_with_timeout(&conn.sftp, stage, CHANNEL_OPEN_MS + CHANNEL_SETUP_MS).await?;
     conn.ensure_active()?;
     if !conn.is_open() {
         *guard = None;
@@ -796,10 +786,7 @@ async fn get_or_init_sftp(
     Ok((created, true))
 }
 
-async fn evict_cached_sftp(
-    conn: &SshConnection,
-    failed: &Arc<russh_sftp::client::SftpSession>,
-) {
+async fn evict_cached_sftp(conn: &SshConnection, failed: &Arc<russh_sftp::client::SftpSession>) {
     if let Ok(mut guard) = lock_with_timeout(&conn.sftp, "清理失效 SFTP", LOCK_WAIT_MS).await {
         if guard.as_ref().is_some_and(|cur| Arc::ptr_eq(cur, failed)) {
             *guard = None;
@@ -913,7 +900,7 @@ pub async fn sftp_read(conn: &SshConnection, path: &str) -> Result<String, Strin
                 let sniff_len = data.len().min(SFTP_BINARY_SNIFF_BYTES);
                 if data[..sniff_len].contains(&0) {
                     return Ok(
-                        "[二进制文件：检测到非文本内容（NUL 字节），不支持文本预览]".to_string(),
+                        "[二进制文件：检测到非文本内容（NUL 字节），不支持文本预览]".to_string()
                     );
                 }
                 let truncated = data.len() > SFTP_READ_MAX_BYTES;

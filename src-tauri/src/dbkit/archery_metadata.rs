@@ -41,13 +41,15 @@ impl Snapshot {
         });
         for row in rows {
             let id = number(&raw, row, "index_id")?;
-            let index = indexes.entry(id).or_insert(crate::dbkit::models::IndexInfo {
-                name: required(&raw, row, "index_name")?.into(),
-                columns: Vec::new(),
-                unique: bit(&raw, row, "is_unique")?,
-                primary: bit(&raw, row, "is_primary_key")?,
-                method: Some(required(&raw, row, "index_type")?.into()),
-            });
+            let index = indexes
+                .entry(id)
+                .or_insert(crate::dbkit::models::IndexInfo {
+                    name: required(&raw, row, "index_name")?.into(),
+                    columns: Vec::new(),
+                    unique: bit(&raw, row, "is_unique")?,
+                    primary: bit(&raw, row, "is_primary_key")?,
+                    method: Some(required(&raw, row, "index_type")?.into()),
+                });
             if !bit(&raw, row, "is_included_column")? {
                 index
                     .columns
@@ -63,17 +65,18 @@ impl Snapshot {
         };
         for row in &raw.rows {
             let name = required(&raw, row, "constraint_name")?.to_owned();
-            let fk = foreign_keys
-                .entry(name.clone())
-                .or_insert(crate::dbkit::models::ForeignKeyInfo {
-                    name,
-                    columns: Vec::new(),
-                    ref_schema: Some(required(&raw, row, "ref_schema")?.into()),
-                    ref_table: required(&raw, row, "ref_table")?.into(),
-                    ref_columns: Vec::new(),
-                    on_update: Some(required(&raw, row, "on_update")?.replace('_', " ")),
-                    on_delete: Some(required(&raw, row, "on_delete")?.replace('_', " ")),
-                });
+            let fk =
+                foreign_keys
+                    .entry(name.clone())
+                    .or_insert(crate::dbkit::models::ForeignKeyInfo {
+                        name,
+                        columns: Vec::new(),
+                        ref_schema: Some(required(&raw, row, "ref_schema")?.into()),
+                        ref_table: required(&raw, row, "ref_table")?.into(),
+                        ref_columns: Vec::new(),
+                        on_update: Some(required(&raw, row, "on_update")?.replace('_', " ")),
+                        on_delete: Some(required(&raw, row, "on_delete")?.replace('_', " ")),
+                    });
             fk.columns.push(required(&raw, row, "column_name")?.into());
             fk.ref_columns
                 .push(required(&raw, row, "ref_column")?.into());

@@ -130,8 +130,7 @@ fn server_list_sync() -> Result<Vec<ServerHost>, String> {
     drop(stmt);
     for h in out.iter_mut() {
         if ssh::is_connected(&h.id) {
-            if let Ok(target) =
-                ssh::trust::HostKeyTarget::new(&h.host, h.port as u16, &h.username)
+            if let Ok(target) = ssh::trust::HostKeyTarget::new(&h.host, h.port as u16, &h.username)
             {
                 if let Ok(trusted) = ssh::trust::required(conn, &target) {
                     h.connected = connected_host_with_trust(h, &trusted).is_some();
@@ -1471,7 +1470,7 @@ pub async fn server_metrics(app: tauri::AppHandle, host_id: String) -> Result<Ho
         if let Some(curr) = curr_sample {
             let baseline = state.prev_cpu.as_ref().or(boot_sample.as_ref());
             if let Some(prev) = baseline {
-                if curr.0.0 > prev.0.0 && curr.0.1 >= prev.0.1 {
+                if curr.0 .0 > prev.0 .0 && curr.0 .1 >= prev.0 .1 {
                     if let Some((avg, cores)) = compute_cpu_delta(prev, &curr) {
                         metrics.cpu_avg = avg;
                         if !cores.is_empty() {
@@ -1480,7 +1479,7 @@ pub async fn server_metrics(app: tauri::AppHandle, host_id: String) -> Result<Ho
                         state.last_delta_cpu = Some((metrics.cpu_avg, metrics.cpu_cores.clone()));
                     }
                     state.prev_cpu = Some(curr);
-                } else if curr.0.0 == prev.0.0 {
+                } else if curr.0 .0 == prev.0 .0 {
                     if let Some((avg, ref cores)) = state.last_delta_cpu {
                         metrics.cpu_avg = avg;
                         if !cores.is_empty() {

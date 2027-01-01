@@ -1483,7 +1483,11 @@ mod tests {
         for (ext, main, rels) in [
             ("docx", "word/document.xml", "word/_rels/document.xml.rels"),
             ("xlsx", "xl/workbook.xml", "xl/_rels/workbook.xml.rels"),
-            ("pptx", "ppt/presentation.xml", "ppt/_rels/presentation.xml.rels"),
+            (
+                "pptx",
+                "ppt/presentation.xml",
+                "ppt/_rels/presentation.xml.rels",
+            ),
         ] {
             let path = f.root.join(format!("cr168-hyperlink.{ext}"));
             fs::write(

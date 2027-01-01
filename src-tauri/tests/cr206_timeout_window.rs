@@ -99,7 +99,15 @@ fn continue_run_is_not_blocked_by_old_run_duration_window() {
     // 旧定义字段保留但不生效：保存/发布/续跑均不报校验错误，续跑创建新尝试且不携带任何截止时间。
     let detail = run::get(&c, "p", &id).unwrap();
     assert_eq!(detail.definition.nodes[0].config["maxRunMinutes"], 120);
-    assert_eq!(detail.nodes.iter().find(|n| n.node_id == "a").unwrap().config["timeoutSec"], 1800);
+    assert_eq!(
+        detail
+            .nodes
+            .iter()
+            .find(|n| n.node_id == "a")
+            .unwrap()
+            .config["timeoutSec"],
+        1800
+    );
 
     run::continue_run(&c, "p", &id, &[]).unwrap();
     let detail = run::get(&c, "p", &id).unwrap();
@@ -108,5 +116,8 @@ fn continue_run_is_not_blocked_by_old_run_duration_window() {
     assert_eq!(next.attempt, 2);
     assert_eq!(next.status, "pending");
     assert!(next.ended_at.is_none());
-    assert!(detail.history.iter().any(|n| n.node_id == "a" && n.attempt == 1 && n.status == "failed"));
+    assert!(detail
+        .history
+        .iter()
+        .any(|n| n.node_id == "a" && n.attempt == 1 && n.status == "failed"));
 }

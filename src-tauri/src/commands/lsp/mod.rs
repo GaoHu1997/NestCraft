@@ -161,7 +161,10 @@ impl ServerInstance {
         for (uri, doc) in items {
             let _ = self
                 .transport
-                .notify("textDocument/didClose", json!({ "textDocument": { "uri": uri } }))
+                .notify(
+                    "textDocument/didClose",
+                    json!({ "textDocument": { "uri": uri } }),
+                )
                 .await;
             let _ = self
                 .transport
@@ -236,9 +239,7 @@ fn to_lsp_uri(doc_path_or_uri: &str) -> String {
 
 fn parse_capabilities(init_result: &Value) -> ServerCaps {
     let caps = &init_result["capabilities"];
-    let enabled = |v: &Value| -> bool {
-        v.as_bool().unwrap_or(false) || v.is_object()
-    };
+    let enabled = |v: &Value| -> bool { v.as_bool().unwrap_or(false) || v.is_object() };
     ServerCaps {
         definition: enabled(&caps["definitionProvider"]),
         implementation: enabled(&caps["implementationProvider"]),
@@ -282,10 +283,12 @@ impl LspManager {
             installer::append_java_lombok_agent(&mut launch, &root_path);
         }
         let ws_settings = workspace_settings(plugin_id, &launch.managed_dir, &launch.settings_ctx);
-        let init_opts = initialization_options(plugin_id, &launch.managed_dir, &launch.settings_ctx);
+        let init_opts =
+            initialization_options(plugin_id, &launch.managed_dir, &launch.settings_ctx);
 
-        let progress_state: Arc<std::sync::Mutex<(Option<String>, Option<u32>)>> =
-            Arc::new(std::sync::Mutex::new((Some("正在初始化静态分析引擎…".into()), None)));
+        let progress_state: Arc<std::sync::Mutex<(Option<String>, Option<u32>)>> = Arc::new(
+            std::sync::Mutex::new((Some("正在初始化静态分析引擎…".into()), None)),
+        );
         let service_ready = Arc::new(AtomicBool::new(plugin_id != "lsp-java"));
         let prog_cb_state = Arc::clone(&progress_state);
         let cb: transport::ProgressCallback = Arc::new(move |msg, pct| {
@@ -503,10 +506,7 @@ fn parse_lsp_locations(
             .get("targetSelectionRange")
             .or_else(|| item.get("targetRange"))
             .or_else(|| item.get("range"));
-        let line = range
-            .and_then(|r| r["start"]["line"].as_u64())
-            .unwrap_or(0) as u32
-            + 1;
+        let line = range.and_then(|r| r["start"]["line"].as_u64()).unwrap_or(0) as u32 + 1;
         let col = range
             .and_then(|r| r["start"]["character"].as_u64())
             .unwrap_or(0) as u32
@@ -531,7 +531,9 @@ fn parse_lsp_locations(
             (
                 uri.to_string(),
                 true,
-                uri.starts_with("jdt://") || uri.starts_with("csharp-meta://") || uri.starts_with("csharp:/"),
+                uri.starts_with("jdt://")
+                    || uri.starts_with("csharp-meta://")
+                    || uri.starts_with("csharp:/"),
                 format!("{pkg} › {name}"),
                 Some(pkg),
             )
@@ -574,7 +576,11 @@ fn parse_lsp_locations(
             line,
             col,
             name: display_name_for_uri(uri),
-            kind: if is_external { "external".into() } else { "symbol".into() },
+            kind: if is_external {
+                "external".into()
+            } else {
+                "symbol".into()
+            },
             relation: relation.map(|s| s.to_string()),
             preview,
         });
@@ -600,7 +606,11 @@ fn is_java_ident_part(c: char) -> bool {
 /// JDT.LS resolves annotations at different positions depending on whether the open document
 /// is bound to the imported Java project; trying the raw click first and this alternate anchor
 /// only when the first query is empty keeps both healthy and pre-import states working.
-fn annotation_fallback_position(text: Option<&str>, line: u32, character: u32) -> Option<(u32, u32)> {
+fn annotation_fallback_position(
+    text: Option<&str>,
+    line: u32,
+    character: u32,
+) -> Option<(u32, u32)> {
     let src = text?;
     let line_str = src.lines().nth(line as usize)?;
     let utf16: Vec<u16> = line_str.encode_utf16().collect();
@@ -608,11 +618,7 @@ fn annotation_fallback_position(text: Option<&str>, line: u32, character: u32) -
     if idx >= utf16.len() {
         return None;
     }
-    let ch = |i: usize| -> Option<char> {
-        utf16
-            .get(i)
-            .and_then(|u| char::from_u32(*u as u32))
-    };
+    let ch = |i: usize| -> Option<char> { utf16.get(i).and_then(|u| char::from_u32(*u as u32)) };
     if utf16[idx] == b'@' as u16 {
         let mut next = idx + 1;
         while next < utf16.len() && matches!(ch(next), Some(' ' | '\t')) {
@@ -768,7 +774,8 @@ pub async fn lsp_status(root_uri: String, path: String) -> Result<LspStatusInfo,
                 .unwrap_or((None, None));
             // 语言服务是否可导航以真实导入信号为准（Java 为 ServiceReady），不再按固定
             // 25 秒强行标记 ready，避免导入尚未完成时误导用户与关闭等待逻辑。
-            let importing = !inst.service_ready.load(Ordering::Acquire) || pct.is_some() || msg.is_some();
+            let importing =
+                !inst.service_ready.load(Ordering::Acquire) || pct.is_some() || msg.is_some();
             let status = if importing { "indexing" } else { "ready" };
             let progress_message = if importing {
                 msg.or_else(|| Some("正在导入项目与依赖索引…".into()))
@@ -831,7 +838,10 @@ pub async fn lsp_sync_document(
         if opened.remove(&uri).is_some() {
             let _ = inst
                 .transport
-                .notify("textDocument/didClose", json!({ "textDocument": { "uri": uri } }))
+                .notify(
+                    "textDocument/didClose",
+                    json!({ "textDocument": { "uri": uri } }),
+                )
                 .await;
         }
         return Ok(());
@@ -1067,7 +1077,8 @@ pub async fn lsp_navigate(
     }
     if first_err.is_none() && targets.is_empty() {
         if let Some((alt_line, alt_char)) = alt {
-            if let Ok(list) = query_nav(&inst, &root_key, method, relation, &uri, alt_line, alt_char).await
+            if let Ok(list) =
+                query_nav(&inst, &root_key, method, relation, &uri, alt_line, alt_char).await
             {
                 if !list.is_empty() {
                     targets = list;
@@ -1118,7 +1129,8 @@ pub async fn lsp_navigate(
             if targets.is_empty() && first_err.is_none() {
                 if let Some((alt_line, alt_char)) = alt {
                     if let Ok(list) =
-                        query_nav(&inst, &root_key, method, relation, &uri, alt_line, alt_char).await
+                        query_nav(&inst, &root_key, method, relation, &uri, alt_line, alt_char)
+                            .await
                     {
                         if !list.is_empty() {
                             targets = list;

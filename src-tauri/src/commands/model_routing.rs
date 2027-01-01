@@ -195,9 +195,10 @@ fn auto_status_for(auto: &AutoRouteGroup, real: &[ModelCandidate]) -> AutoRouteS
     let mut protocols: Vec<String> = Vec::new();
     let mut has_valid_members = false;
     for member in auto.all_members() {
-        for candidate in real.iter().filter(|m| {
-            m.provider_id == member.provider_id && m.model_id == member.model_id
-        }) {
+        for candidate in real
+            .iter()
+            .filter(|m| m.provider_id == member.provider_id && m.model_id == member.model_id)
+        {
             has_valid_members = true;
             if !protocols.contains(&candidate.protocol) {
                 protocols.push(candidate.protocol.clone());
@@ -291,8 +292,8 @@ fn dedup_members<'a>(slices: impl IntoIterator<Item = &'a [RouteMember]>) -> Vec
 }
 
 /* ============================================================================
-   CR-174：默认 Auto 组本地轻量离线难度判定（< 1ms、零额外费用、零前端调参）
-   ============================================================================ */
+CR-174：默认 Auto 组本地轻量离线难度判定（< 1ms、零额外费用、零前端调参）
+============================================================================ */
 
 #[derive(Debug, Clone, Default)]
 pub(crate) struct RouteSignalInput {
@@ -319,45 +320,117 @@ pub(crate) fn evaluate_auto_difficulty(input: &RouteSignalInput) -> &'static str
     let reasoning_hits = count_matches(
         &lower,
         &[
-            "证明", "推导", "根因", "架构", "权衡", "死锁", "算法", "复杂度", "prove",
-            "theorem", "root cause", "architecture", "deadlock", "tradeoff", "trade-off",
+            "证明",
+            "推导",
+            "根因",
+            "架构",
+            "权衡",
+            "死锁",
+            "算法",
+            "复杂度",
+            "prove",
+            "theorem",
+            "root cause",
+            "architecture",
+            "deadlock",
+            "tradeoff",
+            "trade-off",
             "formal",
         ],
     );
     let code_hits = count_matches(
         &lower,
         &[
-            "```", "function", "class ", "async ", "interface ", "select ", "let ", "const ",
-            "fn ", "impl ", "rust", "typescript", "sql", "单元测试", "重构", "stack trace",
+            "```",
+            "function",
+            "class ",
+            "async ",
+            "interface ",
+            "select ",
+            "let ",
+            "const ",
+            "fn ",
+            "impl ",
+            "rust",
+            "typescript",
+            "sql",
+            "单元测试",
+            "重构",
+            "stack trace",
             "panic",
         ],
     );
     let multi_hits = count_matches(
         &lower,
         &[
-            "1.", "2.", "步骤", "首先", "然后", "最后", "分步", "完整", "阶段", "step 1",
-            "end-to-end", "refactor", "first", "finally",
+            "1.",
+            "2.",
+            "步骤",
+            "首先",
+            "然后",
+            "最后",
+            "分步",
+            "完整",
+            "阶段",
+            "step 1",
+            "end-to-end",
+            "refactor",
+            "first",
+            "finally",
         ],
     );
     let domain_hits = count_matches(
         &lower,
         &[
-            "并发", "事务", "分布式", "编译器", "lsp", "sqlite", "内存", "锁", "安全",
-            "kubernetes", "concurrency", "transaction", "distributed", "kernel", "mutex",
+            "并发",
+            "事务",
+            "分布式",
+            "编译器",
+            "lsp",
+            "sqlite",
+            "内存",
+            "锁",
+            "安全",
+            "kubernetes",
+            "concurrency",
+            "transaction",
+            "distributed",
+            "kernel",
+            "mutex",
         ],
     );
     let constraint_hits = count_matches(
         &lower,
         &[
-            "严格", "零数据丢失", "兼容", "边界", "o(", "json", "schema", "不超过", "必须",
-            "at most", "strictly", "invariant",
+            "严格",
+            "零数据丢失",
+            "兼容",
+            "边界",
+            "o(",
+            "json",
+            "schema",
+            "不超过",
+            "必须",
+            "at most",
+            "strictly",
+            "invariant",
         ],
     );
     let simple_hits = count_matches(
         &lower,
         &[
-            "什么是", "解释一下", "翻译", "润色", "你好", "怎么拼", "总结一下", "what is",
-            "define ", "translate", "hello", "summarize",
+            "什么是",
+            "解释一下",
+            "翻译",
+            "润色",
+            "你好",
+            "怎么拼",
+            "总结一下",
+            "what is",
+            "define ",
+            "translate",
+            "hello",
+            "summarize",
         ],
     );
 
@@ -401,8 +474,8 @@ pub(crate) fn evaluate_auto_difficulty(input: &RouteSignalInput) -> &'static str
 }
 
 /* ============================================================================
-   配置读写、v1/v2 → v3 无损内存升格与校验
-   ============================================================================ */
+配置读写、v1/v2 → v3 无损内存升格与校验
+============================================================================ */
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -495,15 +568,27 @@ fn migrate_v1_v2_to_v3(legacy: LegacyRouteConfigV1V2) -> Result<RouteConfig, Str
         let is_tiered = legacy.version == 2 && g.mode == "tiered";
         if is_tiered && !migrated_auto {
             let low = dedup_and_cap(
-                g.tiers.low.as_ref().map(|p| p.members.clone()).unwrap_or_default(),
+                g.tiers
+                    .low
+                    .as_ref()
+                    .map(|p| p.members.clone())
+                    .unwrap_or_default(),
                 MAX_TIER_MEMBERS,
             );
             let medium = dedup_and_cap(
-                g.tiers.medium.as_ref().map(|p| p.members.clone()).unwrap_or_default(),
+                g.tiers
+                    .medium
+                    .as_ref()
+                    .map(|p| p.members.clone())
+                    .unwrap_or_default(),
                 MAX_TIER_MEMBERS,
             );
             let high = dedup_and_cap(
-                g.tiers.high.as_ref().map(|p| p.members.clone()).unwrap_or_default(),
+                g.tiers
+                    .high
+                    .as_ref()
+                    .map(|p| p.members.clone())
+                    .unwrap_or_default(),
                 MAX_TIER_MEMBERS,
             );
             if !low.is_empty() || !medium.is_empty() || !high.is_empty() {
@@ -535,9 +620,21 @@ fn migrate_v1_v2_to_v3(legacy: LegacyRouteConfigV1V2) -> Result<RouteConfig, Str
 
         let (strategy, members) = if is_tiered {
             let merged = dedup_members([
-                g.tiers.medium.as_ref().map(|p| p.members.as_slice()).unwrap_or(&[]),
-                g.tiers.high.as_ref().map(|p| p.members.as_slice()).unwrap_or(&[]),
-                g.tiers.low.as_ref().map(|p| p.members.as_slice()).unwrap_or(&[]),
+                g.tiers
+                    .medium
+                    .as_ref()
+                    .map(|p| p.members.as_slice())
+                    .unwrap_or(&[]),
+                g.tiers
+                    .high
+                    .as_ref()
+                    .map(|p| p.members.as_slice())
+                    .unwrap_or(&[]),
+                g.tiers
+                    .low
+                    .as_ref()
+                    .map(|p| p.members.as_slice())
+                    .unwrap_or(&[]),
                 g.fallback_policy.fallback_members.as_slice(),
             ]);
             ("order".to_string(), dedup_and_cap(merged, MAX_MEMBERS))
@@ -646,9 +743,24 @@ fn validate_auto_group(auto: &AutoRouteGroup) -> Result<(), String> {
     if auto.id != AUTO_GROUP_ID || auto.name != AUTO_GROUP_NAME {
         return Err("系统默认 Auto 分组标识或名称不可更改".into());
     }
-    validate_member_list(AUTO_GROUP_NAME, "低难度档", &auto.tiers.low, MAX_TIER_MEMBERS)?;
-    validate_member_list(AUTO_GROUP_NAME, "中难度档", &auto.tiers.medium, MAX_TIER_MEMBERS)?;
-    validate_member_list(AUTO_GROUP_NAME, "高难度档", &auto.tiers.high, MAX_TIER_MEMBERS)?;
+    validate_member_list(
+        AUTO_GROUP_NAME,
+        "低难度档",
+        &auto.tiers.low,
+        MAX_TIER_MEMBERS,
+    )?;
+    validate_member_list(
+        AUTO_GROUP_NAME,
+        "中难度档",
+        &auto.tiers.medium,
+        MAX_TIER_MEMBERS,
+    )?;
+    validate_member_list(
+        AUTO_GROUP_NAME,
+        "高难度档",
+        &auto.tiers.high,
+        MAX_TIER_MEMBERS,
+    )?;
     Ok(())
 }
 
@@ -816,8 +928,8 @@ fn delete_group(conn: &mut rusqlite::Connection, id: &str) -> Result<RouteConfig
 }
 
 /* ============================================================================
-   虚拟模型候选、协议验证与子代理继承（CR-118 / CR-122 / CR-174）
-   ============================================================================ */
+虚拟模型候选、协议验证与子代理继承（CR-118 / CR-122 / CR-174）
+============================================================================ */
 
 pub(crate) fn config_for(conn: &rusqlite::Connection) -> Result<RouteConfig, String> {
     read_config(conn)
@@ -998,7 +1110,11 @@ pub(crate) fn candidates(
     let config = read_config(conn)?;
     let mut output = Vec::new();
     // 系统默认 Auto 组（当配置了至少 1 个有效成员且启用时）排在首位
-    push_group_candidates(&ResolvedRouteGroup::Auto(config.auto_group), real, &mut output);
+    push_group_candidates(
+        &ResolvedRouteGroup::Auto(config.auto_group),
+        real,
+        &mut output,
+    );
     for group in config.groups {
         push_group_candidates(&ResolvedRouteGroup::Custom(group), real, &mut output);
     }
@@ -1061,7 +1177,12 @@ mod tests {
         .unwrap_err()
         .contains("重复"));
 
-        let reserved_name = custom_group("route-2", "auto", "order", vec![RouteMember::simple("p", "m")]);
+        let reserved_name = custom_group(
+            "route-2",
+            "auto",
+            "order",
+            vec![RouteMember::simple("p", "m")],
+        );
         assert!(validate_config_shape(&RouteConfig {
             version: 3,
             auto_group: AutoRouteGroup::default(),
@@ -1070,7 +1191,12 @@ mod tests {
         .unwrap_err()
         .contains("系统保留"));
 
-        let mut bad_weight = custom_group("route-3", "权重组", "weight", vec![RouteMember::simple("p", "m")]);
+        let mut bad_weight = custom_group(
+            "route-3",
+            "权重组",
+            "weight",
+            vec![RouteMember::simple("p", "m")],
+        );
         bad_weight.members[0].weight = 0;
         assert!(validate_config_shape(&RouteConfig {
             version: 3,
@@ -1083,7 +1209,12 @@ mod tests {
 
     #[test]
     fn route_config_rejects_invalid_strategy() {
-        let group = custom_group("route-1", "组", "unknown", vec![RouteMember::simple("p", "m")]);
+        let group = custom_group(
+            "route-1",
+            "组",
+            "unknown",
+            vec![RouteMember::simple("p", "m")],
+        );
         assert!(validate_config_shape(&RouteConfig {
             version: 3,
             auto_group: AutoRouteGroup::default(),
@@ -1309,7 +1440,11 @@ mod persistence_tests {
 
         // 配置 Auto 低档后，Auto 排在候选最前且显示名为 Auto
         let mut config = read_config(&conn).unwrap();
-        config.auto_group.tiers.low.push(RouteMember::simple("deleted-provider", "removed-model"));
+        config
+            .auto_group
+            .tiers
+            .low
+            .push(RouteMember::simple("deleted-provider", "removed-model"));
         conn.execute(
             "UPDATE setting_default SET value=?1",
             [serde_json::to_string(&config).unwrap()],
@@ -1428,7 +1563,9 @@ mod persistence_tests {
             }
         );
         let by_default = auto_status_for(&AutoRouteGroup::default(), &real);
-        assert!(by_default.enabled && !by_default.has_valid_members && by_default.protocols.is_empty());
+        assert!(
+            by_default.enabled && !by_default.has_valid_members && by_default.protocols.is_empty()
+        );
 
         // 2. 有有效成员（同一成员可覆盖多协议）→ hasValidMembers + 协议去重保持顺序
         let mut auto = AutoRouteGroup::default();
@@ -1531,7 +1668,10 @@ mod persistence_tests {
             .filter(|c| c.model_id.starts_with("route-auto::"))
             .map(|c| c.model_id.as_str())
             .collect();
-        assert_eq!(auto_models, vec!["route-auto::openai", "route-auto::anthropic"]);
+        assert_eq!(
+            auto_models,
+            vec!["route-auto::openai", "route-auto::anthropic"]
+        );
         assert_eq!(rows[0].display_name, "Auto");
         assert!(rows[0..2]
             .iter()
@@ -1584,10 +1724,17 @@ mod persistence_tests {
             validate(&provider, "claude", None).unwrap().model_id,
             "route-test::anthropic"
         );
-        assert_eq!(provider.keys.len(), 1, "同一条通用密钥满足两类端点，不复制凭证");
+        assert_eq!(
+            provider.keys.len(),
+            1,
+            "同一条通用密钥满足两类端点，不复制凭证"
+        );
         provider.keys[0].protocol = "Responses".into();
         let error = validate(&provider, "claude", None).unwrap_err();
-        assert!(error.contains("端点已启用") && error.contains("显式协议"), "{error}");
+        assert!(
+            error.contains("端点已启用") && error.contains("显式协议"),
+            "{error}"
+        );
         assert_eq!(
             validate(&provider, "codex", None).unwrap().model_id,
             "route-test::openai"

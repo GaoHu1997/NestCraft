@@ -76,11 +76,12 @@ pub(crate) fn primary_number_span(text: &str) -> Option<(usize, usize, usize)> {
     let mut cur_start = 0usize;
     let mut cur_end = 0usize;
     let mut previous_end = 0usize;
-    let commit = |best: &mut Option<(usize, usize, usize)>, count: usize, start: usize, end: usize| {
-        if count > best.map_or(0, |b| b.2) {
-            *best = Some((start, end, count));
-        }
-    };
+    let commit =
+        |best: &mut Option<(usize, usize, usize)>, count: usize, start: usize, end: usize| {
+            if count > best.map_or(0, |b| b.2) {
+                *best = Some((start, end, count));
+            }
+        };
     for (start, end) in digit_runs(text) {
         let separated_by_letters = cur_count > 0
             && text

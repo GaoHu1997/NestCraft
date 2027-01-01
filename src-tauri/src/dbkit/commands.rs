@@ -67,15 +67,28 @@ pub fn add_group(state: State<'_, AppState>, name: String) -> CmdResult<Vec<Stri
     if name.is_empty() {
         return Err(AppError::new("分组名不能为空"));
     }
-    state.store.update_connections(|_, groups| {
-        if !groups.contains(&name) { groups.push(name); }
-        groups.sort();
-        Ok(groups.clone())
-    }).map_err(AppError::new)
+    state
+        .store
+        .update_connections(|_, groups| {
+            if !groups.contains(&name) {
+                groups.push(name);
+            }
+            groups.sort();
+            Ok(groups.clone())
+        })
+        .map_err(AppError::new)
 }
 
 /// 栖造：只允许七种已确认的数据源类型（MySQL / Oracle / SqlService / TiDB / PgSQL / 达梦 / 人大金仓）。
-const ALLOWED_KINDS: [&str; 7] = ["mysql", "oracle", "sqlserver", "tidb", "postgresql", "dameng", "kingbase"];
+const ALLOWED_KINDS: [&str; 7] = [
+    "mysql",
+    "oracle",
+    "sqlserver",
+    "tidb",
+    "postgresql",
+    "dameng",
+    "kingbase",
+];
 
 pub(crate) fn ensure_allowed_kind(kind: &DbKind) -> CmdResult<()> {
     if ALLOWED_KINDS.contains(&kind.0.as_str()) {
@@ -103,8 +116,16 @@ pub async fn save_connection(
     let activity = state.activity.exclusive()?;
     let manual = state.manual_transactions.ordinary(&[&config.id]).await?;
     let changed_id = config.id.clone();
-    if runtime_profile.is_some() { state.store.ensure_encryption_key()?; }
-    let result = crate::dbkit::ssh_tunnel::profiles::commit::save_connection(&state.store, state.store.data_root(), config, password.as_deref(), runtime_profile.as_ref())?;
+    if runtime_profile.is_some() {
+        state.store.ensure_encryption_key()?;
+    }
+    let result = crate::dbkit::ssh_tunnel::profiles::commit::save_connection(
+        &state.store,
+        state.store.data_root(),
+        config,
+        password.as_deref(),
+        runtime_profile.as_ref(),
+    )?;
     if result.reopened {
         crate::dbkit::runtime_commands::retire(&state, &changed_id, (activity, manual)).await?;
     }
@@ -121,20 +142,37 @@ pub fn move_connection(
     position: Option<ConnectionMovePosition>,
 ) -> CmdResult<Vec<ConnectionConfig>> {
     let _activity_guard = state.activity.enter()?;
-    state.store.move_connection(&id, &group, target_id.as_deref(), position).map_err(AppError::new)
+    state
+        .store
+        .move_connection(&id, &group, target_id.as_deref(), position)
+        .map_err(AppError::new)
 }
 
 #[cfg(test)]
-fn move_connection_config(state: &AppState, id: &str, group: &str) -> CmdResult<Vec<ConnectionConfig>> {
-    state.store.move_connection(id, group, None, None).map_err(AppError::new)
+fn move_connection_config(
+    state: &AppState,
+    id: &str,
+    group: &str,
+) -> CmdResult<Vec<ConnectionConfig>> {
+    state
+        .store
+        .move_connection(id, group, None, None)
+        .map_err(AppError::new)
 }
 
 /// 删除连接。
 #[tauri::command]
-pub async fn delete_connection(state: State<'_, AppState>, id: String) -> CmdResult<Vec<ConnectionConfig>> {
+pub async fn delete_connection(
+    state: State<'_, AppState>,
+    id: String,
+) -> CmdResult<Vec<ConnectionConfig>> {
     let activity = state.activity.exclusive()?;
     let manual = state.manual_transactions.ordinary(&[&id]).await?;
-    let conns = crate::dbkit::ssh_tunnel::profiles::commit::delete_connection(&state.store, state.store.data_root(), &id)?;
+    let conns = crate::dbkit::ssh_tunnel::profiles::commit::delete_connection(
+        &state.store,
+        state.store.data_root(),
+        &id,
+    )?;
     crate::dbkit::runtime_commands::retire(&state, &id, (activity, manual)).await?;
     Ok(conns)
 }
@@ -148,30 +186,48 @@ pub fn rename_group(
 ) -> CmdResult<Vec<ConnectionConfig>> {
     let _activity_guard = state.activity.enter()?;
     let new_name = new_name.trim().to_string();
-    if old_name.is_empty() || new_name.is_empty() { return Err(AppError::new("分组名不能为空")); }
-    state.store.update_connections(|conns, groups| {
-        if !groups.contains(&old_name) && !conns.iter().any(|c| c.group == old_name) { return Err("原分组不存在".into()); }
-        for c in conns.iter_mut().filter(|c| c.group == old_name) { c.group = new_name.clone(); }
-        for g in groups.iter_mut().filter(|g| **g == old_name) { *g = new_name.clone(); }
-        groups.push(new_name);
-        groups.sort();
-        groups.dedup();
-        Ok(conns.clone())
-    }).map_err(AppError::new)
+    if old_name.is_empty() || new_name.is_empty() {
+        return Err(AppError::new("分组名不能为空"));
+    }
+    state
+        .store
+        .update_connections(|conns, groups| {
+            if !groups.contains(&old_name) && !conns.iter().any(|c| c.group == old_name) {
+                return Err("原分组不存在".into());
+            }
+            for c in conns.iter_mut().filter(|c| c.group == old_name) {
+                c.group = new_name.clone();
+            }
+            for g in groups.iter_mut().filter(|g| **g == old_name) {
+                *g = new_name.clone();
+            }
+            groups.push(new_name);
+            groups.sort();
+            groups.dedup();
+            Ok(conns.clone())
+        })
+        .map_err(AppError::new)
 }
 
 /// 检视连接高级参数的真实应用情况（目前覆盖 MySQL/MariaDB）。
 #[tauri::command]
-pub fn validate_connection_options(state: State<'_, AppState>, id: String) -> CmdResult<Vec<crate::dbkit::mysql_options::OptionDiagnostic>> {
+pub fn validate_connection_options(
+    state: State<'_, AppState>,
+    id: String,
+) -> CmdResult<Vec<crate::dbkit::mysql_options::OptionDiagnostic>> {
     let config = saved_config(&state, &id)?;
     let mut out = Vec::new();
     match config.kind.protocol() {
         crate::dbkit::models::Protocol::Mysql => {
             out.extend(crate::dbkit::mysql_options::parse(&config.params)?.diagnostics_for_ui());
-            out.extend(crate::dbkit::tls_options::parse(&config.params, true)?.diagnostics_for_ui());
+            out.extend(
+                crate::dbkit::tls_options::parse(&config.params, true)?.diagnostics_for_ui(),
+            );
         }
         crate::dbkit::models::Protocol::Postgres => {
-            out.extend(crate::dbkit::tls_options::parse(&config.params, true)?.diagnostics_for_ui());
+            out.extend(
+                crate::dbkit::tls_options::parse(&config.params, true)?.diagnostics_for_ui(),
+            );
         }
         other => out.push(crate::dbkit::mysql_options::OptionDiagnostic {
             key: "params".into(),
@@ -215,7 +271,10 @@ where
     });
     match tokio::time::timeout_at(deadline, receive).await {
         Ok(Ok(result)) => result,
-        Ok(Err(_)) => Err(AppError::coded("CONNECTION_TEST_UNKNOWN", "测试连接工作任务异常退出；未保存配置")),
+        Ok(Err(_)) => Err(AppError::coded(
+            "CONNECTION_TEST_UNKNOWN",
+            "测试连接工作任务异常退出；未保存配置",
+        )),
         Err(_) => Ok(connection_test_timeout()),
     }
 }
@@ -224,96 +283,111 @@ where
 #[path = "commands_connection_test_deadline_tests.rs"]
 mod connection_test_deadline_tests;
 
-async fn test_connection_inner(req: ConnectionRequest, deadline: tokio::time::Instant) -> CmdResult<TestResult> {
+async fn test_connection_inner(
+    req: ConnectionRequest,
+    deadline: tokio::time::Instant,
+) -> CmdResult<TestResult> {
     match db::open(&req).await {
         Ok(conn) => {
             let result = tokio::time::timeout_at(deadline, async {
-            let mut version = String::new();
-            let mut charset = String::new();
-            match &conn {
-                db::Db::Sqlite(pool) => {
-                    if let Ok(row) =
-                        crate::dbkit::sql_history::query("SELECT sqlite_version() AS v").fetch_one(pool).await
-                    {
-                        let cols = row.columns();
-                        if let Some(i) = cols.iter().position(|c| c.name() == "v") {
-                            version = crate::dbkit::values::sqlite_row_values(&row, cols.len())
-                                .get(i)
-                                .cloned()
-                                .flatten()
-                                .unwrap_or_default();
+                let mut version = String::new();
+                let mut charset = String::new();
+                match &conn {
+                    db::Db::Sqlite(pool) => {
+                        if let Ok(row) =
+                            crate::dbkit::sql_history::query("SELECT sqlite_version() AS v")
+                                .fetch_one(pool)
+                                .await
+                        {
+                            let cols = row.columns();
+                            if let Some(i) = cols.iter().position(|c| c.name() == "v") {
+                                version = crate::dbkit::values::sqlite_row_values(&row, cols.len())
+                                    .get(i)
+                                    .cloned()
+                                    .flatten()
+                                    .unwrap_or_default();
+                            }
+                        }
+                        charset = "UTF-8".into();
+                    }
+                    db::Db::Mysql(pool) => {
+                        if let Ok(row) = crate::dbkit::sql_history::query("SELECT VERSION() AS v")
+                            .fetch_one(pool)
+                            .await
+                        {
+                            let cols = row.columns();
+                            if let Some(i) = cols.iter().position(|c| c.name() == "v") {
+                                version = crate::dbkit::values::my_row_values(&row, cols.len())
+                                    .get(i)
+                                    .cloned()
+                                    .flatten()
+                                    .unwrap_or_default();
+                            }
+                        }
+                        charset = "utf8mb4".into();
+                    }
+                    db::Db::Mssql(c) => {
+                        if let Ok(v) = c.scalar("SELECT @@VERSION").await {
+                            version = v.unwrap_or_default();
+                        }
+                        charset = "数据库默认".into();
+                    }
+                    db::Db::Redis(c) => {
+                        if let Ok(v) = c.version().await {
+                            version = v;
+                        }
+                        charset = "UTF-8".into();
+                    }
+                    db::Db::Mongo(c) => {
+                        if let Ok(v) = c.version().await {
+                            version = v;
+                        }
+                        charset = "UTF-8".into();
+                    }
+                    db::Db::Http(c) => {
+                        version = c.version.clone();
+                        charset = "UTF-8".into();
+                    }
+                    db::Db::Postgres(pool) => {
+                        if let Ok(row) = crate::dbkit::sql_history::query("SELECT version() AS v")
+                            .fetch_one(pool)
+                            .await
+                        {
+                            let cols = row.columns();
+                            if let Some(i) = cols.iter().position(|c| c.name() == "v") {
+                                version = crate::dbkit::values::pg_row_values(&row, cols.len())
+                                    .get(i)
+                                    .cloned()
+                                    .flatten()
+                                    .unwrap_or_default();
+                            }
+                        }
+                        if let Ok(row) = crate::dbkit::sql_history::query("SHOW server_encoding")
+                            .fetch_one(pool)
+                            .await
+                        {
+                            let cols = row.columns();
+                            if let Some(i) = cols.iter().position(|c| c.name() == "server_encoding")
+                            {
+                                charset = crate::dbkit::values::pg_row_values(&row, cols.len())
+                                    .get(i)
+                                    .cloned()
+                                    .flatten()
+                                    .unwrap_or_default();
+                            }
                         }
                     }
-                    charset = "UTF-8".into();
+                    _ => {}
                 }
-                db::Db::Mysql(pool) => {
-                    if let Ok(row) = crate::dbkit::sql_history::query("SELECT VERSION() AS v").fetch_one(pool).await {
-                        let cols = row.columns();
-                        if let Some(i) = cols.iter().position(|c| c.name() == "v") {
-                            version = crate::dbkit::values::my_row_values(&row, cols.len())
-                                .get(i)
-                                .cloned()
-                                .flatten()
-                                .unwrap_or_default();
-                        }
-                    }
-                    charset = "utf8mb4".into();
-                }
-                db::Db::Mssql(c) => {
-                    if let Ok(v) = c.scalar("SELECT @@VERSION").await {
-                        version = v.unwrap_or_default();
-                    }
-                    charset = "数据库默认".into();
-                }
-                db::Db::Redis(c) => {
-                    if let Ok(v) = c.version().await {
-                        version = v;
-                    }
-                    charset = "UTF-8".into();
-                }
-                db::Db::Mongo(c) => {
-                    if let Ok(v) = c.version().await {
-                        version = v;
-                    }
-                    charset = "UTF-8".into();
-                }
-                db::Db::Http(c) => {
-                    version = c.version.clone();
-                    charset = "UTF-8".into();
-                }
-                db::Db::Postgres(pool) => {
-                    if let Ok(row) = crate::dbkit::sql_history::query("SELECT version() AS v").fetch_one(pool).await {
-                        let cols = row.columns();
-                        if let Some(i) = cols.iter().position(|c| c.name() == "v") {
-                            version = crate::dbkit::values::pg_row_values(&row, cols.len())
-                                .get(i)
-                                .cloned()
-                                .flatten()
-                                .unwrap_or_default();
-                        }
-                    }
-                    if let Ok(row) =
-                        crate::dbkit::sql_history::query("SHOW server_encoding").fetch_one(pool).await
-                    {
-                        let cols = row.columns();
-                        if let Some(i) = cols.iter().position(|c| c.name() == "server_encoding") {
-                            charset = crate::dbkit::values::pg_row_values(&row, cols.len())
-                                .get(i)
-                                .cloned()
-                                .flatten()
-                                .unwrap_or_default();
-                        }
-                    }
-                }
-                            _ => {}
-}
-            Ok(TestResult {
-                ok: true,
-                message: "连接成功".into(),
-                version,
-                charset,
+                Ok(TestResult {
+                    ok: true,
+                    message: "连接成功".into(),
+                    version,
+                    charset,
+                })
             })
-            }).await.unwrap_or_else(|_| Ok(connection_test_timeout()));
+            .await
+            .unwrap_or_else(|_| Ok(connection_test_timeout()));
             // Always dispose the owned test connection, including a late handshake
             // or timed-out metadata probe; no test connection is registered.
             db::shutdown_db(&conn).await;
@@ -331,10 +405,7 @@ async fn test_connection_inner(req: ConnectionRequest, deadline: tokio::time::In
 
 /// 打开连接。
 #[tauri::command]
-pub async fn open_connection(
-    state: State<'_, AppState>,
-    id: String,
-) -> CmdResult<TestResult> {
+pub async fn open_connection(state: State<'_, AppState>, id: String) -> CmdResult<TestResult> {
     let _activity_guard = state.activity.enter()?;
     let _manual_guard = state.manual_transactions.ordinary(&[&id]).await?;
     ensure_db(&state, &id).await?;
@@ -344,10 +415,7 @@ pub async fn open_connection(
 
 /// 确保已保存的连接已打开；已有连接绝不关闭或替换。
 #[tauri::command]
-pub async fn ensure_connection(
-    state: State<'_, AppState>,
-    id: String,
-) -> CmdResult<TestResult> {
+pub async fn ensure_connection(state: State<'_, AppState>, id: String) -> CmdResult<TestResult> {
     let _activity_guard = state.activity.enter()?;
     ensure_db(&state, &id).await?;
     Ok(connection_success("连接可用"))
@@ -366,7 +434,11 @@ pub async fn open_database(
         return Err(AppError::new("数据库/模式不能为空"));
     }
     let conn = scoped_db(&state, &id, &database).await?;
-    if let db::Db::Sqlite(pool) = conn.as_ref() { crate::dbkit::sql_history::query("SELECT 1").fetch_one(pool).await?; }
+    if let db::Db::Sqlite(pool) = conn.as_ref() {
+        crate::dbkit::sql_history::query("SELECT 1")
+            .fetch_one(pool)
+            .await?;
+    }
     Ok(connection_success("数据库/模式可用"))
 }
 
@@ -386,8 +458,20 @@ pub async fn close_connection(state: State<'_, AppState>, id: String) -> CmdResu
 pub async fn close_all_connections(state: State<'_, AppState>) -> CmdResult<()> {
     let activity = state.activity.enter()?;
     let lease = state.manual_transactions.close_all().await?;
-    let mut ids: Vec<String> = state.store.connections().into_iter().map(|cfg| cfg.id).collect();
-    ids.extend(state.registry.read().keys().filter(|key| !key.contains('@')).cloned());
+    let mut ids: Vec<String> = state
+        .store
+        .connections()
+        .into_iter()
+        .map(|cfg| cfg.id)
+        .collect();
+    ids.extend(
+        state
+            .registry
+            .read()
+            .keys()
+            .filter(|key| !key.contains('@'))
+            .cloned(),
+    );
     crate::dbkit::runtime_commands::retire_many(&state, ids, (activity, lease)).await
 }
 
@@ -399,7 +483,9 @@ pub async fn list_databases(
 ) -> CmdResult<Vec<(String, String)>> {
     let _activity_guard = state.activity.enter()?;
     let db = ensure_db(&state, &id).await?;
-    schema::list_databases(db.as_ref(), kind_of(&state, &id)?).await.map_err(AppError::from)
+    schema::list_databases(db.as_ref(), kind_of(&state, &id)?)
+        .await
+        .map_err(AppError::from)
 }
 
 /// 表设计器「选项」页的真实候选项（引擎 / 字符集 / 排序规则 / 行格式）。
@@ -410,7 +496,9 @@ pub async fn table_option_choices(
 ) -> CmdResult<schema::TableOptionChoices> {
     let _activity_guard = state.activity.enter()?;
     let db = ensure_db(&state, &id).await?;
-    schema::table_option_choices(db.as_ref(), kind_of(&state, &id)?).await.map_err(AppError::from)
+    schema::table_option_choices(db.as_ref(), kind_of(&state, &id)?)
+        .await
+        .map_err(AppError::from)
 }
 
 /// 列出某数据库下的表与视图。
@@ -422,7 +510,9 @@ pub async fn list_tables(
 ) -> CmdResult<Vec<(String, ObjectType)>> {
     let _activity_guard = state.activity.enter()?;
     let db = scoped_db(&state, &id, &schema_name).await?;
-    schema::list_tables(db.as_ref(), kind_of(&state, &id)?, &schema_name).await.map_err(AppError::from)
+    schema::list_tables(db.as_ref(), kind_of(&state, &id)?, &schema_name)
+        .await
+        .map_err(AppError::from)
 }
 
 /// 列出某数据库下的对象与统计（对象标签页）。
@@ -448,7 +538,9 @@ pub async fn list_routines(
 ) -> CmdResult<Vec<(ObjectType, String)>> {
     let _activity_guard = state.activity.enter()?;
     let db = scoped_db(&state, &id, &schema_name).await?;
-    schema::list_routines(db.as_ref(), kind_of(&state, &id)?, &schema_name).await.map_err(AppError::from)
+    schema::list_routines(db.as_ref(), kind_of(&state, &id)?, &schema_name)
+        .await
+        .map_err(AppError::from)
 }
 
 /// 读取表结构。
@@ -464,24 +556,45 @@ pub async fn get_table_schema(
     let db = scoped_db(&state, &id, &schema_name).await?;
     let kind = kind_of(&state, &id)?;
     if include_row_count == Some(false) {
-        schema::table_schema_for_page(db.as_ref(), kind, &schema_name, &table).await.map_err(AppError::from)
+        schema::table_schema_for_page(db.as_ref(), kind, &schema_name, &table)
+            .await
+            .map_err(AppError::from)
     } else {
-        schema::table_schema(db.as_ref(), kind, &schema_name, &table).await.map_err(AppError::from)
+        schema::table_schema(db.as_ref(), kind, &schema_name, &table)
+            .await
+            .map_err(AppError::from)
     }
 }
 
 /// Archery SQL Server 只读目录；不采样业务数据，不提供保存操作。
 #[tauri::command]
 pub async fn get_archery_table_metadata(
-    state: State<'_, AppState>, id: String, schema_name: String, table: String,
+    state: State<'_, AppState>,
+    id: String,
+    schema_name: String,
+    table: String,
 ) -> CmdResult<crate::dbkit::archery::metadata::Snapshot> {
     let _activity_guard = state.activity.enter()?;
-    if kind_of(&state, &id)?.id() != "archery" { return Err(AppError::coded("ARCHERY_CONFIG", "此命令仅用于 Archery 只读结构")); }
+    if kind_of(&state, &id)?.id() != "archery" {
+        return Err(AppError::coded(
+            "ARCHERY_CONFIG",
+            "此命令仅用于 Archery 只读结构",
+        ));
+    }
     let db = scoped_db(&state, &id, &schema_name).await?;
     if let db::Db::Http(http) = db.as_ref() {
-        if let Some(snapshot) = http.archery_table_metadata(&schema_name, &table).await.map_err(AppError::from)? { return Ok(snapshot) }
+        if let Some(snapshot) = http
+            .archery_table_metadata(&schema_name, &table)
+            .await
+            .map_err(AppError::from)?
+        {
+            return Ok(snapshot);
+        }
     }
-    Err(AppError::coded("ARCHERY_SCHEMA_UNSUPPORTED", "Archery 元数据适配器不可用"))
+    Err(AppError::coded(
+        "ARCHERY_SCHEMA_UNSUPPORTED",
+        "Archery 元数据适配器不可用",
+    ))
 }
 
 /// 只读关系图目录：不复用完整编辑结构验证，不统计表行数。
@@ -493,20 +606,21 @@ pub async fn get_diagram_metadata(
 ) -> CmdResult<crate::dbkit::schema_diagram::DiagramMetadata> {
     let _activity_guard = state.activity.enter()?;
     let db = scoped_db(&state, &id, &schema_name).await?;
-    crate::dbkit::schema_diagram::load(db.as_ref(), kind_of(&state, &id)?, &schema_name).await.map_err(AppError::from)
+    crate::dbkit::schema_diagram::load(db.as_ref(), kind_of(&state, &id)?, &schema_name)
+        .await
+        .map_err(AppError::from)
 }
 
 /// 分页读取表数据。
 #[tauri::command]
-pub async fn page_table(
-    state: State<'_, AppState>,
-    req: PageRequest,
-) -> CmdResult<PageResult> {
+pub async fn page_table(state: State<'_, AppState>, req: PageRequest) -> CmdResult<PageResult> {
     let _activity_guard = state.activity.enter()?;
     let id = req.connection_id.clone();
     let db = scoped_db(&state, &id, &req.schema).await?;
     let kind = kind_of(&state, &id)?;
-    schema::page_table(db.as_ref(), kind, &req).await.map_err(AppError::from)
+    schema::page_table(db.as_ref(), kind, &req)
+        .await
+        .map_err(AppError::from)
 }
 
 #[cfg(test)]
@@ -524,14 +638,28 @@ fn sql_log_entry(
             let (mut affected, mut returned) = (0u64, 0u64);
             for set in &result.sets {
                 if set.ok {
-                    if set.has_rows { returned += set.rows.len() as u64 } else { affected += set.affected }
+                    if set.has_rows {
+                        returned += set.rows.len() as u64
+                    } else {
+                        affected += set.affected
+                    }
                 }
             }
-            if returned > 0 { returned as i64 } else { affected as i64 }
+            if returned > 0 {
+                returned as i64
+            } else {
+                affected as i64
+            }
         }
         None => -1,
     };
-    let message = format!("state={:?}; stop_confirmed={}; effects={}; code={}", outcome.state, outcome.deadline.stop_confirmed, outcome.effects, outcome.error.as_ref().map_or("", |e| e.code.as_str()));
+    let message = format!(
+        "state={:?}; stop_confirmed={}; effects={}; code={}",
+        outcome.state,
+        outcome.deadline.stop_confirmed,
+        outcome.effects,
+        outcome.error.as_ref().map_or("", |e| e.code.as_str())
+    );
     SqlLogEntry {
         ts: now.to_string(),
         connection_id: cfg.id.clone(),
@@ -545,7 +673,12 @@ fn sql_log_entry(
         elapsed_ms: outcome.deadline.elapsed_ms,
         rows,
         message,
-        origin: if matches!(origin, "query" | "monitor" | "job" | "page") { origin } else { "tool" }.into(),
+        origin: if matches!(origin, "query" | "monitor" | "job" | "page") {
+            origin
+        } else {
+            "tool"
+        }
+        .into(),
         operation_id: Some(outcome.execution_id.clone()),
         execution_state: Some(outcome.state),
     }
@@ -564,71 +697,170 @@ pub async fn execute_sql(
     transaction_owner: Option<String>,
     origin: Option<String>,
 ) -> CmdResult<MultiResult> {
-    let mut request = crate::dbkit::execution_contracts::ExecutionRequest { execution_id: uuid::Uuid::new_v4().to_string(), connection_id: id,
-        namespace: database.unwrap_or_default(), owner_id: transaction_owner.clone().unwrap_or_else(|| "legacy-tool".into()), sql,
-        transaction_owner, timeout_ms: None, origin, execution_grant: None, cancel_before_send: false };
+    let mut request = crate::dbkit::execution_contracts::ExecutionRequest {
+        execution_id: uuid::Uuid::new_v4().to_string(),
+        connection_id: id,
+        namespace: database.unwrap_or_default(),
+        owner_id: transaction_owner
+            .clone()
+            .unwrap_or_else(|| "legacy-tool".into()),
+        sql,
+        transaction_owner,
+        timeout_ms: None,
+        origin,
+        execution_grant: None,
+        cancel_before_send: false,
+    };
     grant_execution_request(&state, &mut request, window.label())?;
     legacy_outcome(execute_sql_service(&state, request, window.label()).await?)
 }
 
-fn legacy_outcome(outcome: crate::dbkit::execution_contracts::ExecutionOutcome) -> CmdResult<MultiResult> {
+fn legacy_outcome(
+    outcome: crate::dbkit::execution_contracts::ExecutionOutcome,
+) -> CmdResult<MultiResult> {
     if outcome.state == crate::dbkit::execution_contracts::ExecutionState::Succeeded {
-        return outcome.result.ok_or_else(|| AppError::coded("EXECUTION_RESULT_MISSING", "执行缺少结果"));
+        return outcome
+            .result
+            .ok_or_else(|| AppError::coded("EXECUTION_RESULT_MISSING", "执行缺少结果"));
     }
-    Err(outcome.error.unwrap_or_else(|| AppError::coded("EXECUTION_INCOMPLETE", format!("执行终态 {:?}；不能推断已回滚", outcome.state)).operation(&outcome.execution_id)))
+    Err(outcome.error.unwrap_or_else(|| {
+        AppError::coded(
+            "EXECUTION_INCOMPLETE",
+            format!("执行终态 {:?}；不能推断已回滚", outcome.state),
+        )
+        .operation(&outcome.execution_id)
+    }))
 }
-pub(crate) fn execution_binding(state: &AppState, cfg: &ConnectionConfig, principal: &str, owner: &str, namespace: &str) -> CmdResult<crate::dbkit::execution::Binding> {
+pub(crate) fn execution_binding(
+    state: &AppState,
+    cfg: &ConnectionConfig,
+    principal: &str,
+    owner: &str,
+    namespace: &str,
+) -> CmdResult<crate::dbkit::execution::Binding> {
     // 保存配置、密文配置版本与证书/SSH材料共同绑定；读取失败绝不退回空或旧指纹。
-    let fingerprint = crate::dbkit::db::runtime::binding_fingerprint_at(cfg, state.store.data_root()).map_err(AppError::from)?;
-    Ok(crate::dbkit::execution::Binding { principal: principal.into(), owner: owner.into(), connection: cfg.id.clone(), namespace: namespace.into(), fingerprint })
+    let fingerprint =
+        crate::dbkit::db::runtime::binding_fingerprint_at(cfg, state.store.data_root())
+            .map_err(AppError::from)?;
+    Ok(crate::dbkit::execution::Binding {
+        principal: principal.into(),
+        owner: owner.into(),
+        connection: cfg.id.clone(),
+        namespace: namespace.into(),
+        fingerprint,
+    })
 }
 /// Only the legacy internal call sites may sign immediately before dispatch.
 /// v2 must obtain its grant first and retain the exact returned execution identity.
-pub(crate) fn grant_execution_request(state: &AppState, request: &mut crate::dbkit::execution_contracts::ExecutionRequest, principal: &str) -> CmdResult<()> {
-    if request.owner_id.trim().is_empty() || request.owner_id.len() > 128 || request.namespace.len() > 1024 || request.sql.len() > 16 * 1024 * 1024 {
-        return Err(AppError::coded("EXECUTION_REQUEST_INVALID", "执行页面、命名空间或 SQL 长度无效；没有发送 SQL"));
+pub(crate) fn grant_execution_request(
+    state: &AppState,
+    request: &mut crate::dbkit::execution_contracts::ExecutionRequest,
+    principal: &str,
+) -> CmdResult<()> {
+    if request.owner_id.trim().is_empty()
+        || request.owner_id.len() > 128
+        || request.namespace.len() > 1024
+        || request.sql.len() > 16 * 1024 * 1024
+    {
+        return Err(AppError::coded(
+            "EXECUTION_REQUEST_INVALID",
+            "执行页面、命名空间或 SQL 长度无效；没有发送 SQL",
+        ));
     }
     let cfg = saved_config(state, &request.connection_id)?;
-    let binding = execution_binding(&state, &cfg, principal, &request.owner_id, &request.namespace)?;
+    let binding = execution_binding(
+        &state,
+        &cfg,
+        principal,
+        &request.owner_id,
+        &request.namespace,
+    )?;
     state.executions.grant_request(request, binding)
 }
 
 /// Issue a sealed one-use execution identity to the actual calling window.
 /// No database query is sent by this command.
 #[tauri::command]
-pub async fn issue_execution_grant(window: tauri::WebviewWindow, state: State<'_, AppState>, mut request: crate::dbkit::execution_contracts::ExecutionRequest) -> CmdResult<crate::dbkit::execution_contracts::ExecutionRequest> {
+pub async fn issue_execution_grant(
+    window: tauri::WebviewWindow,
+    state: State<'_, AppState>,
+    mut request: crate::dbkit::execution_contracts::ExecutionRequest,
+) -> CmdResult<crate::dbkit::execution_contracts::ExecutionRequest> {
     let _activity = state.activity.enter()?;
     if request.execution_grant.is_some() {
-        return Err(AppError::coded("EXECUTION_GRANT_INVALID", "不能续签或替换已有授权；请明确创建新执行"));
+        return Err(AppError::coded(
+            "EXECUTION_GRANT_INVALID",
+            "不能续签或替换已有授权；请明确创建新执行",
+        ));
     }
     grant_execution_request(&state, &mut request, window.label())?;
     Ok(request)
 }
 
 /// SQL、例程与模型工程共用的唯一注册/授权消费入口。主体只取真实窗口。
-pub(crate) fn register_execution(state: &AppState, request: &crate::dbkit::execution_contracts::ExecutionRequest, principal: &str) -> CmdResult<(ConnectionConfig, crate::dbkit::execution::Binding, Arc<crate::dbkit::execution::Entry>)> {
+pub(crate) fn register_execution(
+    state: &AppState,
+    request: &crate::dbkit::execution_contracts::ExecutionRequest,
+    principal: &str,
+) -> CmdResult<(
+    ConnectionConfig,
+    crate::dbkit::execution::Binding,
+    Arc<crate::dbkit::execution::Entry>,
+)> {
     let activity = state.activity.enter()?;
     let cfg = saved_config(state, &request.connection_id)?;
-    let binding = execution_binding(&state, &cfg, principal, &request.owner_id, &request.namespace)?;
+    let binding = execution_binding(
+        &state,
+        &cfg,
+        principal,
+        &request.owner_id,
+        &request.namespace,
+    )?;
     // Missing/expired/replayed v2 grants are rejected, never silently re-signed.
-    let entry = state.query_results.register_execution(&binding, &request.execution_id,
-        || state.executions.register(request, binding.clone(), state.store.settings().query_timeout_secs))?;
+    let entry = state
+        .query_results
+        .register_execution(&binding, &request.execution_id, || {
+            state.executions.register(
+                request,
+                binding.clone(),
+                state.store.settings().query_timeout_secs,
+            )
+        })?;
     entry.own_activity(activity);
     Ok((cfg, binding, entry))
 }
 
-pub(crate) async fn execute_sql_service(state: &AppState, request: crate::dbkit::execution_contracts::ExecutionRequest, principal: &str) -> CmdResult<crate::dbkit::execution_contracts::ExecutionOutcome> {
+pub(crate) async fn execute_sql_service(
+    state: &AppState,
+    request: crate::dbkit::execution_contracts::ExecutionRequest,
+    principal: &str,
+) -> CmdResult<crate::dbkit::execution_contracts::ExecutionOutcome> {
     let registered = register_execution(state, &request, principal)?;
     execute_registered_sql_service(state, request, principal, registered).await
 }
 
 pub(crate) async fn execute_registered_sql_service(
-    state: &AppState, request: crate::dbkit::execution_contracts::ExecutionRequest, principal: &str,
-    registered: (ConnectionConfig, crate::dbkit::execution::Binding, Arc<crate::dbkit::execution::Entry>),
+    state: &AppState,
+    request: crate::dbkit::execution_contracts::ExecutionRequest,
+    principal: &str,
+    registered: (
+        ConnectionConfig,
+        crate::dbkit::execution::Binding,
+        Arc<crate::dbkit::execution::Entry>,
+    ),
 ) -> CmdResult<crate::dbkit::execution_contracts::ExecutionOutcome> {
     let (cfg, binding, entry) = registered;
     let mut transaction = false;
-    let history_context=crate::dbkit::sql_history::Context { connection_id:cfg.id.clone(),connection_name:cfg.name.clone(),kind:cfg.kind.0.clone(),database:cfg.database.clone(),namespace:request.namespace.clone(),path:Some(state.store.data_root().join("logs/sql_log.jsonl")),origin:request.origin.clone().unwrap_or_else(||"tool".into()),operation_id:Some(request.execution_id.clone()) };
+    let history_context = crate::dbkit::sql_history::Context {
+        connection_id: cfg.id.clone(),
+        connection_name: cfg.name.clone(),
+        kind: cfg.kind.0.clone(),
+        database: cfg.database.clone(),
+        namespace: request.namespace.clone(),
+        path: Some(state.store.data_root().join("logs/sql_log.jsonl")),
+        origin: request.origin.clone().unwrap_or_else(|| "tool".into()),
+        operation_id: Some(request.execution_id.clone()),
+    };
     let outcome = crate::dbkit::sql_history::scope(history_context,async {
         if entry.stopping() { return Ok((Err(AppError::coded("EXECUTION_CANCELLED_BEFORE_SEND", "停止发生在发送前，没有执行 SQL")), true)); }
         if cfg.kind.id() == "archery" {
@@ -725,7 +957,11 @@ pub(crate) async fn execute_registered_sql_service(
     Ok(outcome)
 }
 #[tauri::command]
-pub async fn execute_sql_v2(window: tauri::WebviewWindow, state: State<'_, AppState>, request: crate::dbkit::execution_contracts::ExecutionRequest) -> CmdResult<crate::dbkit::execution_contracts::ExecutionOutcome> {
+pub async fn execute_sql_v2(
+    window: tauri::WebviewWindow,
+    state: State<'_, AppState>,
+    request: crate::dbkit::execution_contracts::ExecutionRequest,
+) -> CmdResult<crate::dbkit::execution_contracts::ExecutionOutcome> {
     execute_sql_service(&state, request, window.label()).await
 }
 
@@ -737,7 +973,11 @@ pub type QueryPagePlanView = crate::dbkit::http_db::HttpQueryPagePlan;
 
 #[tauri::command]
 pub async fn plan_query_pagination(
-    state: State<'_, AppState>, connection_id: String, sql: String, limit: u64, offset: u64,
+    state: State<'_, AppState>,
+    connection_id: String,
+    sql: String,
+    limit: u64,
+    offset: u64,
     namespace: Option<String>,
 ) -> CmdResult<QueryPagePlanView> {
     let cfg = saved_config(&state, &connection_id)?;
@@ -751,12 +991,20 @@ pub async fn plan_query_pagination(
         }
         return Ok(QueryPagePlanView::unsupported("Archery 分页适配器不可用"));
     }
-    Ok(match crate::dbkit::query_pagination::plan_query_page(&cfg.kind, &sql, limit, offset) {
-        crate::dbkit::query_pagination::PagePlan::Page(page_sql) => QueryPagePlanView {
-            mode: "page".into(), sql: Some(page_sql), reason: None, limit: None, empty: false,
+    Ok(
+        match crate::dbkit::query_pagination::plan_query_page(&cfg.kind, &sql, limit, offset) {
+            crate::dbkit::query_pagination::PagePlan::Page(page_sql) => QueryPagePlanView {
+                mode: "page".into(),
+                sql: Some(page_sql),
+                reason: None,
+                limit: None,
+                empty: false,
+            },
+            crate::dbkit::query_pagination::PagePlan::Unsupported(reason) => {
+                QueryPagePlanView::unsupported(reason)
+            }
         },
-        crate::dbkit::query_pagination::PagePlan::Unsupported(reason) => QueryPagePlanView::unsupported(reason),
-    })
+    )
 }
 
 /// 查询页 Keyset 判定：SQL 形状（单表 SELECT + 单列 ORDER BY）命中唯一键时返回 shape。
@@ -778,45 +1026,90 @@ pub struct QueryKeysetView {
 
 /// 元数据读取只查询目录，不执行用户 SQL；两条 Keyset API 共用同一真实对象解析。
 async fn keyset_target(
-    state: &AppState, connection_id: &str, sql: &str, namespace: Option<&str>,
-) -> CmdResult<Option<(ConnectionConfig, crate::dbkit::query_pagination::KeysetShape, bool)>> {
+    state: &AppState,
+    connection_id: &str,
+    sql: &str,
+    namespace: Option<&str>,
+) -> CmdResult<
+    Option<(
+        ConnectionConfig,
+        crate::dbkit::query_pagination::KeysetShape,
+        bool,
+    )>,
+> {
     let cfg = saved_config(state, connection_id)?;
-    let Some(mut shape) = crate::dbkit::query_pagination::analyze_keyset(&cfg.kind, sql) else { return Ok(None); };
+    let Some(mut shape) = crate::dbkit::query_pagination::analyze_keyset(&cfg.kind, sql) else {
+        return Ok(None);
+    };
     if namespace.is_some_and(|value| value.len() > 1024 || value.contains('\0')) {
-        return Err(AppError::coded("EXECUTION_CONTEXT_INVALID", "Keyset 命名空间无效"));
+        return Err(AppError::coded(
+            "EXECUTION_CONTEXT_INVALID",
+            "Keyset 命名空间无效",
+        ));
     }
     // 旧调用未传 namespace 时：MySQL 沿用保存默认库；PG 使用实际 search_path，不能把 database 当 schema。
-    let selected = namespace.or_else(|| cfg.kind.is_mysql_family().then_some(cfg.database.as_str()));
+    let selected =
+        namespace.or_else(|| cfg.kind.is_mysql_family().then_some(cfg.database.as_str()));
     let (_key, db) = query_db(state, &cfg.id, selected).await?;
-    let Some(schema) = resolve_keyset_schema(db.as_ref(), &cfg.kind, &shape).await? else { return Ok(None); };
+    let Some(schema) = resolve_keyset_schema(db.as_ref(), &cfg.kind, &shape).await? else {
+        return Ok(None);
+    };
     shape.schema = schema;
-    let meta = crate::dbkit::schema::table_schema_for_page(db.as_ref(), cfg.kind.clone(), &shape.schema, &shape.table)
-        .await.map_err(AppError::from)?;
+    let meta = crate::dbkit::schema::table_schema_for_page(
+        db.as_ref(),
+        cfg.kind.clone(),
+        &shape.schema,
+        &shape.table,
+    )
+    .await
+    .map_err(AppError::from)?;
     let pks = crate::dbkit::design::ordered_primary_key(&meta).map_err(AppError::from)?;
-    if pks.len() != 1 || pks[0] != shape.column { return Ok(None); }
-    let Some(column) = meta.columns.iter().find(|column| column.name == shape.column) else { return Ok(None); };
+    if pks.len() != 1 || pks[0] != shape.column {
+        return Ok(None);
+    }
+    let Some(column) = meta
+        .columns
+        .iter()
+        .find(|column| column.name == shape.column)
+    else {
+        return Ok(None);
+    };
     let numeric = crate::dbkit::schema::is_numeric_type(&column.data_type);
     Ok(Some((cfg, shape, numeric)))
 }
 
 /// 解析与实际 SQL 相同的对象；拒绝视图，避免用另一个同名实体表的主键作证明。
 async fn resolve_keyset_schema(
-    db: &db::Db, kind: &DbKind, shape: &crate::dbkit::query_pagination::KeysetShape,
+    db: &db::Db,
+    kind: &DbKind,
+    shape: &crate::dbkit::query_pagination::KeysetShape,
 ) -> CmdResult<Option<String>> {
     match db {
         db::Db::Mysql(pool) => {
             let schema = if shape.schema.is_empty() {
                 crate::dbkit::sql_history::query_scalar::<_, Option<String>>("SELECT DATABASE()")
-                    .fetch_one(pool).await.map_err(AppError::from)?.unwrap_or_default()
-            } else { shape.schema.clone() };
+                    .fetch_one(pool)
+                    .await
+                    .map_err(AppError::from)?
+                    .unwrap_or_default()
+            } else {
+                shape.schema.clone()
+            };
             let exists: i64 = crate::dbkit::sql_history::query_scalar(
                 "SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA=? AND TABLE_NAME=? AND TABLE_TYPE='BASE TABLE'")
                 .bind(&schema).bind(&shape.table).fetch_one(pool).await.map_err(AppError::from)?;
             Ok((exists == 1).then_some(schema))
         }
         db::Db::Postgres(pool) => {
-            let name = if shape.schema.is_empty() { crate::dbkit::db::quote_ident(kind, &shape.table) }
-                else { format!("{}.{}", crate::dbkit::db::quote_ident(kind, &shape.schema), crate::dbkit::db::quote_ident(kind, &shape.table)) };
+            let name = if shape.schema.is_empty() {
+                crate::dbkit::db::quote_ident(kind, &shape.table)
+            } else {
+                format!(
+                    "{}.{}",
+                    crate::dbkit::db::quote_ident(kind, &shape.schema),
+                    crate::dbkit::db::quote_ident(kind, &shape.table)
+                )
+            };
             let row = crate::dbkit::sql_history::query_scalar::<_, String>(
                 "SELECT n.nspname FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace WHERE c.oid=pg_catalog.to_regclass($1) AND c.relkind IN ('r','p')")
                 .bind(name).fetch_optional(pool).await.map_err(AppError::from)?;
@@ -824,21 +1117,39 @@ async fn resolve_keyset_schema(
         }
         db::Db::Sqlite(pool) => {
             let mut conn = pool.acquire().await.map_err(AppError::from)?;
-            let databases: Vec<(i64, String, String)> = crate::dbkit::sql_history::query_as("PRAGMA database_list")
-                .fetch_all(&mut *conn).await.map_err(AppError::from)?;
+            let databases: Vec<(i64, String, String)> =
+                crate::dbkit::sql_history::query_as("PRAGMA database_list")
+                    .fetch_all(&mut *conn)
+                    .await
+                    .map_err(AppError::from)?;
             let mut schemas = if shape.schema.is_empty() {
                 // SQLite 的未限定名优先 temp，然后 main，再按附加顺序查找。
                 let mut names = vec!["temp".to_string(), "main".to_string()];
-                names.extend(databases.iter().filter(|(_, name, _)| name != "temp" && name != "main").map(|(_, name, _)| name.clone()));
+                names.extend(
+                    databases
+                        .iter()
+                        .filter(|(_, name, _)| name != "temp" && name != "main")
+                        .map(|(_, name, _)| name.clone()),
+                );
                 names
             } else {
-                if !databases.iter().any(|(_, name, _)| name == &shape.schema) && shape.schema != "temp" { return Ok(None); }
+                if !databases.iter().any(|(_, name, _)| name == &shape.schema)
+                    && shape.schema != "temp"
+                {
+                    return Ok(None);
+                }
                 vec![shape.schema.clone()]
             };
             for schema in schemas.drain(..) {
-                let query = format!("SELECT type FROM {}.sqlite_schema WHERE name=? AND type IN ('table','view')", crate::dbkit::db::quote_ident(kind, &schema));
-                let object = crate::dbkit::sql_history::query_scalar::<_, String>(&query).bind(&shape.table)
-                    .fetch_optional(&mut *conn).await.map_err(AppError::from)?;
+                let query = format!(
+                    "SELECT type FROM {}.sqlite_schema WHERE name=? AND type IN ('table','view')",
+                    crate::dbkit::db::quote_ident(kind, &schema)
+                );
+                let object = crate::dbkit::sql_history::query_scalar::<_, String>(&query)
+                    .bind(&shape.table)
+                    .fetch_optional(&mut *conn)
+                    .await
+                    .map_err(AppError::from)?;
                 if let Some(object) = object {
                     // temp 属于物理连接，不能证明下一页会取得同一物理连接；安全回退。
                     return Ok((object == "table" && schema != "temp").then_some(schema));
@@ -856,51 +1167,105 @@ mod query_keyset_resolution_tests {
 
     #[tokio::test]
     async fn sqlite_keyset_resolves_qualified_attached_schema_not_default_main() {
-        let pool = sqlx::sqlite::SqlitePoolOptions::new().max_connections(1).connect("sqlite::memory:").await.unwrap();
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
         sqlx::query("CREATE TABLE keys(id INTEGER PRIMARY KEY); ATTACH DATABASE ':memory:' AS other; CREATE TABLE other.keys(id TEXT PRIMARY KEY NOT NULL)")
             .execute(&pool).await.unwrap();
         let db = db::Db::Sqlite(pool.clone());
         let kind = DbKind::of("sqlite");
-        let shape = crate::dbkit::query_pagination::analyze_keyset(&kind, "SELECT id FROM other.keys ORDER BY id").unwrap();
-        let schema = resolve_keyset_schema(&db, &kind, &shape).await.unwrap().unwrap();
+        let shape = crate::dbkit::query_pagination::analyze_keyset(
+            &kind,
+            "SELECT id FROM other.keys ORDER BY id",
+        )
+        .unwrap();
+        let schema = resolve_keyset_schema(&db, &kind, &shape)
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(schema, "other");
-        let meta = crate::dbkit::schema::table_schema_for_page(&db, kind, &schema, &shape.table).await.unwrap();
-        assert!(!crate::dbkit::schema::is_numeric_type(&meta.columns[0].data_type));
+        let meta = crate::dbkit::schema::table_schema_for_page(&db, kind, &schema, &shape.table)
+            .await
+            .unwrap();
+        assert!(!crate::dbkit::schema::is_numeric_type(
+            &meta.columns[0].data_type
+        ));
         pool.close().await;
     }
 
     #[tokio::test]
     async fn sqlite_keyset_does_not_use_main_key_when_temp_object_shadows_it() {
-        let pool = sqlx::sqlite::SqlitePoolOptions::new().max_connections(1).connect("sqlite::memory:").await.unwrap();
-        sqlx::query("CREATE TABLE keys(id INTEGER PRIMARY KEY); CREATE TEMP TABLE keys(id INTEGER)")
-            .execute(&pool).await.unwrap();
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::query(
+            "CREATE TABLE keys(id INTEGER PRIMARY KEY); CREATE TEMP TABLE keys(id INTEGER)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
         let db = db::Db::Sqlite(pool.clone());
         let kind = DbKind::of("sqlite");
-        let unqualified = crate::dbkit::query_pagination::analyze_keyset(&kind, "SELECT id FROM keys ORDER BY id").unwrap();
-        assert!(resolve_keyset_schema(&db, &kind, &unqualified).await.unwrap().is_none());
-        let qualified = crate::dbkit::query_pagination::analyze_keyset(&kind, "SELECT id FROM main.keys ORDER BY id").unwrap();
-        assert_eq!(resolve_keyset_schema(&db, &kind, &qualified).await.unwrap().as_deref(), Some("main"));
+        let unqualified = crate::dbkit::query_pagination::analyze_keyset(
+            &kind,
+            "SELECT id FROM keys ORDER BY id",
+        )
+        .unwrap();
+        assert!(resolve_keyset_schema(&db, &kind, &unqualified)
+            .await
+            .unwrap()
+            .is_none());
+        let qualified = crate::dbkit::query_pagination::analyze_keyset(
+            &kind,
+            "SELECT id FROM main.keys ORDER BY id",
+        )
+        .unwrap();
+        assert_eq!(
+            resolve_keyset_schema(&db, &kind, &qualified)
+                .await
+                .unwrap()
+                .as_deref(),
+            Some("main")
+        );
         pool.close().await;
     }
 }
 
 pub(crate) async fn plan_query_keyset_service(
-    state: &AppState, connection_id: &str, sql: &str, namespace: Option<&str>,
+    state: &AppState,
+    connection_id: &str,
+    sql: &str,
+    namespace: Option<&str>,
 ) -> CmdResult<QueryKeysetView> {
     let target = keyset_target(state, connection_id, sql, namespace).await?;
     Ok(match target {
         Some((_cfg, shape, numeric)) => QueryKeysetView {
-            supported: true, reason: None, column: Some(shape.column), ascending: Some(shape.ascending), numeric: Some(numeric),
+            supported: true,
+            reason: None,
+            column: Some(shape.column),
+            ascending: Some(shape.ascending),
+            numeric: Some(numeric),
         },
         None => QueryKeysetView {
-            supported: false, reason: Some("当前实际对象不是已证明的单表单列唯一主键排序查询".into()), column: None, ascending: None, numeric: None,
+            supported: false,
+            reason: Some("当前实际对象不是已证明的单表单列唯一主键排序查询".into()),
+            column: None,
+            ascending: None,
+            numeric: None,
         },
     })
 }
 
 #[tauri::command]
 pub async fn plan_query_keyset(
-    state: State<'_, AppState>, connection_id: String, sql: String, namespace: Option<String>,
+    state: State<'_, AppState>,
+    connection_id: String,
+    sql: String,
+    namespace: Option<String>,
 ) -> CmdResult<QueryKeysetView> {
     plan_query_keyset_service(&state, &connection_id, &sql, namespace.as_deref()).await
 }
@@ -917,26 +1282,66 @@ pub struct QueryKeysetPageView {
 }
 
 pub(crate) async fn plan_query_keyset_page_service(
-    state: &AppState, connection_id: &str, sql: &str, after: &str, limit: u64, namespace: Option<&str>,
+    state: &AppState,
+    connection_id: &str,
+    sql: &str,
+    after: &str,
+    limit: u64,
+    namespace: Option<&str>,
 ) -> CmdResult<QueryKeysetPageView> {
-    let Some((cfg, shape, numeric)) = keyset_target(state, connection_id, sql, namespace).await? else {
-        return Ok(QueryKeysetPageView { mode: "unsupported".into(), sql: None, reason: Some("当前实际对象的唯一主键或 SQL 形状未获证明".into()) });
+    let Some((cfg, shape, numeric)) = keyset_target(state, connection_id, sql, namespace).await?
+    else {
+        return Ok(QueryKeysetPageView {
+            mode: "unsupported".into(),
+            sql: None,
+            reason: Some("当前实际对象的唯一主键或 SQL 形状未获证明".into()),
+        });
     };
     let column = crate::dbkit::db::quote_ident(&cfg.kind, &shape.column);
-    let Some(predicate) = crate::dbkit::query_pagination::keyset_predicate(&column, shape.ascending, Some(after), numeric) else {
-        return Ok(QueryKeysetPageView { mode: "unsupported".into(), sql: None, reason: Some("锚点值与真实列类型不符，不能安全生成谓词".into()) });
+    let Some(predicate) = crate::dbkit::query_pagination::keyset_predicate(
+        &column,
+        shape.ascending,
+        Some(after),
+        numeric,
+    ) else {
+        return Ok(QueryKeysetPageView {
+            mode: "unsupported".into(),
+            sql: None,
+            reason: Some("锚点值与真实列类型不符，不能安全生成谓词".into()),
+        });
     };
     match crate::dbkit::query_pagination::plan_keyset_page(&cfg.kind, sql, &predicate, limit) {
-        Some(page_sql) => Ok(QueryKeysetPageView { mode: "page".into(), sql: Some(page_sql), reason: None }),
-        None => Ok(QueryKeysetPageView { mode: "unsupported".into(), sql: None, reason: Some("无法在该 SQL 上追加锚点谓词".into()) }),
+        Some(page_sql) => Ok(QueryKeysetPageView {
+            mode: "page".into(),
+            sql: Some(page_sql),
+            reason: None,
+        }),
+        None => Ok(QueryKeysetPageView {
+            mode: "unsupported".into(),
+            sql: None,
+            reason: Some("无法在该 SQL 上追加锚点谓词".into()),
+        }),
     }
 }
 
 #[tauri::command]
 pub async fn plan_query_keyset_page(
-    state: State<'_, AppState>, connection_id: String, sql: String, after: String, limit: u64, namespace: Option<String>,
+    state: State<'_, AppState>,
+    connection_id: String,
+    sql: String,
+    after: String,
+    limit: u64,
+    namespace: Option<String>,
 ) -> CmdResult<QueryKeysetPageView> {
-    plan_query_keyset_page_service(&state, &connection_id, &sql, &after, limit, namespace.as_deref()).await
+    plan_query_keyset_page_service(
+        &state,
+        &connection_id,
+        &sql,
+        &after,
+        limit,
+        namespace.as_deref(),
+    )
+    .await
 }
 /// 查询页服务器分页精确总数：规划并执行一次 COUNT，返回精确总行数。
 ///
@@ -952,11 +1357,20 @@ pub struct QueryPageCountView {
 
 #[tauri::command]
 pub async fn count_query_page(
-    state: State<'_, AppState>, connection_id: String, sql: String, namespace: Option<String>,
+    state: State<'_, AppState>,
+    connection_id: String,
+    sql: String,
+    namespace: Option<String>,
 ) -> CmdResult<QueryPageCountView> {
     let cfg = saved_config(&state, &connection_id)?;
-    let Some(count_sql) = crate::dbkit::query_pagination::plan_query_count(&cfg.kind, &sql).into_sql() else {
-        return Ok(QueryPageCountView { supported: false, total: None, reason: Some("该查询不能安全统计总数".into()) });
+    let Some(count_sql) =
+        crate::dbkit::query_pagination::plan_query_count(&cfg.kind, &sql).into_sql()
+    else {
+        return Ok(QueryPageCountView {
+            supported: false,
+            total: None,
+            reason: Some("该查询不能安全统计总数".into()),
+        });
     };
     let namespace = namespace.unwrap_or_default();
     let db = scoped_db(&state, &connection_id, &namespace).await?;
@@ -966,8 +1380,16 @@ pub async fn count_query_page(
         .map_err(AppError::from)?
         .and_then(|value| value.trim().parse::<u64>().ok());
     match total {
-        Some(total) => Ok(QueryPageCountView { supported: true, total: Some(total), reason: None }),
-        None => Ok(QueryPageCountView { supported: false, total: None, reason: Some("总数回执无法解析为行数".into()) }),
+        Some(total) => Ok(QueryPageCountView {
+            supported: true,
+            total: Some(total),
+            reason: None,
+        }),
+        None => Ok(QueryPageCountView {
+            supported: false,
+            total: None,
+            reason: Some("总数回执无法解析为行数".into()),
+        }),
     }
 }
 
@@ -977,28 +1399,50 @@ pub async fn count_query_page(
 /// 绝不静默漏行，也不把“读取完成”当成“可完整导出”。用户的编辑器内容不被改写。
 #[tauri::command]
 pub async fn export_query_requery(
-    window: tauri::WebviewWindow, state: State<'_, AppState>,
-    opts: ExportOptions, sql: String, owner_id: String, namespace: String,
-    page_size: Option<u64>, task_id: Option<String>,
+    window: tauri::WebviewWindow,
+    state: State<'_, AppState>,
+    opts: ExportOptions,
+    sql: String,
+    owner_id: String,
+    namespace: String,
+    page_size: Option<u64>,
+    task_id: Option<String>,
 ) -> CmdResult<u64> {
     if saved_config(&state, &opts.connection_id)?.kind.id() == "archery" {
         let activity = state.activity.enter()?;
-        let ordinary = state.manual_transactions.ordinary(&[&opts.connection_id]).await?;
-        if opts.schema != namespace || owner_id.trim().is_empty() { return Err(AppError::new("查询结果的数据库或页面身份无效")); }
+        let ordinary = state
+            .manual_transactions
+            .ordinary(&[&opts.connection_id])
+            .await?;
+        if opts.schema != namespace || owner_id.trim().is_empty() {
+            return Err(AppError::new("查询结果的数据库或页面身份无效"));
+        }
         protect_saved_export_path(&state, &opts.file)?;
         let (_, db) = query_db(&state, &opts.connection_id, Some(&namespace)).await?;
         let size = page_size.unwrap_or(200);
-        let task = task_id.unwrap_or_else(|| format!("query_export_{}", uuid::Uuid::new_v4().simple()));
-        return owned_tool_task(Box::pin(async move {
-            let db::Db::Http(http) = db.as_ref() else { anyhow::bail!("查询结果导出适配器不可用") };
-            crate::dbkit::transfer::export_archery_query(http, &opts, &sql, size, &task).await
-        }), (activity, ordinary)).await;
+        let task =
+            task_id.unwrap_or_else(|| format!("query_export_{}", uuid::Uuid::new_v4().simple()));
+        return owned_tool_task(
+            Box::pin(async move {
+                let db::Db::Http(http) = db.as_ref() else {
+                    anyhow::bail!("查询结果导出适配器不可用")
+                };
+                crate::dbkit::transfer::export_archery_query(http, &opts, &sql, size, &task).await
+            }),
+            (activity, ordinary),
+        )
+        .await;
     }
     export_query_requery_service(&state, opts, &sql, &owner_id, &namespace, window.label()).await
 }
 
 pub(crate) async fn export_query_requery_service(
-    state: &AppState, opts: ExportOptions, sql: &str, owner_id: &str, namespace: &str, principal: &str,
+    state: &AppState,
+    opts: ExportOptions,
+    sql: &str,
+    owner_id: &str,
+    namespace: &str,
+    principal: &str,
 ) -> CmdResult<u64> {
     let cfg = saved_config(state, &opts.connection_id)?;
     require_export_capability(&cfg.kind)?;
@@ -1032,7 +1476,10 @@ pub(crate) async fn export_query_requery_service(
     if outcome.state != crate::dbkit::execution_contracts::ExecutionState::Succeeded {
         return Err(AppError::coded(
             "EXPORT_REQUERY_FAILED",
-            format!("重新查询未成功完成（{:?}）；本次没有生成导出文件", outcome.state),
+            format!(
+                "重新查询未成功完成（{:?}）；本次没有生成导出文件",
+                outcome.state
+            ),
         ));
     }
     let result = outcome
@@ -1045,7 +1492,8 @@ pub(crate) async fn export_query_requery_service(
         )
     })?;
     let exported =
-        export_query_spooled_service(state, opts, &spool_id, owner_id, namespace, 0, principal).await;
+        export_query_spooled_service(state, opts, &spool_id, owner_id, namespace, 0, principal)
+            .await;
     crate::dbkit::query_spool::drop_spool(&spool_id);
     exported
 }
@@ -1053,27 +1501,50 @@ pub(crate) async fn export_query_requery_service(
 /// Opt-in native streaming. Reuses the reviewed one-use SQL grant unchanged.
 /// Unsupported adapters are rejected before registration; use execute_sql_v2 there.
 pub(crate) fn register_streaming_execution(
-    state: &AppState, request: &crate::dbkit::execution_contracts::ExecutionRequest, principal: &str,
+    state: &AppState,
+    request: &crate::dbkit::execution_contracts::ExecutionRequest,
+    principal: &str,
     options: crate::dbkit::execution_stream::StreamOptions,
-) -> CmdResult<(ConnectionConfig, crate::dbkit::execution::Binding, Arc<crate::dbkit::execution::Entry>)> {
+) -> CmdResult<(
+    ConnectionConfig,
+    crate::dbkit::execution::Binding,
+    Arc<crate::dbkit::execution::Entry>,
+)> {
     options.validate()?;
     let cfg = saved_config(state, &request.connection_id)?;
-    if db::runtime::prepare_at(&cfg, state.store.data_root())?.http.is_some() {
-        return Err(AppError::coded("STREAM_ADAPTER_UNSUPPORTED", "HTTP 隧道尚未认证首屏流式返回；没有发送 SQL"));
+    if db::runtime::prepare_at(&cfg, state.store.data_root())?
+        .http
+        .is_some()
+    {
+        return Err(AppError::coded(
+            "STREAM_ADAPTER_UNSUPPORTED",
+            "HTTP 隧道尚未认证首屏流式返回；没有发送 SQL",
+        ));
     }
-    if !matches!(cfg.kind.protocol(), Protocol::Mysql | Protocol::Postgres | Protocol::Sqlite)
-        || db::explicit_legacy_binding(&cfg.params) {
-        return Err(AppError::coded("STREAM_ADAPTER_UNSUPPORTED", "当前适配器尚未认证首屏流式返回；请使用原查询接口，没有发送 SQL"));
+    if !matches!(
+        cfg.kind.protocol(),
+        Protocol::Mysql | Protocol::Postgres | Protocol::Sqlite
+    ) || db::explicit_legacy_binding(&cfg.params)
+    {
+        return Err(AppError::coded(
+            "STREAM_ADAPTER_UNSUPPORTED",
+            "当前适配器尚未认证首屏流式返回；请使用原查询接口，没有发送 SQL",
+        ));
     }
     let registered = register_execution(state, request, principal)?;
-    registered.2.attach_stream(crate::dbkit::execution_stream::StreamProgress::new(options));
+    registered
+        .2
+        .attach_stream(crate::dbkit::execution_stream::StreamProgress::new(options));
     Ok(registered)
 }
 
 #[tauri::command]
 pub async fn execute_sql_streaming(
-    app: tauri::AppHandle, window: tauri::WebviewWindow, state: State<'_, AppState>,
-    request: crate::dbkit::execution_contracts::ExecutionRequest, options: crate::dbkit::execution_stream::StreamOptions,
+    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+    state: State<'_, AppState>,
+    request: crate::dbkit::execution_contracts::ExecutionRequest,
+    options: crate::dbkit::execution_stream::StreamOptions,
 ) -> CmdResult<crate::dbkit::execution_stream::StreamSnapshot> {
     use tauri::Manager;
     let principal = window.label().to_owned();
@@ -1089,56 +1560,126 @@ pub async fn execute_sql_streaming(
 }
 
 pub(crate) fn stream_snapshot_service(
-    state: &AppState, principal: &str, execution_id: &str, connection_id: &str, owner_id: &str, namespace: &str,
+    state: &AppState,
+    principal: &str,
+    execution_id: &str,
+    connection_id: &str,
+    owner_id: &str,
+    namespace: &str,
 ) -> CmdResult<crate::dbkit::execution_stream::StreamSnapshot> {
-    if uuid::Uuid::parse_str(execution_id).is_err() || connection_id.is_empty() || connection_id.len() > 512
-        || owner_id.is_empty() || owner_id.len() > 256 || namespace.len() > 1024 || namespace.contains('\0') {
-        return Err(AppError::coded("EXECUTION_CONTEXT_INVALID", "流式快照上下文无效"));
+    if uuid::Uuid::parse_str(execution_id).is_err()
+        || connection_id.is_empty()
+        || connection_id.len() > 512
+        || owner_id.is_empty()
+        || owner_id.len() > 256
+        || namespace.len() > 1024
+        || namespace.contains('\0')
+    {
+        return Err(AppError::coded(
+            "EXECUTION_CONTEXT_INVALID",
+            "流式快照上下文无效",
+        ));
     }
     let cfg = saved_config(state, connection_id)?;
     let binding = execution_binding(state, &cfg, principal, owner_id, namespace)?;
     let entry = state.executions.authorized(execution_id, &binding)?;
-    let progress = entry.stream().ok_or_else(|| AppError::coded("EXECUTION_NOT_STREAMING", "此执行未使用流式接口"))?;
+    let progress = entry
+        .stream()
+        .ok_or_else(|| AppError::coded("EXECUTION_NOT_STREAMING", "此执行未使用流式接口"))?;
     Ok(progress.snapshot(&entry))
 }
 
 #[tauri::command]
 pub fn execution_stream_snapshot(
-    window: tauri::WebviewWindow, state: State<'_, AppState>,
-    execution_id: String, connection_id: String, owner_id: String, namespace: String,
+    window: tauri::WebviewWindow,
+    state: State<'_, AppState>,
+    execution_id: String,
+    connection_id: String,
+    owner_id: String,
+    namespace: String,
 ) -> CmdResult<crate::dbkit::execution_stream::StreamSnapshot> {
-    stream_snapshot_service(&state, window.label(), &execution_id, &connection_id, &owner_id, &namespace)
+    stream_snapshot_service(
+        &state,
+        window.label(),
+        &execution_id,
+        &connection_id,
+        &owner_id,
+        &namespace,
+    )
 }
 
 #[tauri::command]
-pub fn cancel_execution(window: tauri::WebviewWindow, state: State<'_, AppState>, execution_id: String, connection_id: String, owner_id: String, namespace: String) -> CmdResult<crate::dbkit::execution_contracts::CancelAcknowledgement> {
+pub fn cancel_execution(
+    window: tauri::WebviewWindow,
+    state: State<'_, AppState>,
+    execution_id: String,
+    connection_id: String,
+    owner_id: String,
+    namespace: String,
+) -> CmdResult<crate::dbkit::execution_contracts::CancelAcknowledgement> {
     let cfg = saved_config(&state, &connection_id)?;
     let binding = execution_binding(&state, &cfg, window.label(), &owner_id, &namespace)?;
     let entry = state.executions.authorized(&execution_id, &binding)?;
     let conn = db::get_db(&state.registry, &connection_id).ok();
-    if entry.status().state != crate::dbkit::execution_contracts::ExecutionState::Queued && crate::dbkit::execution::capabilities(conn.as_deref(), &cfg.kind, cfg.read_only, !db::explicit_legacy_binding(&cfg.params)).cancel.level == "unsupported" {
-        return Err(AppError::coded("CANCEL_UNSUPPORTED", "该适配器没有已验证的独立取消通道"));
+    if entry.status().state != crate::dbkit::execution_contracts::ExecutionState::Queued
+        && crate::dbkit::execution::capabilities(
+            conn.as_deref(),
+            &cfg.kind,
+            cfg.read_only,
+            !db::explicit_legacy_binding(&cfg.params),
+        )
+        .cancel
+        .level
+            == "unsupported"
+    {
+        return Err(AppError::coded(
+            "CANCEL_UNSUPPORTED",
+            "该适配器没有已验证的独立取消通道",
+        ));
     }
     Ok(entry.request_stop(false))
 }
 #[tauri::command]
-pub fn execution_status(window: tauri::WebviewWindow, state: State<'_, AppState>, execution_id: String, connection_id: String, owner_id: String, namespace: String) -> CmdResult<crate::dbkit::execution_contracts::ExecutionStatus> {
+pub fn execution_status(
+    window: tauri::WebviewWindow,
+    state: State<'_, AppState>,
+    execution_id: String,
+    connection_id: String,
+    owner_id: String,
+    namespace: String,
+) -> CmdResult<crate::dbkit::execution_contracts::ExecutionStatus> {
     let cfg = saved_config(&state, &connection_id)?;
-    Ok(state.executions.authorized(&execution_id, &execution_binding(&state, &cfg, window.label(), &owner_id, &namespace)?)?.status())
+    Ok(state
+        .executions
+        .authorized(
+            &execution_id,
+            &execution_binding(&state, &cfg, window.label(), &owner_id, &namespace)?,
+        )?
+        .status())
 }
 #[tauri::command]
-pub async fn execution_capabilities(state: State<'_, AppState>, connection_id: String) -> CmdResult<crate::dbkit::execution_contracts::Capabilities> {
+pub async fn execution_capabilities(
+    state: State<'_, AppState>,
+    connection_id: String,
+) -> CmdResult<crate::dbkit::execution_contracts::Capabilities> {
     let cfg = saved_config(&state, &connection_id)?;
     // 读取能力不主动连接数据库。
     let conn = db::get_db(&state.registry, &connection_id).ok();
-    Ok(crate::dbkit::execution::capabilities(conn.as_deref(), &cfg.kind, cfg.read_only, !db::explicit_legacy_binding(&cfg.params)))
+    Ok(crate::dbkit::execution::capabilities(
+        conn.as_deref(),
+        &cfg.kind,
+        cfg.read_only,
+        !db::explicit_legacy_binding(&cfg.params),
+    ))
 }
 
 /// 读取 SQL 执行日志（最新优先；默认最多 2000 条，30 天内的记录）。
 #[tauri::command]
 pub fn list_sql_log(limit: Option<u16>) -> Vec<crate::dbkit::models::SqlLogEntry> {
     crate::dbkit::sql_history::flush();
-    crate::dbkit::storage::read_sql_log(limit.unwrap_or(crate::dbkit::storage::SQL_LOG_MAX_ENTRIES as u16) as usize)
+    crate::dbkit::storage::read_sql_log(
+        limit.unwrap_or(crate::dbkit::storage::SQL_LOG_MAX_ENTRIES as u16) as usize,
+    )
 }
 
 /// 清空 SQL 执行日志。
@@ -1152,39 +1693,72 @@ pub fn clear_sql_log(state: State<'_, AppState>) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub async fn manual_transaction_start(window: tauri::WebviewWindow, state: State<'_, AppState>, id: String, schema: String, owner: String) -> CmdResult<crate::dbkit::manual_transaction::ManualTransactionStatus> {
+pub async fn manual_transaction_start(
+    window: tauri::WebviewWindow,
+    state: State<'_, AppState>,
+    id: String,
+    schema: String,
+    owner: String,
+) -> CmdResult<crate::dbkit::manual_transaction::ManualTransactionStatus> {
     let _activity_guard = state.activity.enter()?;
     start_manual_transaction(&state, &id, &schema, &owner, window.label()).await
 }
 
-async fn start_manual_transaction(state: &AppState, id: &str, schema: &str, owner: &str, principal: &str) -> CmdResult<crate::dbkit::manual_transaction::ManualTransactionStatus> {
+async fn start_manual_transaction(
+    state: &AppState,
+    id: &str,
+    schema: &str,
+    owner: &str,
+    principal: &str,
+) -> CmdResult<crate::dbkit::manual_transaction::ManualTransactionStatus> {
     state.executions.require_quiescent(id)?;
     let mut lease = state.manual_transactions.lease(id).await;
     lease.require_inactive()?;
     require_writable_connection(state, id)?;
     let cfg = saved_config(state, id)?;
-    if !matches!(cfg.kind.protocol(), Protocol::Sqlite | Protocol::Mysql | Protocol::Postgres) || cfg.params.starts_with(crate::dbkit::driver_manager::PARAMS_PREFIX) {
-        return Err(AppError::new("手动查询事务仅支持 SQLx 原生 SQLite / MySQL / PostgreSQL，当前驱动不支持"));
+    if !matches!(
+        cfg.kind.protocol(),
+        Protocol::Sqlite | Protocol::Mysql | Protocol::Postgres
+    ) || cfg
+        .params
+        .starts_with(crate::dbkit::driver_manager::PARAMS_PREFIX)
+    {
+        return Err(AppError::new(
+            "手动查询事务仅支持 SQLx 原生 SQLite / MySQL / PostgreSQL，当前驱动不支持",
+        ));
     }
     let (_, conn) = query_db(state, id, Some(schema)).await?;
-    let status = lease.start(conn.as_ref(), cfg.kind, schema.into(), owner.into()).await?;
+    let status = lease
+        .start(conn.as_ref(), cfg.kind, schema.into(), owner.into())
+        .await?;
     lease.bind_principal(principal);
     Ok(status)
 }
 
 #[tauri::command]
-pub async fn manual_transaction_status(state: State<'_, AppState>, id: String) -> CmdResult<crate::dbkit::manual_transaction::ManualTransactionStatus> {
+pub async fn manual_transaction_status(
+    state: State<'_, AppState>,
+    id: String,
+) -> CmdResult<crate::dbkit::manual_transaction::ManualTransactionStatus> {
     let _activity_guard = state.activity.enter()?;
     saved_config(&state, &id)?;
     Ok(state.manual_transactions.lease(&id).await.status())
 }
 
 #[tauri::command]
-pub async fn manual_transaction_finish(window: tauri::WebviewWindow, state: State<'_, AppState>, id: String, owner: String, commit: bool) -> CmdResult<crate::dbkit::manual_transaction::ManualTransactionStatus> {
+pub async fn manual_transaction_finish(
+    window: tauri::WebviewWindow,
+    state: State<'_, AppState>,
+    id: String,
+    owner: String,
+    commit: bool,
+) -> CmdResult<crate::dbkit::manual_transaction::ManualTransactionStatus> {
     let _activity_guard = state.activity.enter()?;
     let mut lease = state.manual_transactions.lease(&id).await;
     lease.require_principal(window.label())?;
-    if commit { require_writable_connection(&state, &id)?; }
+    if commit {
+        require_writable_connection(&state, &id)?;
+    }
     lease.finish(&owner, commit).await.map_err(AppError::from)
 }
 
@@ -1206,7 +1780,9 @@ pub async fn manual_transaction_mutate(
     }
     let mut lease = state.manual_transactions.lease(&id).await;
     lease.require_principal(window.label())?;
-    let kind = lease.db_kind().ok_or_else(|| AppError::new("手动事务已经结束，请先重新开始事务"))?;
+    let kind = lease
+        .db_kind()
+        .ok_or_else(|| AppError::new("手动事务已经结束，请先重新开始事务"))?;
     let status = lease.status();
     if !status.active {
         return Err(AppError::new("手动事务已经结束，请先重新开始事务"));
@@ -1214,15 +1790,21 @@ pub async fn manual_transaction_mutate(
     // SQLite 空命名空间等价 main（与 manual_transaction 内部一致，BUG-R1-014）
     let same_namespace = status.schema == schema
         || (kind.protocol() == crate::dbkit::models::Protocol::Sqlite
-            && matches!((schema.as_str(), status.schema.as_str()), ("" | "main", "main") | ("main", "")));
+            && matches!(
+                (schema.as_str(), status.schema.as_str()),
+                ("" | "main", "main") | ("main", "")
+            ));
     if status.owner != owner || !same_namespace {
-        return Err(AppError::new("事务由其它页面或模式持有，请返回事务所属页面操作"));
+        return Err(AppError::new(
+            "事务由其它页面或模式持有，请返回事务所属页面操作",
+        ));
     }
     if status.failed {
         return Err(AppError::new("手动事务已失败，只能回滚，不能继续执行"));
     }
-    let statements = crate::dbkit::manual_transaction::build_manual_mutation_sql(&kind, &schema, &ops)
-        .map_err(AppError::from)?;
+    let statements =
+        crate::dbkit::manual_transaction::build_manual_mutation_sql(&kind, &schema, &ops)
+            .map_err(AppError::from)?;
     let sql = statements.join(";\n");
     match lease.execute(Some(&owner), &schema, &sql).await {
         Ok(Some(result)) => Ok(result),
@@ -1235,22 +1817,32 @@ pub async fn manual_transaction_mutate(
 #[tauri::command]
 pub async fn update_row(state: State<'_, AppState>, req: RowUpdate) -> CmdResult<u64> {
     let _activity_guard = state.activity.enter()?;
-    let _manual_guard = state.manual_transactions.ordinary(&[&req.connection_id]).await?;
+    let _manual_guard = state
+        .manual_transactions
+        .ordinary(&[&req.connection_id])
+        .await?;
     let id = req.connection_id.clone();
     require_writable_connection(&state, &id)?;
     let db = scoped_db(&state, &id, &req.schema).await?;
-    schema::update_row(db.as_ref(), kind_of(&state, &id)?, &req).await.map_err(AppError::from)
+    schema::update_row(db.as_ref(), kind_of(&state, &id)?, &req)
+        .await
+        .map_err(AppError::from)
 }
 
 /// 插入一行。
 #[tauri::command]
 pub async fn insert_row(state: State<'_, AppState>, req: RowInsert) -> CmdResult<u64> {
     let _activity_guard = state.activity.enter()?;
-    let _manual_guard = state.manual_transactions.ordinary(&[&req.connection_id]).await?;
+    let _manual_guard = state
+        .manual_transactions
+        .ordinary(&[&req.connection_id])
+        .await?;
     let id = req.connection_id.clone();
     require_writable_connection(&state, &id)?;
     let db = scoped_db(&state, &id, &req.schema).await?;
-    schema::insert_row(db.as_ref(), kind_of(&state, &id)?, &req).await.map_err(AppError::from)
+    schema::insert_row(db.as_ref(), kind_of(&state, &id)?, &req)
+        .await
+        .map_err(AppError::from)
 }
 
 /// 删除一行。
@@ -1321,14 +1913,23 @@ pub async fn preview_structure_sync(
     let _activity_guard = state.activity.enter()?;
     let source_kind = kind_of(&state, &request.source_connection)?;
     let target_kind = kind_of(&state, &request.target_connection)?;
-    if !crate::dbkit::sync::supported(&source_kind) || !crate::dbkit::sync::supported(&target_kind) {
-        return Err(AppError::new("结构同步仅支持 SQLite、MySQL/PostgreSQL 协议族等关系型数据源"));
+    if !crate::dbkit::sync::supported(&source_kind) || !crate::dbkit::sync::supported(&target_kind)
+    {
+        return Err(AppError::new(
+            "结构同步仅支持 SQLite、MySQL/PostgreSQL 协议族等关系型数据源",
+        ));
     }
     let source = scoped_db(&state, &request.source_connection, &request.source_schema).await?;
     let target = scoped_db(&state, &request.target_connection, &request.target_schema).await?;
-    crate::dbkit::structure_sync::preview(source.as_ref(), &source_kind, target.as_ref(), &target_kind, &request)
-        .await
-        .map_err(AppError::from)
+    crate::dbkit::structure_sync::preview(
+        source.as_ref(),
+        &source_kind,
+        target.as_ref(),
+        &target_kind,
+        &request,
+    )
+    .await
+    .map_err(AppError::from)
 }
 
 /// 应用结构差异：按预览结果生成 ALTER，执行后读回校验。
@@ -1345,14 +1946,23 @@ pub async fn apply_structure_sync(
     require_writable_connection(&state, &request.target_connection)?;
     let source_kind = kind_of(&state, &request.source_connection)?;
     let target_kind = kind_of(&state, &request.target_connection)?;
-    if !crate::dbkit::sync::supported(&source_kind) || !crate::dbkit::sync::supported(&target_kind) {
-        return Err(AppError::new("结构同步仅支持 SQLite、MySQL/PostgreSQL 协议族等关系型数据源"));
+    if !crate::dbkit::sync::supported(&source_kind) || !crate::dbkit::sync::supported(&target_kind)
+    {
+        return Err(AppError::new(
+            "结构同步仅支持 SQLite、MySQL/PostgreSQL 协议族等关系型数据源",
+        ));
     }
     let source = scoped_db(&state, &request.source_connection, &request.source_schema).await?;
     let target = scoped_db(&state, &request.target_connection, &request.target_schema).await?;
-    crate::dbkit::structure_sync::apply(source.as_ref(), &source_kind, target.as_ref(), &target_kind, &request)
-        .await
-        .map_err(AppError::from)
+    crate::dbkit::structure_sync::apply(
+        source.as_ref(),
+        &source_kind,
+        target.as_ref(),
+        &target_kind,
+        &request,
+    )
+    .await
+    .map_err(AppError::from)
 }
 
 /// 预览图形化行写入计划；不执行任何写操作。
@@ -1372,19 +1982,60 @@ pub async fn preview_row_mutation(
     let db = scoped_db(&state, &id, &draft.schema).await?;
     let physical_key = self::physical_key(&id, &draft.schema, db.as_ref());
     let scoped_cfg = saved_config(&state, &id)?;
-    if scoped_cfg.read_only { return Err(AppError::coded("READ_ONLY_VIOLATION", "目标连接已变为只读，没有生成写入计划")); }
-    if execution_binding(&state, &scoped_cfg, window.label(), &draft.owner_id, &draft.schema)? != binding
-        || !state.connection_runtime.matches(&physical_key, &binding.fingerprint, &db) {
-        return Err(AppError::coded("MUTATION_CONTEXT_CHANGED", "当前实际物理连接与保存端点/凭据/权限绑定不一致，没有生成计划"));
+    if scoped_cfg.read_only {
+        return Err(AppError::coded(
+            "READ_ONLY_VIOLATION",
+            "目标连接已变为只读，没有生成写入计划",
+        ));
+    }
+    if execution_binding(
+        &state,
+        &scoped_cfg,
+        window.label(),
+        &draft.owner_id,
+        &draft.schema,
+    )? != binding
+        || !state
+            .connection_runtime
+            .matches(&physical_key, &binding.fingerprint, &db)
+    {
+        return Err(AppError::coded(
+            "MUTATION_CONTEXT_CHANGED",
+            "当前实际物理连接与保存端点/凭据/权限绑定不一致，没有生成计划",
+        ));
     }
     // Dispatch on the actual physical adapter, never an application kind label.
-    let plan = crate::dbkit::mutation::prepare_plan(db.as_ref(), &kind, &draft, window.label(), binding.fingerprint.clone())
-        .await.map_err(AppError::from)?;
+    let plan = crate::dbkit::mutation::prepare_plan(
+        db.as_ref(),
+        &kind,
+        &draft,
+        window.label(),
+        binding.fingerprint.clone(),
+    )
+    .await
+    .map_err(AppError::from)?;
     let final_cfg = saved_config(&state, &id)?;
-    if final_cfg.read_only { return Err(AppError::coded("READ_ONLY_VIOLATION", "读取元数据期间目标变为只读，没有生成计划")); }
-    if execution_binding(&state, &final_cfg, window.label(), &draft.owner_id, &draft.schema)? != binding
-        || !state.connection_runtime.matches(&physical_key, &binding.fingerprint, &db) {
-        return Err(AppError::coded("MUTATION_CONTEXT_CHANGED", "预览期间实际端点或物理连接已改变，没有生成计划"));
+    if final_cfg.read_only {
+        return Err(AppError::coded(
+            "READ_ONLY_VIOLATION",
+            "读取元数据期间目标变为只读，没有生成计划",
+        ));
+    }
+    if execution_binding(
+        &state,
+        &final_cfg,
+        window.label(),
+        &draft.owner_id,
+        &draft.schema,
+    )? != binding
+        || !state
+            .connection_runtime
+            .matches(&physical_key, &binding.fingerprint, &db)
+    {
+        return Err(AppError::coded(
+            "MUTATION_CONTEXT_CHANGED",
+            "预览期间实际端点或物理连接已改变，没有生成计划",
+        ));
     }
     let sql = plan.sql.clone();
     let binds = plan.binds.clone();
@@ -1392,8 +2043,15 @@ pub async fn preview_row_mutation(
     let revision = plan.base_revision.clone();
     let plan_id = state.mutations.put(plan).map_err(AppError::from)?;
     Ok(crate::dbkit::mutation::MutationPlan {
-        plan_id, sql, binds, base_revision: revision, expected_rows,
-        summary: format!("{} {} 的 1 行；冲突与读回失败均在事务内回滚", draft.kind, draft.table),
+        plan_id,
+        sql,
+        binds,
+        base_revision: revision,
+        expected_rows,
+        summary: format!(
+            "{} {} 的 1 行；冲突与读回失败均在事务内回滚",
+            draft.kind, draft.table
+        ),
     })
 }
 
@@ -1408,9 +2066,16 @@ pub async fn execute_row_mutation(
     execute_row_mutation_service(&state, window.label(), &plan_id, &owner_id).await
 }
 
-pub(crate) async fn execute_row_mutation_service(state: &AppState, principal: &str, plan_id: &str, owner_id: &str) -> CmdResult<crate::dbkit::mutation::MutationReceipt> {
+pub(crate) async fn execute_row_mutation_service(
+    state: &AppState,
+    principal: &str,
+    plan_id: &str,
+    owner_id: &str,
+) -> CmdResult<crate::dbkit::mutation::MutationReceipt> {
     let _activity_guard = state.activity.enter()?;
-    let plan = state.mutations.take(plan_id, principal, owner_id)
+    let plan = state
+        .mutations
+        .take(plan_id, principal, owner_id)
         .map_err(|e| AppError::coded("MUTATION_PLAN_REJECTED", e.to_string()))?;
     let id = plan.connection_id.clone();
     let _manual_guard = state.manual_transactions.ordinary(&[&id]).await?;
@@ -1418,24 +2083,51 @@ pub(crate) async fn execute_row_mutation_service(state: &AppState, principal: &s
     let cfg = saved_config(&state, &id)?;
     let binding = execution_binding(&state, &cfg, principal, owner_id, &plan.schema)?;
     if binding.fingerprint != plan.endpoint_fingerprint {
-        return Err(AppError::coded("MUTATION_CONTEXT_CHANGED", "计划绑定的端点/凭据/权限已变化，没有发送 DML"));
+        return Err(AppError::coded(
+            "MUTATION_CONTEXT_CHANGED",
+            "计划绑定的端点/凭据/权限已变化，没有发送 DML",
+        ));
     }
     let kind = cfg.kind.clone();
     let db = scoped_db(&state, &id, &plan.schema).await?;
     let physical_key = self::physical_key(&id, &plan.schema, db.as_ref());
     let scoped_cfg = saved_config(&state, &id)?;
-    if scoped_cfg.read_only { return Err(AppError::coded("READ_ONLY_VIOLATION", "目标连接已变为只读，没有发送 DML")); }
+    if scoped_cfg.read_only {
+        return Err(AppError::coded(
+            "READ_ONLY_VIOLATION",
+            "目标连接已变为只读，没有发送 DML",
+        ));
+    }
     if execution_binding(&state, &scoped_cfg, principal, owner_id, &plan.schema)? != binding
-        || !state.connection_runtime.matches(&physical_key, &binding.fingerprint, &db) {
-        return Err(AppError::coded("MUTATION_CONTEXT_CHANGED", "排队期间实际物理连接或保存端点已变化，没有发送 DML"));
+        || !state
+            .connection_runtime
+            .matches(&physical_key, &binding.fingerprint, &db)
+    {
+        return Err(AppError::coded(
+            "MUTATION_CONTEXT_CHANGED",
+            "排队期间实际物理连接或保存端点已变化，没有发送 DML",
+        ));
     }
     let _query_write = crate::dbkit::query_commands::pin_plan(&state, &plan, principal, owner_id)?;
-    crate::dbkit::mutation::validate_plan_context(db.as_ref(), &plan).await.map_err(AppError::from)?;
+    crate::dbkit::mutation::validate_plan_context(db.as_ref(), &plan)
+        .await
+        .map_err(AppError::from)?;
     let final_cfg = saved_config(&state, &id)?;
-    if final_cfg.read_only { return Err(AppError::coded("READ_ONLY_VIOLATION", "校验结构期间目标已变为只读，没有发送 DML")); }
+    if final_cfg.read_only {
+        return Err(AppError::coded(
+            "READ_ONLY_VIOLATION",
+            "校验结构期间目标已变为只读，没有发送 DML",
+        ));
+    }
     if execution_binding(&state, &final_cfg, principal, owner_id, &plan.schema)? != binding
-        || !state.connection_runtime.matches(&physical_key, &binding.fingerprint, &db) {
-        return Err(AppError::coded("MUTATION_CONTEXT_CHANGED", "校验期间实际端点或物理连接已变化，没有发送 DML"));
+        || !state
+            .connection_runtime
+            .matches(&physical_key, &binding.fingerprint, &db)
+    {
+        return Err(AppError::coded(
+            "MUTATION_CONTEXT_CHANGED",
+            "校验期间实际端点或物理连接已变化，没有发送 DML",
+        ));
     }
     let settings = state.store.settings();
     settings.validate_execution_settings()?;
@@ -1443,22 +2135,45 @@ pub(crate) async fn execute_row_mutation_service(state: &AppState, principal: &s
     // executes and drains the transaction. An abandoned IPC waiter cannot release them.
     let capture = plan.query_source.as_ref().and_then(|source| {
         let source_binding = crate::dbkit::execution::Binding {
-            principal: source.binding.principal.clone(), owner: source.binding.owner_id.clone(),
-            connection: source.binding.connection_id.clone(), fingerprint: source.binding.endpoint_fingerprint.clone(),
+            principal: source.binding.principal.clone(),
+            owner: source.binding.owner_id.clone(),
+            connection: source.binding.connection_id.clone(),
+            fingerprint: source.binding.endpoint_fingerprint.clone(),
             namespace: source.execution_namespace.clone(),
         };
-        state.executions.authorized(&source.binding.source_execution_id, &source_binding).ok()?.query_capture()
+        state
+            .executions
+            .authorized(&source.binding.source_execution_id, &source_binding)
+            .ok()?
+            .query_capture()
     });
     if plan.query_source.is_some() && capture.is_none() {
-        return Err(AppError::coded("QUERY_CONTEXT_CHANGED", "原查询证据已释放，没有发送 DML"));
+        return Err(AppError::coded(
+            "QUERY_CONTEXT_CHANGED",
+            "原查询证据已释放，没有发送 DML",
+        ));
     }
     let plan_id = plan_id.to_owned();
-    owned_tool_task(Box::pin(async move {
-        let result = crate::dbkit::mutation::execute_plan(db.as_ref(), &kind, &plan_id, &plan, final_cfg.read_only, settings.query_timeout_secs).await;
-        // Invalidate even when the original waiter was lost or commit acknowledgement is unknown.
-        if let Some(capture) = capture { capture.release(); }
-        result
-    }), (_activity_guard, _manual_guard, _query_write)).await
+    owned_tool_task(
+        Box::pin(async move {
+            let result = crate::dbkit::mutation::execute_plan(
+                db.as_ref(),
+                &kind,
+                &plan_id,
+                &plan,
+                final_cfg.read_only,
+                settings.query_timeout_secs,
+            )
+            .await;
+            // Invalidate even when the original waiter was lost or commit acknowledgement is unknown.
+            if let Some(capture) = capture {
+                capture.release();
+            }
+            result
+        }),
+        (_activity_guard, _manual_guard, _query_write),
+    )
+    .await
 }
 
 /// 保存表结构设计：后端编译方言 SQL、执行并读回比对。
@@ -1475,19 +2190,30 @@ pub async fn apply_table_design(
     require_writable_connection(&state, &id)?;
     let db = scoped_db(&state, &id, &design.schema).await?;
     let kind = kind_of(&state, &id)?;
-    crate::dbkit::table_workflows::require_table_design_dialect(&kind).map_err(|e| AppError::coded("TABLE_DESIGN_DIALECT_UNSUPPORTED", e.to_string()))?;
-    crate::dbkit::design::apply(db.as_ref(), &kind, &design).await.map_err(AppError::from)
+    crate::dbkit::table_workflows::require_table_design_dialect(&kind)
+        .map_err(|e| AppError::coded("TABLE_DESIGN_DIALECT_UNSUPPORTED", e.to_string()))?;
+    crate::dbkit::design::apply(db.as_ref(), &kind, &design)
+        .await
+        .map_err(AppError::from)
 }
 
 /// 连接保活：空闲时执行一次无副作用探测，返回健康状态（PL-27）。
 #[tauri::command]
-pub async fn check_connection_health(window: tauri::WebviewWindow, state: State<'_, AppState>, id: String, force: Option<bool>) -> CmdResult<crate::dbkit::connection_health::ConnectionHealthView> {
+pub async fn check_connection_health(
+    window: tauri::WebviewWindow,
+    state: State<'_, AppState>,
+    id: String,
+    force: Option<bool>,
+) -> CmdResult<crate::dbkit::connection_health::ConnectionHealthView> {
     let _ = force; // 用户探测也遵守已保存策略和间隔，不绕过关闭或禁用状态。
     crate::dbkit::runtime_commands::health(&state, &id, window.label(), "connection-health").await
 }
 
 #[tauri::command]
-pub fn get_connection_health(state: State<'_, AppState>, id: String) -> CmdResult<crate::dbkit::connection_health::ConnectionHealthView> {
+pub fn get_connection_health(
+    state: State<'_, AppState>,
+    id: String,
+) -> CmdResult<crate::dbkit::connection_health::ConnectionHealthView> {
     let _activity = state.activity.enter()?;
     let cfg = saved_config(&state, &id)?;
     let policy = crate::dbkit::db::runtime::keepalive_policy(&cfg)?;
@@ -1514,19 +2240,38 @@ pub async fn execute_ddl(
     let db = scoped_db(&state, &id, schema_name.as_deref().unwrap_or("")).await?;
     if let Some(view) = replace_view {
         if let db::Db::Sqlite(pool) = db.as_ref() {
-            return replace_sqlite_view(pool, schema_name.as_deref().unwrap_or("main"), &view, &sql).await;
+            return replace_sqlite_view(
+                pool,
+                schema_name.as_deref().unwrap_or("main"),
+                &view,
+                &sql,
+            )
+            .await;
         }
         return Err(AppError::new("原子视图重建仅用于原生 SQLite"));
     }
-    schema::exec_affected(db.as_ref(), &kind, &sql).await.map_err(AppError::from)
+    schema::exec_affected(db.as_ref(), &kind, &sql)
+        .await
+        .map_err(AppError::from)
 }
 
-async fn replace_sqlite_view(pool: &sqlx::SqlitePool, namespace: &str, view: &str, sql: &str) -> CmdResult<u64> {
-    if !["", "main"].contains(&namespace) { return Err(AppError::new("SQLite 视图设计仅支持 main 数据库")); }
+async fn replace_sqlite_view(
+    pool: &sqlx::SqlitePool,
+    namespace: &str,
+    view: &str,
+    sql: &str,
+) -> CmdResult<u64> {
+    if !["", "main"].contains(&namespace) {
+        return Err(AppError::new("SQLite 视图设计仅支持 main 数据库"));
+    }
     let quote = |name: &str| format!("\"{}\"", name.replace('"', "\"\""));
     let mut transaction = pool.begin().await?;
-    crate::dbkit::sql_history::query(&format!("DROP VIEW {}.{}", quote("main"), quote(view))).execute(&mut *transaction).await?;
-    let result = crate::dbkit::sql_history::query(sql).execute(&mut *transaction).await?;
+    crate::dbkit::sql_history::query(&format!("DROP VIEW {}.{}", quote("main"), quote(view)))
+        .execute(&mut *transaction)
+        .await?;
+    let result = crate::dbkit::sql_history::query(sql)
+        .execute(&mut *transaction)
+        .await?;
     transaction.commit().await?;
     Ok(result.rows_affected())
 }
@@ -1536,12 +2281,42 @@ mod object_browser_tests {
     use super::*;
     #[tokio::test]
     async fn sqlite_view_replacement_is_atomic_and_quoted() {
-        let pool = sqlx::sqlite::SqlitePoolOptions::new().max_connections(1).connect("sqlite::memory:").await.unwrap();
-        crate::dbkit::sql_history::query("CREATE VIEW \"v\"\"name\" AS SELECT 1 AS value").execute(&pool).await.unwrap();
-        assert!(replace_sqlite_view(&pool, "main", "v\"name", "CREATE VIEW invalid syntax").await.is_err());
-        assert_eq!(crate::dbkit::sql_history::query_scalar::<_, i64>("SELECT value FROM \"v\"\"name\"").fetch_one(&pool).await.unwrap(), 1);
-        replace_sqlite_view(&pool, "main", "v\"name", "CREATE VIEW \"v\"\"name\" AS SELECT 2 AS value").await.unwrap();
-        assert_eq!(crate::dbkit::sql_history::query_scalar::<_, i64>("SELECT value FROM \"v\"\"name\"").fetch_one(&pool).await.unwrap(), 2);
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        crate::dbkit::sql_history::query("CREATE VIEW \"v\"\"name\" AS SELECT 1 AS value")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert!(
+            replace_sqlite_view(&pool, "main", "v\"name", "CREATE VIEW invalid syntax")
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            crate::dbkit::sql_history::query_scalar::<_, i64>("SELECT value FROM \"v\"\"name\"")
+                .fetch_one(&pool)
+                .await
+                .unwrap(),
+            1
+        );
+        replace_sqlite_view(
+            &pool,
+            "main",
+            "v\"name",
+            "CREATE VIEW \"v\"\"name\" AS SELECT 2 AS value",
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            crate::dbkit::sql_history::query_scalar::<_, i64>("SELECT value FROM \"v\"\"name\"")
+                .fetch_one(&pool)
+                .await
+                .unwrap(),
+            2
+        );
     }
 }
 
@@ -1583,18 +2358,27 @@ pub fn clear_recent(state: State<'_, AppState>) -> CmdResult<Vec<RecentItem>> {
 // ---------------------------------------------------------------- 导入导出
 
 #[tauri::command]
-pub async fn run_import(
-    state: State<'_, AppState>,
-    opts: ImportOptions,
-) -> CmdResult<u64> {
+pub async fn run_import(state: State<'_, AppState>, opts: ImportOptions) -> CmdResult<u64> {
     let _activity_guard = state.activity.enter()?;
-    let _manual_guard = state.manual_transactions.ordinary(&[&opts.connection_id]).await?;
+    let _manual_guard = state
+        .manual_transactions
+        .ordinary(&[&opts.connection_id])
+        .await?;
     require_writable_connection(&state, &opts.connection_id)?;
-    if opts.format.eq_ignore_ascii_case("csv") { crate::dbkit::transfer::validate_delimiter(&opts.delimiter)?; }
+    if opts.format.eq_ignore_ascii_case("csv") {
+        crate::dbkit::transfer::validate_delimiter(&opts.delimiter)?;
+    }
     let id = opts.connection_id.clone();
     let kind = kind_of(&state, &id)?;
     let (_, db) = query_db(&state, &id, Some(&opts.schema)).await?;
-    validate_table_target(db.as_ref(), &kind, &opts.schema, &opts.table, opts.create_table).await?;
+    validate_table_target(
+        db.as_ref(),
+        &kind,
+        &opts.schema,
+        &opts.table,
+        opts.create_table,
+    )
+    .await?;
     match opts.format.to_ascii_lowercase().as_str() {
         "csv" => crate::dbkit::transfer::import_csv(db.as_ref(), kind, &opts)
             .await
@@ -1612,16 +2396,16 @@ pub async fn run_import(
 /// Archery 查询结果不代表全量，也不授予独立导出权限。
 fn require_export_capability(kind: &DbKind) -> CmdResult<()> {
     if kind.id() == "archery" {
-        return Err(AppError::coded("ARCHERY_EXPORT_UNSUPPORTED", "Archery 不支持表级或整库导出；请在查询页按平台下载权限导出结果"));
+        return Err(AppError::coded(
+            "ARCHERY_EXPORT_UNSUPPORTED",
+            "Archery 不支持表级或整库导出；请在查询页按平台下载权限导出结果",
+        ));
     }
     Ok(())
 }
 
 #[tauri::command]
-pub async fn run_export(
-    state: State<'_, AppState>,
-    opts: ExportOptions,
-) -> CmdResult<u64> {
+pub async fn run_export(state: State<'_, AppState>, opts: ExportOptions) -> CmdResult<u64> {
     let _activity_guard = state.activity.enter()?;
     crate::dbkit::transfer::validate_export(&opts)?;
     let id = opts.connection_id.clone();
@@ -1648,7 +2432,9 @@ pub async fn export_query_result(
     require_export_capability(&kind)?;
     crate::dbkit::transfer::validate_export(&opts)?;
     crate::dbkit::transfer::validate_names(&names)?;
-    if rows.iter().any(|r| r.len() != names.len()) { return Err(AppError::new("结果列数与数据行不一致")); }
+    if rows.iter().any(|r| r.len() != names.len()) {
+        return Err(AppError::new("结果列数与数据行不一致"));
+    }
     let conn = ensure_db(&state, &opts.connection_id).await?;
     protect_export_path(&state, &opts.file, conn.as_ref()).await?;
     match opts.format.to_ascii_lowercase().as_str() {
@@ -1700,12 +2486,25 @@ pub async fn fetch_query_rows(
     limit: u64,
 ) -> CmdResult<SpoolPage> {
     let _activity_guard = state.activity.enter()?;
-    let spool = crate::dbkit::query_spool::authorize(&spool_id, &connection_id, &owner_id, &namespace, window.label())?;
+    let spool = crate::dbkit::query_spool::authorize(
+        &spool_id,
+        &connection_id,
+        &owner_id,
+        &namespace,
+        window.label(),
+    )?;
     let set = spool.set(index)?;
     tokio::task::spawn_blocking(move || {
         let rows = set.fetch(offset, limit.clamp(1, 5_000))?;
-        Ok(SpoolPage { rows, total: set.total(), truncated: set.truncated(), message: set.stop_reason() })
-    }).await.map_err(|e| AppError::new(format!("读取结果任务意外结束：{e}")))?
+        Ok(SpoolPage {
+            rows,
+            total: set.total(),
+            truncated: set.truncated(),
+            message: set.stop_reason(),
+        })
+    })
+    .await
+    .map_err(|e| AppError::new(format!("读取结果任务意外结束：{e}")))?
 }
 
 /// 把一次执行的完整结果导出为文件；读的是执行时缓存的行，不会重跑用户 SQL。
@@ -1719,24 +2518,54 @@ pub async fn export_query_spooled(
     namespace: String,
     index: usize,
 ) -> CmdResult<u64> {
-    export_query_spooled_service(&state, opts, &spool_id, &owner_id, &namespace, index, window.label()).await
+    export_query_spooled_service(
+        &state,
+        opts,
+        &spool_id,
+        &owner_id,
+        &namespace,
+        index,
+        window.label(),
+    )
+    .await
 }
 
 pub(crate) async fn export_query_spooled_service(
-    state: &AppState, opts: ExportOptions, spool_id: &str, owner_id: &str,
-    namespace: &str, index: usize, principal: &str,
+    state: &AppState,
+    opts: ExportOptions,
+    spool_id: &str,
+    owner_id: &str,
+    namespace: &str,
+    index: usize,
+    principal: &str,
 ) -> CmdResult<u64> {
     let _activity_guard = state.activity.enter()?;
-    let kind = state.store.connections().into_iter().find(|c| c.id == opts.connection_id)
+    let kind = state
+        .store
+        .connections()
+        .into_iter()
+        .find(|c| c.id == opts.connection_id)
         .map(|c| c.kind)
         .ok_or_else(|| AppError::coded("CONNECTION_NOT_FOUND", "连接不存在"))?;
-    if kind.id() != "archery" { require_export_capability(&kind)?; }
+    if kind.id() != "archery" {
+        require_export_capability(&kind)?;
+    }
     crate::dbkit::transfer::validate_export(&opts)?;
-    let spool = crate::dbkit::query_spool::authorize(spool_id, &opts.connection_id, owner_id, namespace, principal)?;
+    let spool = crate::dbkit::query_spool::authorize(
+        spool_id,
+        &opts.connection_id,
+        owner_id,
+        namespace,
+        principal,
+    )?;
     if kind.id() == "archery" {
-        if !matches!(opts.format.as_str(), "csv" | "json") { return Err(AppError::new("查询结果仅支持CSV/JSON")); }
+        if !matches!(opts.format.as_str(), "csv" | "json") {
+            return Err(AppError::new("查询结果仅支持CSV/JSON"));
+        }
         let db = ensure_db(state, &opts.connection_id).await?;
-        let db::Db::Http(http) = db.as_ref() else { return Err(AppError::new("下载权限适配器不可用")); };
+        let db::Db::Http(http) = db.as_ref() else {
+            return Err(AppError::new("下载权限适配器不可用"));
+        };
         http.archery_require_query_download().await?;
     }
     let set = spool.set(index)?;
@@ -1756,12 +2585,22 @@ pub(crate) async fn export_query_spooled_service(
 /// 释放结果页不再使用的快照；重复释放无副作用。
 #[tauri::command]
 pub fn drop_query_spool(
-    window: tauri::WebviewWindow, state: State<'_, AppState>, spool_id: String,
-    connection_id: String, owner_id: String, namespace: String,
+    window: tauri::WebviewWindow,
+    state: State<'_, AppState>,
+    spool_id: String,
+    connection_id: String,
+    owner_id: String,
+    namespace: String,
 ) -> CmdResult<()> {
     let _activity_guard = state.activity.enter()?;
     if crate::dbkit::query_spool::exists(&spool_id) {
-        crate::dbkit::query_spool::authorize(&spool_id, &connection_id, &owner_id, &namespace, window.label())?;
+        crate::dbkit::query_spool::authorize(
+            &spool_id,
+            &connection_id,
+            &owner_id,
+            &namespace,
+            window.label(),
+        )?;
         crate::dbkit::query_spool::drop_spool(&spool_id);
     }
     Ok(())
@@ -1774,13 +2613,18 @@ pub async fn run_import_task(
     opts: crate::dbkit::transfer::ImportTaskOptions,
 ) -> CmdResult<u64> {
     let _activity_guard = state.activity.enter()?;
-    let _manual_guard = state.manual_transactions.ordinary(&[&opts.options.connection_id]).await?;
+    let _manual_guard = state
+        .manual_transactions
+        .ordinary(&[&opts.options.connection_id])
+        .await?;
     let o = &opts.options;
     require_writable_connection(&state, &o.connection_id)?;
     let kind = kind_of(&state, &o.connection_id)?;
     let (_, conn) = query_db(&state, &o.connection_id, Some(&o.schema)).await?;
     validate_table_target(conn.as_ref(), &kind, &o.schema, &o.table, o.create_table).await?;
-    crate::dbkit::transfer::run_import_task(conn.as_ref(), &kind, &opts).await.map_err(AppError::from)
+    crate::dbkit::transfer::run_import_task(conn.as_ref(), &kind, &opts)
+        .await
+        .map_err(AppError::from)
 }
 
 #[tauri::command]
@@ -1794,7 +2638,9 @@ pub async fn run_export_task(
     require_export_capability(&kind)?;
     let conn = scoped_db(&state, &o.connection_id, &o.schema).await?;
     protect_export_path(&state, &o.file, conn.as_ref()).await?;
-    crate::dbkit::transfer::run_export_task(conn.as_ref(), &kind, &opts).await.map_err(AppError::from)
+    crate::dbkit::transfer::run_export_task(conn.as_ref(), &kind, &opts)
+        .await
+        .map_err(AppError::from)
 }
 
 #[tauri::command]
@@ -1826,7 +2672,12 @@ where
         drop(_guards);
         let _ = send.send(result);
     });
-    receive.await.map_err(|_| AppError::coded("TOOL_EFFECTS_UNKNOWN", "工具执行任务失联；请保留任务证据并核对实际结果，禁止自动重放"))?
+    receive.await.map_err(|_| {
+        AppError::coded(
+            "TOOL_EFFECTS_UNKNOWN",
+            "工具执行任务失联；请保留任务证据并核对实际结果，禁止自动重放",
+        )
+    })?
 }
 
 #[tauri::command]
@@ -1834,24 +2685,50 @@ pub async fn run_sync(
     state: State<'_, AppState>,
     opts: crate::dbkit::sync::SyncOptions,
 ) -> CmdResult<crate::dbkit::sync::SyncReport> {
-    if opts.delete_missing { return Err(AppError::coded("SYNC_DELETE_REVIEW_REQUIRED", "删除目标多余行需要完整范围与已确认的预览；未访问数据库")); }
+    if opts.delete_missing {
+        return Err(AppError::coded(
+            "SYNC_DELETE_REVIEW_REQUIRED",
+            "删除目标多余行需要完整范围与已确认的预览；未访问数据库",
+        ));
+    }
     let activity_guard = state.activity.enter()?;
-    let manual_guard = state.manual_transactions.ordinary(&[&opts.source_connection, &opts.target_connection]).await?;
+    let manual_guard = state
+        .manual_transactions
+        .ordinary(&[&opts.source_connection, &opts.target_connection])
+        .await?;
     require_writable_connection(&state, &opts.target_connection)?;
     let source_kind = kind_of(&state, &opts.source_connection)?;
     let target_kind = kind_of(&state, &opts.target_connection)?;
-    if !crate::dbkit::sync::supported(&source_kind) || !crate::dbkit::sync::supported(&target_kind) {
+    if !crate::dbkit::sync::supported(&source_kind) || !crate::dbkit::sync::supported(&target_kind)
+    {
         return Err(AppError::new("同步支持 SQLite、MySQL/PostgreSQL 协议族、SQL Server、ClickHouse 与 ODBC 关系型数据源；Redis、Elasticsearch、Kafka 等非关系型不支持"));
     }
     crate::dbkit::transfer::validate_names(&[opts.source_table.clone()])?;
     crate::dbkit::transfer::validate_where(opts.where_clause.as_deref())?;
     let source = scoped_db(&state, &opts.source_connection, &opts.source_schema).await?;
     let target = scoped_db(&state, &opts.target_connection, &opts.target_schema).await?;
-    validate_table_target(target.as_ref(), &target_kind, &opts.target_schema, &opts.target_table,
-        opts.create_target && opts.mode != "data").await?;
-    owned_tool_task(Box::pin(async move {
-        crate::dbkit::sync::synchronize(source.as_ref(), &source_kind, target.as_ref(), &target_kind, &opts).await
-    }), (activity_guard, manual_guard)).await
+    validate_table_target(
+        target.as_ref(),
+        &target_kind,
+        &opts.target_schema,
+        &opts.target_table,
+        opts.create_target && opts.mode != "data",
+    )
+    .await?;
+    owned_tool_task(
+        Box::pin(async move {
+            crate::dbkit::sync::synchronize(
+                source.as_ref(),
+                &source_kind,
+                target.as_ref(),
+                &target_kind,
+                &opts,
+            )
+            .await
+        }),
+        (activity_guard, manual_guard),
+    )
+    .await
 }
 
 /// 比较源表与目标表的差异（行数/结构/按主键的缺失、多出与内容差异）。只读，不修改数据。
@@ -1864,23 +2741,56 @@ pub async fn sync_diff(
 ) -> CmdResult<crate::dbkit::sync::SyncDiffReport> {
     let _activity_guard = state.activity.enter()?;
     if memory.is_some() && bounded.unwrap_or(false) {
-        return Err(AppError::new("MEMORY_BUDGET_INVALID: memory与bounded=true互斥，请仅选择一种比较策略"));
+        return Err(AppError::new(
+            "MEMORY_BUDGET_INVALID: memory与bounded=true互斥，请仅选择一种比较策略",
+        ));
     }
     let source_kind = kind_of(&state, &req.source_connection)?;
     let target_kind = kind_of(&state, &req.target_connection)?;
-    if !crate::dbkit::sync::supported(&source_kind) || !crate::dbkit::sync::supported(&target_kind) {
-        return Err(AppError::new("差异比较仅支持 SQLite、MySQL/MariaDB 与 PostgreSQL 协议数据库"));
+    if !crate::dbkit::sync::supported(&source_kind) || !crate::dbkit::sync::supported(&target_kind)
+    {
+        return Err(AppError::new(
+            "差异比较仅支持 SQLite、MySQL/MariaDB 与 PostgreSQL 协议数据库",
+        ));
     }
     let source = scoped_db(&state, &req.source_connection, &req.source_schema).await?;
     let target = scoped_db(&state, &req.target_connection, &req.target_schema).await?;
     if let Some(memory) = memory {
-        owned_tool_task(Box::pin(async move {
-            crate::dbkit::sync::diff_with_memory(source.as_ref(), &source_kind, target.as_ref(), &target_kind, &req, &memory).await
-        }), _activity_guard).await
+        owned_tool_task(
+            Box::pin(async move {
+                crate::dbkit::sync::diff_with_memory(
+                    source.as_ref(),
+                    &source_kind,
+                    target.as_ref(),
+                    &target_kind,
+                    &req,
+                    &memory,
+                )
+                .await
+            }),
+            _activity_guard,
+        )
+        .await
     } else if bounded.unwrap_or(false) {
-        crate::dbkit::sync::diff_bounded(source.as_ref(), &source_kind, target.as_ref(), &target_kind, &req).await.map_err(AppError::from)
+        crate::dbkit::sync::diff_bounded(
+            source.as_ref(),
+            &source_kind,
+            target.as_ref(),
+            &target_kind,
+            &req,
+        )
+        .await
+        .map_err(AppError::from)
     } else {
-        crate::dbkit::sync::diff(source.as_ref(), &source_kind, target.as_ref(), &target_kind, &req).await.map_err(AppError::from)
+        crate::dbkit::sync::diff(
+            source.as_ref(),
+            &source_kind,
+            target.as_ref(),
+            &target_kind,
+            &req,
+        )
+        .await
+        .map_err(AppError::from)
     }
 }
 
@@ -1901,11 +2811,15 @@ pub async fn run_sync_database(
     req: crate::dbkit::sync::DbSyncRequest,
 ) -> CmdResult<Vec<crate::dbkit::sync::SyncTableReport>> {
     let activity_guard = state.activity.enter()?;
-    let manual_guard = state.manual_transactions.ordinary(&[&req.source_connection, &req.target_connection]).await?;
+    let manual_guard = state
+        .manual_transactions
+        .ordinary(&[&req.source_connection, &req.target_connection])
+        .await?;
     require_writable_connection(&state, &req.target_connection)?;
     let source_kind = kind_of(&state, &req.source_connection)?;
     let target_kind = kind_of(&state, &req.target_connection)?;
-    if !crate::dbkit::sync::supported(&source_kind) || !crate::dbkit::sync::supported(&target_kind) {
+    if !crate::dbkit::sync::supported(&source_kind) || !crate::dbkit::sync::supported(&target_kind)
+    {
         return Err(AppError::new("同步支持 SQLite、MySQL/PostgreSQL 协议族、SQL Server、ClickHouse 与 ODBC 关系型数据源；Redis、Elasticsearch、Kafka 等非关系型不支持"));
     }
     if req.tables.is_empty() {
@@ -1915,12 +2829,26 @@ pub async fn run_sync_database(
     let source = scoped_db(&state, &req.source_connection, &req.source_schema).await?;
     let target = scoped_db(&state, &req.target_connection, &req.target_schema).await?;
     let work_request = req.clone();
-    let result = owned_tool_task(Box::pin(async move {
-        crate::dbkit::sync::synchronize_database(source.as_ref(), &source_kind, target.as_ref(), &target_kind, &work_request).await
-    }), (activity_guard, manual_guard)).await;
+    let result = owned_tool_task(
+        Box::pin(async move {
+            crate::dbkit::sync::synchronize_database(
+                source.as_ref(),
+                &source_kind,
+                target.as_ref(),
+                &target_kind,
+                &work_request,
+            )
+            .await
+        }),
+        (activity_guard, manual_guard),
+    )
+    .await;
     match &result {
         Ok(reports) => {
-            let ok = reports.iter().filter(|r| r.error.is_none() && !r.skipped).count();
+            let ok = reports
+                .iter()
+                .filter(|r| r.error.is_none() && !r.skipped)
+                .count();
             let skipped = reports.iter().filter(|r| r.skipped).count();
             let failed = reports.iter().filter(|r| r.error.is_some()).count();
             storage::log_line("data-sync", &format!(
@@ -1948,8 +2876,15 @@ pub async fn sync_type_mapping(
     crate::dbkit::transfer::validate_names(&[source_table.clone()])?;
     let source = scoped_db(&state, &source_connection, &source_schema).await?;
     ensure_db(&state, &target_connection).await?;
-    crate::dbkit::sync::type_mapping(source.as_ref(), &source_kind, &source_schema, &source_table, &target_kind)
-        .await.map_err(AppError::from)
+    crate::dbkit::sync::type_mapping(
+        source.as_ref(),
+        &source_kind,
+        &source_schema,
+        &source_table,
+        &target_kind,
+    )
+    .await
+    .map_err(AppError::from)
 }
 
 /// 预览 CSV 文件（导入向导第一步）。
@@ -1966,12 +2901,12 @@ pub fn preview_csv(
 
 /// 数据传输。
 #[tauri::command]
-pub async fn run_transfer(
-    state: State<'_, AppState>,
-    opts: TransferOptions,
-) -> CmdResult<u64> {
+pub async fn run_transfer(state: State<'_, AppState>, opts: TransferOptions) -> CmdResult<u64> {
     let _activity_guard = state.activity.enter()?;
-    let _manual_guard = state.manual_transactions.ordinary(&[&opts.source_connection, &opts.target_connection]).await?;
+    let _manual_guard = state
+        .manual_transactions
+        .ordinary(&[&opts.source_connection, &opts.target_connection])
+        .await?;
     let source_id = opts.source_connection.clone();
     let target_id = opts.target_connection.clone();
     let source_kind = kind_of(&state, &source_id)?;
@@ -1980,10 +2915,23 @@ pub async fn run_transfer(
     crate::dbkit::transfer::validate_where(opts.where_clause.as_deref())?;
     let source = scoped_db(&state, &source_id, &opts.source_schema).await?;
     let target = scoped_db(&state, &target_id, &opts.target_schema).await?;
-    validate_table_target(target.as_ref(), &target_kind, &opts.target_schema, &opts.target_table, opts.create_target).await?;
-    crate::dbkit::transfer::transfer(source.as_ref(), &source_kind, target.as_ref(), &target_kind, &opts)
-        .await
-        .map_err(AppError::from)
+    validate_table_target(
+        target.as_ref(),
+        &target_kind,
+        &opts.target_schema,
+        &opts.target_table,
+        opts.create_target,
+    )
+    .await?;
+    crate::dbkit::transfer::transfer(
+        source.as_ref(),
+        &source_kind,
+        target.as_ref(),
+        &target_kind,
+        &opts,
+    )
+    .await
+    .map_err(AppError::from)
 }
 
 /// SQL 转储。
@@ -2012,7 +2960,10 @@ pub fn list_backups(connection_id: String, schema_name: String) -> CmdResult<Vec
             if !p.is_file() {
                 continue;
             }
-            let name = p.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+            let name = p
+                .file_name()
+                .map(|s| s.to_string_lossy().to_string())
+                .unwrap_or_default();
             if !name.to_ascii_lowercase().ends_with(".sql") {
                 continue;
             }
@@ -2020,7 +2971,11 @@ pub fn list_backups(connection_id: String, schema_name: String) -> CmdResult<Vec
             let modified = meta
                 .modified()
                 .ok()
-                .map(|t| chrono::DateTime::<chrono::Local>::from(t).format("%Y-%m-%d %H:%M:%S").to_string())
+                .map(|t| {
+                    chrono::DateTime::<chrono::Local>::from(t)
+                        .format("%Y-%m-%d %H:%M:%S")
+                        .to_string()
+                })
                 .unwrap_or_default();
             // 注释写在文件头 "-- 注释     : xxx"；只读取有界前缀，绝不为前 12 行加载整个备份。
             let comment = storage::read_backup_comment(&p).unwrap_or_default();
@@ -2054,14 +3009,22 @@ fn backup_saved_path(file: &std::path::Path) -> String {
 
 /// 创建整库备份（转储为 SQL 文件），返回行数、字节数、实际路径与跳过警告。
 #[tauri::command]
-pub async fn create_backup(state: State<'_, AppState>, opts: BackupOptions) -> CmdResult<crate::dbkit::models::BackupResult> {
+pub async fn create_backup(
+    state: State<'_, AppState>,
+    opts: BackupOptions,
+) -> CmdResult<crate::dbkit::models::BackupResult> {
     let _activity_guard = state.activity.enter()?;
     let id = opts.connection_id.clone();
     let kind = kind_of(&state, &id)?;
     let db = scoped_db(&state, &id, &opts.schema).await?;
     let dir = storage::backup_dir(&id, &opts.schema);
     // 自定义文件名（可含合法文件名字符，不含扩展名时补 .sql）；否则按时间戳命名。
-    let file = match opts.file_name.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+    let file = match opts
+        .file_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         Some(name) => {
             let safe = name.trim_end_matches(".sql").trim_end_matches('.');
             if safe.is_empty() || safe.contains(['/', '\\', ':', '*', '?', '"', '<', '>', '|']) {
@@ -2095,7 +3058,9 @@ pub async fn create_backup(state: State<'_, AppState>, opts: BackupOptions) -> C
             "备份 {}@{} → {}（{} 行，{} 字节）",
             opts.schema,
             id,
-            file.file_name().map(|s| s.to_string_lossy()).unwrap_or_default(),
+            file.file_name()
+                .map(|s| s.to_string_lossy())
+                .unwrap_or_default(),
             report.rows,
             report.bytes
         ),
@@ -2173,7 +3138,11 @@ pub async fn rename_backup(
         .map(|s| s.to_string_lossy().to_string())
         .unwrap_or_else(|| file.clone());
     let old_path = dir.join(&old_name);
-    let safe = new_name.trim().trim_end_matches(".sql").trim_end_matches('.').to_string();
+    let safe = new_name
+        .trim()
+        .trim_end_matches(".sql")
+        .trim_end_matches('.')
+        .to_string();
     if safe.is_empty() || safe.contains(['/', '\\', ':', '*', '?', '"', '<', '>', '|']) {
         return Err(AppError::new("备份文件名包含非法字符或为空"));
     }
@@ -2201,7 +3170,10 @@ pub async fn restore_backup_detailed(
     task_id: Option<String>,
 ) -> CmdResult<crate::dbkit::transfer::RestoreReport> {
     let _activity_guard = state.activity.enter()?;
-    let _manual_guard = state.manual_transactions.ordinary(&[&connection_id]).await?;
+    let _manual_guard = state
+        .manual_transactions
+        .ordinary(&[&connection_id])
+        .await?;
     // 只允许备份目录内的文件名，防路径穿越
     if file.contains('/') || file.contains('\\') || file.contains("..") {
         return Err(AppError::new("非法的备份文件名"));
@@ -2211,10 +3183,17 @@ pub async fn restore_backup_detailed(
     require_writable_connection(&state, &connection_id)?;
     let (_, db) = query_db(&state, &connection_id, Some(&schema_name)).await?;
     let report = if let Some(task_id) = task_id.as_deref() {
-        crate::dbkit::transfer::restore_sql_file_task(db.as_ref(), &path.to_string_lossy(), task_id).await
+        crate::dbkit::transfer::restore_sql_file_task(db.as_ref(), &path.to_string_lossy(), task_id)
+            .await
     } else {
-        crate::dbkit::transfer::restore_sql_file_detailed(db.as_ref(), &kind, &path.to_string_lossy()).await
-    }.map_err(AppError::from)?;
+        crate::dbkit::transfer::restore_sql_file_detailed(
+            db.as_ref(),
+            &kind,
+            &path.to_string_lossy(),
+        )
+        .await
+    }
+    .map_err(AppError::from)?;
     storage::log_line(
         "backup",
         &format!(
@@ -2234,7 +3213,10 @@ pub async fn restore_backup(
     file: String,
 ) -> CmdResult<u64> {
     let _activity_guard = state.activity.enter()?;
-    let _manual_guard = state.manual_transactions.ordinary(&[&connection_id]).await?;
+    let _manual_guard = state
+        .manual_transactions
+        .ordinary(&[&connection_id])
+        .await?;
     // 只允许备份目录内的文件名，防路径穿越
     if file.contains('/') || file.contains('\\') || file.contains("..") {
         return Err(AppError::new("非法的备份文件名"));
@@ -2243,10 +3225,17 @@ pub async fn restore_backup(
     let kind = kind_of(&state, &connection_id)?;
     require_writable_connection(&state, &connection_id)?;
     let (_, db) = query_db(&state, &connection_id, Some(&schema_name)).await?;
-    let count = crate::dbkit::transfer::restore_sql_file(db.as_ref(), &kind, &path.to_string_lossy())
-        .await
-        .map_err(AppError::from)?;
-    storage::log_line("backup", &format!("还原 {}@{} ← {}（{} 条语句）", schema_name, connection_id, file, count));
+    let count =
+        crate::dbkit::transfer::restore_sql_file(db.as_ref(), &kind, &path.to_string_lossy())
+            .await
+            .map_err(AppError::from)?;
+    storage::log_line(
+        "backup",
+        &format!(
+            "还原 {}@{} ← {}（{} 条语句）",
+            schema_name, connection_id, file, count
+        ),
+    );
     Ok(count)
 }
 
@@ -2315,7 +3304,11 @@ pub fn open_path_in_explorer(path: String) -> CmdResult<()> {
         let prog: &str = "open";
         #[cfg(all(unix, not(target_os = "macos")))]
         let prog: &str = "xdg-open";
-        let dir = if target.is_dir() { target } else { target.parent().map(|p| p.to_path_buf()).unwrap_or(target) };
+        let dir = if target.is_dir() {
+            target
+        } else {
+            target.parent().map(|p| p.to_path_buf()).unwrap_or(target)
+        };
         std::process::Command::new(prog)
             .arg(&dir)
             .spawn()
@@ -2327,10 +3320,7 @@ pub fn open_path_in_explorer(path: String) -> CmdResult<()> {
 // ---------------------------------------------------------------- 服务器信息
 
 #[tauri::command]
-pub async fn server_info(
-    state: State<'_, AppState>,
-    id: String,
-) -> CmdResult<ServerInfo> {
+pub async fn server_info(state: State<'_, AppState>, id: String) -> CmdResult<ServerInfo> {
     let _activity_guard = state.activity.enter()?;
     let kind = kind_of(&state, &id)?;
     let conns = state.store.connections();
@@ -2351,7 +3341,10 @@ pub async fn server_info(
     };
     match db.as_ref() {
         db::Db::Sqlite(pool) => {
-            if let Ok(row) = crate::dbkit::sql_history::query("SELECT sqlite_version() AS v").fetch_one(pool).await {
+            if let Ok(row) = crate::dbkit::sql_history::query("SELECT sqlite_version() AS v")
+                .fetch_one(pool)
+                .await
+            {
                 let cols = row.columns();
                 if let Some(i) = cols.iter().position(|c| c.name() == "v") {
                     info.version = crate::dbkit::values::sqlite_row_values(&row, cols.len())
@@ -2396,7 +3389,10 @@ pub async fn server_info(
             }
         }
         db::Db::Postgres(pool) => {
-            if let Ok(row) = crate::dbkit::sql_history::query("SELECT version() AS v").fetch_one(pool).await {
+            if let Ok(row) = crate::dbkit::sql_history::query("SELECT version() AS v")
+                .fetch_one(pool)
+                .await
+            {
                 let cols = row.columns();
                 if let Some(i) = cols.iter().position(|c| c.name() == "v") {
                     info.version = crate::dbkit::values::pg_row_values(&row, cols.len())
@@ -2406,7 +3402,10 @@ pub async fn server_info(
                         .unwrap_or_default();
                 }
             }
-            if let Ok(row) = crate::dbkit::sql_history::query("SHOW server_encoding").fetch_one(pool).await {
+            if let Ok(row) = crate::dbkit::sql_history::query("SHOW server_encoding")
+                .fetch_one(pool)
+                .await
+            {
                 let cols = row.columns();
                 if let Some(i) = cols.iter().position(|c| c.name() == "server_encoding") {
                     info.charset = crate::dbkit::values::pg_row_values(&row, cols.len())
@@ -2416,7 +3415,10 @@ pub async fn server_info(
                         .unwrap_or_default();
                 }
             }
-            if let Ok(row) = crate::dbkit::sql_history::query("SHOW server_version").fetch_one(pool).await {
+            if let Ok(row) = crate::dbkit::sql_history::query("SHOW server_version")
+                .fetch_one(pool)
+                .await
+            {
                 let cols = row.columns();
                 if let Some(i) = cols.iter().position(|c| c.name() == "server_version") {
                     if let Some(v) = crate::dbkit::values::pg_row_values(&row, cols.len())
@@ -2430,7 +3432,7 @@ pub async fn server_info(
             }
         }
         _ => return Err(AppError::new("不支持的连接类型")),
-}
+    }
     Ok(info)
 }
 
@@ -2447,7 +3449,9 @@ pub async fn list_db_users(state: State<'_, AppState>, id: String) -> CmdResult<
     let crate::dbkit::db::Db::Mysql(pool) = db.as_ref() else {
         return Ok(Vec::new());
     };
-    crate::dbkit::db_users::read_user_list(pool).await.map_err(AppError::from)
+    crate::dbkit::db_users::read_user_list(pool)
+        .await
+        .map_err(AppError::from)
 }
 
 // ---------------------------------------------------------------- 用户管理（MySQL 协议族）
@@ -2477,7 +3481,11 @@ pub async fn create_db_user(
         return Err(AppError::new("用户名不能为空"));
     }
     let db = ensure_db(&state, &id).await?;
-    let host = if host.trim().is_empty() { "%" } else { host.trim() };
+    let host = if host.trim().is_empty() {
+        "%"
+    } else {
+        host.trim()
+    };
     let sql = format!(
         "CREATE USER {}@{} IDENTIFIED BY {}",
         quote_user(user.trim()),
@@ -2580,14 +3588,17 @@ pub async fn get_routine_definition(
     let db = ensure_db(&state, &id).await?;
     match db.as_ref() {
         db::Db::Mysql(pool) => {
-            let routine = crate::dbkit::mysql_routines::RoutineKind::parse(&routine_type).map_err(AppError::from)?;
-            crate::dbkit::mysql_routines::definition(pool, &kind, &schema_name, &name, routine).await.map_err(AppError::from)
+            let routine = crate::dbkit::mysql_routines::RoutineKind::parse(&routine_type)
+                .map_err(AppError::from)?;
+            crate::dbkit::mysql_routines::definition(pool, &kind, &schema_name, &name, routine)
+                .await
+                .map_err(AppError::from)
         }
         db::Db::Postgres(pool) => {
             pg_routine_definition(pool, &schema_name, &name, &routine_type).await
         }
         db::Db::Sqlite(_) => Err(AppError::new("SQLite 不支持存储过程 / 函数")),
-            _ => Err(AppError::new("不支持的连接类型")),
+        _ => Err(AppError::new("不支持的连接类型")),
     }
 }
 
@@ -2610,7 +3621,7 @@ async fn pg_routine_definition(
          FROM pg_catalog.pg_proc p \
          JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace \
          WHERE n.nspname = $1 AND p.proname = $2 AND p.prokind::text = $3 \
-         ORDER BY pg_catalog.pg_get_function_identity_arguments(p.oid), p.oid"
+         ORDER BY pg_catalog.pg_get_function_identity_arguments(p.oid), p.oid",
     )
     .bind(schema_name)
     .bind(name)
@@ -2625,10 +3636,18 @@ async fn pg_routine_definition(
     }
     // pg_get_functiondef omits the outer statement terminator on some server
     // versions. Each overload needs one before the next CREATE can be parsed.
-    Ok(definitions.into_iter().map(|ddl| {
-        let ddl = ddl.trim_end();
-        if ddl.ends_with(';') { ddl.to_string() } else { format!("{};", ddl) }
-    }).collect::<Vec<_>>().join("\n\n"))
+    Ok(definitions
+        .into_iter()
+        .map(|ddl| {
+            let ddl = ddl.trim_end();
+            if ddl.ends_with(';') {
+                ddl.to_string()
+            } else {
+                format!("{};", ddl)
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n\n"))
 }
 
 /// 读取单个例程的完整身份与当前定义（供安全编辑使用）。
@@ -2675,7 +3694,9 @@ pub async fn apply_routine_replacement(
     let schema = draft.object.schema.clone();
     let db = scoped_db(&state, &id, &schema).await?;
     let kind = kind_of(&state, &id)?;
-    crate::dbkit::routine_design::apply(db.as_ref(), &kind, &draft).await.map_err(AppError::from)
+    crate::dbkit::routine_design::apply(db.as_ref(), &kind, &draft)
+        .await
+        .map_err(AppError::from)
 }
 
 // ---------------------------------------------------------------- 表信息 / DDL
@@ -2725,7 +3746,12 @@ pub fn save_job(job: ScheduleJob) -> CmdResult<Vec<ScheduleJob>> {
     let mut job = job;
     if let Some(at) = job.daily_at.as_mut() {
         let trimmed = at.trim().to_string();
-        if !valid_daily_at(&trimmed) { return Err(AppError::coded("JOB_SCHEDULE_INVALID", "每天执行时刻必须是 24 小时制 HH:MM")); }
+        if !valid_daily_at(&trimmed) {
+            return Err(AppError::coded(
+                "JOB_SCHEDULE_INVALID",
+                "每天执行时刻必须是 24 小时制 HH:MM",
+            ));
+        }
         *at = trimmed;
         job.interval_secs = 0;
     }
@@ -2741,8 +3767,12 @@ pub fn save_job(job: ScheduleJob) -> CmdResult<Vec<ScheduleJob>> {
 }
 
 fn valid_daily_at(at: &str) -> bool {
-    let Some((h, m)) = at.split_once(':') else { return false };
-    if h.len() > 2 || m.len() != 2 { return false; }
+    let Some((h, m)) = at.split_once(':') else {
+        return false;
+    };
+    if h.len() > 2 || m.len() != 2 {
+        return false;
+    }
     matches!((h.parse::<u32>(), m.parse::<u32>()), (Ok(h), Ok(m)) if h < 24 && m < 60)
 }
 
@@ -2791,8 +3821,7 @@ pub fn record_job_history(
     });
     // 任务型执行（备份 / 导出 / 导入 / 数据同步 / 数据生成 / 数据字典）
     // 与后端 SQL 任务一样回写列表的上次运行 / 状态列。
-    let mut jobs: Vec<ScheduleJob> =
-        storage::read_json(&storage::jobs_path()).unwrap_or_default();
+    let mut jobs: Vec<ScheduleJob> = storage::read_json(&storage::jobs_path()).unwrap_or_default();
     if let Some(slot) = jobs.iter_mut().find(|j| j.id == job_id) {
         slot.last_run = Some(started);
         slot.last_status = Some(if ok { "成功".into() } else { "失败".into() });
@@ -2818,9 +3847,16 @@ pub async fn run_job_now(
     // 确保连接可用（未打开则先打开）
     let result = (|| async {
         let mut request = crate::dbkit::execution_contracts::ExecutionRequest {
-            execution_id: uuid::Uuid::new_v4().to_string(), connection_id: job.connection_id.clone(), namespace: job.database.clone(),
-            owner_id: format!("job:{}", job.id), sql: job.sql.clone(), transaction_owner: None, timeout_ms: None, origin: Some("job".into()),
-            execution_grant: None, cancel_before_send: false,
+            execution_id: uuid::Uuid::new_v4().to_string(),
+            connection_id: job.connection_id.clone(),
+            namespace: job.database.clone(),
+            owner_id: format!("job:{}", job.id),
+            sql: job.sql.clone(),
+            transaction_owner: None,
+            timeout_ms: None,
+            origin: Some("job".into()),
+            execution_grant: None,
+            cancel_before_send: false,
         };
         grant_execution_request(&state, &mut request, window.label())?;
         legacy_outcome(execute_sql_service(&state, request, window.label()).await?)
@@ -2849,7 +3885,15 @@ pub async fn run_job_now(
             } else {
                 format!("{}；{}", sets_info, msgs.join("；"))
             };
-            (true, if detail.is_empty() { "执行成功".into() } else { detail }, msgs)
+            (
+                true,
+                if detail.is_empty() {
+                    "执行成功".into()
+                } else {
+                    detail
+                },
+                msgs,
+            )
         }
         Err(e) => (false, format!("{:#}", e), Vec::new()),
     };
@@ -2869,7 +3913,15 @@ pub async fn run_job_now(
         ok,
         detail: detail.clone(),
     });
-    storage::log_line("schedule", &format!("任务「{}」{}（{} ms）", job.name, if ok { "执行成功" } else { "执行失败" }, elapsed));
+    storage::log_line(
+        "schedule",
+        &format!(
+            "任务「{}」{}（{} ms）",
+            job.name,
+            if ok { "执行成功" } else { "执行失败" },
+            elapsed
+        ),
+    );
     Ok((elapsed, detail))
 }
 
@@ -2899,75 +3951,116 @@ pub(crate) async fn load_completion_data(
 ) -> CmdResult<serde_json::Value> {
     let __sql_history_context = crate::dbkit::sql_history::db_context(db);
     crate::dbkit::sql_history::scope(__sql_history_context, async {
-    use futures::StreamExt;
+        use futures::StreamExt;
 
-    if kind.id() == "archery" {
-        if let db::Db::Http(http) = db {
-            if let Some(data) = http.archery_completion_data(schema_name).await? {
-                return Ok(data);
-            }
-        }
-    }
-    let tables = schema::list_tables(db, kind.clone(), schema_name).await?;
-    // 保留 __tables__ 包含全部可查询对象的旧协议，另提供视图类型。
-    let names: Vec<String> = tables.iter().map(|(name, _)| name.clone()).collect();
-    let views: Vec<String> = tables.iter().filter(|(_, ty)| matches!(ty, ObjectType::View))
-        .map(|(name, _)| name.clone()).collect();
-    let mut out = serde_json::Map::new();
-    let mut relations = serde_json::Map::new();
-    let mut column_meta = serde_json::Map::new();
-    let jobs: Vec<_> = tables.into_iter().map(|(name, ty): (String, ObjectType)| {
-        let kind = kind.clone();
-        async move {
-            let result = schema::table_schema(db, kind, schema_name, &name).await;
-            (name, ty, result)
-        }
-    }).collect();
-    let fields = futures::stream::iter(jobs).buffer_unordered(4).collect::<Vec<_>>().await;
-    for (name, ty, result) in fields {
-        let class = if matches!(ty, ObjectType::View) { "view" } else { "table" };
-        match result {
-            Ok(info) => {
-                out.insert(name.clone(), serde_json::json!(
-                    info.columns.iter().map(|c| c.name.clone()).collect::<Vec<_>>()));
-                let mut columns = serde_json::Map::new();
-                for column in &info.columns {
-                    columns.insert(column.name.clone(), serde_json::json!({
-                        "type": column.data_type,
-                        "comment": column.comment,
-                    }));
+        if kind.id() == "archery" {
+            if let db::Db::Http(http) = db {
+                if let Some(data) = http.archery_completion_data(schema_name).await? {
+                    return Ok(data);
                 }
-                column_meta.insert(name.clone(), serde_json::Value::Object(columns));
-                relations.insert(name, serde_json::json!({
-                    "kind": class,
-                    "comment": info.comment,
-                    "columns_known": true,
-                }));
-            }
-            Err(error) => {
-                // 一张表无权限时仍提示其它表；该表的列标记为未读取，
-                // 前端保留表候选但不假装“没有备注”。
-                relations.insert(name.clone(), serde_json::json!({
-                    "kind": class,
-                    "comment": null,
-                    "columns_known": false,
-                }));
-                storage::log_line("completion", &format!("读取 {}.{} 字段失败：{}", schema_name, name, error));
             }
         }
-    }
-    out.insert("__tables__".into(), serde_json::json!(names));
-    out.insert("__views__".into(), serde_json::json!(views));
-    out.insert("__schemas__".into(), serde_json::json!(if schema_name.is_empty() { vec![] } else { vec![schema_name.to_string()] }));
-    out.insert("__meta__".into(), serde_json::json!({
-        "version": 2,
-        "schema": schema_name,
-        "relations": relations,
-        "columns": column_meta,
-    }));
-    Ok(serde_json::Value::Object(out))
-
-    }).await
+        let tables = schema::list_tables(db, kind.clone(), schema_name).await?;
+        // 保留 __tables__ 包含全部可查询对象的旧协议，另提供视图类型。
+        let names: Vec<String> = tables.iter().map(|(name, _)| name.clone()).collect();
+        let views: Vec<String> = tables
+            .iter()
+            .filter(|(_, ty)| matches!(ty, ObjectType::View))
+            .map(|(name, _)| name.clone())
+            .collect();
+        let mut out = serde_json::Map::new();
+        let mut relations = serde_json::Map::new();
+        let mut column_meta = serde_json::Map::new();
+        let jobs: Vec<_> = tables
+            .into_iter()
+            .map(|(name, ty): (String, ObjectType)| {
+                let kind = kind.clone();
+                async move {
+                    let result = schema::table_schema(db, kind, schema_name, &name).await;
+                    (name, ty, result)
+                }
+            })
+            .collect();
+        let fields = futures::stream::iter(jobs)
+            .buffer_unordered(4)
+            .collect::<Vec<_>>()
+            .await;
+        for (name, ty, result) in fields {
+            let class = if matches!(ty, ObjectType::View) {
+                "view"
+            } else {
+                "table"
+            };
+            match result {
+                Ok(info) => {
+                    out.insert(
+                        name.clone(),
+                        serde_json::json!(info
+                            .columns
+                            .iter()
+                            .map(|c| c.name.clone())
+                            .collect::<Vec<_>>()),
+                    );
+                    let mut columns = serde_json::Map::new();
+                    for column in &info.columns {
+                        columns.insert(
+                            column.name.clone(),
+                            serde_json::json!({
+                                "type": column.data_type,
+                                "comment": column.comment,
+                            }),
+                        );
+                    }
+                    column_meta.insert(name.clone(), serde_json::Value::Object(columns));
+                    relations.insert(
+                        name,
+                        serde_json::json!({
+                            "kind": class,
+                            "comment": info.comment,
+                            "columns_known": true,
+                        }),
+                    );
+                }
+                Err(error) => {
+                    // 一张表无权限时仍提示其它表；该表的列标记为未读取，
+                    // 前端保留表候选但不假装“没有备注”。
+                    relations.insert(
+                        name.clone(),
+                        serde_json::json!({
+                            "kind": class,
+                            "comment": null,
+                            "columns_known": false,
+                        }),
+                    );
+                    storage::log_line(
+                        "completion",
+                        &format!("读取 {}.{} 字段失败：{}", schema_name, name, error),
+                    );
+                }
+            }
+        }
+        out.insert("__tables__".into(), serde_json::json!(names));
+        out.insert("__views__".into(), serde_json::json!(views));
+        out.insert(
+            "__schemas__".into(),
+            serde_json::json!(if schema_name.is_empty() {
+                vec![]
+            } else {
+                vec![schema_name.to_string()]
+            }),
+        );
+        out.insert(
+            "__meta__".into(),
+            serde_json::json!({
+                "version": 2,
+                "schema": schema_name,
+                "relations": relations,
+                "columns": column_meta,
+            }),
+        );
+        Ok(serde_json::Value::Object(out))
+    })
+    .await
 }
 
 #[cfg(test)]
@@ -2977,21 +4070,40 @@ mod completion_tests {
 
     #[tokio::test]
     async fn completion_uses_real_table_and_view_columns() {
-        let pool = sqlx::sqlite::SqlitePoolOptions::new().max_connections(1)
-            .connect("sqlite::memory:").await.unwrap();
-        crate::dbkit::sql_history::query("CREATE TABLE users (id INTEGER PRIMARY KEY, display_name TEXT)")
-            .execute(&pool).await.unwrap();
-        crate::dbkit::sql_history::query("CREATE VIEW active_users AS SELECT id, display_name FROM users")
-            .execute(&pool).await.unwrap();
-        let data = load_completion_data(&db::Db::Sqlite(pool), DbKind::of("sqlite"), "main").await.unwrap();
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        crate::dbkit::sql_history::query(
+            "CREATE TABLE users (id INTEGER PRIMARY KEY, display_name TEXT)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        crate::dbkit::sql_history::query(
+            "CREATE VIEW active_users AS SELECT id, display_name FROM users",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let data = load_completion_data(&db::Db::Sqlite(pool), DbKind::of("sqlite"), "main")
+            .await
+            .unwrap();
         assert_eq!(data["__tables__"], json!(["active_users", "users"]));
         assert_eq!(data["__views__"], json!(["active_users"]));
         assert_eq!(data["__schemas__"], json!(["main"]));
         assert_eq!(data["users"], json!(["id", "display_name"]));
         assert_eq!(data["active_users"], json!(["id", "display_name"]));
         // SQLite 不提供表/字段备注：元数据仍给出真实类型，备注为 null 而非伪造文案。
-        assert_eq!(data["__meta__"]["relations"]["users"]["columns_known"], json!(true));
-        assert_eq!(data["__meta__"]["columns"]["users"]["id"]["type"], json!("INTEGER"));
+        assert_eq!(
+            data["__meta__"]["relations"]["users"]["columns_known"],
+            json!(true)
+        );
+        assert_eq!(
+            data["__meta__"]["columns"]["users"]["id"]["type"],
+            json!("INTEGER")
+        );
         assert!(data["__meta__"]["columns"]["users"]["id"]["comment"].is_null());
     }
 }
@@ -2999,17 +4111,29 @@ mod completion_tests {
 // ---------------------------------------------------------------- 工具
 
 fn connection_success(message: &str) -> TestResult {
-    TestResult { ok: true, message: message.into(), version: String::new(), charset: String::new() }
+    TestResult {
+        ok: true,
+        message: message.into(),
+        version: String::new(),
+        charset: String::new(),
+    }
 }
 
 pub(crate) fn saved_config(state: &AppState, id: &str) -> CmdResult<ConnectionConfig> {
-    state.store.connections().into_iter().find(|c| c.id == id)
+    state
+        .store
+        .connections()
+        .into_iter()
+        .find(|c| c.id == id)
         .ok_or_else(|| AppError::new("连接不存在"))
 }
 
 pub(crate) fn require_writable_connection(state: &AppState, id: &str) -> CmdResult<()> {
     if saved_config(state, id)?.read_only {
-        return Err(AppError::coded("READ_ONLY_VIOLATION", "目标连接为只读连接，不能写入数据或修改结构"));
+        return Err(AppError::coded(
+            "READ_ONLY_VIOLATION",
+            "目标连接为只读连接，不能写入数据或修改结构",
+        ));
     }
     Ok(())
 }
@@ -3024,12 +4148,20 @@ pub(crate) async fn ensure_db(state: &AppState, id: &str) -> CmdResult<Arc<db::D
 /// the database-level derived pool published as `id@database`, so callers must not
 /// compare it against the base `id` record; every other dialect reuses the base pool.
 pub(crate) fn physical_key(id: &str, namespace: &str, db: &db::Db) -> String {
-    if matches!(db, db::Db::Mysql(_)) && !namespace.is_empty() { format!("{id}@{namespace}") } else { id.to_string() }
+    if matches!(db, db::Db::Mysql(_)) && !namespace.is_empty() {
+        format!("{id}@{namespace}")
+    } else {
+        id.to_string()
+    }
 }
 
 /// Metadata/transfer schema is a PG namespace, but a MySQL database. Never put
 /// a PG tree namespace into ConnectionRequest.database.
-pub(crate) async fn scoped_db(state: &AppState, id: &str, namespace: &str) -> CmdResult<Arc<db::Db>> {
+pub(crate) async fn scoped_db(
+    state: &AppState,
+    id: &str,
+    namespace: &str,
+) -> CmdResult<Arc<db::Db>> {
     state.executions.require_quiescent(id)?;
     let base = ensure_db(state, id).await?;
     if namespace.is_empty() {
@@ -3043,12 +4175,19 @@ pub(crate) async fn scoped_db(state: &AppState, id: &str, namespace: &str) -> Cm
             let exists: bool = crate::dbkit::sql_history::query_scalar(
                 "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_namespace WHERE nspname = $1 AND pg_catalog.has_schema_privilege(oid, 'USAGE'))"
             ).bind(namespace).fetch_one(pool).await?;
-            if !exists { return Err(AppError::new("PostgreSQL 模式不存在或没有访问权限")); }
+            if !exists {
+                return Err(AppError::new("PostgreSQL 模式不存在或没有访问权限"));
+            }
             Ok(base)
         }
-        db::Db::Mysql(_) => Ok(crate::dbkit::runtime_commands::derived(state, id, namespace, false).await?.1),
+        db::Db::Mysql(_) => Ok(crate::dbkit::runtime_commands::derived(
+            state, id, namespace, false,
+        )
+        .await?
+        .1),
         _ => {
-            let names = schema::list_databases(base.as_ref(), saved_config(state, id)?.kind).await?;
+            let names =
+                schema::list_databases(base.as_ref(), saved_config(state, id)?.kind).await?;
             if !names.iter().any(|(name, _)| name == namespace) {
                 return Err(AppError::new("数据库/模式不存在或没有访问权限"));
             }
@@ -3060,25 +4199,40 @@ pub(crate) async fn scoped_db(state: &AppState, id: &str, namespace: &str) -> Cm
 pub(crate) fn pg_startup_search_path(kind: &DbKind, namespace: &str) -> String {
     // PostgreSQL splits startup `options` on whitespace (quotes do not group it).
     // Escape that layer separately from SQL identifier quoting.
-    db::quote_ident(kind, namespace).chars().flat_map(|c| {
-        if c.is_whitespace() || c == '\\' { vec!['\\', c] } else { vec![c] }
-    }).collect()
+    db::quote_ident(kind, namespace)
+        .chars()
+        .flat_map(|c| {
+            if c.is_whitespace() || c == '\\' {
+                vec!['\\', c]
+            } else {
+                vec![c]
+            }
+        })
+        .collect()
 }
 
 /// Unqualified PG SQL needs an isolated startup search_path. Clone the original
 /// pool's connection options (including saved real database/SSL), not a shared
 /// session SET. Each namespace has its own cached pool cleaned by close_with_derived.
-async fn query_db(state: &AppState, id: &str, namespace: Option<&str>) -> CmdResult<(String, Arc<db::Db>)> {
+async fn query_db(
+    state: &AppState,
+    id: &str,
+    namespace: Option<&str>,
+) -> CmdResult<(String, Arc<db::Db>)> {
     state.executions.require_quiescent(id)?;
     let Some(namespace) = namespace.filter(|s| !s.is_empty()) else {
         return Ok((id.into(), ensure_db(state, id).await?));
     };
     let conn = scoped_db(state, id, namespace).await?;
     match conn.as_ref() {
-        db::Db::Postgres(_) => crate::dbkit::runtime_commands::derived(state, id, namespace, true).await,
+        db::Db::Postgres(_) => {
+            crate::dbkit::runtime_commands::derived(state, id, namespace, true).await
+        }
         db::Db::Mysql(_) => Ok((format!("{}@{}", id, namespace), conn)),
         db::Db::Sqlite(_) => Ok((id.into(), conn)),
-        db::Db::Http(http) if http.shares_session_namespace() => crate::dbkit::runtime_commands::container(state, id, namespace, conn.clone()).await,
+        db::Db::Http(http) if http.shares_session_namespace() => {
+            crate::dbkit::runtime_commands::container(state, id, namespace, conn.clone()).await
+        }
         _ => crate::dbkit::runtime_commands::container(state, id, namespace, conn.clone()).await,
     }
 }
@@ -3095,57 +4249,93 @@ mod jdbc_namespace_tests;
 #[path = "commands_physical_key_tests.rs"]
 mod physical_key_tests;
 
-pub(crate) async fn protect_export_path(state: &AppState, output: &str, conn: &db::Db) -> CmdResult<()> {
+pub(crate) async fn protect_export_path(
+    state: &AppState,
+    output: &str,
+    conn: &db::Db,
+) -> CmdResult<()> {
     let __sql_history_context = crate::dbkit::sql_history::db_context(conn);
     crate::dbkit::sql_history::scope(__sql_history_context, async {
-    crate::dbkit::transfer::protect_database_path(conn, output).await?;
-    protect_saved_export_path(state, output)
-
-    }).await
+        crate::dbkit::transfer::protect_database_path(conn, output).await?;
+        protect_saved_export_path(state, output)
+    })
+    .await
 }
 
 fn protect_saved_export_path(state: &AppState, output: &str) -> CmdResult<()> {
-    if ["db", "sqlite", "sqlite3", "db3"].contains(&std::path::Path::new(output).extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase().as_str()) {
+    if ["db", "sqlite", "sqlite3", "db3"].contains(
+        &std::path::Path::new(output)
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase()
+            .as_str(),
+    ) {
         return Err(AppError::new("导出文件不能使用数据库文件扩展名"));
     }
     // Protect every saved SQLite database, not just the exporting connection.
     // Include WAL/SHM/journal siblings: overwriting those can corrupt a live DB.
     let output = std::path::Path::new(output);
     let output_path = std::fs::canonicalize(output).unwrap_or_else(|_| {
-        let parent = output.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| std::path::Path::new("."));
+        let parent = output
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| std::path::Path::new("."));
         let parent = std::fs::canonicalize(parent).unwrap_or_else(|_| parent.to_path_buf());
-        output.file_name().map(|name| parent.join(name)).unwrap_or_else(|| output.to_path_buf())
+        output
+            .file_name()
+            .map(|name| parent.join(name))
+            .unwrap_or_else(|| output.to_path_buf())
     });
-    for cfg in state.store.connections().into_iter().filter(|c| c.kind.is_sqlite() && !c.file.is_empty()) {
-        let database = std::fs::canonicalize(&cfg.file).unwrap_or_else(|_| std::path::PathBuf::from(&cfg.file));
+    for cfg in state
+        .store
+        .connections()
+        .into_iter()
+        .filter(|c| c.kind.is_sqlite() && !c.file.is_empty())
+    {
+        let database = std::fs::canonicalize(&cfg.file)
+            .unwrap_or_else(|_| std::path::PathBuf::from(&cfg.file));
         let output_name = output_path.to_string_lossy().to_ascii_lowercase();
         let database_name = database.to_string_lossy().to_ascii_lowercase();
-        if output_name == database_name || ["-wal", "-shm", "-journal"].iter().any(|s| output_name == format!("{}{}", database_name, s)) {
-            return Err(AppError::new("输出文件不能覆盖已保存的 SQLite 数据库或日志文件"));
+        if output_name == database_name
+            || ["-wal", "-shm", "-journal"]
+                .iter()
+                .any(|s| output_name == format!("{}{}", database_name, s))
+        {
+            return Err(AppError::new(
+                "输出文件不能覆盖已保存的 SQLite 数据库或日志文件",
+            ));
         }
     }
     Ok(())
 }
 
-pub(crate) async fn validate_table_target(conn: &db::Db, kind: &DbKind, namespace: &str, table: &str, allow_create: bool) -> CmdResult<()> {
+pub(crate) async fn validate_table_target(
+    conn: &db::Db,
+    kind: &DbKind,
+    namespace: &str,
+    table: &str,
+    allow_create: bool,
+) -> CmdResult<()> {
     let __sql_history_context = crate::dbkit::sql_history::db_context(conn);
     crate::dbkit::sql_history::scope(__sql_history_context, async {
-    crate::dbkit::transfer::validate_names(&[table.to_string()])?;
-    let objects = schema::list_tables(conn, kind.clone(), namespace).await?;
-    match objects.iter().find(|(name, _)| name == table) {
-        Some((_, ObjectType::Table)) => Ok(()),
-        Some(_) => Err(AppError::new("目标必须是数据表，不能写入视图或其它对象")),
-        None if allow_create => Ok(()),
-        None => Err(AppError::new("目标表不存在，请启用建表或选择现有表")),
-    }
-
-    }).await
+        crate::dbkit::transfer::validate_names(&[table.to_string()])?;
+        let objects = schema::list_tables(conn, kind.clone(), namespace).await?;
+        match objects.iter().find(|(name, _)| name == table) {
+            Some((_, ObjectType::Table)) => Ok(()),
+            Some(_) => Err(AppError::new("目标必须是数据表，不能写入视图或其它对象")),
+            None if allow_create => Ok(()),
+            None => Err(AppError::new("目标表不存在，请启用建表或选择现有表")),
+        }
+    })
+    .await
 }
 
 /// 取连接的数据库类型。
 pub(crate) fn kind_of(state: &State<'_, AppState>, id: &str) -> CmdResult<DbKind> {
     let conns = state.store.connections();
-    conns.iter()
+    conns
+        .iter()
         .find(|c| c.id == id)
         .map(|c| c.kind.clone())
         .ok_or_else(|| AppError::new("连接不存在"))
@@ -3157,19 +4347,33 @@ pub fn read_sql_file(path: String) -> CmdResult<String> {
     use std::io::Read;
     const MAX_SQL_BYTES: u64 = 16 * 1024 * 1024;
     let path = std::path::Path::new(&path);
-    if !path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("sql")) {
+    if !path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("sql"))
+    {
         return Err(AppError::new("只能读取 .sql 文件"));
     }
     let file = std::fs::File::open(path)?;
     let metadata = file.metadata()?;
-    if !metadata.is_file() { return Err(AppError::new("SQL 路径必须是普通文件")); }
-    if metadata.len() > MAX_SQL_BYTES { return Err(AppError::new("SQL 文件不能超过 16 MiB")); }
+    if !metadata.is_file() {
+        return Err(AppError::new("SQL 路径必须是普通文件"));
+    }
+    if metadata.len() > MAX_SQL_BYTES {
+        return Err(AppError::new("SQL 文件不能超过 16 MiB"));
+    }
     // Re-check a bounded read in case the file grows after metadata().
     let mut bytes = Vec::new();
     file.take(MAX_SQL_BYTES + 1).read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > MAX_SQL_BYTES { return Err(AppError::new("SQL 文件不能超过 16 MiB")); }
-    let content = String::from_utf8(bytes).map_err(|_| AppError::new("SQL 文件必须使用 UTF-8 编码"))?;
-    Ok(content.strip_prefix('\u{feff}').unwrap_or(&content).to_string())
+    if bytes.len() as u64 > MAX_SQL_BYTES {
+        return Err(AppError::new("SQL 文件不能超过 16 MiB"));
+    }
+    let content =
+        String::from_utf8(bytes).map_err(|_| AppError::new("SQL 文件必须使用 UTF-8 编码"))?;
+    Ok(content
+        .strip_prefix('\u{feff}')
+        .unwrap_or(&content)
+        .to_string())
 }
 
 /// 读取数据目录下的日志（供“日志”窗口使用）。
@@ -3230,7 +4434,10 @@ pub fn about_info() -> HashMap<String, String> {
     m.insert("publisher".into(), "NestCraft".into());
     m.insert("url".into(), String::new());
     m.insert("support".into(), String::new());
-    m.insert("dataDir".into(), storage::data_dir().to_string_lossy().to_string());
+    m.insert(
+        "dataDir".into(),
+        storage::data_dir().to_string_lossy().to_string(),
+    );
     m
 }
 
@@ -3256,10 +4463,15 @@ pub(crate) async fn routine_definition_inner(
     let db = ensure_db(state, id).await?;
     match db.as_ref() {
         db::Db::Mysql(pool) => {
-            let routine = crate::dbkit::mysql_routines::RoutineKind::parse(routine_type).map_err(AppError::from)?;
-            crate::dbkit::mysql_routines::definition(pool, &kind, schema_name, name, routine).await.map_err(AppError::from)
+            let routine = crate::dbkit::mysql_routines::RoutineKind::parse(routine_type)
+                .map_err(AppError::from)?;
+            crate::dbkit::mysql_routines::definition(pool, &kind, schema_name, name, routine)
+                .await
+                .map_err(AppError::from)
         }
-        db::Db::Postgres(pool) => pg_routine_definition(pool, schema_name, name, routine_type).await,
+        db::Db::Postgres(pool) => {
+            pg_routine_definition(pool, schema_name, name, routine_type).await
+        }
         db::Db::Sqlite(_) => Err(AppError::new("SQLite 不支持存储过程 / 函数")),
         _ => Err(AppError::new("不支持的连接类型")),
     }
@@ -3285,15 +4497,25 @@ pub async fn dictionary_metadata(
     {
         if ty == ObjectType::View {
             // 视图：定义 + 说明（多数后端 table_schema 可读视图注释；失败降级为空）
-            let script = crate::dbkit::schema::view_definition(db.as_ref(), kind.clone(), &schema_name, &name)
-                .await
-                .unwrap_or_default();
+            let script = crate::dbkit::schema::view_definition(
+                db.as_ref(),
+                kind.clone(),
+                &schema_name,
+                &name,
+            )
+            .await
+            .unwrap_or_default();
             let comment = schema::table_schema(db.as_ref(), kind.clone(), &schema_name, &name)
                 .await
                 .ok()
                 .and_then(|s| s.comment)
                 .unwrap_or_default();
-            views.push(crate::dbkit::data_dictionary::DictObject { name, comment, script, db_type: db_type.clone() });
+            views.push(crate::dbkit::data_dictionary::DictObject {
+                name,
+                comment,
+                script,
+                db_type: db_type.clone(),
+            });
         } else {
             let ts = schema::table_schema(db.as_ref(), kind.clone(), &schema_name, &name)
                 .await
@@ -3335,12 +4557,21 @@ pub async fn dictionary_metadata(
             .await
             .map_err(AppError::from)?
         {
-            let routine_type = if ty == ObjectType::Procedure { "procedure" } else { "function" };
+            let routine_type = if ty == ObjectType::Procedure {
+                "procedure"
+            } else {
+                "function"
+            };
             let script = routine_definition_inner(&state, &id, &schema_name, &name, routine_type)
                 .await
                 .unwrap_or_default();
             let comment = String::new();
-            routines.push(crate::dbkit::data_dictionary::DictObject { name, comment, script, db_type: db_type.clone() });
+            routines.push(crate::dbkit::data_dictionary::DictObject {
+                name,
+                comment,
+                script,
+                db_type: db_type.clone(),
+            });
         }
     }
 
@@ -3375,15 +4606,28 @@ mod command_tests {
     use std::path::{Path, PathBuf};
 
     fn temporary_dir() -> PathBuf {
-        let root = std::env::temp_dir().join(format!("navkit-command-files-{}", uuid::Uuid::new_v4()));
+        let root =
+            std::env::temp_dir().join(format!("navkit-command-files-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir(&root).unwrap();
         root
     }
 
     fn config(id: &str, kind: &str, file: &Path) -> ConnectionConfig {
-        ConnectionConfig { id: id.into(), name: id.into(), kind: DbKind::of(kind), host: "127.0.0.1".into(),
-            port: 0, user: String::new(), password: String::new(), database: String::new(),
-            file: file.to_string_lossy().into(), params: String::new(), group: String::new(), read_only: false, keep_alive: false }
+        ConnectionConfig {
+            id: id.into(),
+            name: id.into(),
+            kind: DbKind::of(kind),
+            host: "127.0.0.1".into(),
+            port: 0,
+            user: String::new(),
+            password: String::new(),
+            database: String::new(),
+            file: file.to_string_lossy().into(),
+            params: String::new(),
+            group: String::new(),
+            read_only: false,
+            keep_alive: false,
+        }
     }
 
     #[test]
@@ -3408,18 +4652,35 @@ mod command_tests {
             let outcome = ExecutionOutcome {
                 execution_id: execution_id.clone(),
                 state,
-                result: ok.then(|| MultiResult { sets: vec![], messages: vec![], elapsed_ms: 42, spool_id: None }),
+                result: ok.then(|| MultiResult {
+                    sets: vec![],
+                    messages: vec![],
+                    elapsed_ms: 42,
+                    spool_id: None,
+                }),
                 error: (!ok).then(|| AppError::coded("TEST_EXECUTION_ERROR", "测试失败原因")),
                 deadline: DeadlineInfo {
-                    execution_id: execution_id.clone(), budget_ms: Some(100), elapsed_ms: 42,
-                    deadline_reached: state == ExecutionState::TimedOut, stop_confirmed: !ok,
+                    execution_id: execution_id.clone(),
+                    budget_ms: Some(100),
+                    elapsed_ms: 42,
+                    deadline_reached: state == ExecutionState::TimedOut,
+                    stop_confirmed: !ok,
                 },
-                effects: "none".into(), transaction_state: "none".into(), resources_pending: false,
+                effects: "none".into(),
+                transaction_state: "none".into(),
+                resources_pending: false,
             };
-            storage::append_sql_log_at(&path, &sql_log_entry(&cfg, "业务库", &sql, &outcome, origin));
+            storage::append_sql_log_at(
+                &path,
+                &sql_log_entry(&cfg, "业务库", &sql, &outcome, origin),
+            );
             let records = storage::read_sql_log_at(&path, 1);
             let restored = &records[0];
-            assert_eq!(restored.sql.as_bytes(), sql.as_bytes(), "SQL 原文丢失：{state:?}");
+            assert_eq!(
+                restored.sql.as_bytes(),
+                sql.as_bytes(),
+                "SQL 原文丢失：{state:?}"
+            );
             assert_eq!(restored.connection_id, cfg.id);
             assert_eq!(restored.connection_name, cfg.name);
             assert_eq!(restored.kind, "mysql");
@@ -3428,7 +4689,10 @@ mod command_tests {
             assert_eq!(restored.ok, ok);
             assert_eq!(restored.elapsed_ms, 42);
             assert_eq!(restored.rows, if ok { 0 } else { -1 });
-            assert_eq!(restored.operation_id.as_deref(), Some(execution_id.as_str()));
+            assert_eq!(
+                restored.operation_id.as_deref(),
+                Some(execution_id.as_str())
+            );
             assert_eq!(restored.execution_state, Some(state));
         }
         assert_eq!(storage::read_sql_log_at(&path, 10).len(), 4);
@@ -3440,15 +4704,21 @@ mod command_tests {
         let root = temporary_dir();
         let sql = root.join("input.SQL");
         std::fs::write(&sql, b"\xEF\xBB\xBFSELECT 1;").unwrap();
-        assert_eq!(read_sql_file(sql.to_string_lossy().into()).unwrap(), "SELECT 1;");
+        assert_eq!(
+            read_sql_file(sql.to_string_lossy().into()).unwrap(),
+            "SELECT 1;"
+        );
         std::fs::write(&sql, [0xff, 0xfe]).unwrap();
         assert!(read_sql_file(sql.to_string_lossy().into()).is_err());
         let file = std::fs::File::create(&sql).unwrap();
-        file.set_len(16 * 1024 * 1024 + 1).unwrap(); drop(file);
+        file.set_len(16 * 1024 * 1024 + 1).unwrap();
+        drop(file);
         assert!(read_sql_file(sql.to_string_lossy().into()).is_err());
-        let other = root.join("input.txt"); std::fs::write(&other, "SELECT 1").unwrap();
+        let other = root.join("input.txt");
+        std::fs::write(&other, "SELECT 1").unwrap();
         assert!(read_sql_file(other.to_string_lossy().into()).is_err());
-        let directory = root.join("directory.sql"); std::fs::create_dir(&directory).unwrap();
+        let directory = root.join("directory.sql");
+        std::fs::create_dir(&directory).unwrap();
         assert!(read_sql_file(directory.to_string_lossy().into()).is_err());
         std::fs::remove_dir_all(root).unwrap();
     }
@@ -3457,19 +4727,34 @@ mod command_tests {
     fn pg_startup_namespace_escaping() {
         let kind = DbKind::of("postgresql");
         assert_eq!(pg_startup_search_path(&kind, "public"), "\"public\"");
-        assert_eq!(pg_startup_search_path(&kind, "a b\\c\"d"), "\"a\\ b\\\\c\"\"d\"");
-        assert_eq!(pg_startup_search_path(&kind, "s -c role=evil"), "\"s\\ -c\\ role=evil\"");
+        assert_eq!(
+            pg_startup_search_path(&kind, "a b\\c\"d"),
+            "\"a\\ b\\\\c\"\"d\""
+        );
+        assert_eq!(
+            pg_startup_search_path(&kind, "s -c role=evil"),
+            "\"s\\ -c\\ role=evil\""
+        );
     }
 
     /// Opt-in real PostgreSQL regression: all objects live in UUID schemas and
     /// are dropped before surfacing any assertion/query error. No Store/user data.
     #[tokio::test]
     async fn pg_routine_definitions_overloads_and_procedures() {
-        if std::env::var("NAVKIT_COMMAND_TEST_PG").as_deref() != Ok("1") { return; }
-        let pool = sqlx::postgres::PgPoolOptions::new().max_connections(3)
-            .connect_with(sqlx::postgres::PgConnectOptions::new()
-                .host("127.0.0.1").port(5433).username("postgres").database("postgres"))
-            .await.unwrap();
+        if std::env::var("NAVKIT_COMMAND_TEST_PG").as_deref() != Ok("1") {
+            return;
+        }
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(3)
+            .connect_with(
+                sqlx::postgres::PgConnectOptions::new()
+                    .host("127.0.0.1")
+                    .port(5433)
+                    .username("postgres")
+                    .database("postgres"),
+            )
+            .await
+            .unwrap();
         let kind = DbKind::of("postgresql");
         let namespace = format!("navkit_routine_{} space'\"", uuid::Uuid::new_v4().simple());
         let other_namespace = format!("navkit_routine_other_{}", uuid::Uuid::new_v4().simple());
@@ -3513,7 +4798,13 @@ mod command_tests {
         }.await;
         let mut cleanup = Ok(());
         for schema in [&namespace, &other_namespace] {
-            if let Err(error) = crate::dbkit::sql_history::query(&format!("DROP SCHEMA IF EXISTS {} CASCADE", db::quote_ident(&kind, schema))).execute(&pool).await {
+            if let Err(error) = crate::dbkit::sql_history::query(&format!(
+                "DROP SCHEMA IF EXISTS {} CASCADE",
+                db::quote_ident(&kind, schema)
+            ))
+            .execute(&pool)
+            .await
+            {
                 cleanup = Err(error);
             }
         }
@@ -3526,51 +4817,153 @@ mod command_tests {
     /// from a fresh temp directory to exercise persistence without user data.
     #[tokio::test]
     async fn isolated_connection_and_namespace_commands() {
-        if std::env::var("NAVKIT_COMMAND_ISOLATED").as_deref() != Ok("1") { return; }
+        if std::env::var("NAVKIT_COMMAND_ISOLATED").as_deref() != Ok("1") {
+            return;
+        }
         let root = storage::portable_root();
         assert!(root.starts_with(std::env::temp_dir()));
-        assert!(root.file_name().unwrap().to_string_lossy().starts_with("navkit-command-tests-"));
-        let state = AppState { store: Store::load(), registry: Arc::new(DbRegistry::default()), manual_transactions: Default::default(), activity: Default::default(), executions: Default::default(), mutations: Default::default(), query_results: Default::default(), connection_runtime: Default::default() };
+        assert!(root
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with("navkit-command-tests-"));
+        let state = AppState {
+            store: Store::load(),
+            registry: Arc::new(DbRegistry::default()),
+            manual_transactions: Default::default(),
+            activity: Default::default(),
+            executions: Default::default(),
+            mutations: Default::default(),
+            query_results: Default::default(),
+            connection_runtime: Default::default(),
+        };
         let sqlite_cfg = config("sqlite-test", "sqlite", &root.join("test.sqlite"));
-        state.store.save_connections(vec![sqlite_cfg.clone()], vec!["group-a".into(), "group-b".into()]).unwrap();
+        state
+            .store
+            .save_connections(
+                vec![sqlite_cfg.clone()],
+                vec!["group-a".into(), "group-b".into()],
+            )
+            .unwrap();
         let conn = ensure_db(&state, "sqlite-test").await.unwrap();
-        let db::Db::Sqlite(pool) = conn.as_ref() else { panic!("SQLite expected") };
-        crate::dbkit::sql_history::query("CREATE TABLE items(id INTEGER PRIMARY KEY, name TEXT)").execute(pool).await.unwrap();
-        crate::dbkit::sql_history::query("CREATE VIEW item_view AS SELECT * FROM items").execute(pool).await.unwrap();
+        let db::Db::Sqlite(pool) = conn.as_ref() else {
+            panic!("SQLite expected")
+        };
+        crate::dbkit::sql_history::query("CREATE TABLE items(id INTEGER PRIMARY KEY, name TEXT)")
+            .execute(pool)
+            .await
+            .unwrap();
+        crate::dbkit::sql_history::query("CREATE VIEW item_view AS SELECT * FROM items")
+            .execute(pool)
+            .await
+            .unwrap();
         let again = ensure_db(&state, "sqlite-test").await.unwrap();
         assert!(Arc::ptr_eq(&conn, &again));
-        state.registry.write().insert("sqlite-test@derived".into(), conn.clone());
+        state
+            .registry
+            .write()
+            .insert("sqlite-test@derived".into(), conn.clone());
         let configs = move_connection_config(&state, "sqlite-test", "group-b").unwrap();
         assert_eq!(configs[0].group, "group-b");
-        assert!(Arc::ptr_eq(&conn, &db::get_db(&state.registry, "sqlite-test").unwrap()));
+        assert!(Arc::ptr_eq(
+            &conn,
+            &db::get_db(&state.registry, "sqlite-test").unwrap()
+        ));
         assert!(state.registry.read().contains_key("sqlite-test@derived"));
         assert!(move_connection_config(&state, "sqlite-test", "missing").is_err());
         assert!(move_connection_config(&state, "missing", "group-a").is_err());
         assert!(ensure_db(&state, "missing").await.is_err());
         assert!(scoped_db(&state, "sqlite-test", "missing").await.is_err());
         scoped_db(&state, "sqlite-test", "main").await.unwrap();
-        assert!(validate_table_target(conn.as_ref(), &sqlite_cfg.kind, "main", "item_view", true).await.is_err());
-        let mut readonly = sqlite_cfg.clone(); readonly.read_only = true;
-        state.store.save_connections(vec![readonly], state.store.groups()).unwrap();
+        assert!(
+            validate_table_target(conn.as_ref(), &sqlite_cfg.kind, "main", "item_view", true)
+                .await
+                .is_err()
+        );
+        let mut readonly = sqlite_cfg.clone();
+        readonly.read_only = true;
+        state
+            .store
+            .save_connections(vec![readonly], state.store.groups())
+            .unwrap();
         assert!(require_writable_connection(&state, "sqlite-test").is_err());
-        let mut bad_password = sqlite_cfg.clone(); bad_password.password = "invalid-ciphertext".into();
-        state.store.save_connections(vec![bad_password], state.store.groups()).unwrap();
+        let mut bad_password = sqlite_cfg.clone();
+        bad_password.password = "invalid-ciphertext".into();
+        state
+            .store
+            .save_connections(vec![bad_password], state.store.groups())
+            .unwrap();
         assert!(ensure_db(&state, "sqlite-test").await.is_err());
-        state.store.save_connections(vec![sqlite_cfg.clone()], state.store.groups()).unwrap();
-        assert!(protect_export_path(&state, &sqlite_cfg.file, conn.as_ref()).await.is_err());
-        assert!(protect_export_path(&state, &format!("{}-wal", sqlite_cfg.file), conn.as_ref()).await.is_err());
-        let csv = root.join("no-header.csv"); std::fs::write(&csv, "1,first\n2,second\n").unwrap();
-        let import = ImportOptions { connection_id: sqlite_cfg.id.clone(), schema: "main".into(), table: "items".into(),
-            file: csv.to_string_lossy().into(), format: "csv".into(), has_header: false, delimiter: ",".into(), encoding: "utf-8".into(), create_table: false, truncate: false, sheet: None, on_conflict: String::new(), conflict_columns: Vec::new() };
-        assert_eq!(crate::dbkit::transfer::import_csv(conn.as_ref(), sqlite_cfg.kind.clone(), &import).await.unwrap(), 2);
-        let count: i64 = crate::dbkit::sql_history::query_scalar("SELECT COUNT(*) FROM items WHERE id = 1 AND name = 'first'").fetch_one(pool).await.unwrap();
+        state
+            .store
+            .save_connections(vec![sqlite_cfg.clone()], state.store.groups())
+            .unwrap();
+        assert!(protect_export_path(&state, &sqlite_cfg.file, conn.as_ref())
+            .await
+            .is_err());
+        assert!(
+            protect_export_path(&state, &format!("{}-wal", sqlite_cfg.file), conn.as_ref())
+                .await
+                .is_err()
+        );
+        let csv = root.join("no-header.csv");
+        std::fs::write(&csv, "1,first\n2,second\n").unwrap();
+        let import = ImportOptions {
+            connection_id: sqlite_cfg.id.clone(),
+            schema: "main".into(),
+            table: "items".into(),
+            file: csv.to_string_lossy().into(),
+            format: "csv".into(),
+            has_header: false,
+            delimiter: ",".into(),
+            encoding: "utf-8".into(),
+            create_table: false,
+            truncate: false,
+            sheet: None,
+            on_conflict: String::new(),
+            conflict_columns: Vec::new(),
+        };
+        assert_eq!(
+            crate::dbkit::transfer::import_csv(conn.as_ref(), sqlite_cfg.kind.clone(), &import)
+                .await
+                .unwrap(),
+            2
+        );
+        let count: i64 = crate::dbkit::sql_history::query_scalar(
+            "SELECT COUNT(*) FROM items WHERE id = 1 AND name = 'first'",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap();
         assert_eq!(count, 1);
-        crate::dbkit::sql_history::query("CREATE TABLE empty_table(id INTEGER, name TEXT)").execute(pool).await.unwrap();
-        let (names, rows) = crate::dbkit::transfer::fetch_transfer_rows(conn.as_ref(), &sqlite_cfg.kind, "main", "empty_table", None, None).await.unwrap();
-        assert_eq!(names, vec!["id", "name"]); assert!(rows.is_empty());
-        let export = ExportOptions { connection_id: sqlite_cfg.id.clone(), schema: "main".into(), table: "items".into(),
-            file: root.join("export.csv").to_string_lossy().into(), format: "csv".into(), has_header: false,
-            delimiter: ",".into(), encoding: "utf-8".into(), where_clause: Some("1=1; DELETE FROM items".into()), limit: None };
+        crate::dbkit::sql_history::query("CREATE TABLE empty_table(id INTEGER, name TEXT)")
+            .execute(pool)
+            .await
+            .unwrap();
+        let (names, rows) = crate::dbkit::transfer::fetch_transfer_rows(
+            conn.as_ref(),
+            &sqlite_cfg.kind,
+            "main",
+            "empty_table",
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(names, vec!["id", "name"]);
+        assert!(rows.is_empty());
+        let export = ExportOptions {
+            connection_id: sqlite_cfg.id.clone(),
+            schema: "main".into(),
+            table: "items".into(),
+            file: root.join("export.csv").to_string_lossy().into(),
+            format: "csv".into(),
+            has_header: false,
+            delimiter: ",".into(),
+            encoding: "utf-8".into(),
+            where_clause: Some("1=1; DELETE FROM items".into()),
+            limit: None,
+        };
         assert!(crate::dbkit::transfer::validate_export(&export).is_err());
         db::close_with_derived(&state.registry, "sqlite-test");
         assert!(state.registry.read().is_empty());
@@ -3578,54 +4971,169 @@ mod command_tests {
 
         if std::env::var("NAVKIT_COMMAND_TEST_PG").as_deref() == Ok("1") {
             let mut cfg = config("pg-test", "postgresql", Path::new(""));
-            cfg.port = 5433; cfg.user = "postgres".into(); cfg.database = "postgres".into();
-            state.store.save_connections(vec![cfg.clone()], state.store.groups()).unwrap();
+            cfg.port = 5433;
+            cfg.user = "postgres".into();
+            cfg.database = "postgres".into();
+            state
+                .store
+                .save_connections(vec![cfg.clone()], state.store.groups())
+                .unwrap();
             let conn = ensure_db(&state, &cfg.id).await.unwrap();
-            let db::Db::Postgres(admin) = conn.as_ref() else { panic!("Postgres expected") };
+            let db::Db::Postgres(admin) = conn.as_ref() else {
+                panic!("Postgres expected")
+            };
             let prefix = format!("navkit_cmd_{}", uuid::Uuid::new_v4().simple());
             let spaces = [format!("{}_a", prefix), format!("{}_b space\\\"", prefix)];
             for (i, namespace) in spaces.iter().enumerate() {
-                crate::dbkit::sql_history::query(&format!("CREATE SCHEMA {}", db::quote_ident(&cfg.kind, namespace))).execute(admin).await.unwrap();
-                crate::dbkit::sql_history::query(&format!("CREATE TABLE {} (value INTEGER)", db::qualified(&cfg.kind, namespace, "items"))).execute(admin).await.unwrap();
-                crate::dbkit::sql_history::query(&format!("INSERT INTO {} VALUES ({})", db::qualified(&cfg.kind, namespace, "items"), i + 1)).execute(admin).await.unwrap();
+                crate::dbkit::sql_history::query(&format!(
+                    "CREATE SCHEMA {}",
+                    db::quote_ident(&cfg.kind, namespace)
+                ))
+                .execute(admin)
+                .await
+                .unwrap();
+                crate::dbkit::sql_history::query(&format!(
+                    "CREATE TABLE {} (value INTEGER)",
+                    db::qualified(&cfg.kind, namespace, "items")
+                ))
+                .execute(admin)
+                .await
+                .unwrap();
+                crate::dbkit::sql_history::query(&format!(
+                    "INSERT INTO {} VALUES ({})",
+                    db::qualified(&cfg.kind, namespace, "items"),
+                    i + 1
+                ))
+                .execute(admin)
+                .await
+                .unwrap();
             }
-            let original: String = crate::dbkit::sql_history::query_scalar("SHOW search_path").fetch_one(admin).await.unwrap();
+            let original: String = crate::dbkit::sql_history::query_scalar("SHOW search_path")
+                .fetch_one(admin)
+                .await
+                .unwrap();
             for (i, namespace) in spaces.iter().enumerate() {
-                let scoped = scoped_db(&state, &cfg.id, namespace).await.unwrap(); assert!(Arc::ptr_eq(&conn, &scoped));
+                let scoped = scoped_db(&state, &cfg.id, namespace).await.unwrap();
+                assert!(Arc::ptr_eq(&conn, &scoped));
                 let (_, query) = query_db(&state, &cfg.id, Some(namespace)).await.unwrap();
-                let db::Db::Postgres(pool) = query.as_ref() else { unreachable!() };
-                let value: i32 = crate::dbkit::sql_history::query_scalar("SELECT value FROM items").fetch_one(pool).await.unwrap(); assert_eq!(value, i as i32 + 1);
-                let actual_database: String = crate::dbkit::sql_history::query_scalar("SELECT current_database()").fetch_one(pool).await.unwrap(); assert_eq!(actual_database, "postgres");
-                let (_, cached) = query_db(&state, &cfg.id, Some(namespace)).await.unwrap(); assert!(Arc::ptr_eq(&query, &cached));
+                let db::Db::Postgres(pool) = query.as_ref() else {
+                    unreachable!()
+                };
+                let value: i32 = crate::dbkit::sql_history::query_scalar("SELECT value FROM items")
+                    .fetch_one(pool)
+                    .await
+                    .unwrap();
+                assert_eq!(value, i as i32 + 1);
+                let actual_database: String =
+                    crate::dbkit::sql_history::query_scalar("SELECT current_database()")
+                        .fetch_one(pool)
+                        .await
+                        .unwrap();
+                assert_eq!(actual_database, "postgres");
+                let (_, cached) = query_db(&state, &cfg.id, Some(namespace)).await.unwrap();
+                assert!(Arc::ptr_eq(&query, &cached));
             }
-            assert!(scoped_db(&state, &cfg.id, "navkit_cmd_missing_schema").await.is_err());
-            assert_eq!(crate::dbkit::sql_history::query_scalar::<_, String>("SHOW search_path").fetch_one(admin).await.unwrap(), original);
-            for namespace in &spaces { crate::dbkit::sql_history::query(&format!("DROP SCHEMA {} CASCADE", db::quote_ident(&cfg.kind, namespace))).execute(admin).await.unwrap(); }
-            let pools = state.registry.write().drain().map(|(_, conn)| conn).collect::<Vec<_>>();
-            for conn in pools { if let db::Db::Postgres(pool) = conn.as_ref() { pool.close().await; } }
+            assert!(scoped_db(&state, &cfg.id, "navkit_cmd_missing_schema")
+                .await
+                .is_err());
+            assert_eq!(
+                crate::dbkit::sql_history::query_scalar::<_, String>("SHOW search_path")
+                    .fetch_one(admin)
+                    .await
+                    .unwrap(),
+                original
+            );
+            for namespace in &spaces {
+                crate::dbkit::sql_history::query(&format!(
+                    "DROP SCHEMA {} CASCADE",
+                    db::quote_ident(&cfg.kind, namespace)
+                ))
+                .execute(admin)
+                .await
+                .unwrap();
+            }
+            let pools = state
+                .registry
+                .write()
+                .drain()
+                .map(|(_, conn)| conn)
+                .collect::<Vec<_>>();
+            for conn in pools {
+                if let db::Db::Postgres(pool) = conn.as_ref() {
+                    pool.close().await;
+                }
+            }
         }
 
         if std::env::var("NAVKIT_COMMAND_TEST_MYSQL").as_deref() == Ok("1") {
             let mut cfg = config("mysql-test", "mysql", Path::new(""));
-            cfg.port = 3306; cfg.user = "root".into(); cfg.password = storage::encrypt_password("123456").unwrap();
-            state.store.save_connections(vec![cfg.clone()], state.store.groups()).unwrap();
+            cfg.port = 3306;
+            cfg.user = "root".into();
+            cfg.password = storage::encrypt_password("123456").unwrap();
+            state
+                .store
+                .save_connections(vec![cfg.clone()], state.store.groups())
+                .unwrap();
             let conn = ensure_db(&state, &cfg.id).await.unwrap();
-            let db::Db::Mysql(admin) = conn.as_ref() else { panic!("MySQL expected") };
+            let db::Db::Mysql(admin) = conn.as_ref() else {
+                panic!("MySQL expected")
+            };
             let prefix = format!("navkit_cmd_{}", uuid::Uuid::new_v4().simple());
             let spaces = [format!("{}_a", prefix), format!("{}_b", prefix)];
             for (i, namespace) in spaces.iter().enumerate() {
-                crate::dbkit::sql_history::query(&format!("CREATE DATABASE {}", db::quote_ident(&cfg.kind, namespace))).execute(admin).await.unwrap();
+                crate::dbkit::sql_history::query(&format!(
+                    "CREATE DATABASE {}",
+                    db::quote_ident(&cfg.kind, namespace)
+                ))
+                .execute(admin)
+                .await
+                .unwrap();
                 let query = scoped_db(&state, &cfg.id, namespace).await.unwrap();
-                let db::Db::Mysql(pool) = query.as_ref() else { unreachable!() };
-                crate::dbkit::sql_history::query("CREATE TABLE items(value INTEGER)").execute(pool).await.unwrap();
-                crate::dbkit::sql_history::query(&format!("INSERT INTO items VALUES ({})", i + 1)).execute(pool).await.unwrap();
-                let value: i32 = crate::dbkit::sql_history::query_scalar("SELECT value FROM items").fetch_one(pool).await.unwrap(); assert_eq!(value, i as i32 + 1);
-                let actual_database: String = crate::dbkit::sql_history::query_scalar("SELECT DATABASE()").fetch_one(pool).await.unwrap(); assert_eq!(&actual_database, namespace);
-                let cached = scoped_db(&state, &cfg.id, namespace).await.unwrap(); assert!(Arc::ptr_eq(&query, &cached));
+                let db::Db::Mysql(pool) = query.as_ref() else {
+                    unreachable!()
+                };
+                crate::dbkit::sql_history::query("CREATE TABLE items(value INTEGER)")
+                    .execute(pool)
+                    .await
+                    .unwrap();
+                crate::dbkit::sql_history::query(&format!("INSERT INTO items VALUES ({})", i + 1))
+                    .execute(pool)
+                    .await
+                    .unwrap();
+                let value: i32 = crate::dbkit::sql_history::query_scalar("SELECT value FROM items")
+                    .fetch_one(pool)
+                    .await
+                    .unwrap();
+                assert_eq!(value, i as i32 + 1);
+                let actual_database: String =
+                    crate::dbkit::sql_history::query_scalar("SELECT DATABASE()")
+                        .fetch_one(pool)
+                        .await
+                        .unwrap();
+                assert_eq!(&actual_database, namespace);
+                let cached = scoped_db(&state, &cfg.id, namespace).await.unwrap();
+                assert!(Arc::ptr_eq(&query, &cached));
             }
-            for namespace in &spaces { crate::dbkit::sql_history::query(&format!("DROP DATABASE {}", db::quote_ident(&cfg.kind, namespace))).execute(admin).await.unwrap(); }
-            let pools = state.registry.write().drain().map(|(_, conn)| conn).collect::<Vec<_>>();
-            for conn in pools { if let db::Db::Mysql(pool) = conn.as_ref() { pool.close().await; } }
+            for namespace in &spaces {
+                crate::dbkit::sql_history::query(&format!(
+                    "DROP DATABASE {}",
+                    db::quote_ident(&cfg.kind, namespace)
+                ))
+                .execute(admin)
+                .await
+                .unwrap();
+            }
+            let pools = state
+                .registry
+                .write()
+                .drain()
+                .map(|(_, conn)| conn)
+                .collect::<Vec<_>>();
+            for conn in pools {
+                if let db::Db::Mysql(pool) = conn.as_ref() {
+                    pool.close().await;
+                }
+            }
         }
     }
 }
@@ -3636,7 +5144,12 @@ mod archery_export_tests {
 
     #[test]
     fn archery_all_file_export_channels_share_one_denial() {
-        assert_eq!(require_export_capability(&DbKind::of("archery")).unwrap_err().code, "ARCHERY_EXPORT_UNSUPPORTED");
+        assert_eq!(
+            require_export_capability(&DbKind::of("archery"))
+                .unwrap_err()
+                .code,
+            "ARCHERY_EXPORT_UNSUPPORTED"
+        );
         for kind in ["mysql", "postgresql", "sqlite", "elasticsearch"] {
             assert!(require_export_capability(&DbKind::of(kind)).is_ok());
         }

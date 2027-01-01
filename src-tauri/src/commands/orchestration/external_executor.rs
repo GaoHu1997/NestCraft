@@ -322,10 +322,10 @@ pub(super) async fn execute(
     )
     .await
     {
-            Ok(Ok(result)) => Ok(result),
-            Ok(Err(error)) => Err(error.message),
-            Err(_) => Err("timeout：执行器请求超过编排节点截止时间".into()),
-        };
+        Ok(Ok(result)) => Ok(result),
+        Ok(Err(error)) => Err(error.message),
+        Err(_) => Err("timeout：执行器请求超过编排节点截止时间".into()),
+    };
 
     // 先终止/回收本 attempt 子进程，再释放 profile owner、provider config 与 SDK lease。
     drop(driver);

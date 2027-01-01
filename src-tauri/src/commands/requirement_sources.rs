@@ -220,9 +220,8 @@ struct ManifestCacheEntry {
     fingerprint: Fingerprint,
     sources: RequirementSources,
 }
-static SOURCES_CACHE: std::sync::OnceLock<
-    std::sync::Mutex<HashMap<String, ManifestCacheEntry>>,
-> = std::sync::OnceLock::new();
+static SOURCES_CACHE: std::sync::OnceLock<std::sync::Mutex<HashMap<String, ManifestCacheEntry>>> =
+    std::sync::OnceLock::new();
 
 struct SourceFile {
     path: PathBuf,
@@ -359,9 +358,11 @@ fn collect_requirement_sources_with_fingerprint(
             Ok(dir) => {
                 for file in &files[index..end] {
                     match dir.read(&file.path) {
-                        Ok(text) => out
-                            .sources
-                            .push(source_from_text(&file.path, file.relative_uri.clone(), &text)),
+                        Ok(text) => out.sources.push(source_from_text(
+                            &file.path,
+                            file.relative_uri.clone(),
+                            &text,
+                        )),
                         Err(error) => {
                             out.complete = false;
                             out.sources.push(unreadable_source(
@@ -374,9 +375,7 @@ fn collect_requirement_sources_with_fingerprint(
                     response_bytes +=
                         super::requirement_scan::response_bytes(out.sources.last().unwrap())? + 1;
                     if response_bytes > super::requirement_scan::MAX_RESPONSE {
-                        return Err(
-                            "REQUIREMENTS_RESPONSE_LIMIT: 需求源清单响应过大".into()
-                        );
+                        return Err("REQUIREMENTS_RESPONSE_LIMIT: 需求源清单响应过大".into());
                     }
                 }
                 dir.verify()?;
@@ -392,9 +391,7 @@ fn collect_requirement_sources_with_fingerprint(
                     response_bytes +=
                         super::requirement_scan::response_bytes(out.sources.last().unwrap())? + 1;
                     if response_bytes > super::requirement_scan::MAX_RESPONSE {
-                        return Err(
-                            "REQUIREMENTS_RESPONSE_LIMIT: 需求源清单响应过大".into()
-                        );
+                        return Err("REQUIREMENTS_RESPONSE_LIMIT: 需求源清单响应过大".into());
                     }
                 }
             }
@@ -613,9 +610,8 @@ struct FeatureCacheEntry {
     frozen_stats: Vec<(String, Option<(u64, u64)>)>,
     manifest: RequirementFeatureManifest,
 }
-static FEATURE_CACHE: std::sync::OnceLock<
-    std::sync::Mutex<HashMap<String, FeatureCacheEntry>>,
-> = std::sync::OnceLock::new();
+static FEATURE_CACHE: std::sync::OnceLock<std::sync::Mutex<HashMap<String, FeatureCacheEntry>>> =
+    std::sync::OnceLock::new();
 
 fn path_stats(path: &str) -> Option<(u64, u64)> {
     std::fs::symlink_metadata(path)
@@ -1263,7 +1259,11 @@ mod tests {
         std::fs::create_dir_all(root.join("docs/LLD")).unwrap();
         std::fs::write(root.join("docs/LLD/fixture.md"), "# LLD\n").unwrap();
         let story = root.join("docs/Plan/Story/STORY-001.md");
-        std::fs::write(&story, story_text("AC-STORY-001-01", &scenario_json("AC-STORY-001-01"))).unwrap();
+        std::fs::write(
+            &story,
+            story_text("AC-STORY-001-01", &scenario_json("AC-STORY-001-01")),
+        )
+        .unwrap();
         let first = collect_requirement_sources(&root).unwrap();
         let second = collect_requirement_sources(&root).unwrap();
         assert_eq!(first.manifest_hash, second.manifest_hash);
@@ -1284,7 +1284,10 @@ mod tests {
             .iter()
             .find(|s| s.node.as_ref().map(|n| n.entity_id.as_str()) == Some("STORY-001"))
             .unwrap();
-        assert_eq!(node.document_hash.as_deref(), Some(super::super::document_hash(&std::fs::read_to_string(&story).unwrap()).as_str()));
+        assert_eq!(
+            node.document_hash.as_deref(),
+            Some(super::super::document_hash(&std::fs::read_to_string(&story).unwrap()).as_str())
+        );
 
         // 新增一篇文档后文件集合变化，缓存同样失效。
         std::fs::write(

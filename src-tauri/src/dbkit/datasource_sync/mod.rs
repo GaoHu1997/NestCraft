@@ -359,9 +359,8 @@ impl Service {
             next.config.headers = headers.replace("\r\n", "\n").trim().to_string();
         }
         let new_identity = next.config.identity()?;
-        let has_success_state = next.baseline.is_some()
-            || next.pending.is_some()
-            || next.config.last_sync.is_some();
+        let has_success_state =
+            next.baseline.is_some() || next.pending.is_some() || next.config.last_sync.is_some();
         let identity_changed = match old_identity.as_deref() {
             Some(old) => old != new_identity,
             None => has_success_state || endpoint_changed,
@@ -440,7 +439,10 @@ impl Service {
         if has_unbound_state {
             warnings.push("旧版同步状态缺少认证身份摘要，已隔离旧基线并按首次同步处理".into());
         } else if stored_identity.is_some() && !identity_matches {
-            warnings.push("WebDAV 地址或有效认证身份已变化，旧基线与恢复记录已隔离；远端快照将要求手动确认".into());
+            warnings.push(
+                "WebDAV 地址或有效认证身份已变化，旧基线与恢复记录已隔离；远端快照将要求手动确认"
+                    .into(),
+            );
         }
         let recovery = pending.is_some();
         if let Some(pending) = &pending {
@@ -717,7 +719,10 @@ impl Service {
         staged.config.last_sync = Some(last_sync.clone());
         let recovery_required = persist_state(state.store.root(), &staged).is_err();
         if recovery_required {
-            warnings.push("连接已应用，但成功基线保存失败；原基线和加密恢复记录仍保留，请手动重新预览恢复".into());
+            warnings.push(
+                "连接已应用，但成功基线保存失败；原基线和加密恢复记录仍保留，请手动重新预览恢复"
+                    .into(),
+            );
         } else {
             self.lock()?.stored = staged;
         }
@@ -727,7 +732,11 @@ impl Service {
             changed_ids,
             deleted_ids,
             warnings,
-            last_sync: if recovery_required { String::new() } else { last_sync },
+            last_sync: if recovery_required {
+                String::new()
+            } else {
+                last_sync
+            },
             recovery_required,
         })
     }
@@ -855,7 +864,12 @@ fn load_state(root: &Path) -> Result<Persisted, String> {
         state.identity = None;
         state.baseline = None;
         state.pending = None;
-    } else if invalid_recovery || state.identity.as_deref().is_some_and(|saved| saved != current_identity) {
+    } else if invalid_recovery
+        || state
+            .identity
+            .as_deref()
+            .is_some_and(|saved| saved != current_identity)
+    {
         // Old endpoint-only journals and mismatched credentials cannot prove that
         // their baseline describes the currently authenticated DAV resource.
         state.config.last_sync = None;

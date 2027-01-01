@@ -1,8 +1,8 @@
 //! Shared access to the actual managed application state; this is not an execution engine.
 //! Desktop borrows keep the tauri::State guard alive. Owned services keep the same Arc<AppState>.
+use crate::dbkit::commands::AppState;
 use std::{ops::Deref, sync::Arc};
 use tauri::Manager;
-use crate::dbkit::commands::AppState;
 
 #[derive(Clone)]
 pub(crate) enum SchedulerStateAccess {

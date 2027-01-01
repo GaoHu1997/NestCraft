@@ -41,7 +41,11 @@ impl ClickHouseClient {
     pub fn connect(req: &ConnectionRequest) -> Result<Self> {
         let port = if req.port == 0 { 8123 } else { req.port };
         let base_url = format!("http://{}:{}", req.host, port);
-        let total_secs = if req.timeout_secs < 5 { 30 } else { req.timeout_secs };
+        let total_secs = if req.timeout_secs < 5 {
+            30
+        } else {
+            req.timeout_secs
+        };
         let http = reqwest::Client::builder()
             .timeout(Duration::from_secs(total_secs))
             .build()
@@ -66,7 +70,14 @@ impl ClickHouseClient {
     fn post(&self, body: &str) -> reqwest::RequestBuilder {
         self.http
             .post(&self.base_url)
-            .basic_auth(if self.user.is_empty() { "default" } else { &self.user }, Some(&self.password))
+            .basic_auth(
+                if self.user.is_empty() {
+                    "default"
+                } else {
+                    &self.user
+                },
+                Some(&self.password),
+            )
             .header("X-ClickHouse-Database", &self.database)
             .body(body.to_string())
     }
@@ -75,100 +86,129 @@ impl ClickHouseClient {
     fn post_stream(&self, body: &str) -> reqwest::RequestBuilder {
         self.stream_http
             .post(&self.base_url)
-            .basic_auth(if self.user.is_empty() { "default" } else { &self.user }, Some(&self.password))
+            .basic_auth(
+                if self.user.is_empty() {
+                    "default"
+                } else {
+                    &self.user
+                },
+                Some(&self.password),
+            )
             .header("X-ClickHouse-Database", &self.database)
             .body(body.to_string())
     }
 
     /// 执行返回结果集的查询（自动追加 JSON 格式声明）。
     pub async fn query_rows(&self, sql: &str) -> Result<ChResult> {
-        let mut sql_history=crate::dbkit::sql_history::Guard::new(&format!("{}\nFORMAT JSONCompactEachRowWithNamesAndTypes", sql.trim_end_matches(';').trim()),Vec::new());
+        let mut sql_history = crate::dbkit::sql_history::Guard::new(
+            &format!(
+                "{}\nFORMAT JSONCompactEachRowWithNamesAndTypes",
+                sql.trim_end_matches(';').trim()
+            ),
+            Vec::new(),
+        );
         let result: Result<ChResult> = async {
-        let body = format!("{}\nFORMAT JSONCompactEachRowWithNamesAndTypes", sql.trim_end_matches(';').trim());
-        let resp = self
-            .post(&body)
-            .send()
-            .await
-            .context("无法连接到 ClickHouse 服务器")?;
-        let status = resp.status();
-        let bytes = resp.bytes().await.context("读取 ClickHouse 响应失败")?;
-        if !status.is_success() {
-            return Err(anyhow!(
-                "ClickHouse 错误: {}",
-                String::from_utf8_lossy(&bytes).trim()
-            ));
+            let body = format!(
+                "{}\nFORMAT JSONCompactEachRowWithNamesAndTypes",
+                sql.trim_end_matches(';').trim()
+            );
+            let resp = self
+                .post(&body)
+                .send()
+                .await
+                .context("无法连接到 ClickHouse 服务器")?;
+            let status = resp.status();
+            let bytes = resp.bytes().await.context("读取 ClickHouse 响应失败")?;
+            if !status.is_success() {
+                return Err(anyhow!(
+                    "ClickHouse 错误: {}",
+                    String::from_utf8_lossy(&bytes).trim()
+                ));
+            }
+            parse_json_compact(&bytes)
         }
-        parse_json_compact(&bytes)
-    
-        }.await;
-        sql_history.result(&result,|r|r.rows.len() as i64);
+        .await;
+        sql_history.result(&result, |r| r.rows.len() as i64);
         result
     }
 
     /// 导出用真实定义读取：限制元数据响应大小，不吞掉权限/对象不存在错误。
     pub(crate) async fn export_definition(&self, sql: &str) -> Result<String> {
-        let body = format!("{}\nFORMAT JSONCompactEachRowWithNamesAndTypes", sql.trim_end_matches(';').trim());
+        let body = format!(
+            "{}\nFORMAT JSONCompactEachRowWithNamesAndTypes",
+            sql.trim_end_matches(';').trim()
+        );
         let mut guard = crate::dbkit::sql_history::Guard::new(&body, Vec::new());
         let result = async {
-            let response = self.post(&body).send().await.context("读取 ClickHouse 对象定义失败")?;
+            let response = self
+                .post(&body)
+                .send()
+                .await
+                .context("读取 ClickHouse 对象定义失败")?;
             if !response.status().is_success() {
                 let bytes = read_error_prefix(response, MAX_ERROR_BYTES).await?;
-                bail!("ClickHouse 对象定义读取失败: {}", String::from_utf8_lossy(&bytes));
+                bail!(
+                    "ClickHouse 对象定义读取失败: {}",
+                    String::from_utf8_lossy(&bytes)
+                );
             }
             let bytes = read_bounded(response, MAX_DESCRIBE_BYTES).await?;
             validate_export_definition(&bytes)?;
             let result = parse_json_compact(&bytes)?;
-            if result.rows.len() != 1 || result.rows[0].len() != 1 { bail!("ClickHouse 对象定义返回形状异常"); }
-            result.rows[0][0].clone().filter(|value| !value.trim().is_empty()).ok_or_else(|| anyhow!("ClickHouse 对象定义不可见"))
-        }.await;
+            if result.rows.len() != 1 || result.rows[0].len() != 1 {
+                bail!("ClickHouse 对象定义返回形状异常");
+            }
+            result.rows[0][0]
+                .clone()
+                .filter(|value| !value.trim().is_empty())
+                .ok_or_else(|| anyhow!("ClickHouse 对象定义不可见"))
+        }
+        .await;
         guard.result(&result, |_| 1);
         result
     }
 
     /// 执行不返回结果集的语句（DDL / INSERT / ALTER），返回影响行数（尽力而为）。
     pub async fn execute(&self, sql: &str) -> Result<u64> {
-        let mut sql_history=crate::dbkit::sql_history::Guard::new(sql.trim_end_matches(';').trim(),Vec::new());
+        let mut sql_history =
+            crate::dbkit::sql_history::Guard::new(sql.trim_end_matches(';').trim(), Vec::new());
         let result: Result<u64> = async {
-        let resp = self
-            .post(sql.trim_end_matches(';').trim())
-            .send()
-            .await
-            .context("无法连接到 ClickHouse 服务器")?;
-        let status = resp.status();
-        let summary = resp
-            .headers()
-            .get("X-ClickHouse-Summary")
-            .map(|v| v.as_bytes().to_vec());
-        let bytes = resp.bytes().await.context("读取 ClickHouse 响应失败")?;
-        if !status.is_success() {
-            return Err(anyhow!(
-                "ClickHouse 错误: {}",
-                String::from_utf8_lossy(&bytes).trim()
-            ));
-        }
-        // X-ClickHouse-Summary 头里带 written_rows（JSON 形式）
-        if let Some(summary) = summary {
-            if let Ok(map) = serde_json::from_slice::<Value>(&summary) {
-                if let Some(n) = map.get("written_rows").and_then(|v| v.as_str()) {
-                    return Ok(n.parse().unwrap_or(0));
+            let resp = self
+                .post(sql.trim_end_matches(';').trim())
+                .send()
+                .await
+                .context("无法连接到 ClickHouse 服务器")?;
+            let status = resp.status();
+            let summary = resp
+                .headers()
+                .get("X-ClickHouse-Summary")
+                .map(|v| v.as_bytes().to_vec());
+            let bytes = resp.bytes().await.context("读取 ClickHouse 响应失败")?;
+            if !status.is_success() {
+                return Err(anyhow!(
+                    "ClickHouse 错误: {}",
+                    String::from_utf8_lossy(&bytes).trim()
+                ));
+            }
+            // X-ClickHouse-Summary 头里带 written_rows（JSON 形式）
+            if let Some(summary) = summary {
+                if let Ok(map) = serde_json::from_slice::<Value>(&summary) {
+                    if let Some(n) = map.get("written_rows").and_then(|v| v.as_str()) {
+                        return Ok(n.parse().unwrap_or(0));
+                    }
                 }
             }
+            Ok(0)
         }
-        Ok(0)
-    
-        }.await;
-        sql_history.result(&result,|n|*n as i64);
+        .await;
+        sql_history.result(&result, |n| *n as i64);
         result
     }
 
     /// 查询单值。
     pub async fn scalar(&self, sql: &str) -> Result<Option<String>> {
         let res = self.query_rows(sql).await?;
-        Ok(res
-            .rows
-            .first()
-            .and_then(|r| r.first().cloned())
-            .flatten())
+        Ok(res.rows.first().and_then(|r| r.first().cloned()).flatten())
     }
 
     pub fn database(&self) -> &str {
@@ -236,7 +276,6 @@ impl ClickHouseClient {
         })
     }
 }
-
 
 /// 流式读取核心：请求、逐段拆行、校验、写入有界通道；接收端关闭时在
 /// 请求 / stream.next / send 三处都可及时退出。
@@ -428,8 +467,8 @@ impl CompactStreamParser {
             end -= 1;
         }
         let line = &raw[..end];
-        let text = std::str::from_utf8(line)
-            .map_err(|e| anyhow!("ClickHouse 响应不是合法 UTF-8: {e}"))?;
+        let text =
+            std::str::from_utf8(line).map_err(|e| anyhow!("ClickHouse 响应不是合法 UTF-8: {e}"))?;
         let trimmed = text.trim();
         if trimmed.is_empty() {
             return Ok(None);
@@ -518,7 +557,10 @@ mod stream_parser_tests {
         let mut p = parser(1024);
         let mut rows = p.push(payload.as_bytes()).unwrap();
         rows.extend(p.finish().unwrap());
-        assert_eq!(rows, vec![vec![Some("7".to_string()), Some("z".to_string())]]);
+        assert_eq!(
+            rows,
+            vec![vec![Some("7".to_string()), Some("z".to_string())]]
+        );
     }
 
     #[test]
@@ -594,20 +636,43 @@ mod stream_parser_tests {
 fn validate_export_definition(bytes: &[u8]) -> Result<()> {
     let text = std::str::from_utf8(bytes).context("ClickHouse 对象定义响应不是合法 UTF-8")?;
     let mut lines = text.lines().filter(|line| !line.trim().is_empty());
-    let names: Vec<String> = serde_json::from_str(lines.next().ok_or_else(|| anyhow!("ClickHouse 对象定义缺少列名"))?)?;
-    let types: Vec<String> = serde_json::from_str(lines.next().ok_or_else(|| anyhow!("ClickHouse 对象定义缺少类型"))?)?;
-    let values: Vec<String> = serde_json::from_str(lines.next().ok_or_else(|| anyhow!("ClickHouse 对象定义不可见"))?)?;
-    if names.len() != 1 || names[0].trim().is_empty() || types != ["String"] || values.len() != 1 || lines.next().is_some() {
+    let names: Vec<String> = serde_json::from_str(
+        lines
+            .next()
+            .ok_or_else(|| anyhow!("ClickHouse 对象定义缺少列名"))?,
+    )?;
+    let types: Vec<String> = serde_json::from_str(
+        lines
+            .next()
+            .ok_or_else(|| anyhow!("ClickHouse 对象定义缺少类型"))?,
+    )?;
+    let values: Vec<String> = serde_json::from_str(
+        lines
+            .next()
+            .ok_or_else(|| anyhow!("ClickHouse 对象定义不可见"))?,
+    )?;
+    if names.len() != 1
+        || names[0].trim().is_empty()
+        || types != ["String"]
+        || values.len() != 1
+        || lines.next().is_some()
+    {
         bail!("ClickHouse 对象定义返回形状异常");
     }
-    if values[0].trim().is_empty() { bail!("ClickHouse 对象定义不可见"); }
+    if values[0].trim().is_empty() {
+        bail!("ClickHouse 对象定义不可见");
+    }
     Ok(())
 }
 
 #[cfg(test)]
 mod definition_parser_tests {
     use super::validate_export_definition;
-    fn payload(names: serde_json::Value, types: serde_json::Value, rows: &[serde_json::Value]) -> Vec<u8> {
+    fn payload(
+        names: serde_json::Value,
+        types: serde_json::Value,
+        rows: &[serde_json::Value],
+    ) -> Vec<u8> {
         let mut lines = vec![names.to_string(), types.to_string()];
         lines.extend(rows.iter().map(ToString::to_string));
         lines.join("\n").into_bytes()
@@ -615,19 +680,44 @@ mod definition_parser_tests {
     #[test]
     fn definition_preserves_unicode_and_escaped_sql_exactly() {
         let ddl = "CREATE TABLE `中文` (note String DEFAULT 'a\n💾') ENGINE=Memory";
-        let bytes = payload(serde_json::json!(["statement"]), serde_json::json!(["String"]), &[serde_json::json!([ddl])]);
+        let bytes = payload(
+            serde_json::json!(["statement"]),
+            serde_json::json!(["String"]),
+            &[serde_json::json!([ddl])],
+        );
         validate_export_definition(&bytes).unwrap();
-        assert_eq!(super::parse_json_compact(&bytes).unwrap().rows[0][0].as_deref(), Some(ddl));
+        assert_eq!(
+            super::parse_json_compact(&bytes).unwrap().rows[0][0].as_deref(),
+            Some(ddl)
+        );
     }
     #[test]
     fn definition_rejects_lossy_utf8_non_strings_and_extra_rows() {
         let names = serde_json::json!(["statement"]);
         let types = serde_json::json!(["String"]);
-        for rows in [vec![], vec![serde_json::json!([null])], vec![serde_json::json!([42])], vec![serde_json::json!([""])], vec![serde_json::json!(["DDL", "extra"])], vec![serde_json::json!(["DDL"]), serde_json::json!(["DDL"])]] {
-            assert!(validate_export_definition(&payload(names.clone(), types.clone(), &rows)).is_err());
+        for rows in [
+            vec![],
+            vec![serde_json::json!([null])],
+            vec![serde_json::json!([42])],
+            vec![serde_json::json!([""])],
+            vec![serde_json::json!(["DDL", "extra"])],
+            vec![serde_json::json!(["DDL"]), serde_json::json!(["DDL"])],
+        ] {
+            assert!(
+                validate_export_definition(&payload(names.clone(), types.clone(), &rows)).is_err()
+            );
         }
-        for (bad_names, bad_types) in [(serde_json::json!([42]), types.clone()), (names.clone(), serde_json::json!(["Int32"])), (serde_json::json!([""]), types.clone())] {
-            assert!(validate_export_definition(&payload(bad_names, bad_types, &[serde_json::json!(["DDL"])] )).is_err());
+        for (bad_names, bad_types) in [
+            (serde_json::json!([42]), types.clone()),
+            (names.clone(), serde_json::json!(["Int32"])),
+            (serde_json::json!([""]), types.clone()),
+        ] {
+            assert!(validate_export_definition(&payload(
+                bad_names,
+                bad_types,
+                &[serde_json::json!(["DDL"])]
+            ))
+            .is_err());
         }
         let mut bytes = payload(names, types, &[serde_json::json!(["DDL"])]);
         bytes.push(255);
@@ -640,13 +730,18 @@ pub fn parse_json_compact(bytes: &[u8]) -> Result<ChResult> {
     let mut lines = text.lines().filter(|l| !l.trim().is_empty());
     let columns: Vec<String> = match lines.next() {
         Some(line) => {
-            let arr: Vec<Value> = serde_json::from_str(line)
-                .context("ClickHouse 响应解析失败（列名行）")?;
+            let arr: Vec<Value> =
+                serde_json::from_str(line).context("ClickHouse 响应解析失败（列名行）")?;
             arr.into_iter()
                 .map(|v| v.as_str().unwrap_or_default().to_string())
                 .collect()
         }
-        None => return Ok(ChResult { columns: Vec::new(), rows: Vec::new() }),
+        None => {
+            return Ok(ChResult {
+                columns: Vec::new(),
+                rows: Vec::new(),
+            })
+        }
     };
     if let Some(line) = lines.next() {
         // 第二行是类型行，校验为 JSON 数组后丢弃

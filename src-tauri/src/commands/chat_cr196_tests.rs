@@ -62,7 +62,10 @@ fn archive_hides_session_from_history_and_restore_returns_it() {
 
     archive_session_on(&conn, "s2", 1_000).unwrap();
     assert_eq!(page_ids(&conn, "p1", None), vec!["s3", "s1"]);
-    assert_eq!(page_ids(&conn, "p1", Some("归档目标")), Vec::<String>::new());
+    assert_eq!(
+        page_ids(&conn, "p1", Some("归档目标")),
+        Vec::<String>::new()
+    );
     // 归档不删除消息、不改会话本体时间。
     let (updated, messages): (i64, i64) = conn
         .query_row(
@@ -99,7 +102,13 @@ fn archived_list_orders_by_archived_time_and_ignores_legacy_fixtures_without_tab
     archive_session_on(&conn, "a", 500).unwrap();
     archive_session_on(&conn, "b", 900).unwrap();
     let archived = archived_sessions_query(&conn).unwrap();
-    assert_eq!(archived.iter().map(|s| s.session.id.as_str()).collect::<Vec<_>>(), vec!["b", "a"]);
+    assert_eq!(
+        archived
+            .iter()
+            .map(|s| s.session.id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["b", "a"]
+    );
     assert_eq!(archived[0].archived_at, 900);
     assert!(page_ids(&conn, "p1", None).is_empty());
 
@@ -149,20 +158,25 @@ fn archived_project_summary_counts_by_project_and_title_keyword() {
     assert_eq!(all.get(&None), Some(&1));
     assert_eq!(all.len(), 3);
 
-    let filtered: BTreeMap<Option<String>, i64> = archived_project_counts_query(&conn, Some(" 日志 "))
-        .unwrap()
-        .into_iter()
-        .map(|c| (c.project_id, c.count))
-        .collect();
+    let filtered: BTreeMap<Option<String>, i64> =
+        archived_project_counts_query(&conn, Some(" 日志 "))
+            .unwrap()
+            .into_iter()
+            .map(|c| (c.project_id, c.count))
+            .collect();
     assert_eq!(filtered.get(&Some("p1".to_string())), Some(&1));
     assert_eq!(filtered.get(&Some("p2".to_string())), Some(&1));
     assert_eq!(filtered.get(&None), Some(&1));
     assert_eq!(filtered.len(), 3);
 
     // LIKE 通配符按字面匹配：% 不匹配所有标题。
-    assert!(archived_project_counts_query(&conn, Some("%")).unwrap().is_empty());
+    assert!(archived_project_counts_query(&conn, Some("%"))
+        .unwrap()
+        .is_empty());
     // 旧夹具未建归档表：汇总为空。
-    assert!(archived_project_counts_query(&archive_conn(false), None).unwrap().is_empty());
+    assert!(archived_project_counts_query(&archive_conn(false), None)
+        .unwrap()
+        .is_empty());
 }
 
 #[test]
@@ -189,13 +203,18 @@ fn archived_sessions_page_filters_paginates_and_reports_has_more() {
     let all = archived_sessions_page_query(&conn, None, false, None, None, None).unwrap();
     assert_eq!(all.total, 5);
     assert!(!all.has_more);
-    assert_eq!(all.items.iter().map(|a| a.archived_at).collect::<Vec<_>>(), vec![400, 300, 250, 200, 100]);
+    assert_eq!(
+        all.items.iter().map(|a| a.archived_at).collect::<Vec<_>>(),
+        vec![400, 300, 250, 200, 100]
+    );
 
-    let first = archived_sessions_page_query(&conn, Some("p1"), false, None, Some(0), Some(1)).unwrap();
+    let first =
+        archived_sessions_page_query(&conn, Some("p1"), false, None, Some(0), Some(1)).unwrap();
     assert_eq!(first.total, 2);
     assert!(first.has_more);
     assert_eq!(ids(first), vec!["a2"]);
-    let second = archived_sessions_page_query(&conn, Some("p1"), false, None, Some(1), Some(1)).unwrap();
+    let second =
+        archived_sessions_page_query(&conn, Some("p1"), false, None, Some(1), Some(1)).unwrap();
     assert_eq!(second.total, 2);
     assert!(!second.has_more);
     assert_eq!(ids(second), vec!["a1"]);
@@ -204,16 +223,26 @@ fn archived_sessions_page_filters_paginates_and_reports_has_more() {
     assert_eq!(unassigned.total, 1);
     assert_eq!(ids(unassigned), vec!["u1"]);
 
-    let keyword = archived_sessions_page_query(&conn, None, false, Some(" 日志 "), None, None).unwrap();
+    let keyword =
+        archived_sessions_page_query(&conn, None, false, Some(" 日志 "), None, None).unwrap();
     assert_eq!(keyword.total, 3);
-    assert_eq!(keyword.items.iter().map(|a| a.session.id.clone()).collect::<Vec<_>>(), vec!["u1", "a2", "c1"]);
+    assert_eq!(
+        keyword
+            .items
+            .iter()
+            .map(|a| a.session.id.clone())
+            .collect::<Vec<_>>(),
+        vec!["u1", "a2", "c1"]
+    );
 
-    let beyond = archived_sessions_page_query(&conn, Some("p2"), false, None, Some(5), Some(20)).unwrap();
+    let beyond =
+        archived_sessions_page_query(&conn, Some("p2"), false, None, Some(5), Some(20)).unwrap();
     assert_eq!(beyond.total, 2);
     assert!(!beyond.has_more);
     assert!(beyond.items.is_empty());
 
-    let legacy = archived_sessions_page_query(&archive_conn(false), None, false, None, None, None).unwrap();
+    let legacy =
+        archived_sessions_page_query(&archive_conn(false), None, false, None, None, None).unwrap();
     assert_eq!(legacy.total, 0);
     assert!(!legacy.has_more);
     assert!(legacy.items.is_empty());

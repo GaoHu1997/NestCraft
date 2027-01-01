@@ -190,7 +190,10 @@ fn invalid_numeric_text(text: &str) -> bool {
     let target = match features::primary_number_span(text) {
         Some((mut start, mut end, count)) if count >= 10 => {
             let prefix = text[..start].trim_end();
-            if let Some(rest) = prefix.strip_suffix('-').or_else(|| prefix.strip_suffix('−')) {
+            if let Some(rest) = prefix
+                .strip_suffix('-')
+                .or_else(|| prefix.strip_suffix('−'))
+            {
                 let preceded_by_digit = rest
                     .trim_end()
                     .chars()
@@ -940,7 +943,15 @@ fn sample_challenge(
     effort: Option<&str>,
     reference_max: Option<u64>,
 ) -> SampledChallenge {
-    let body = sample_body(target, model, prompt, count, reasoning, effort, reference_max);
+    let body = sample_body(
+        target,
+        model,
+        prompt,
+        count,
+        reasoning,
+        effort,
+        reference_max,
+    );
     let bounded = target.limits.apply(&body, target.api);
     let effective_max = bounded
         .as_ref()
@@ -1213,16 +1224,30 @@ fn rank_outputs(
                 note = "仅库内排名，库外模型与身份归因尚未独立验证。".into();
             }
             Decision::Partial => {
-                state = if was_cancelled { "cancelled" } else { "partial" };
-                note = format!("有效样本 {} / 3，仅显示排名，不计算置信度。", a.used_outputs);
+                state = if was_cancelled {
+                    "cancelled"
+                } else {
+                    "partial"
+                };
+                note = format!(
+                    "有效样本 {} / 3，仅显示排名，不计算置信度。",
+                    a.used_outputs
+                );
             }
             Decision::NotModel => {
                 if valid_count == 3 {
                     state = "not_model";
                     note = "数字序列形态异常，未生成排名。".into();
                 } else {
-                    state = if was_cancelled { "cancelled" } else { "partial" };
-                    note = format!("有效样本 {} / 3，仅显示排名，不计算置信度。", a.used_outputs);
+                    state = if was_cancelled {
+                        "cancelled"
+                    } else {
+                        "partial"
+                    };
+                    note = format!(
+                        "有效样本 {} / 3，仅显示排名，不计算置信度。",
+                        a.used_outputs
+                    );
                 }
             }
             Decision::Unscorable => {
@@ -1402,7 +1427,11 @@ static DETECT_CARRY: LazyLock<Mutex<HashMap<String, DetectCarry>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 static DETECT_CARRY_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-fn store_carry_locked(map: &mut HashMap<String, DetectCarry>, run_id: &str, mut carry: DetectCarry) {
+fn store_carry_locked(
+    map: &mut HashMap<String, DetectCarry>,
+    run_id: &str,
+    mut carry: DetectCarry,
+) {
     if let Some(existing) = map.get(run_id) {
         carry.seq = existing.seq;
         map.insert(run_id.to_string(), carry);
@@ -1756,7 +1785,12 @@ mod tests {
         let challenges: Vec<(String, u64)> = outputs
             .iter()
             .enumerate()
-            .map(|(i, o)| (format!("挑战 {} 题面", i + 1), o["expected_count"].as_u64().unwrap()))
+            .map(|(i, o)| {
+                (
+                    format!("挑战 {} 题面", i + 1),
+                    o["expected_count"].as_u64().unwrap(),
+                )
+            })
             .collect();
         let replies: Vec<(u16, Value)> = outputs
             .iter()
@@ -1779,15 +1813,17 @@ mod tests {
         );
         let requests = server.join().unwrap();
         assert_eq!(requests.len(), 3);
-        assert!(requests.iter().all(|r| r["messages"].as_array().unwrap().len() == 1));
+        assert!(requests
+            .iter()
+            .all(|r| r["messages"].as_array().unwrap().len() == 1));
         assert_eq!(report["state"], "complete");
         assert_eq!(report["validSamples"], 3);
         assert_eq!(report["libraryCount"], 81);
         let samples = report["samples"].as_array().unwrap();
         assert_eq!(samples.len(), 3);
-        assert!(samples
-            .iter()
-            .all(|s| s["status"] == "ok" && s["prompt"].as_str().is_some() && s["lang"].is_string()));
+        assert!(samples.iter().all(|s| s["status"] == "ok"
+            && s["prompt"].as_str().is_some()
+            && s["lang"].is_string()));
         let candidates = report["candidates"].as_array().unwrap();
         assert_eq!(candidates.len(), 81);
         assert_eq!(candidates[0]["modelId"].as_str(), Some(model.as_str()));
@@ -1798,7 +1834,10 @@ mod tests {
             .iter()
             .map(|c| c["probability"].as_f64().unwrap())
             .sum();
-        assert!((sum - 1.0).abs() < 1e-6, "probabilities must sum to 1, got {sum}");
+        assert!(
+            (sum - 1.0).abs() < 1e-6,
+            "probabilities must sum to 1, got {sum}"
+        );
         let events = events.into_inner().unwrap();
         assert!(events
             .iter()
@@ -1874,9 +1913,18 @@ mod tests {
         let sorted: Vec<String> = (1..=200).map(|n| n.to_string()).collect();
         let sorted = sorted.join(", ");
         let replies = vec![
-            (200, json!({"choices":[{"message":{"content":sorted},"finish_reason":"stop"}]})),
-            (200, json!({"choices":[{"message":{"content":sorted},"finish_reason":"stop"}]})),
-            (200, json!({"choices":[{"message":{"content":sorted},"finish_reason":"stop"}]})),
+            (
+                200,
+                json!({"choices":[{"message":{"content":sorted},"finish_reason":"stop"}]}),
+            ),
+            (
+                200,
+                json!({"choices":[{"message":{"content":sorted},"finish_reason":"stop"}]}),
+            ),
+            (
+                200,
+                json!({"choices":[{"message":{"content":sorted},"finish_reason":"stop"}]}),
+            ),
         ];
         let (target, server) = loopback_server(replies);
         let report = detect(
@@ -1896,9 +1944,18 @@ mod tests {
         let high: Vec<String> = (0..210).map(|n| (200 + (n % 156)).to_string()).collect();
         let high = high.join(", ");
         let replies = vec![
-            (200, json!({"choices":[{"message":{"content":high},"finish_reason":"stop"}]})),
-            (200, json!({"choices":[{"message":{"content":high},"finish_reason":"stop"}]})),
-            (200, json!({"choices":[{"message":{"content":high},"finish_reason":"stop"}]})),
+            (
+                200,
+                json!({"choices":[{"message":{"content":high},"finish_reason":"stop"}]}),
+            ),
+            (
+                200,
+                json!({"choices":[{"message":{"content":high},"finish_reason":"stop"}]}),
+            ),
+            (
+                200,
+                json!({"choices":[{"message":{"content":high},"finish_reason":"stop"}]}),
+            ),
         ];
         let (target, server) = loopback_server(replies);
         let report = detect(
@@ -2036,21 +2093,47 @@ mod tests {
         assert!(report["note"].as_str().is_some());
         assert!(report["reference"].is_object());
         let events = events.into_inner().unwrap();
-        assert_eq!(events.iter().filter(|e| e["phase"] == "sample-start").count(), 3);
-        assert_eq!(events.iter().filter(|e| e["phase"] == "sample-done").count(), 3);
+        assert_eq!(
+            events
+                .iter()
+                .filter(|e| e["phase"] == "sample-start")
+                .count(),
+            3
+        );
+        assert_eq!(
+            events
+                .iter()
+                .filter(|e| e["phase"] == "sample-done")
+                .count(),
+            3
+        );
         assert!(events
             .iter()
             .any(|e| e["phase"] == "progress" && e["completed"] == 3 && e["valid"] == 3));
 
         // 2. detect_capture 暴露的原始输出/样本与全量报告一致
-        let (target2, server2) = loopback_server(outputs.iter().map(|o| ok_reply(&o.text)).collect());
-        let pieces = detect_capture(&target2, &model, false, &AtomicBool::new(false), &challenges, &|_| {});
+        let (target2, server2) =
+            loopback_server(outputs.iter().map(|o| ok_reply(&o.text)).collect());
+        let pieces = detect_capture(
+            &target2,
+            &model,
+            false,
+            &AtomicBool::new(false),
+            &challenges,
+            &|_| {},
+        );
         assert_eq!(server2.join().unwrap().len(), 3);
         assert_eq!(pieces.outputs, outputs);
         assert_eq!(pieces.samples.len(), 3);
-        assert_eq!(pieces.report["samples"], Value::Array(pieces.samples.clone()));
+        assert_eq!(
+            pieces.report["samples"],
+            Value::Array(pieces.samples.clone())
+        );
         assert_eq!(pieces.report["state"], "complete");
-        assert_eq!(pieces.report["durationMs"].as_u64(), Some(pieces.duration_ms));
+        assert_eq!(
+            pieces.report["durationMs"].as_u64(),
+            Some(pieces.duration_ms)
+        );
     }
 
     #[test]
@@ -2078,7 +2161,14 @@ mod tests {
         replies.push(ok_reply(&outputs[1].text));
         let (target, server) = loopback_server(replies);
 
-        let first = detect_capture(&target, &model, false, &AtomicBool::new(false), &challenges, &|_| {});
+        let first = detect_capture(
+            &target,
+            &model,
+            false,
+            &AtomicBool::new(false),
+            &challenges,
+            &|_| {},
+        );
         assert_eq!(first.report["state"], "partial");
         assert_eq!(first.report["validSamples"], 2);
         assert!(first.report["candidates"]
@@ -2122,7 +2212,9 @@ mod tests {
         assert!(events1
             .iter()
             .any(|e| e["phase"] == "sample-start" && e["index"] == 1));
-        assert!(events1.iter().all(|e| e["index"].is_null() || e["index"] == 1));
+        assert!(events1
+            .iter()
+            .all(|e| e["index"].is_null() || e["index"] == 1));
         assert!(events1.iter().any(|e| e["phase"] == "sample-done"
             && e["index"] == 1
             && e["sample"]["status"] == "ok"));
@@ -2133,8 +2225,14 @@ mod tests {
         assert_eq!(retried["validSamples"], 3);
         let after = retried["samples"].as_array().unwrap();
         assert_eq!(after.len(), 3);
-        assert_eq!(after[0], original_0, "第 1 题样本在重试期间与完成后保持不变");
-        assert_eq!(after[2], original_2, "第 3 题样本在重试期间与完成后保持不变");
+        assert_eq!(
+            after[0], original_0,
+            "第 1 题样本在重试期间与完成后保持不变"
+        );
+        assert_eq!(
+            after[2], original_2,
+            "第 3 题样本在重试期间与完成后保持不变"
+        );
         assert_eq!(after[1]["status"], "ok");
         assert_eq!(after[1]["prompt"], challenges[1].0);
         let candidates = retried["candidates"].as_array().unwrap();
@@ -2165,7 +2263,11 @@ mod tests {
         )
         .unwrap();
         let requests = server.join().unwrap();
-        assert_eq!(requests.len(), 5, "初次 3 次 + 单题重试 2 次，每次重试仅 1 个请求");
+        assert_eq!(
+            requests.len(),
+            5,
+            "初次 3 次 + 单题重试 2 次，每次重试仅 1 个请求"
+        );
         assert_eq!(
             requests[3]["messages"][0]["content"].as_str(),
             Some(challenges[1].0.as_str())
@@ -2197,7 +2299,14 @@ mod tests {
             ok_reply("12, 80, 42"),
         ];
         let (target, server) = loopback_server(replies);
-        let first = detect_capture(&target, &model, false, &AtomicBool::new(false), &challenges, &|_| {});
+        let first = detect_capture(
+            &target,
+            &model,
+            false,
+            &AtomicBool::new(false),
+            &challenges,
+            &|_| {},
+        );
         assert_eq!(first.report["state"], "partial");
         assert_eq!(first.report["validSamples"], 1);
         let before = first.report["samples"].as_array().unwrap().clone();
@@ -2323,7 +2432,10 @@ mod tests {
             );
         }
         assert_eq!(detect_carry_len(), 8);
-        assert!(!detect_carry_contains("cr201-carry-bound-0"), "最早的 run 被淘汰");
+        assert!(
+            !detect_carry_contains("cr201-carry-bound-0"),
+            "最早的 run 被淘汰"
+        );
         assert!(detect_carry_contains("cr201-carry-bound-8"));
         clear_detect_carry();
         assert_eq!(detect_carry_len(), 0);
@@ -2345,8 +2457,10 @@ mod tests {
         assert_eq!(body_reason["reasoning"]["effort"], "low");
 
         // deepseek-v4.1-flash-1017 在参考库仅登记 chat_completions(low)，Responses 模式下可回退取 low 档位，compatible 保持 false。
-        let (effort, _ref_max, compatible) =
-            sampling_condition("magpie-2/group/deepseek-v4.1-flash-1017", ProbeApi::Responses);
+        let (effort, _ref_max, compatible) = sampling_condition(
+            "magpie-2/group/deepseek-v4.1-flash-1017",
+            ProbeApi::Responses,
+        );
         assert_eq!(effort.as_deref(), Some("low"));
         assert!(!compatible);
     }
@@ -2438,7 +2552,10 @@ mod tests {
             None,
         );
         assert_eq!(s2.detail["reasonCode"], "TRUNCATED_OUTPUT");
-        assert!(s2.detail["error"].as_str().unwrap().contains("思考消耗 6144"));
+        assert!(s2.detail["error"]
+            .as_str()
+            .unwrap()
+            .contains("思考消耗 6144"));
 
         let requests = server.join().unwrap();
         assert_eq!(requests.len(), 4);

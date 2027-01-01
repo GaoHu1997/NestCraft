@@ -15,13 +15,21 @@ impl AppError {
     pub fn new(msg: impl Into<String>) -> Self {
         AppError {
             message: msg.into(),
-            code: "APPLICATION_ERROR".into(), operation_id: None, retryable: false,
+            code: "APPLICATION_ERROR".into(),
+            operation_id: None,
+            retryable: false,
         }
     }
     pub fn coded(code: &str, msg: impl Into<String>) -> Self {
-        Self { code: code.into(), ..Self::new(msg) }
+        Self {
+            code: code.into(),
+            ..Self::new(msg)
+        }
     }
-    pub fn operation(mut self, id: &str) -> Self { self.operation_id = Some(id.into()); self }
+    pub fn operation(mut self, id: &str) -> Self {
+        self.operation_id = Some(id.into());
+        self
+    }
 }
 
 impl std::fmt::Display for AppError {
@@ -34,11 +42,21 @@ impl std::error::Error for AppError {}
 
 impl From<anyhow::Error> for AppError {
     fn from(e: anyhow::Error) -> Self {
-        if let Some(error) = e.downcast_ref::<AppError>() { return error.clone(); }
+        if let Some(error) = e.downcast_ref::<AppError>() {
+            return error.clone();
+        }
         if let Some(error) = e.downcast_ref::<sqlx::Error>() {
-            let code = if matches!(error, sqlx::Error::PoolTimedOut) { "POOL_ACQUIRE_TIMEOUT" }
-                else if error.as_database_error().and_then(|e| e.code()).is_some_and(|c| c.as_ref() == "5") { "SQLITE_BUSY_TIMEOUT" }
-                else { "QUERY_FAILED" };
+            let code = if matches!(error, sqlx::Error::PoolTimedOut) {
+                "POOL_ACQUIRE_TIMEOUT"
+            } else if error
+                .as_database_error()
+                .and_then(|e| e.code())
+                .is_some_and(|c| c.as_ref() == "5")
+            {
+                "SQLITE_BUSY_TIMEOUT"
+            } else {
+                "QUERY_FAILED"
+            };
             return AppError::coded(code, error.to_string());
         }
         AppError::new(format!("{:#}", e))
@@ -47,9 +65,17 @@ impl From<anyhow::Error> for AppError {
 
 impl From<sqlx::Error> for AppError {
     fn from(e: sqlx::Error) -> Self {
-        let code = if matches!(e, sqlx::Error::PoolTimedOut) { "POOL_ACQUIRE_TIMEOUT" }
-            else if e.as_database_error().and_then(|e| e.code()).is_some_and(|c| c.as_ref() == "5") { "SQLITE_BUSY_TIMEOUT" }
-            else { "QUERY_FAILED" };
+        let code = if matches!(e, sqlx::Error::PoolTimedOut) {
+            "POOL_ACQUIRE_TIMEOUT"
+        } else if e
+            .as_database_error()
+            .and_then(|e| e.code())
+            .is_some_and(|c| c.as_ref() == "5")
+        {
+            "SQLITE_BUSY_TIMEOUT"
+        } else {
+            "QUERY_FAILED"
+        };
         AppError::coded(code, e.to_string())
     }
 }

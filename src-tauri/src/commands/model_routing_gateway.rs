@@ -53,9 +53,14 @@ impl RouteOwner {
     fn state_scope(&self, _fallback: &str) -> String {
         match self {
             Self::ChatSession(id) => id.clone(),
-            Self::CliSubagent { parent_session_id, agent_id, run_generation, .. } =>
-                format!("subagent:{parent_session_id}:{agent_id}:{run_generation}"),
-            #[cfg(test)] Self::Fixture => _fallback.into(),
+            Self::CliSubagent {
+                parent_session_id,
+                agent_id,
+                run_generation,
+                ..
+            } => format!("subagent:{parent_session_id}:{agent_id}:{run_generation}"),
+            #[cfg(test)]
+            Self::Fixture => _fallback.into(),
         }
     }
     fn cancelled(&self) -> bool {
@@ -686,12 +691,18 @@ fn serve_with<G, M>(
             return;
         }
     };
-    let candidates: Vec<_> = candidates.into_iter().filter(|(member, _)| {
-        providers.iter().find(|p| p.id == member.provider_id).is_some_and(|p| {
-            !((p.api_mode == "Chat" && path.ends_with("/responses"))
-                || (p.api_mode == "Responses" && path.ends_with("/chat/completions")))
+    let candidates: Vec<_> = candidates
+        .into_iter()
+        .filter(|(member, _)| {
+            providers
+                .iter()
+                .find(|p| p.id == member.provider_id)
+                .is_some_and(|p| {
+                    !((p.api_mode == "Chat" && path.ends_with("/responses"))
+                        || (p.api_mode == "Responses" && path.ends_with("/chat/completions")))
+                })
         })
-    }).collect();
+        .collect();
     let pin = pin_key(&target.owner.state_scope(session), group.id(), protocol);
     let now = crate::models::now_ms();
     let mut attempts = if has_private_resume(&payload) {
@@ -745,19 +756,24 @@ fn serve_with<G, M>(
             failures += 1;
             continue;
         }
-        let credential_api = if protocol == "anthropic" { "anthropic" }
-            else if path.ends_with("/responses") { "openai-responses" } else { "openai-chat" };
-        let (endpoint, secret, extra) = match member_resolver(provider, &member.model_id, credential_api)
-        {
-            Ok(value) => value,
-            Err(reason) => {
-                failures += 1;
-                if configuration_failures.len() < 4 {
-                    configuration_failures.push(reason);
-                }
-                continue;
-            }
+        let credential_api = if protocol == "anthropic" {
+            "anthropic"
+        } else if path.ends_with("/responses") {
+            "openai-responses"
+        } else {
+            "openai-chat"
         };
+        let (endpoint, secret, extra) =
+            match member_resolver(provider, &member.model_id, credential_api) {
+                Ok(value) => value,
+                Err(reason) => {
+                    failures += 1;
+                    if configuration_failures.len() < 4 {
+                        configuration_failures.push(reason);
+                    }
+                    continue;
+                }
+            };
         let Ok(url) = upstream_url(&endpoint.base_url, &path) else {
             failures += 1;
             continue;
@@ -981,7 +997,13 @@ fn extract_signals_from_payload(payload: &Value) -> model_routing::RouteSignalIn
                 }
             }
             Value::Object(map) => {
-                if map.get("type").and_then(Value::as_str).is_some_and(|t| t == "tool_result" || t == "function_call_output") { return; }
+                if map
+                    .get("type")
+                    .and_then(Value::as_str)
+                    .is_some_and(|t| t == "tool_result" || t == "function_call_output")
+                {
+                    return;
+                }
                 if let Some(t) = map.get("text").or_else(|| map.get("content")) {
                     collect_text(t, out, limit);
                 }
@@ -996,9 +1018,14 @@ fn extract_signals_from_payload(payload: &Value) -> model_routing::RouteSignalIn
     let failed_tool = |text: &str| {
         serde_json::from_str::<Value>(text).ok().is_some_and(|v| {
             v.get("is_error").and_then(Value::as_bool) == Some(true)
-                || v.get("error").is_some_and(|e| !e.is_null() && e != &Value::Bool(false))
-                || v.get("exit_code").and_then(Value::as_i64).is_some_and(|n| n != 0)
-        }) || text.contains("[exit code: 1]") || text.starts_with("Error:") || text.starts_with("error:")
+                || v.get("error")
+                    .is_some_and(|e| !e.is_null() && e != &Value::Bool(false))
+                || v.get("exit_code")
+                    .and_then(Value::as_i64)
+                    .is_some_and(|n| n != 0)
+        }) || text.contains("[exit code: 1]")
+            || text.starts_with("Error:")
+            || text.starts_with("error:")
     };
 
     if let Some(messages) = payload.get("messages").and_then(Value::as_array) {
@@ -1013,13 +1040,19 @@ fn extract_signals_from_payload(payload: &Value) -> model_routing::RouteSignalIn
                 let text = msg.get("content").and_then(Value::as_str).unwrap_or("");
                 if failed_tool(text) {
                     recent_tool_errors = recent_tool_errors.saturating_add(1);
-                } else { count_recent_errors = false; }
+                } else {
+                    count_recent_errors = false;
+                }
             } else if let Some(blocks) = msg.get("content").and_then(Value::as_array) {
                 for block in blocks.iter().rev() {
-                    if count_recent_errors && block.get("type").and_then(Value::as_str) == Some("tool_result") {
+                    if count_recent_errors
+                        && block.get("type").and_then(Value::as_str) == Some("tool_result")
+                    {
                         if block.get("is_error").and_then(Value::as_bool) == Some(true) {
                             recent_tool_errors = recent_tool_errors.saturating_add(1);
-                        } else { count_recent_errors = false; }
+                        } else {
+                            count_recent_errors = false;
+                        }
                     }
                 }
             }
@@ -1036,13 +1069,12 @@ fn extract_signals_from_payload(payload: &Value) -> model_routing::RouteSignalIn
                     collect_text(item, &mut prompt, 8192);
                 }
                 if count_recent_errors && kind == "function_call_output" {
-                    let out_str = item
-                        .get("output")
-                        .and_then(Value::as_str)
-                        .unwrap_or("");
+                    let out_str = item.get("output").and_then(Value::as_str).unwrap_or("");
                     if failed_tool(out_str) {
                         recent_tool_errors = recent_tool_errors.saturating_add(1);
-                    } else { count_recent_errors = false; }
+                    } else {
+                        count_recent_errors = false;
+                    }
                 }
             }
         } else {
@@ -1103,17 +1135,19 @@ fn order_members_for_payload(
 
             let mut seen = std::collections::HashSet::new();
             let mut result = Vec::new();
-            let append_tier = |tid: &str,
-                               seen: &mut std::collections::HashSet<String>,
-                               result: &mut Vec<(RouteMember, ModelCandidate)>| {
-                for m in auto.tiers.tier(tid) {
-                    if let Some((_, cand)) = candidates.iter().find(|(cm, _)| cm.same_model(m)) {
-                        if payload_compatible(payload, cand) && seen.insert(member_key(m)) {
-                            result.push((m.clone(), cand.clone()));
+            let append_tier =
+                |tid: &str,
+                 seen: &mut std::collections::HashSet<String>,
+                 result: &mut Vec<(RouteMember, ModelCandidate)>| {
+                    for m in auto.tiers.tier(tid) {
+                        if let Some((_, cand)) = candidates.iter().find(|(cm, _)| cm.same_model(m))
+                        {
+                            if payload_compatible(payload, cand) && seen.insert(member_key(m)) {
+                                result.push((m.clone(), cand.clone()));
+                            }
                         }
                     }
-                }
-            };
+                };
             for tid in tier_order {
                 append_tier(tid, &mut seen, &mut result);
             }
@@ -1149,7 +1183,11 @@ fn order_pool_with_state(
     state: &mut SelectorState,
 ) -> Vec<(RouteMember, ModelCandidate)> {
     let mut rows = candidates.to_vec();
-    let fingerprint = rows.iter().map(|(m, _)| format!("{}:{}", member_key(m), m.weight)).collect::<Vec<_>>().join("|");
+    let fingerprint = rows
+        .iter()
+        .map(|(m, _)| format!("{}:{}", member_key(m), m.weight))
+        .collect::<Vec<_>>()
+        .join("|");
     if state.pool_fingerprints.get(scope) != Some(&fingerprint) {
         state.pool_fingerprints.insert(scope.into(), fingerprint);
         state.cursors.remove(scope);
@@ -1331,8 +1369,12 @@ fn resolve_member(
         "openai-chat" => model_route::ModelApi::OpenaiChatCompletions,
         _ => model_route::ModelApi::OpenaiResponses,
     };
-    let route =
-        model_route::resolve_for_model_api(std::slice::from_ref(provider), &provider.id, api, model)?;
+    let route = model_route::resolve_for_model_api(
+        std::slice::from_ref(provider),
+        &provider.id,
+        api,
+        model,
+    )?;
     let key_ref =
         crate::commands::providers::key_secret_ref_for_routing(&provider.id, &route.key.id)?;
     let secret = dispatch::read_secret(app, &key_ref)
@@ -2348,7 +2390,13 @@ mod tests {
                 request,
                 "disconnect-test",
                 &target,
-                |_, _| Ok((ResolvedRouteGroup::Custom(g.clone()), providers.clone(), rows.clone())),
+                |_, _| {
+                    Ok((
+                        ResolvedRouteGroup::Custom(g.clone()),
+                        providers.clone(),
+                        rows.clone(),
+                    ))
+                },
                 |p, _, _| Ok((p.endpoints[0].clone(), "fixture".into(), vec![])),
             );
         });
@@ -2642,7 +2690,11 @@ mod tests {
                             model_routing::parse_model_id(selected, protocol).unwrap(),
                             group.id
                         );
-                        Ok((ResolvedRouteGroup::Custom(group.clone()), providers.clone(), rows.clone()))
+                        Ok((
+                            ResolvedRouteGroup::Custom(group.clone()),
+                            providers.clone(),
+                            rows.clone(),
+                        ))
                     },
                     |p, _, _| Ok((p.endpoints[0].clone(), "fixture-not-real".into(), vec![])),
                 );
@@ -2801,7 +2853,8 @@ mod tests {
         let mut b = row("w30");
         b.0.weight = 30;
         let mut local = SelectorState::default();
-        let first = order_pool_with_state("reset", "weight", &[a.clone(), b.clone()], 0, &mut local);
+        let first =
+            order_pool_with_state("reset", "weight", &[a.clone(), b.clone()], 0, &mut local);
         assert_eq!(first[0].0.provider_id, "w70");
         a.0.weight = 10;
         b.0.weight = 90;
@@ -2862,7 +2915,12 @@ mod tests {
         let (code1, _) = run_gateway_resolved(
             ResolvedRouteGroup::Auto(auto.clone()),
             vec![low1.clone(), low2.clone(), med1.clone(), high1.clone()],
-            vec![low1_fail.url.clone(), low2_ok.url.clone(), med_idle.url.clone(), high_idle.url.clone()],
+            vec![
+                low1_fail.url.clone(),
+                low2_ok.url.clone(),
+                med_idle.url.clone(),
+                high_idle.url.clone(),
+            ],
             json!({"messages":[{"role":"user","content":"你好，什么是 HTTP 429？请用两句话解释一下。"}],"stream":true}),
             epoch.clone(),
             RouteOwner::Fixture,
@@ -2879,7 +2937,12 @@ mod tests {
         let (code2, _) = run_gateway_resolved(
             ResolvedRouteGroup::Auto(auto.clone()),
             vec![low1.clone(), low2.clone(), med1.clone(), high1.clone()],
-            vec![med_idle.url.clone(), med_idle.url.clone(), med_idle.url.clone(), high_idle.url.clone()],
+            vec![
+                med_idle.url.clone(),
+                med_idle.url.clone(),
+                med_idle.url.clone(),
+                high_idle.url.clone(),
+            ],
             json!({
                 "messages":[
                     {"role":"system","content":long_trace},

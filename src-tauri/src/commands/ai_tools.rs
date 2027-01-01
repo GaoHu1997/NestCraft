@@ -1647,7 +1647,9 @@ fn list_tools(ctx: &ToolContext) -> Result<Vec<Value>, String> {
     if std::env::var("DSH_MCP_BROKER").ok().as_deref() == Some("1") {
         let raw = std::env::var("DSH_MCP_BROKER_TOOLS")
             .map_err(|_| "DSH MCP broker 清单缺失".to_string())?;
-        out.extend(crate::commands::dispatch::mcp_broker::wire_definitions(&raw)?);
+        out.extend(crate::commands::dispatch::mcp_broker::wire_definitions(
+            &raw,
+        )?);
     }
     Ok(out)
 }
@@ -2189,7 +2191,11 @@ pub(crate) fn run_tool(ctx: &ToolContext, name: &str, args: &Value) -> Result<Va
 pub(crate) fn readonly_platform_catalog(ctx: &ToolContext) -> Result<Vec<Value>, String> {
     Ok(list_tools(ctx)?
         .into_iter()
-        .filter(|tool| tool["name"].as_str().is_some_and(|name| !is_write_tool(name)))
+        .filter(|tool| {
+            tool["name"]
+                .as_str()
+                .is_some_and(|name| !is_write_tool(name))
+        })
         .collect())
 }
 
@@ -2208,19 +2214,34 @@ pub(crate) fn readonly_platform_call(
 }
 
 fn node_project_write(name: &str) -> bool {
-    matches!(name, "write_requirement_doc" | "knowledge_create" | "knowledge_update"
-        | "knowledge_recycle" | "knowledge_restore")
+    matches!(
+        name,
+        "write_requirement_doc"
+            | "knowledge_create"
+            | "knowledge_update"
+            | "knowledge_recycle"
+            | "knowledge_restore"
+    )
 }
 
 /// A node has a real project but no chat session. Expose only project-bound
 /// writes whose business handlers already validate grants and optimistic hashes.
 /// No authorization, arbitrary execution, server or global-management tools.
-pub(crate) fn node_platform_catalog(ctx: &ToolContext, readonly: bool) -> Result<Vec<Value>, String> {
+pub(crate) fn node_platform_catalog(
+    ctx: &ToolContext,
+    readonly: bool,
+) -> Result<Vec<Value>, String> {
     if ctx.session_id.is_some() || ctx.project_id.as_deref().is_none_or(str::is_empty) {
         return Err("NODE_PLATFORM_CONTEXT_INVALID".into());
     }
-    Ok(list_tools(ctx)?.into_iter().filter(|tool| tool["name"].as_str().is_some_and(|name|
-        !is_write_tool(name) || (!readonly && node_project_write(name)))).collect())
+    Ok(list_tools(ctx)?
+        .into_iter()
+        .filter(|tool| {
+            tool["name"]
+                .as_str()
+                .is_some_and(|name| !is_write_tool(name) || (!readonly && node_project_write(name)))
+        })
+        .collect())
 }
 
 pub(crate) fn node_platform_call(
@@ -2232,21 +2253,22 @@ pub(crate) fn node_platform_call(
 ) -> Result<Value, String> {
     // Re-read settings/catalog at dispatch, not just at initial advertisement.
     resolve_project_id(ctx, args)?;
-    if !node_platform_catalog(ctx, readonly)?.iter().any(|tool| tool["name"].as_str() == Some(name)) {
+    if !node_platform_catalog(ctx, readonly)?
+        .iter()
+        .any(|tool| tool["name"].as_str() == Some(name))
+    {
         return Err("NODE_PLATFORM_TOOL_DENIED".into());
     }
-    let external_validation_args = if !readonly
-        && node_project_write(name)
-        && args.get("projectId").is_some()
-    {
-        let mut internal = args.clone();
-        if let Some(object) = internal.as_object_mut() {
-            object.remove("projectId");
-        }
-        internal
-    } else {
-        args.clone()
-    };
+    let external_validation_args =
+        if !readonly && node_project_write(name) && args.get("projectId").is_some() {
+            let mut internal = args.clone();
+            if let Some(object) = internal.as_object_mut() {
+                object.remove("projectId");
+            }
+            internal
+        } else {
+            args.clone()
+        };
     validate_tool_arguments(name, &external_validation_args)?;
     let trusted = trusted_project_args(ctx, name, args)?;
     // Requirement handlers predate the node boundary. Pin their read inputs and
@@ -2256,7 +2278,9 @@ pub(crate) fn node_platform_call(
         let project = resolve_requirement_project_id(ctx, &trusted)?;
         let mut inputs = RequirementReadGuard::load(ctx, &project)?;
         inputs.capture_plan()?;
-        let target = if let Some(entity) = str_arg(&trusted, "entityId").filter(|value| !value.trim().is_empty()) {
+        let target = if let Some(entity) =
+            str_arg(&trusted, "entityId").filter(|value| !value.trim().is_empty())
+        {
             let tree = crate::commands::projects::read_requirements(project.clone())?;
             let mut nodes = Vec::new();
             flatten_requirements(&tree, &mut nodes);
@@ -2268,11 +2292,16 @@ pub(crate) fn node_platform_call(
         node_requirement_write_grant(ctx, &project, &target)?;
         inputs.verify(ctx)?;
         Some((inputs, project, target))
-    } else { None };
+    } else {
+        None
+    };
     claim()?;
     // The approval callback may wait. Re-read global/per-tool settings at the
     // actual execution boundary instead of retaining the old enabled catalog.
-    if !node_platform_catalog(ctx, readonly)?.iter().any(|tool| tool["name"].as_str() == Some(name)) {
+    if !node_platform_catalog(ctx, readonly)?
+        .iter()
+        .any(|tool| tool["name"].as_str() == Some(name))
+    {
         return Err("NODE_PLATFORM_TOOL_DENIED：审批期间工具已停用或能力目录已改变".into());
     }
     if let Some((inputs, project, target)) = requirement {
@@ -2282,12 +2311,19 @@ pub(crate) fn node_platform_call(
         drop(inputs);
     }
     let value = run_tool_with(ctx, name, &trusted, ToolBoundary::ApprovedNode)?;
-    let is_error = node_project_write(name) && name.starts_with("knowledge_")
+    let is_error = node_project_write(name)
+        && name.starts_with("knowledge_")
         && value["status"].as_str() != Some("succeeded");
-    Ok(json!({"content":crate::browser::images::content_at(&ctx.data_dir,&value),"isError":is_error,"structuredContent":value}))
+    Ok(
+        json!({"content":crate::browser::images::content_at(&ctx.data_dir,&value),"isError":is_error,"structuredContent":value}),
+    )
 }
 
-fn node_requirement_write_grant(ctx: &ToolContext, project: &str, target: &Path) -> Result<(), String> {
+fn node_requirement_write_grant(
+    ctx: &ToolContext,
+    project: &str,
+    target: &Path,
+) -> Result<(), String> {
     if ctx.session_id.is_some() || ctx.project_id.as_deref() != Some(project) {
         return Err("NODE_PLATFORM_CONTEXT_INVALID".into());
     }
@@ -2297,12 +2333,24 @@ fn node_requirement_write_grant(ctx: &ToolContext, project: &str, target: &Path)
     let mut stmt = conn.prepare("SELECT l.sourceRef,l.enabled,l.sourceKind,COALESCE(g.readAllowed,0),COALESCE(g.writeAllowed,0)
         FROM knowledge_library l LEFT JOIN project_library_grant g ON g.libraryId=l.id AND g.projectId=?1 ORDER BY l.id")
         .map_err(|_| "NODE_PLATFORM_KNOWLEDGE_GRANT_UNAVAILABLE")?;
-    let rows = stmt.query_map([project], |row| Ok((row.get::<_,String>(0)?,row.get::<_,i64>(1)?,row.get::<_,String>(2)?,row.get::<_,i64>(3)?,row.get::<_,i64>(4)?)))
+    let rows = stmt
+        .query_map([project], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, i64>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, i64>(3)?,
+                row.get::<_, i64>(4)?,
+            ))
+        })
         .map_err(|_| "NODE_PLATFORM_KNOWLEDGE_GRANT_UNAVAILABLE")?;
     for row in rows {
-        let (source, enabled, kind, read, write) = row.map_err(|_| "NODE_PLATFORM_KNOWLEDGE_GRANT_INVALID")?;
+        let (source, enabled, kind, read, write) =
+            row.map_err(|_| "NODE_PLATFORM_KNOWLEDGE_GRANT_INVALID")?;
         let root = file_scope::lexical_absolute(Path::new(&source))?;
-        if file_scope::within(&target, &root) && (enabled != 1 || kind != "managed-directory" || read != 1 || write != 1) {
+        if file_scope::within(&target, &root)
+            && (enabled != 1 || kind != "managed-directory" || read != 1 || write != 1)
+        {
             return Err("KNOWLEDGE_DENIED：需求目标属于停用或未获得本项目读写授权的知识库".into());
         }
     }

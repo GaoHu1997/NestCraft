@@ -20,10 +20,23 @@ fn exec(id: &str) -> FlowNode {
     }
 }
 fn node(id: &str, kind: &str, config: Value) -> FlowNode {
-    FlowNode { id: id.into(), kind: kind.into(), title: id.into(), x: 0., y: 0., config }
+    FlowNode {
+        id: id.into(),
+        kind: kind.into(),
+        title: id.into(),
+        x: 0.,
+        y: 0.,
+        config,
+    }
 }
 fn edge(id: &str, from: &str, to: &str) -> FlowEdge {
-    FlowEdge { id: id.into(), from: from.into(), to: to.into(), condition: None, kind: None }
+    FlowEdge {
+        id: id.into(),
+        from: from.into(),
+        to: to.into(),
+        condition: None,
+        kind: None,
+    }
 }
 fn chain() -> FlowDefinition {
     FlowDefinition {
@@ -36,7 +49,11 @@ fn chain() -> FlowDefinition {
             exec("b"),
             node("end", "end", json!({})),
         ],
-        edges: vec![edge("sa", "start", "a"), edge("ab", "a", "b"), edge("be", "b", "end")],
+        edges: vec![
+            edge("sa", "start", "a"),
+            edge("ab", "a", "b"),
+            edge("be", "b", "end"),
+        ],
     }
 }
 fn setup() -> Connection {
@@ -107,7 +124,17 @@ fn override_for(node_id: &str) -> NodeExecutorOverride {
 fn fail_a(c: &Connection, id: &str) {
     let detail = run::get(c, "p", id).unwrap();
     let a = node_row(&detail, "a");
-    run::update_node(c, "p", id, &a.id, "failed", Some("exec_failed：模拟失败"), None, None).unwrap();
+    run::update_node(
+        c,
+        "p",
+        id,
+        &a.id,
+        "failed",
+        Some("exec_failed：模拟失败"),
+        None,
+        None,
+    )
+    .unwrap();
     let detail = run::advance(c, "p", id).unwrap();
     assert_eq!(detail.summary.status, "failed");
 }
@@ -118,7 +145,17 @@ fn succeed_a_fail_b(c: &Connection, id: &str) {
     let detail = run::advance(c, "p", id).unwrap();
     let b = node_row(&detail, "b");
     assert_eq!(b.status, "running");
-    run::update_node(c, "p", id, &b.id, "failed", Some("exec_failed：模拟失败"), None, None).unwrap();
+    run::update_node(
+        c,
+        "p",
+        id,
+        &b.id,
+        "failed",
+        Some("exec_failed：模拟失败"),
+        None,
+        None,
+    )
+    .unwrap();
     let detail = run::advance(c, "p", id).unwrap();
     assert_eq!(detail.summary.status, "failed");
 }
@@ -148,7 +185,11 @@ fn retry_with_override_applies_from_new_attempt_without_touching_version_or_hist
     assert_eq!(latest.config["permission"], "default");
     assert_eq!(latest.config["prompt"], "生成资料");
     // 历史尝试与发布版本定义保持原配置。
-    let first = after.history.iter().find(|n| n.node_id == "a" && n.attempt == 1).unwrap();
+    let first = after
+        .history
+        .iter()
+        .find(|n| n.node_id == "a" && n.attempt == 1)
+        .unwrap();
     assert_eq!(first.config["cli"], "claude");
     assert_eq!(first.config["model"], "retired-model");
     assert_eq!(first.config["permission"], "plan");
@@ -186,7 +227,11 @@ fn retry_rejects_unavailable_and_non_target_overrides_without_creating_attempt()
     assert_eq!(node_row(&detail, "a").attempt, 1);
     assert_eq!(node_row(&detail, "a").config["model"], "retired-model");
     let count: i64 = c
-        .query_row("SELECT COUNT(*) FROM orchestration_run_node_executor WHERE projectId='p' AND runId=?1", [&id], |r| r.get(0))
+        .query_row(
+            "SELECT COUNT(*) FROM orchestration_run_node_executor WHERE projectId='p' AND runId=?1",
+            [&id],
+            |r| r.get(0),
+        )
         .unwrap();
     assert_eq!(count, 0, "失败改配不留下任何覆盖行");
 }
@@ -217,5 +262,14 @@ fn continue_with_override_ignores_stale_model_of_already_succeeded_nodes() {
     assert_eq!(a.status, "succeeded");
     assert_eq!(a.config["cli"], "claude");
     assert_eq!(a.config["model"], "retired-model");
-    assert_eq!(after.definition.nodes.iter().find(|n| n.id == "b").unwrap().config["model"], "retired-model");
+    assert_eq!(
+        after
+            .definition
+            .nodes
+            .iter()
+            .find(|n| n.id == "b")
+            .unwrap()
+            .config["model"],
+        "retired-model"
+    );
 }

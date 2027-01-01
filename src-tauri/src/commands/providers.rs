@@ -1110,7 +1110,8 @@ fn resolve_efforts(ids: &[String], rows: &[serde_json::Value]) -> Vec<EffortReso
             let signal = row.and_then(reasoning_signal);
             let (vendor_text, vendor_vision, vendor_image) =
                 row.map(modality_signal).unwrap_or((None, None, None));
-            let library_entry = modality_library_entry(model_id, crate::commands::think_kb::KNOWLEDGE);
+            let library_entry =
+                modality_library_entry(model_id, crate::commands::think_kb::KNOWLEDGE);
             // 当前库只结构化标记独立生图模型。生成器把缺标记写成 false，不能当作负向证据。
             // 这组独立生图条目不能用于文本会话；输入图片模态来自知识库 input（CR-168）。
             let image_only = (vendor_text.is_none() || vendor_image.is_none())
@@ -1321,7 +1322,11 @@ mod cr108_tests {
             ],
             &[],
         );
-        assert_eq!(hits[0].vision, Some(true), "deepseek v4.1 flash 原生图片输入");
+        assert_eq!(
+            hits[0].vision,
+            Some(true),
+            "deepseek v4.1 flash 原生图片输入"
+        );
         assert_eq!(hits[0].modality_sources.vision, "knowledge");
         assert_eq!(hits[1].vision, Some(true), "gpt-6.1-sol 带图输入");
         assert_eq!(hits[1].modality_sources.vision, "knowledge");
