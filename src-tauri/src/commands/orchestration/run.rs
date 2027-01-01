@@ -157,6 +157,7 @@ pub(crate) fn create_inner(
     for n in &def.nodes {
         insert_node(conn, pid, &id, n, 1)?;
     }
+    super::collaboration::freeze_baseline(conn, pid, &id, def)?;
     store::event(
         conn,
         pid,
@@ -449,10 +450,15 @@ fn reconcile_automatic_candidate(conn: &Connection, detail: &RunDetail) -> Resul
         }
     }
     if detail.definition.uses_reverse_quality_contract() {
-        let persisted = persist_requirement_summary(&files::root(&store::project(conn, pid, None)?)?, run_id, node.attempt, &receipt);
+        let persisted = persist_requirement_summary(
+            &files::root(&store::project(conn, pid, None)?)?,
+            run_id,
+            node.attempt,
+            &receipt,
+        );
         match persisted {
             Ok(Some(reference)) => receipt["requirementSummaryArtifact"] = reference,
-            Ok(None) => {},
+            Ok(None) => {}
             Err(error) => {
                 receipt["state"] = json!("partial");
                 receipt["automatic"]["partial"] = json!(true);
@@ -472,17 +478,33 @@ fn reconcile_automatic_candidate(conn: &Connection, detail: &RunDetail) -> Resul
     Ok(true)
 }
 
-fn persist_requirement_summary(root: &std::path::Path, run_id: &str, attempt: i64, receipt: &Value) -> Result<Option<Value>, String> {
-    let Some(summary) = receipt["requirementSummary"].as_str() else { return Ok(None); };
-    let relative = std::path::PathBuf::from(".nestcraft/orchestration-runs").join(run_id).join("summaries");
+fn persist_requirement_summary(
+    root: &std::path::Path,
+    run_id: &str,
+    attempt: i64,
+    receipt: &Value,
+) -> Result<Option<Value>, String> {
+    let Some(summary) = receipt["requirementSummary"].as_str() else {
+        return Ok(None);
+    };
+    let relative = std::path::PathBuf::from(".nestcraft/orchestration-runs")
+        .join(run_id)
+        .join("summaries");
     files::ensure_directory(root, &relative)?;
     let path = relative.join(format!("requirements-{attempt}.md"));
-    let path_text = path.to_str().ok_or("逆向汇总路径不是UTF-8")?.replace('\\', "/");
+    let path_text = path
+        .to_str()
+        .ok_or("逆向汇总路径不是UTF-8")?
+        .replace('\\', "/");
     let target = files::checked_path(root, &path_text)?;
     super::run_memory::write_atomic(&target, summary)?;
     let read_back = std::fs::read_to_string(&target).map_err(|error| error.to_string())?;
-    if read_back != summary { return Err("逆向汇总落盘回读不一致".into()); }
-    Ok(Some(json!({"kind":"requirement_summary","path":path_text,"hash":store::hash(read_back),"readBack":true})))
+    if read_back != summary {
+        return Err("逆向汇总落盘回读不一致".into());
+    }
+    Ok(Some(
+        json!({"kind":"requirement_summary","path":path_text,"hash":store::hash(read_back),"readBack":true}),
+    ))
 }
 
 /// CR-227：运行详情的读取视图。`Full` 保持既有完整返回；`Light` 只返回状态、配置与摘要，
@@ -552,14 +574,21 @@ fn apply_run_executor_overrides(
 ) {
     if let Some((_, _, entry)) = executor_overrides
         .iter()
-        .filter(|(node_id, from_attempt, _)| node_id == &node.node_id && *from_attempt <= node.attempt)
+        .filter(|(node_id, from_attempt, _)| {
+            node_id == &node.node_id && *from_attempt <= node.attempt
+        })
         .max_by_key(|(_, from_attempt, _)| *from_attempt)
     {
         apply_executor_override(&mut node.config, entry);
     }
 }
 
-pub fn get_view(conn: &Connection, pid: &str, id: &str, view: RunView) -> Result<RunDetail, String> {
+pub fn get_view(
+    conn: &Connection,
+    pid: &str,
+    id: &str,
+    view: RunView,
+) -> Result<RunDetail, String> {
     store::project(conn, pid, None)?;
     let light = view.light();
     let (summary, definition, edges): (RunSummary, String, String) = conn
@@ -603,6 +632,8 @@ pub fn get_view(conn: &Connection, pid: &str, id: &str, view: RunView) -> Result
         .map_err(|_| "运行不存在或不属于本项目".to_string())?;
     let definition: FlowDefinition =
         serde_json::from_str(&definition).map_err(|e| e.to_string())?;
+    let definition = super::plan_patch::definition(conn, pid, id, definition)?;
+    let frozen_specs = super::plan_patch::frozen_specs(conn, pid, id)?;
     // CR-227：轻量视图不在首屏读取 outputText／inputText／artifactJson 三个大字段。
     let sql = if light {
         "SELECT id,nodeId,type,status,attempt,reason,failureClass,startedAt,endedAt,executionTaskId,executionAttemptId,NULL,NULL,consumedJson,usageJson,NULL FROM orchestration_node_run WHERE projectId=?1 AND runId=?2 ORDER BY attempt,nodeId"
@@ -613,7 +644,10 @@ pub fn get_view(conn: &Connection, pid: &str, id: &str, view: RunView) -> Result
     let rows = q
         .query_map(params![pid, id], |r| {
             let nid: String = r.get(1)?;
-            let spec = definition.nodes.iter().find(|n| n.id == nid);
+            let row_id: String = r.get(0)?;
+            let spec = frozen_specs
+                .get(&row_id)
+                .or_else(|| definition.nodes.iter().find(|n| n.id == nid));
             let consumed: String = r.get(13)?;
             let usage: String = r.get(14)?;
             let artifact: Option<String> = r.get(15)?;
@@ -729,13 +763,15 @@ pub fn node_get(
         .ok_or("节点尝试不存在或不属于当前运行")?;
     let definition: FlowDefinition =
         serde_json::from_str(&definition_json).map_err(|e| e.to_string())?;
+    let definition = super::plan_patch::definition(conn, pid, run_id, definition)?;
+    let frozen_specs = super::plan_patch::frozen_specs(conn, pid, run_id)?;
     let mut node = conn
         .query_row(
             "SELECT id,nodeId,type,status,attempt,reason,failureClass,startedAt,endedAt,executionTaskId,executionAttemptId,outputText,inputText,consumedJson,usageJson,artifactJson FROM orchestration_node_run WHERE projectId=?1 AND runId=?2 AND id=?3",
             params![pid, run_id, node_run_id],
             |r| {
                 let nid: String = r.get(1)?;
-                let spec = definition.nodes.iter().find(|n| n.id == nid);
+                let spec = frozen_specs.get(node_run_id).or_else(||definition.nodes.iter().find(|n| n.id == nid));
                 let consumed: String = r.get(13)?;
                 let usage: String = r.get(14)?;
                 let artifact: Option<String> = r.get(15)?;
@@ -862,43 +898,47 @@ pub fn list(
         LIMIT ?4";
     let mut q = conn.prepare(sql).map_err(|e| e.to_string())?;
     let rows = q
-        .query_map(params![pid, flow_id, status, limit.min(100) as i64], |row| {
-            let stored_status: String = row.get(7)?;
-            let completion_level: String = row.get(8)?;
-            let display_status = if stored_status == "succeeded" && completion_level == "partial" {
-                "partial".to_owned()
-            } else {
-                stored_status
-            };
-            let tokens: Option<i64> = row.get(16)?;
-            let unknown_tokens: i64 = row.get(17)?;
-            let cost: Option<f64> = row.get(18)?;
-            let unknown_cost: i64 = row.get(19)?;
-            Ok(RunSummary {
-                id: row.get(0)?,
-                project_id: row.get(1)?,
-                flow_id: row.get(2)?,
-                name: row.get(3)?,
-                version_id: row.get(4)?,
-                version_no: row.get(5)?,
-                trigger: row.get(6)?,
-                status: display_status,
-                completion_level,
-                planned_at: row.get(9)?,
-                started_at: row.get(10)?,
-                ended_at: row.get(11)?,
-                created_at: row.get(12)?,
-                reason: row.get(13)?,
-                total: row.get(14)?,
-                completed: row.get(15)?,
-                tokens: if unknown_tokens > 0 {
-                    None
-                } else {
-                    tokens.and_then(|n| u64::try_from(n).ok())
-                },
-                cost: if unknown_cost > 0 { None } else { cost },
-            })
-        })
+        .query_map(
+            params![pid, flow_id, status, limit.min(100) as i64],
+            |row| {
+                let stored_status: String = row.get(7)?;
+                let completion_level: String = row.get(8)?;
+                let display_status =
+                    if stored_status == "succeeded" && completion_level == "partial" {
+                        "partial".to_owned()
+                    } else {
+                        stored_status
+                    };
+                let tokens: Option<i64> = row.get(16)?;
+                let unknown_tokens: i64 = row.get(17)?;
+                let cost: Option<f64> = row.get(18)?;
+                let unknown_cost: i64 = row.get(19)?;
+                Ok(RunSummary {
+                    id: row.get(0)?,
+                    project_id: row.get(1)?,
+                    flow_id: row.get(2)?,
+                    name: row.get(3)?,
+                    version_id: row.get(4)?,
+                    version_no: row.get(5)?,
+                    trigger: row.get(6)?,
+                    status: display_status,
+                    completion_level,
+                    planned_at: row.get(9)?,
+                    started_at: row.get(10)?,
+                    ended_at: row.get(11)?,
+                    created_at: row.get(12)?,
+                    reason: row.get(13)?,
+                    total: row.get(14)?,
+                    completed: row.get(15)?,
+                    tokens: if unknown_tokens > 0 {
+                        None
+                    } else {
+                        tokens.and_then(|n| u64::try_from(n).ok())
+                    },
+                    cost: if unknown_cost > 0 { None } else { cost },
+                })
+            },
+        )
         .map_err(|e| e.to_string())?
         .collect::<Result<Vec<_>, _>>()
         .map_err(|e| e.to_string())?;
@@ -929,6 +969,47 @@ pub fn update_node(
         return Ok(false);
     }
     let now = now_ms();
+    if status == "running" || terminal(status) {
+        let detail = get(conn, pid, run_id)?;
+        if super::collaboration::contract(&detail.definition)?.is_some() {
+            if let Some(spec) = detail.definition.nodes.iter().find(|n| n.id == current.0) {
+                super::plan_patch::freeze_spec(conn, pid, run_id, node_id, spec)?;
+            }
+        }
+    }
+    if status == "succeeded" {
+        if let Some(text) = output {
+            super::collaboration::publish_output(conn, pid, run_id, node_id, text)?;
+        }
+    }
+    if status == "succeeded" {
+        let detail = get(conn, pid, run_id)?;
+        if let Some(node) = detail
+            .nodes
+            .iter()
+            .find(|n| n.id == node_id && n.config["coordinationRole"] == "planner")
+        {
+            if super::collaboration::contract(&detail.definition)?.is_some() {
+                let proposal = super::plan_patch::propose(
+                    conn,
+                    &detail,
+                    node,
+                    output.ok_or("PLAN_PATCH_OUTPUT_REQUIRED")?,
+                )?;
+                conn.execute("UPDATE orchestration_node_run SET status='waiting_human',reason='后续计划提案待批准',outputText=?1,updatedAt=?2 WHERE projectId=?3 AND id=?4",params![output,now,pid,node_id]).map_err(|e|e.to_string())?;
+                store::event(
+                    conn,
+                    pid,
+                    None,
+                    Some(run_id),
+                    Some(node_id),
+                    "node_changed",
+                    json!({"status":"waiting_human","proposalId":proposal}),
+                )?;
+                return Ok(true);
+            }
+        }
+    }
     conn.execute("UPDATE orchestration_node_run SET status=?1,reason=?2,failureClass=?3,outputText=COALESCE(?4,outputText),startedAt=CASE WHEN ?1='running' THEN COALESCE(startedAt,?5) ELSE startedAt END,endedAt=?6,updatedAt=?5 WHERE projectId=?7 AND runId=?8 AND id=?9",params![status,reason,failure,output,now,if terminal(status){Some(now)}else{None},pid,run_id,node_id]).map_err(|e|e.to_string())?;
     store::event(
         conn,
@@ -1017,13 +1098,19 @@ pub fn advance(conn: &Connection, pid: &str, id: &str) -> Result<RunDetail, Stri
             detail = get(conn, pid, id)?;
         }
         let now = now_ms();
-        let moves = engine::advance(&detail.definition, &detail.nodes, &snapshots)
-            .into_iter()
-            .filter(|movement| {
-                let node = detail.nodes.iter().find(|node| node.id == movement.node_id);
-                retry_is_due(node.and_then(|node| node.artifact.as_ref()), now)
-            })
-            .collect::<Vec<_>>();
+        let project_root = store::project(conn, pid, None)?;
+        let moves = engine::advance_at(
+            std::path::Path::new(&project_root),
+            &detail.definition,
+            &detail.nodes,
+            &snapshots,
+        )
+        .into_iter()
+        .filter(|movement| {
+            let node = detail.nodes.iter().find(|node| node.id == movement.node_id);
+            retry_is_due(node.and_then(|node| node.artifact.as_ref()), now)
+        })
+        .collect::<Vec<_>>();
         if moves.is_empty() {
             if apply_returns(conn, &detail)? {
                 detail = get(conn, pid, id)?;
@@ -1093,10 +1180,27 @@ pub fn advance(conn: &Connection, pid: &str, id: &str) -> Result<RunDetail, Stri
             .iter()
             .filter_map(|node| node.reason.as_deref())
             .find(|reason| reason.starts_with("RETURN_LIMIT_REACHED"));
-        let report_incomplete = super::refactor_report::applies(&detail.definition) && detail.nodes.iter().any(|node|super::refactor_report::stage(node,"report") && node.artifact.as_ref().is_none_or(|artifact|artifact["report"]["coverage"]!="complete"));
-        set_status(conn, pid, id, if status=="succeeded" && report_incomplete {"partial"}else{status}, reason)?;
+        let report_incomplete = super::refactor_report::applies(&detail.definition)
+            && detail.nodes.iter().any(|node| {
+                super::refactor_report::stage(node, "report")
+                    && node
+                        .artifact
+                        .as_ref()
+                        .is_none_or(|artifact| artifact["report"]["coverage"] != "complete")
+            });
+        set_status(
+            conn,
+            pid,
+            id,
+            if status == "succeeded" && report_incomplete {
+                "partial"
+            } else {
+                status
+            },
+            reason,
+        )?;
         if super::refactor_report::applies(&detail.definition) {
-            super::refactor_report::schedule_settlement(pid,id);
+            super::refactor_report::schedule_settlement(pid, id);
         }
     }
     get(conn, pid, id)
@@ -1138,9 +1242,38 @@ fn continue_after_return_limit(
         .edges
         .iter()
         .find(|next| {
-            next.from == edge.from && !next.is_return() && next.condition.as_deref() == Some("true")
+            if next.from != edge.from || next.is_return() {
+                return false;
+            }
+            match next.condition.as_deref() {
+                Some("true") => true,
+                Some(text) if text.trim_start().starts_with('{') => {
+                    serde_json::from_str::<Value>(text)
+                        .ok()
+                        .is_some_and(|condition| {
+                            condition["version"] == 1
+                                && condition["fallback"] == false
+                                && condition["source"].is_object()
+                                && condition["expectedType"] == "boolean"
+                                && condition["op"] == "eq"
+                                && condition["value"] == "true"
+                        })
+                }
+                _ => false,
+            }
         })
-        .ok_or("config_missing：次数耗尽继续需要判断的true正常后继")?;
+        .or_else(|| {
+            detail.definition.edges.iter().find(|next| {
+                next.from == edge.from
+                    && !next.is_return()
+                    && next.condition.as_deref().is_some_and(|text| {
+                        serde_json::from_str::<Value>(text)
+                            .ok()
+                            .is_some_and(|condition| condition["fallback"] == true)
+                    })
+            })
+        })
+        .ok_or("config_missing：次数耗尽继续需要判断的正常后继")?;
     let review = detail
         .nodes
         .iter()
@@ -1174,7 +1307,11 @@ fn continue_after_return_limit(
             run_id,
             branch_id,
             "succeeded",
-            Some(if super::refactor_report::applies(&detail.definition) {"定向补充次数已耗尽，保留完整报告与待核事项结束"}else{"评审未通过，返工次数已耗尽，携带未解决问题继续"}),
+            Some(if super::refactor_report::applies(&detail.definition) {
+                "定向补充次数已耗尽，保留完整报告与待核事项结束"
+            } else {
+                "评审未通过，返工次数已耗尽，携带未解决问题继续"
+            }),
             None,
             Some(&value.to_string()),
         )?;
@@ -1333,7 +1470,9 @@ pub fn settle_stopping(conn: &Connection, pid: &str, id: &str) -> Result<RunDeta
         },
         final_reason,
     )?;
-    if super::refactor_report::applies(&detail.definition) { super::refactor_report::schedule_settlement(pid,id); }
+    if super::refactor_report::applies(&detail.definition) {
+        super::refactor_report::schedule_settlement(pid, id);
+    }
     get(conn, pid, id)
 }
 
@@ -1429,6 +1568,7 @@ fn apply_returns(conn: &Connection, detail: &RunDetail) -> Result<bool, String> 
             continue;
         }
         let targets = return_targets(detail, branch, edge);
+        super::collaboration::rework_allowed(conn, detail)?;
         let mut reset = targets.clone();
         let mut pending: Vec<_> = targets.iter().cloned().collect();
         while let Some(node_id) = pending.pop() {
@@ -1444,6 +1584,9 @@ fn apply_returns(conn: &Connection, detail: &RunDetail) -> Result<bool, String> 
             }
         }
         let review_source = cfg_str(&branch.config, "source", "");
+        if super::collaboration::contract(&detail.definition)?.is_some() {
+            reset = super::collaboration::consumed_successors(detail, &targets);
+        }
         if !reset.contains(review_source)
             || !detail
                 .definition
@@ -1646,7 +1789,7 @@ pub fn cancel(conn: &Connection, pid: &str, id: &str) -> Result<RunDetail, Strin
         set_status(conn, pid, id, "cancelled", Some("已停止"))?;
     }
     if super::refactor_report::applies(&detail.definition) {
-        super::refactor_report::schedule_settlement(pid,id);
+        super::refactor_report::schedule_settlement(pid, id);
     }
     get(conn, pid, id)
 }
@@ -1853,6 +1996,7 @@ pub(crate) fn retry_plan(
         .find(|n| n.node_id == node_id)
         .ok_or("节点不存在")?;
     if mode == "rework" {
+        super::collaboration::rework_allowed(conn, detail)?;
         if target.node_id == "r11_accept" {
             return Err(
                 "验收节点不能使用 rework；自动验收只能走受限 record_acceptance 流程".into(),
@@ -1898,6 +2042,17 @@ pub(crate) fn retry_plan(
     if mode == "resume" && target.status == "succeeded" {
         reset.remove(node_id);
     }
+    if super::collaboration::contract(&detail.definition)?.is_some()
+        && matches!(mode, "resume" | "rework")
+    {
+        reset = super::collaboration::consumed_successors(
+            detail,
+            &std::collections::BTreeSet::from([node_id.to_string()]),
+        );
+        if mode == "resume" && target.status == "succeeded" {
+            reset.remove(node_id);
+        }
+    }
     Ok(reset)
 }
 
@@ -1918,6 +2073,14 @@ pub fn retry(
         return Err("请等运行停止后再重跑".into());
     }
     let reset = retry_plan(conn, pid, id, &detail, node_id, mode)?;
+    if super::collaboration::contract(&detail.definition)?.is_some()
+        && detail
+            .nodes
+            .iter()
+            .any(|n| reset.contains(&n.node_id) && n.status == "running")
+    {
+        return Err("COLLABORATION_WRITER_STOP_REQUIRED：受影响后继仍在运行，请先停止并核对其外部效果，不能直接取得新写入权".into());
+    }
     validate_retry_overrides(conn, &detail, &reset, overrides)?;
     let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
     for n in detail
@@ -3682,7 +3845,15 @@ pub(super) fn input_snapshots(conn: &Connection, detail: &RunDetail) -> Result<V
             |row| row.get(0),
         )
         .map_err(|error| error.to_string())?;
-    serde_json::from_str(&snapshots).map_err(|error| error.to_string())
+    let mut snapshots: Value =
+        serde_json::from_str(&snapshots).map_err(|error| error.to_string())?;
+    super::plan_patch::project_snapshots(
+        conn,
+        &detail.summary.project_id,
+        &detail.summary.id,
+        &mut snapshots,
+    )?;
+    Ok(snapshots)
 }
 
 pub struct NodeInput {
@@ -3865,6 +4036,7 @@ pub fn node_sources(
             handoff: None,
         });
     }
+    super::collaboration::validate_inputs(conn, detail, node, &mut inputs)?;
     Ok(inputs)
 }
 
@@ -4017,7 +4189,7 @@ pub(super) fn reverse_review_input(
     Ok((frozen, json!(consumed)))
 }
 
-    pub fn referenced_input(
+pub fn referenced_input(
     root: &std::path::Path,
     run_id: &str,
     inputs: Vec<NodeInput>,
@@ -6247,12 +6419,24 @@ mod cr229_summary_tests {
         let root = std::env::temp_dir().join(format!("cr229-summary-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&root).unwrap();
         let receipt = json!({"requirementSummary":"# 1 史诗 EPIC-001：订单履约\n"});
-        let reference = persist_requirement_summary(&root, "fixture-run", 1, &receipt).unwrap().unwrap();
-        assert_eq!(reference["path"], ".nestcraft/orchestration-runs/fixture-run/summaries/requirements-1.md");
+        let reference = persist_requirement_summary(&root, "fixture-run", 1, &receipt)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            reference["path"],
+            ".nestcraft/orchestration-runs/fixture-run/summaries/requirements-1.md"
+        );
         assert_eq!(reference["readBack"], true);
-        assert_eq!(std::fs::read_to_string(root.join(reference["path"].as_str().unwrap())).unwrap(), receipt["requirementSummary"].as_str().unwrap());
+        assert_eq!(
+            std::fs::read_to_string(root.join(reference["path"].as_str().unwrap())).unwrap(),
+            receipt["requirementSummary"].as_str().unwrap()
+        );
         assert!(persist_requirement_summary(&root, "../../escape", 1, &receipt).is_err());
-        assert!(persist_requirement_summary(&root, "fixture-run", 1, &json!({})).unwrap().is_none());
+        assert!(
+            persist_requirement_summary(&root, "fixture-run", 1, &json!({}))
+                .unwrap()
+                .is_none()
+        );
         std::fs::remove_dir_all(&root).unwrap();
     }
 }

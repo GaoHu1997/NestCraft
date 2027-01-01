@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import type { NodeCommandCapabilities, NodeExecutorOverride, NodeToolApproval } from "./types";
-import type { AiDraftInput, AiDraftResult, Artifact, Capabilities, ConfirmTemplatePreviewInput, CreateFlowFromTemplateInput, DefaultTemplateInput, FlowDefinition, FlowDetail, FlowSummary, NodeMessage, NodeRun, OrchestrationTemplateDetail, OrchestrationTemplateSummary, PlanPrepare, ProjectFile, ReviewedFieldPlanInput, ReviewedFieldPlanView, ReverseDefaultDraft, ReverseReconcileDecision, ReverseReconcilePlan, ReverseReconcileReceipt, ReverseReconcileSnapshot, RunDetail, RunSummary, SaveFlowInput, SaveTemplateInput, SourceScope, ValidationIssue } from "./types";
+import type { AiDraftInput, AiDraftResult, Artifact, Capabilities, ConfirmTemplatePreviewInput, CreateFlowFromTemplateInput, DefaultTemplateInput, DesignerImportedFile, FlowDefinition, FlowDetail, FlowSummary, NodeMessage, NodeRun, OrchestrationTemplateDetail, OrchestrationTemplateSummary, PlanPrepare, ProjectFile, ReviewedFieldPlanInput, ReviewedFieldPlanView, ReverseDefaultDraft, ReverseReconcileDecision, ReverseReconcilePlan, ReverseReconcileReceipt, ReverseReconcileSnapshot, RunDetail, RunSummary, SaveFlowInput, SaveTemplateInput, SourceScope, ValidationIssue } from "./types";
 
 export const capabilities = (projectId: string) => invoke<Capabilities>("orchestration_capabilities", { projectId });
 export const nodeCommandCapabilities = (projectId: string) => invoke<NodeCommandCapabilities>("orchestration_node_command_capabilities", { projectId });
@@ -12,6 +12,7 @@ export const flowList = (projectId: string, scope: "code" | "work") => invoke<Fl
 export const flowGet = (projectId: string, flowId: string) => invoke<FlowDetail>("orchestration_flow_get", { projectId, flowId });
 export const flowValidate = (definition: FlowDefinition) => invoke<ValidationIssue[]>("orchestration_flow_validate", { definition });
 export const flowSave = (input: SaveFlowInput) => invoke<FlowDetail>("orchestration_flow_save", { input });
+export const flowSaveAndActivate = (input: SaveFlowInput, confirmPause: boolean) => invoke<FlowDetail>("orchestration_flow_save_and_activate", { input, confirmPause });
 export const flowPublish = (projectId: string, flowId: string, revision: number) => invoke<FlowDetail>("orchestration_flow_publish", { projectId, flowId, revision });
 export const flowSchedule = (projectId: string, flowId: string, enabled: boolean) => invoke<FlowDetail>("orchestration_flow_schedule", { projectId, flowId, enabled });
 export const startCurrent = (projectId: string, flowId: string, expectedRevision: number, requestId: string, rerunOf?: string) =>
@@ -27,6 +28,13 @@ export const runNow = (projectId: string, flowId: string, requestId: string, pla
 export const runList = (projectId: string, flowId?: string, status?: string) => invoke<RunSummary[]>("orchestration_run_list", { projectId, flowId: flowId ?? null, status: status || null, limit: 100 });
 /* CR-227：`view="light"` 返回轻量运行详情（节点输出/产物/评审为 null、events 为空），缺省保持完整返回。 */
 export const runGet = (projectId: string, runId: string, view?: "light") => invoke<RunDetail>("orchestration_run_get", { projectId, runId, view: view ?? null });
+export interface CollaborationView {
+  legacy: boolean; revision: number; knownCost: number | null; unknownUsage: number;
+  nodes: { nodeRunId: string; bindingId: string; handoffId: string | null; schema: string | null; originalVerified: boolean; deliveryStage: string | null; producerRevision: number | null; unresolvedCount: number | null; binding: { sourceAttempt: string; traceId: string } }[];
+  proposals: { id: string; nodeRunId: string; baseRevision: number; status: "pending" | "approved" | "rejected" | "expired"; reasonCode: string | null; patch: { objective: string; reason: string; reserveCalls: number; operations: Record<string, unknown>[] } }[];
+}
+export const collaborationGet = (projectId: string, runId: string) => invoke<CollaborationView>("orchestration_collaboration_get", { projectId, runId });
+export const planPatchDecide = (projectId: string, runId: string, proposalId: string, expectedRevision: number, approve: boolean) => invoke<{ status: string; revision: number }>("orchestration_plan_patch_decide", { projectId, runId, proposalId, expectedRevision, approve });
 /* CR-227：按节点尝试读取完整详情（输出正文、产物与评审会话），供节点浮层与会话按需加载。 */
 export const runNodeGet = (projectId: string, runId: string, nodeRunId: string) => invoke<NodeRun>("orchestration_run_node_get", { projectId, runId, nodeRunId });
 export const assessmentReport = (projectId: string, runId: string, nodeRunId: string, save = false) => invoke<NodeRun>("orchestration_assessment_report", { projectId, runId, nodeRunId, save });
@@ -49,6 +57,7 @@ export const reverseReconcileApply = (projectId: string, planId: string, expecte
 export const reverseReconcile = (projectId: string, planId: string, expectedPlanHash: string) =>
   invoke<ReverseReconcileReceipt>("orchestration_reverse_reconcile_reconcile", { projectId, planId, expectedPlanHash });
 export const projectFiles = (projectId: string) => invoke<ProjectFile[]>("orchestration_files", { projectId });
+export const importDesignerFile = (projectId: string) => invoke<DesignerImportedFile | null>("orchestration_designer_import_file", { projectId });
 export const artifacts = (projectId: string) => invoke<Artifact[]>("orchestration_artifacts", { projectId });
 export const nodeToolApprovals = (projectId: string, runId: string) =>
   invoke<NodeToolApproval[]>("orchestration_tool_approvals", { projectId, runId });

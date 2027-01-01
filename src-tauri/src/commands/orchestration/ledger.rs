@@ -9,6 +9,7 @@ use serde_json::json;
 pub struct Claim {
     pub task: ex::TaskView,
     pub attempt_id: String,
+    pub collaboration: Option<ex::collaboration::Registration>,
 }
 pub fn begin(
     conn: &Connection,
@@ -99,6 +100,31 @@ pub fn begin(
         None,
     )?;
     conn.execute("UPDATE orchestration_node_run SET executionTaskId=?1,executionAttemptId=?2 WHERE id=?3 AND projectId=?4",params![task.id,claim.attempt_id,node.id,pid]).map_err(|e|e.to_string())?;
+    let collaboration = match super::collaboration::before_call(
+        conn,
+        pid,
+        run_id,
+        node,
+        call_key,
+        config,
+        prompt,
+        &running,
+        &claim.attempt_id,
+    ) {
+        Ok(value) => value,
+        Err(error) => {
+            ex::transition_task(
+                conn,
+                pid,
+                &running.id,
+                running.revision,
+                running.fencing_token,
+                "failed",
+                Some(&error),
+            )?;
+            return Err(error);
+        }
+    };
     store::event(
         conn,
         pid,
@@ -106,11 +132,12 @@ pub fn begin(
         Some(run_id),
         Some(&node.id),
         "execution_claimed",
-        json!({"taskId":task.id,"attemptId":claim.attempt_id,"fence":claim.task_fence,"callKey":call_key}),
+        json!({"taskId":task.id,"attemptId":claim.attempt_id,"fence":claim.task_fence,"callKey":call_key,"planRevision":collaboration.as_ref().map(|r|r.binding.plan_revision)}),
     )?;
     Ok(Claim {
         task: running,
         attempt_id: claim.attempt_id,
+        collaboration,
     })
 }
 pub fn finish(
@@ -120,6 +147,11 @@ pub fn finish(
     status: &str,
     reason: Option<&str>,
 ) -> Result<(), String> {
+    let transaction = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+    let conn = &transaction;
+    if let Some(registration) = &claim.collaboration {
+        super::collaboration::finish_call(conn, pid, registration, status)?;
+    }
     let task = if status == "succeeded" {
         ex::transition_task(
             conn,
@@ -142,7 +174,7 @@ pub fn finish(
         status,
         reason,
     )?;
-    Ok(())
+    transaction.commit().map_err(|e| e.to_string())
 }
 pub fn usage(
     conn: &Connection,

@@ -3,9 +3,14 @@
 //! 边界（用户 2026-11-30 明确）：
 //! - 只创建 CLI 子智能体（所有已启用的内置 CLI）；平台 runtime 不执行任务、不递归派发；
 //! - 不传会话上下文、引用、知识授权或历史消息；任务必须自包含；
-//! - 不进入受管执行账本，不写 `message` 表；子代理记录随前端运行态存活。
+//! - 旧模式不进入受管执行账本，不写 `message` 表；子代理记录随前端运行态存活。
+//!
+//! CR-231 显式协作模式只记公共关联/安全观测，不自动创建 execution Task 或复制正文。
 //!
 //! 事件沿用 CR-062 的 `subagent` 通道：running → 过程 → done / failed / stopped。
+
+#[path = "subagent_collaboration.rs"]
+mod collaboration;
 
 use crate::commands::ai_tools::ToolContext;
 use crate::commands::platform_agent::{ParentPermissionSnapshot, Permission};
@@ -41,7 +46,8 @@ impl StderrCapture {
         self.bytes = self.bytes.saturating_add(bytes.len() as u64);
         if bytes.len() >= MAX_STDERR_BYTES {
             self.tail.clear();
-            self.tail.extend_from_slice(&bytes[bytes.len() - MAX_STDERR_BYTES..]);
+            self.tail
+                .extend_from_slice(&bytes[bytes.len() - MAX_STDERR_BYTES..]);
         } else {
             let discard = (self.tail.len() + bytes.len()).saturating_sub(MAX_STDERR_BYTES);
             self.tail.drain(..discard);
@@ -56,14 +62,20 @@ impl StderrCapture {
             "child_scope_denied"
         } else if text.contains("invalid api key") || text.contains("authentication_error") {
             "authentication"
-        } else if text.contains("api error") || text.contains("api_error") || text.contains("invalid_request_error") {
+        } else if text.contains("api error")
+            || text.contains("api_error")
+            || text.contains("invalid_request_error")
+        {
             // 上游模型接口拒绝/失败：CLI 自己退出，常被误读为“进程异常”。
             "upstream_api_error"
         } else if text.contains("unknown option") || text.contains("invalid argument") {
             "invalid_cli_arguments"
         } else if text.contains("permission denied") || text.contains("access is denied") {
             "permission_denied"
-        } else if text.contains("econnrefused") || text.contains("enotfound") || text.contains("etimedout") {
+        } else if text.contains("econnrefused")
+            || text.contains("enotfound")
+            || text.contains("etimedout")
+        {
             "connection"
         } else if text.contains("invalid json") || text.contains("syntaxerror") {
             "invalid_configuration"
@@ -78,7 +90,10 @@ fn write_failure_diagnostic(data_dir: &std::path::Path, record: &Value) -> std::
     let directory = data_dir.join("logs").join("subagents");
     std::fs::create_dir_all(&directory)?;
     let path = directory.join(format!("{}.json", uuid::Uuid::new_v4()));
-    let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(path)?;
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)?;
     file.write_all(record.to_string().as_bytes())
 }
 
@@ -146,6 +161,7 @@ struct Params {
     task_name: String,
     model: String,
     permission: String,
+    collaboration: Option<collaboration::Options>,
 }
 
 /// 参数校验全部在启动进程之前完成；未知 CLI、空任务、非法权限档直接拒绝。
@@ -171,6 +187,7 @@ fn parse_params(args: &Value) -> Result<Params, String> {
             "model",
             "permission",
             "timeoutSec",
+            "collaboration",
         ]
         .contains(&key.as_str())
     }) {
@@ -226,12 +243,21 @@ fn parse_params(args: &Value) -> Result<Params, String> {
         crate::commands::chat::validate_permission(&cli, Some(permission.as_str()))
             .map_err(|e| format!("permission 不受该 CLI 支持：{e}"))?;
     }
+    let collaboration = args
+        .get("collaboration")
+        .map(|value| {
+            serde_json::from_value::<collaboration::Options>(value.clone()).map_err(|_| {
+                "collaboration 只接受 retentionMode=metadata_only|authorized_artifacts".to_string()
+            })
+        })
+        .transpose()?;
     Ok(Params {
         cli,
         task,
         task_name,
         model,
         permission,
+        collaboration,
     })
 }
 
@@ -625,7 +651,8 @@ fn inherit_selection_for_target(
     if !selection.inherit_parent_group {
         return Ok(());
     }
-    let effort = Some(selection.effort.as_str()).filter(|value| !value.is_empty() && *value != "off");
+    let effort =
+        Some(selection.effort.as_str()).filter(|value| !value.is_empty() && *value != "off");
     if crate::commands::executor_capabilities::is_external_executor(cli) {
         let parent_group = selection
             .model
@@ -728,6 +755,7 @@ pub(crate) fn available_cli_targets(
             task_name: String::new(),
             model: String::new(),
             permission: String::new(),
+            collaboration: None,
         };
         let selections = platform_selections(ctx, session_id, &params, true)?;
         let external = crate::commands::executor_capabilities::is_external_executor(cli);
@@ -854,6 +882,7 @@ struct RunIdentity {
     parent_tool_call_id: Option<String>,
     generation: u64,
     host_dispatch: bool,
+    collaboration: Option<collaboration::Contract>,
 }
 
 fn emit(
@@ -1550,6 +1579,7 @@ pub async fn run_agent(
         parent_tool_call_id: None,
         generation: 1,
         host_dispatch: false,
+        collaboration: None,
     };
     run_agent_with_dispatch(ctx, run, &identity, &mut 0, channel, abort, None, None).await
 }
@@ -1660,7 +1690,9 @@ async fn run_external_agent(
     abort: &watch::Receiver<bool>,
     app: Option<&tauri::AppHandle>,
 ) -> Result<CliSubagentOutcome, String> {
-    use crate::commands::external_chat::driver::{ApprovalSink, DriverSpec, EventSink, PreparedDriver};
+    use crate::commands::external_chat::driver::{
+        ApprovalSink, DriverSpec, EventSink, PreparedDriver,
+    };
     let app = app.ok_or("该执行器子代理需要应用运行环境")?;
     if *abort.borrow() {
         return Err("子代理已停止，未启动进程".into());
@@ -1782,9 +1814,29 @@ async fn run_external_agent(
         let channel = approval_channel.clone();
         let abort = approval_abort.clone();
         Box::pin(async move {
-            crate::commands::chat::external_bridge::approve(params, session, turn, channel, abort).await
+            crate::commands::chat::external_bridge::approve(params, session, turn, channel, abort)
+                .await
         })
     });
+    if *abort.borrow() {
+        return Err("子代理已停止，未启动进程".into());
+    }
+    if let Some(contract) = identity.collaboration.as_ref() {
+        persist_contract(|conn| {
+            let parent = identity
+                .parent_permission
+                .as_ref()
+                .ok_or("SUBAGENT_CONTRACT_AUTHORITY_REQUIRED")?;
+            require_current_cli_permission(
+                conn,
+                &identity.parent_session_id,
+                &run.cli,
+                &run.permission,
+                parent,
+            )?;
+            collaboration::claim(conn, contract)
+        })?;
+    }
     let mut driver = match PreparedDriver::prepare_with_limit(
         spec,
         run.resume_ref.as_deref(),
@@ -1804,6 +1856,13 @@ async fn run_external_agent(
             return Err(error.message);
         }
     };
+    if let Some(contract) = identity.collaboration.as_ref() {
+        if let Err(error) = persist_contract(|conn| collaboration::started(conn, contract)) {
+            drop(driver);
+            tools.finish().await;
+            return Err(error);
+        }
+    }
     let native = driver.native_session().to_owned();
     tools.activate();
     {
@@ -1818,7 +1877,10 @@ async fn run_external_agent(
         );
     }
     let result = driver
-        .prompt(&platform_task_prompt_for(&run.cli, &run.prompt), abort.clone())
+        .prompt(
+            &platform_task_prompt_for(&run.cli, &run.prompt),
+            abort.clone(),
+        )
         .await;
     drop(driver);
     tools.finish().await;
@@ -1830,7 +1892,9 @@ async fn run_external_agent(
         Ok(outcome) if outcome.cancelled || *abort.borrow() => ("stopped", None),
         Ok(outcome) if outcome.completed && outcome.quiescent => ("done", None),
         Ok(_) => ("failed", Some("执行器未成功完成本轮输入".to_string())),
-        Err(error) if *abort.borrow() || error.message.contains("发送已停止") => ("stopped", None),
+        Err(error) if *abort.borrow() || error.message.contains("发送已停止") => {
+            ("stopped", None)
+        }
         Err(error) => ("failed", Some(error.message.clone())),
     };
     let (tokens, output) = {
@@ -1960,6 +2024,25 @@ async fn run_agent_with_dispatch(
         },
     };
 
+    if *abort.borrow() {
+        return Err("子代理已停止，未启动进程".into());
+    }
+    if let Some(contract) = identity.collaboration.as_ref() {
+        persist_contract(|conn| {
+            let parent = identity
+                .parent_permission
+                .as_ref()
+                .ok_or("SUBAGENT_CONTRACT_AUTHORITY_REQUIRED")?;
+            require_current_cli_permission(
+                conn,
+                &identity.parent_session_id,
+                &run.cli,
+                &run.permission,
+                parent,
+            )?;
+            collaboration::claim(conn, contract)
+        })?;
+    }
     let mut child = crate::commands::chat::spawn_cli(
         &run.cli,
         &run.model,
@@ -1979,6 +2062,12 @@ async fn run_agent_with_dispatch(
         }
     };
 
+    if let Some(contract) = identity.collaboration.as_ref() {
+        if let Err(error) = persist_contract(|conn| collaboration::started(conn, contract)) {
+            let _ = child.kill().await;
+            return Err(error);
+        }
+    }
     emit(
         channel,
         run,
@@ -2163,7 +2252,11 @@ async fn run_agent_with_dispatch(
         } {
             Some(Ok(exit)) => {
                 exit_code = exit.code();
-                if exit.success() { "done" } else { "failed" }
+                if exit.success() {
+                    "done"
+                } else {
+                    "failed"
+                }
             }
             Some(Err(error)) => {
                 wait_error_code = error.raw_os_error();
@@ -2189,7 +2282,10 @@ async fn run_agent_with_dispatch(
     dispatch.finish_server_approval().await;
 
     if let Some(mut task) = stderr_task {
-        if tokio::time::timeout(Duration::from_millis(250), &mut task).await.is_err() {
+        if tokio::time::timeout(Duration::from_millis(250), &mut task)
+            .await
+            .is_err()
+        {
             task.abort();
             let _ = task.await;
         }
@@ -2197,16 +2293,27 @@ async fn run_agent_with_dispatch(
     let duration_ms = started.elapsed().as_millis() as u64;
     if status == "failed" {
         let record = failure_diagnostic(
-            run, identity, &sink, &stderr_buf.lock().unwrap(), exit_code, wait_error_code, duration_ms,
+            run,
+            identity,
+            &sink,
+            &stderr_buf.lock().unwrap(),
+            exit_code,
+            wait_error_code,
+            duration_ms,
         );
         if let Err(error) = write_failure_diagnostic(&ctx.data_dir, &record) {
-            eprintln!("[subagent] diagnostic_write_failed os_error={:?}", error.raw_os_error());
+            eprintln!(
+                "[subagent] diagnostic_write_failed os_error={:?}",
+                error.raw_os_error()
+            );
         }
     }
     let tokens = sink.usage.map(|(input, output, _)| input + output);
     let category = stderr_buf.lock().unwrap().category();
     let exit_reason = match category {
-        "upstream_api_error" => "子代理模型接口返回错误，CLI 已退出（非工作台工具故障）".to_string(),
+        "upstream_api_error" => {
+            "子代理模型接口返回错误，CLI 已退出（非工作台工具故障）".to_string()
+        }
         "authentication" => "子代理模型鉴权失败，CLI 已退出".to_string(),
         "child_scope_denied" => "子代理工作台工具校验被拒绝，已退出".to_string(),
         "connection" => "子代理连接中断，CLI 已退出".to_string(),
@@ -2325,6 +2432,7 @@ struct AgentEntry {
     effort: String,
     permission: String,
     host_dispatch: bool,
+    collaboration: Option<collaboration::Contract>,
     status: AgentStatus,
     output: String,
     tokens: Option<i64>,
@@ -2373,6 +2481,8 @@ struct SessionState {
 
 struct QueuedMessage {
     text: String,
+    parent_abort: Option<watch::Receiver<bool>>,
+    collaboration: Option<collaboration::Contract>,
     parent_turn_id: Option<String>,
     parent_permission: Option<ParentPermissionSnapshot>,
 }
@@ -2382,6 +2492,8 @@ impl From<String> for QueuedMessage {
     fn from(text: String) -> Self {
         Self {
             text,
+            parent_abort: None,
+            collaboration: None,
             parent_turn_id: None,
             parent_permission: None,
         }
@@ -2404,6 +2516,7 @@ fn take_queued_run(entry: &mut AgentEntry, current: &AgentRun) -> Option<AgentRu
     // 一条续接消息的父轮身份与授权必须一起切换，不能借用上一条消息的权限。
     entry.parent_turn_id = message.parent_turn_id;
     entry.parent_permission = message.parent_permission;
+    entry.collaboration = message.collaboration;
     if entry.cli == "grok" || entry.resume_ref.is_none() {
         entry.generation += 1;
         entry.queue.clear();
@@ -2524,7 +2637,7 @@ fn start_agent_task(
     ctx: ToolContext,
     channel: Channel<Value>,
     mut abort: watch::Receiver<bool>,
-    parent_abort: watch::Receiver<bool>,
+    mut parent_abort: watch::Receiver<bool>,
     slot: Arc<AgentSlot>,
     run: AgentRun,
     mut identity: RunIdentity,
@@ -2546,9 +2659,22 @@ fn start_agent_task(
                 app.as_ref(),
             )
             .await;
+            if let Some(contract) = identity.collaboration.as_ref() {
+                let state = match &outcome {
+                    Ok(done) => done.status,
+                    Err(_) if *abort.borrow() => "stopped",
+                    Err(_) => "failed",
+                };
+                if persist_contract(|conn| collaboration::finished(conn, contract, state)).is_err()
+                {
+                    // 持久化失败不重放，查询保留最后真实观测。
+                    eprintln!("SUBAGENT_CONTRACT_RESULT_OBSERVATION_FAILED");
+                }
+            }
             let mut next = None;
             let mut next_cancel = None;
             let mut failed_notice = None;
+            let mut unstarted = Vec::new();
             if let Ok(mut entry) = slot.entry.lock() {
                 match &outcome {
                     Ok(done) => {
@@ -2582,18 +2708,45 @@ fn start_agent_task(
                 let finished = snapshot_entry(&entry);
                 entry.notifications.push_back(finished);
                 // 旧取消只属于旧代次；续接建立新通道，并继续接收父会话停止。
+                if entry.status == AgentStatus::Stopped || *entry.cancel.borrow() {
+                    unstarted.extend(
+                        entry
+                            .queue
+                            .iter()
+                            .filter_map(|message| message.collaboration.clone())
+                            .map(|contract| (contract, "stopped")),
+                    );
+                } else if entry.cli == "grok" || entry.resume_ref.is_none() {
+                    unstarted.extend(
+                        entry
+                            .queue
+                            .iter()
+                            .filter_map(|message| message.collaboration.clone())
+                            .map(|contract| (contract, "failed")),
+                    );
+                }
+                let continuation_abort = entry
+                    .queue
+                    .front()
+                    .and_then(|message| message.parent_abort.clone())
+                    .unwrap_or_else(|| parent_abort.clone());
                 next = take_queued_run(&mut entry, &current);
                 if next.is_some() {
-                    let (tx, rx) = watch::channel(*parent_abort.borrow());
+                    let (tx, rx) = watch::channel(*continuation_abort.borrow());
                     entry.cancel = tx.clone();
-                    forward_session_abort(&parent_abort, tx);
+                    forward_session_abort(&continuation_abort, tx);
                     next_cancel = Some((
                         rx,
                         entry.generation,
                         entry.parent_turn_id.clone(),
                         entry.parent_permission.clone(),
+                        entry.collaboration.clone(),
+                        continuation_abort,
                     ));
                 } else if entry.generation != current_generation {
+                    if let Some(contract) = entry.collaboration.clone() {
+                        unstarted.push((contract, "failed"));
+                    }
                     identity.parent_turn_id = entry.parent_turn_id.clone();
                     identity.parent_permission = entry.parent_permission.clone();
                     failed_notice = Some((
@@ -2602,6 +2755,9 @@ fn start_agent_task(
                         entry.generation,
                     ));
                 }
+            }
+            for (contract, state) in unstarted {
+                let _ = persist_contract(|conn| collaboration::finished(conn, &contract, state));
             }
             if let Some((status, output, generation)) = failed_notice {
                 let mut failed_identity = identity.clone();
@@ -2619,12 +2775,24 @@ fn start_agent_task(
                 );
             }
             match (next, next_cancel) {
-                (Some(run), Some((rx, generation, parent_turn_id, parent_permission))) => {
+                (
+                    Some(run),
+                    Some((
+                        rx,
+                        generation,
+                        parent_turn_id,
+                        parent_permission,
+                        contract,
+                        continuation_abort,
+                    )),
+                ) => {
                     current = run;
                     abort = rx;
                     identity.generation = generation;
                     identity.parent_turn_id = parent_turn_id;
                     identity.parent_permission = parent_permission;
+                    identity.collaboration = contract;
+                    parent_abort = continuation_abort;
                 }
                 _ => break,
             }
@@ -2639,6 +2807,272 @@ fn background_context(ctx: &ToolContext) -> ToolContext {
         execution_feature_id: ctx.execution_feature_id.clone(),
         session_id: ctx.session_id.clone(),
     }
+}
+
+fn persist_contract<T>(
+    action: impl FnOnce(&rusqlite::Connection) -> Result<T, String>,
+) -> Result<T, String> {
+    let guard = crate::db::conn()?;
+    let conn = guard.as_ref().ok_or("db not initialized")?;
+    action(conn)
+}
+
+fn prepare_contract(
+    connection: Option<&rusqlite::Connection>,
+    ctx: &ToolContext,
+    session: &str,
+    turn: Option<&str>,
+    call: Option<&str>,
+    agent: &str,
+    generation: u64,
+    cli: &str,
+    permission: &str,
+    parent: &ParentPermissionSnapshot,
+    input: &Value,
+    mode: collaboration::Retention,
+    previous: Option<&collaboration::Contract>,
+    operation: &str,
+) -> Result<(collaboration::Contract, bool), String> {
+    if ctx.session_id.as_deref() != Some(session) {
+        return Err("SUBAGENT_CONTRACT_SESSION_MISMATCH".into());
+    }
+    let project = ctx
+        .project_id
+        .as_deref()
+        .ok_or("SUBAGENT_CONTRACT_PROJECT_REQUIRED")?;
+    let turn = turn.ok_or("SUBAGENT_CONTRACT_HOST_TURN_REQUIRED")?;
+    let call = call.ok_or("SUBAGENT_CONTRACT_HOST_CALL_REQUIRED")?;
+    let authority = collaboration::digest(&(session, turn, cli, permission, parent))?;
+    let input_hash = collaboration::digest(input)?;
+    let action = |conn: &rusqlite::Connection| {
+        require_current_cli_permission(conn, session, cli, permission, parent)?;
+        let actual_project: Option<String> = conn
+            .query_row(
+                "SELECT projectId FROM session WHERE id=?1",
+                [session],
+                |row| row.get(0),
+            )
+            .map_err(|_| "SUBAGENT_CONTRACT_SESSION_UNAVAILABLE")?;
+        if actual_project.as_deref() != Some(project) {
+            return Err("SUBAGENT_CONTRACT_PROJECT_MISMATCH".into());
+        }
+        crate::commands::execution::ensure_schema(conn)?;
+        collaboration::register(
+            conn,
+            collaboration::Attempt {
+                project,
+                source: collaboration::Source {
+                    parent_session_id: session.into(),
+                    parent_turn_id: turn.into(),
+                    agent_id: agent.into(),
+                    generation,
+                    cli: cli.into(),
+                    permission: permission.into(),
+                },
+                call_id: call,
+                operation,
+                feature: ctx.execution_feature_id.as_deref(),
+                authorization_hash: authority,
+                input_hash,
+                previous,
+                retention: mode,
+            },
+        )
+    };
+    match connection {
+        Some(conn) => action(conn),
+        None => persist_contract(action),
+    }
+}
+
+/// 给工具回执提供关联；不改变旧快照结构，也不把关联误当进程状态。
+pub(crate) fn collaboration_for_agent(session: &str, agent: &str) -> Option<Value> {
+    let state = session_state(session);
+    let agents = state.agents.lock().ok()?;
+    let entry = agents.get(agent)?.entry.lock().ok()?;
+    entry
+        .collaboration
+        .as_ref()
+        .and_then(|contract| serde_json::to_value(contract).ok())
+}
+
+fn recheck_contract_authority(
+    conn: &rusqlite::Connection,
+    session: &str,
+    binding: &crate::commands::execution::collaboration::Binding,
+    parent: &ParentPermissionSnapshot,
+) -> Result<(), String> {
+    let source: collaboration::Source =
+        serde_json::from_str(&binding.source_id).map_err(|_| "SUBAGENT_BINDING_SOURCE_INVALID")?;
+    collaboration::assert_generation(conn, &binding.project_id, &binding.trace_id, &source)?;
+    require_current_cli_permission(conn, session, &source.cli, &source.permission, parent)?;
+    let cli_enabled: Option<bool> = conn
+        .query_row(
+            "SELECT COALESCE(enabled,0)!=0 FROM cli_sdk WHERE id=?1",
+            [&source.cli],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|_| "SUBAGENT_ARTIFACT_CLI_AUTHORITY_UNAVAILABLE")?;
+    if cli_enabled != Some(true) {
+        return Err("SUBAGENT_ARTIFACT_CLI_DISABLED".into());
+    }
+    let authority = collaboration::digest(&(
+        session,
+        &source.parent_turn_id,
+        &source.cli,
+        &source.permission,
+        parent,
+    ))?;
+    if binding.authorization_ref != format!("chat-authority-{authority}") {
+        return Err("SUBAGENT_ARTIFACT_AUTHORITY_CHANGED".into());
+    }
+    Ok(())
+}
+
+/// 显式文件交接只访问当前会话自己的来源；模型不能指定项目、授权引用或执行身份。
+pub(crate) fn collaboration_tool(
+    ctx: &ToolContext,
+    session: &str,
+    args: &Value,
+    parent: &ParentPermissionSnapshot,
+) -> Result<Value, String> {
+    use crate::commands::execution::collaboration as protocol;
+    let command: collaboration::Command =
+        serde_json::from_value(args.clone()).map_err(|_| "SUBAGENT_HANDOFF_ARGUMENT_INVALID")?;
+    if ctx.session_id.as_deref() != Some(session) {
+        return Err("SUBAGENT_CONTRACT_SESSION_MISMATCH".into());
+    }
+    let project = ctx
+        .project_id
+        .as_deref()
+        .ok_or("SUBAGENT_CONTRACT_PROJECT_REQUIRED")?;
+    persist_contract(|conn| {
+        parent.recheck(conn, session)?;
+        let session_project: Option<String> = conn
+            .query_row(
+                "SELECT projectId FROM session WHERE id=?1",
+                [session],
+                |row| row.get(0),
+            )
+            .map_err(|_| "SUBAGENT_SESSION_PROJECT_UNAVAILABLE")?;
+        if session_project.as_deref() != Some(project) {
+            return Err("SUBAGENT_CONTRACT_PROJECT_MISMATCH".into());
+        }
+        crate::commands::execution::ensure_schema(conn)?;
+        if let collaboration::Command::Trace {
+            trace_id,
+            binding_cursor,
+        } = &command
+        {
+            return collaboration::trace(
+                conn,
+                project,
+                session,
+                trace_id,
+                binding_cursor.as_deref(),
+            );
+        }
+        let root: String = conn
+            .query_row(
+                "SELECT rootUri FROM project WHERE id=?1",
+                [project],
+                |row| row.get(0),
+            )
+            .map_err(|_| "SUBAGENT_PROJECT_ROOT_UNAVAILABLE")?;
+        let root = std::path::PathBuf::from(root);
+        match command {
+            collaboration::Command::Publish {
+                binding_id,
+                producer_revision,
+                artifacts,
+            } => {
+                let binding = collaboration::owned_binding(conn, project, session, &binding_id)?;
+                recheck_contract_authority(conn, session, &binding, parent)?;
+                let policy =
+                    crate::commands::ai_tools::file_scope::AccessPolicy::load(conn, ctx, project)?;
+                let handoff = collaboration::publish(
+                    conn,
+                    project,
+                    &root,
+                    &binding,
+                    producer_revision,
+                    artifacts,
+                    |selection| {
+                        let file = policy.open(&root, &root.join(&selection.path))?;
+                        let bytes = file.bytes(16 * 1024 * 1024)?;
+                        if bytes.len() as u64 != selection.byte_length
+                            || protocol::hash(&bytes) != selection.sha256
+                        {
+                            return Err("SUBAGENT_ARTIFACT_HASH_MISMATCH".into());
+                        }
+                        file.proof_bytes(&bytes).verify(&policy)?;
+                        policy.ensure_current(conn, ctx)?;
+                        recheck_contract_authority(conn, session, &binding, parent)
+                    },
+                )?;
+                serde_json::to_value(handoff).map_err(|_| "SUBAGENT_HANDOFF_ENCODING".into())
+            }
+            collaboration::Command::Read {
+                handoff_id,
+                artifact_id,
+                offset,
+                length,
+            } => {
+                if length == 0 || length > 16_000 {
+                    return Err("SUBAGENT_ARTIFACT_READ_BUDGET".into());
+                }
+                let handoff = protocol::get_handoff(conn, project, &handoff_id)?;
+                let binding = collaboration::owned_binding(
+                    conn,
+                    project,
+                    session,
+                    &handoff.manifest.binding_id,
+                )?;
+                recheck_contract_authority(conn, session, &binding, parent)?;
+                let handoff = protocol::verify_handoff_files(conn, project, &root, &handoff_id)?;
+                let artifact = handoff
+                    .manifest
+                    .artifacts
+                    .iter()
+                    .find(|artifact| artifact.id == artifact_id)
+                    .ok_or("SUBAGENT_ARTIFACT_NOT_IN_MANIFEST")?;
+                let end = offset
+                    .checked_add(length)
+                    .filter(|end| *end <= artifact.byte_length)
+                    .ok_or("SUBAGENT_ARTIFACT_READ_RANGE")?;
+                let policy =
+                    crate::commands::ai_tools::file_scope::AccessPolicy::load(conn, ctx, project)?;
+                let file = policy.open(&root, &root.join(&artifact.path))?;
+                let bytes = file.bytes(16 * 1024 * 1024)?;
+                if bytes.len() as u64 != artifact.byte_length
+                    || protocol::hash(&bytes) != artifact.sha256
+                {
+                    return Err("SUBAGENT_ARTIFACT_HASH_MISMATCH".into());
+                }
+                let content =
+                    std::str::from_utf8(&bytes).map_err(|_| "SUBAGENT_ARTIFACT_NOT_UTF8")?;
+                let content = content
+                    .get(offset as usize..end as usize)
+                    .ok_or("SUBAGENT_ARTIFACT_UTF8_RANGE")?;
+                file.proof_bytes(&bytes).verify(&policy)?;
+                policy.ensure_current(conn, ctx)?;
+                recheck_contract_authority(conn, session, &binding, parent)?;
+                Ok(
+                    json!({"handoffId":handoff.id,"manifestHash":handoff.manifest_hash,
+                    "artifactId":artifact.id,"sha256":artifact.sha256,"offset":offset,
+                    "length":length,"content":content,"readEvidence":"host_verified_bytes",
+                    "consumptionLedgerRecorded":false,"consumerBindingId":null}),
+                )
+            }
+            collaboration::Command::Revoke { binding_id } => {
+                collaboration::owned_binding(conn, project, session, &binding_id)?;
+                protocol::revoke(conn, project, &binding_id, "chat-explicit-revoke")?;
+                Ok(json!({"bindingId":binding_id,"revoked":true}))
+            }
+            collaboration::Command::Trace { .. } => unreachable!(),
+        }
+    })
 }
 
 /// 异步派发：创建注册项并立即返回，执行在后台任务中继续；事件仍走 `subagent` 通道。
@@ -2813,111 +3247,162 @@ fn spawn_cli_subagent_for_tool_scoped(
     };
     ensure_cli_installed(&params.cli)?;
     project_root(ctx)?;
-    let external = crate::commands::executor_capabilities::is_external_executor(&params.cli);
-    let agent_id = crate::models::new_id("agent");
-    let (cancel_tx, cancel_rx) = watch::channel(*abort.borrow());
-    forward_session_abort(abort, cancel_tx.clone());
-    // 在启动前校验平台配置；将已生成的配置交给首轮子进程，退出后自动清理。
-    let (selection, dispatch) = if external {
-        (
-            prepare_external_model(ctx, session_id, &params, codex_host_dispatch)?,
+    let agent_id = match params.collaboration.as_ref() {
+        Some(_) => collaboration::agent_id(
+            session_id,
+            parent_turn_id.ok_or("SUBAGENT_CONTRACT_HOST_TURN_REQUIRED")?,
+            parent_tool_call_id.ok_or("SUBAGENT_CONTRACT_HOST_CALL_REQUIRED")?,
+        )?,
+        None => crate::models::new_id("agent"),
+    };
+    let contract = if let Some(options) = params.collaboration.as_ref() {
+        let (contract, created) = prepare_contract(
             None,
-        )
-    } else {
-        let (selection, dispatch) = prepare_model(
             ctx,
             session_id,
             parent_turn_id,
+            parent_tool_call_id,
             &agent_id,
             1,
-            &cancel_rx,
-            &params,
-            app,
-            codex_host_dispatch,
+            &params.cli,
+            &params.permission,
             parent,
-            channel,
+            &json!({"cli":params.cli,"model":params.model,"task":params.task,
+                "taskName":params.task_name,"permission":params.permission}),
+            options.retention_mode,
+            None,
+            "spawn",
         )?;
-        (selection, Some(dispatch))
+        if !created {
+            let state = session_state(session_id);
+            let agents = state.agents.lock().map_err(|_| "子代理注册表不可用")?;
+            return match agents.get(&agent_id) {
+                Some(slot) => Ok(snapshot_slot(slot)),
+                None => Err(format!(
+                    "SUBAGENT_LAST_OBSERVED_NO_REPLAY bindingId={} traceId={}",
+                    contract.binding_id, contract.trace_id
+                )),
+            };
+        }
+        Some(contract)
+    } else {
+        None
     };
-    let ModelSelection {
-        provider_id,
-        model,
-        effort,
-        ..
-    } = selection;
-    if *abort.borrow() || *cancel_rx.borrow() {
-        return Err("主会话已停止，不能派发子代理".into());
+    let result = (|| {
+        let external = crate::commands::executor_capabilities::is_external_executor(&params.cli);
+        let (cancel_tx, cancel_rx) = watch::channel(*abort.borrow());
+        forward_session_abort(abort, cancel_tx.clone());
+        // 在启动前校验平台配置；将已生成的配置交给首轮子进程，退出后自动清理。
+        let (selection, dispatch) = if external {
+            (
+                prepare_external_model(ctx, session_id, &params, codex_host_dispatch)?,
+                None,
+            )
+        } else {
+            let (selection, dispatch) = prepare_model(
+                ctx,
+                session_id,
+                parent_turn_id,
+                &agent_id,
+                1,
+                &cancel_rx,
+                &params,
+                app,
+                codex_host_dispatch,
+                parent,
+                channel,
+            )?;
+            (selection, Some(dispatch))
+        };
+        let ModelSelection {
+            provider_id,
+            model,
+            effort,
+            ..
+        } = selection;
+        if *abort.borrow() || *cancel_rx.borrow() {
+            return Err("主会话已停止，不能派发子代理".into());
+        }
+        let session = session_state(session_id);
+        let summary = params.task_name.clone();
+        let identity = RunIdentity {
+            parent_session_id: session_id.to_string(),
+            parent_turn_id: parent_turn_id.map(str::to_string),
+            parent_permission: Some(parent.clone()),
+            parent_tool_call_id: parent_tool_call_id.map(str::to_string),
+            generation: 1,
+            host_dispatch: codex_host_dispatch,
+            collaboration: contract.clone(),
+        };
+        let run = AgentRun {
+            agent_id: agent_id.clone(),
+            task_summary: summary.clone(),
+            cli: params.cli.clone(),
+            model: model.clone(),
+            provider_id: provider_id.clone(),
+            effort: effort.clone(),
+            permission: params.permission.clone(),
+            prompt: params.task.clone(),
+            resume_ref: None,
+        };
+        let entry = AgentEntry {
+            id: agent_id.clone(),
+            cli: params.cli.clone(),
+            task: summary,
+            parent_tool_call_id: identity.parent_tool_call_id.clone(),
+            parent_turn_id: identity.parent_turn_id.clone(),
+            parent_permission: identity.parent_permission.clone(),
+            model,
+            provider_id,
+            effort,
+            permission: params.permission.clone(),
+            status: AgentStatus::Running,
+            host_dispatch: codex_host_dispatch,
+            collaboration: contract.clone(),
+            output: String::new(),
+            tokens: None,
+            duration_ms: None,
+            resume_ref: None,
+            queue: std::collections::VecDeque::new(),
+            generation: 1,
+            notifications: std::collections::VecDeque::new(),
+            cancel: cancel_tx.clone(),
+            started_ms: crate::models::now_ms(),
+        };
+        let slot = Arc::new(AgentSlot {
+            entry: Mutex::new(entry),
+        });
+        insert_running_slot(&session, slot.clone())?;
+        let _ = channel.send(json!({
+            "type":"subagent", "id":run.agent_id, "task":run.task_summary,
+            "taskName":run.task_summary, "fullTask":run.prompt, "status":"dispatching",
+            "cli":run.cli, "requestedCli":run.cli, "actualCli":null, "processStarted":false,
+            "sessionId":identity.parent_session_id, "parentToolCallId":identity.parent_tool_call_id,
+            "turnId":identity.parent_turn_id,
+            "generation":identity.generation, "sequence":0,
+            "eventId":format!("{}:{}:created",run.agent_id,identity.generation),
+            "permission":run.permission,
+        }));
+        start_agent_task(
+            background_context(ctx),
+            channel.clone(),
+            cancel_rx,
+            abort.clone(),
+            slot.clone(),
+            run,
+            identity,
+            dispatch,
+            app.cloned(),
+        );
+        Ok(snapshot_slot(&slot))
+    })();
+    if result.is_err() {
+        if let Some(contract) = contract.as_ref() {
+            let state = if *abort.borrow() { "stopped" } else { "failed" };
+            let _ = persist_contract(|conn| collaboration::finished(conn, contract, state));
+        }
     }
-    let session = session_state(session_id);
-    let summary = params.task_name.clone();
-    let identity = RunIdentity {
-        parent_session_id: session_id.to_string(),
-        parent_turn_id: parent_turn_id.map(str::to_string),
-        parent_permission: Some(parent.clone()),
-        parent_tool_call_id: parent_tool_call_id.map(str::to_string),
-        generation: 1,
-        host_dispatch: codex_host_dispatch,
-    };
-    let run = AgentRun {
-        agent_id: agent_id.clone(),
-        task_summary: summary.clone(),
-        cli: params.cli.clone(),
-        model: model.clone(),
-        provider_id: provider_id.clone(),
-        effort: effort.clone(),
-        permission: params.permission.clone(),
-        prompt: params.task.clone(),
-        resume_ref: None,
-    };
-    let entry = AgentEntry {
-        id: agent_id.clone(),
-        cli: params.cli.clone(),
-        task: summary,
-        parent_tool_call_id: identity.parent_tool_call_id.clone(),
-        parent_turn_id: identity.parent_turn_id.clone(),
-        parent_permission: identity.parent_permission.clone(),
-        model,
-        provider_id,
-        effort,
-        permission: params.permission.clone(),
-        status: AgentStatus::Running,
-        host_dispatch: codex_host_dispatch,
-        output: String::new(),
-        tokens: None,
-        duration_ms: None,
-        resume_ref: None,
-        queue: std::collections::VecDeque::new(),
-        generation: 1,
-        notifications: std::collections::VecDeque::new(),
-        cancel: cancel_tx.clone(),
-        started_ms: crate::models::now_ms(),
-    };
-    let slot = Arc::new(AgentSlot {
-        entry: Mutex::new(entry),
-    });
-    insert_running_slot(&session, slot.clone())?;
-    let _ = channel.send(json!({
-        "type":"subagent", "id":run.agent_id, "task":run.task_summary,
-        "taskName":run.task_summary, "fullTask":run.prompt, "status":"dispatching",
-        "cli":run.cli, "requestedCli":run.cli, "actualCli":null, "processStarted":false,
-        "sessionId":identity.parent_session_id, "parentToolCallId":identity.parent_tool_call_id,
-        "turnId":identity.parent_turn_id,
-        "generation":identity.generation, "sequence":0,
-        "eventId":format!("{}:{}:created",run.agent_id,identity.generation),
-        "permission":run.permission,
-    }));
-    start_agent_task(
-        background_context(ctx),
-        channel.clone(),
-        cancel_rx,
-        abort.clone(),
-        slot.clone(),
-        run,
-        identity,
-        dispatch,
-        app.cloned(),
-    );
-    Ok(snapshot_slot(&slot))
+    result
 }
 
 /// 子代理可用的工作台 generate_image 工具名随执行器而变：
@@ -2956,6 +3441,7 @@ pub fn send_subagent_message(
         ctx,
         session_id,
         turn.as_deref(),
+        None,
         agent_id,
         message,
         channel,
@@ -2969,6 +3455,7 @@ pub(crate) fn send_subagent_message_for_turn(
     ctx: &ToolContext,
     session_id: &str,
     parent_turn_id: &str,
+    parent_tool_call_id: &str,
     agent_id: &str,
     message: &str,
     channel: &Channel<Value>,
@@ -2986,6 +3473,7 @@ pub(crate) fn send_subagent_message_for_turn(
         ctx,
         session_id,
         Some(parent_turn_id),
+        Some(parent_tool_call_id),
         agent_id,
         message,
         channel,
@@ -2999,6 +3487,7 @@ fn send_subagent_message_scoped(
     ctx: &ToolContext,
     session_id: &str,
     parent_turn_id: Option<&str>,
+    parent_tool_call_id: Option<&str>,
     agent_id: &str,
     message: &str,
     channel: &Channel<Value>,
@@ -3037,11 +3526,10 @@ fn send_subagent_message_scoped(
         }
         (entry.cli.clone(), entry.permission.clone())
     };
-    {
-        let guard = crate::db::conn()?;
-        let conn = guard.as_ref().ok_or("db not initialized")?;
-        require_current_cli_permission(conn, session_id, &cli, &permission, parent)?;
-    }
+    // 锁顺序固定为 DB → 会话注册表 → entry；不得持entry再等待DB。
+    let database = crate::db::conn()?;
+    let conn = database.as_ref().ok_or("db not initialized")?;
+    require_current_cli_permission(conn, session_id, &cli, &permission, parent)?;
     let agents = session
         .agents
         .lock()
@@ -3066,12 +3554,82 @@ fn send_subagent_message_scoped(
     if entry.cli == "grok" {
         return Err("grok 不支持续接（没有原生会话引用），请重新派发一个子代理".into());
     }
+    if entry.status == AgentStatus::Running && *entry.cancel.borrow() {
+        return Err("子代理正在停止，不能再排入续接消息".into());
+    }
+    if entry.status != AgentStatus::Running {
+        if running >= MAX_RUNNING_SUBAGENTS {
+            return Err("当前会话运行中的子代理已达上限".into());
+        }
+        if entry.resume_ref.is_none() {
+            return Err("该子代理没有可续接的 CLI 会话引用，无法续接；请重新派发".into());
+        }
+    }
+    let contract = if let Some(previous) = entry.collaboration.as_ref() {
+        let turn = parent_turn_id.ok_or("SUBAGENT_CONTRACT_HOST_TURN_REQUIRED")?;
+        let call = parent_tool_call_id.ok_or("SUBAGENT_CONTRACT_HOST_CALL_REQUIRED")?;
+        let project = ctx
+            .project_id
+            .as_deref()
+            .ok_or("SUBAGENT_CONTRACT_PROJECT_REQUIRED")?;
+        let input = json!({"cli":entry.cli,"permission":entry.permission,"message":message});
+        let authority_hash =
+            collaboration::digest(&(session_id, turn, &entry.cli, &entry.permission, parent))?;
+        let input_hash = collaboration::digest(&input)?;
+        let duplicate = collaboration::previous_call(
+            conn,
+            project,
+            session_id,
+            turn,
+            call,
+            "send",
+            agent_id,
+            &input_hash,
+            &authority_hash,
+        )?;
+        if duplicate.is_some() {
+            return Ok((snapshot_entry(&entry), "deduplicated"));
+        }
+        let predecessor = entry
+            .queue
+            .back()
+            .and_then(|message| message.collaboration.as_ref())
+            .unwrap_or(previous);
+        let generation = entry
+            .generation
+            .checked_add(entry.queue.len() as u64 + 1)
+            .ok_or("SUBAGENT_GENERATION_OVERFLOW")?;
+        let (contract, created) = prepare_contract(
+            Some(conn),
+            ctx,
+            session_id,
+            Some(turn),
+            Some(call),
+            agent_id,
+            generation,
+            &entry.cli,
+            &entry.permission,
+            parent,
+            &input,
+            previous.retention,
+            Some(predecessor),
+            "send",
+        )?;
+        if !created {
+            return Ok((snapshot_entry(&entry), "deduplicated"));
+        }
+        Some(contract)
+    } else {
+        None
+    };
     if entry.status == AgentStatus::Running {
         if *entry.cancel.borrow() {
             return Err("子代理正在停止，不能再排入续接消息".into());
         }
         entry.queue.push_back(QueuedMessage {
             text: message.to_string(),
+            parent_abort: Some(abort.clone()),
+            collaboration: contract,
             parent_turn_id: parent_turn_id.map(str::to_string),
             parent_permission: Some(parent.clone()),
         });
@@ -3101,6 +3659,7 @@ fn send_subagent_message_scoped(
     entry.cancel = cancel_tx.clone();
     entry.status = AgentStatus::Running;
     entry.generation += 1;
+    entry.collaboration = contract;
     entry.parent_turn_id = parent_turn_id.map(str::to_string);
     entry.parent_permission = Some(parent.clone());
     entry.output.clear();
@@ -3115,9 +3674,11 @@ fn send_subagent_message_scoped(
         parent_tool_call_id: entry.parent_tool_call_id.clone(),
         generation: entry.generation,
         host_dispatch: entry.host_dispatch,
+        collaboration: entry.collaboration.clone(),
     };
     drop(entry);
     drop(agents);
+    drop(database);
     forward_session_abort(abort, cancel_tx);
     start_agent_task(
         background_context(ctx),
@@ -3281,6 +3842,7 @@ pub(crate) fn seed_notification(session_id: &str, snapshot: AgentSnapshot) {
                 effort: String::new(),
                 permission: "agent".into(),
                 host_dispatch: false,
+                collaboration: None,
                 status: AgentStatus::Done,
                 output: snapshot.output.clone(),
                 tokens: snapshot.tokens,
@@ -3353,6 +3915,87 @@ fn notification_text(text: &str, limit: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cr231_new_contract_is_explicit_and_identity_is_host_only() {
+        let legacy = parse_params(&json!({"cli":"codex","task":"自包含任务"})).unwrap();
+        assert!(legacy.collaboration.is_none());
+        let adopted = parse_params(&json!({"cli":"codex","task":"自包含任务",
+            "collaboration":{"retentionMode":"metadata_only"}}))
+        .unwrap();
+        assert_eq!(
+            adopted.collaboration.unwrap().retention_mode,
+            collaboration::Retention::MetadataOnly
+        );
+        for invalid in [
+            json!({"retentionMode":"metadata_only","agentId":"forged"}),
+            json!({"retentionMode":"authorized_artifacts","authorizationRef":"forged"}),
+            json!({"retentionMode":"unknown"}),
+            Value::Null,
+        ] {
+            assert!(parse_params(
+                &json!({"cli":"codex","task":"自包含任务","collaboration":invalid})
+            )
+            .is_err());
+        }
+    }
+
+    #[test]
+    fn cr231_queued_generation_switches_contract_and_cancellation_source() {
+        let (slot, _) = test_slot("cr231-queue");
+        let mut entry = slot.entry.lock().unwrap();
+        entry.resume_ref = Some("native".into());
+        let parent = ParentPermissionSnapshot::from_values("platform", None, Some("full")).unwrap();
+        let (parent_cancel, parent_rx) = watch::channel(false);
+        let contract = collaboration::Contract {
+            project_id: "p".into(),
+            binding_id: "b2".into(),
+            trace_id: "trace".into(),
+            request_id: "request2".into(),
+            retention: collaboration::Retention::MetadataOnly,
+            source: collaboration::Source {
+                parent_session_id: "session".into(),
+                parent_turn_id: "new-turn".into(),
+                agent_id: entry.id.clone(),
+                generation: 2,
+                cli: entry.cli.clone(),
+                permission: entry.permission.clone(),
+            },
+        };
+        entry.queue.push_back(QueuedMessage {
+            text: "第二轮任务".into(),
+            parent_abort: Some(parent_rx),
+            collaboration: Some(contract),
+            parent_turn_id: Some("new-turn".into()),
+            parent_permission: Some(parent),
+        });
+        parent_cancel.send(true).unwrap();
+        assert!(*entry
+            .queue
+            .front()
+            .unwrap()
+            .parent_abort
+            .as_ref()
+            .unwrap()
+            .borrow());
+        let current = AgentRun {
+            agent_id: entry.id.clone(),
+            task_summary: entry.task.clone(),
+            cli: entry.cli.clone(),
+            model: String::new(),
+            provider_id: String::new(),
+            effort: String::new(),
+            permission: entry.permission.clone(),
+            prompt: "第一轮任务".into(),
+            resume_ref: None,
+        };
+        let next = take_queued_run(&mut entry, &current).unwrap();
+        assert_eq!(next.prompt, "第二轮任务");
+        assert_eq!(entry.generation, 2);
+        assert_eq!(entry.parent_turn_id.as_deref(), Some("new-turn"));
+        assert_eq!(entry.collaboration.as_ref().unwrap().source.generation, 2);
+        assert_eq!(entry.collaboration.as_ref().unwrap().binding_id, "b2");
+    }
 
     #[test]
     fn story129_stderr_tail_is_byte_bounded_and_categories_are_not_raw_output() {
@@ -3446,6 +4089,59 @@ mod tests {
             ],
         )
         .unwrap();
+    }
+
+    #[test]
+    fn cr231_handoff_authority_rejects_saved_cli_and_parent_permission_shrink() {
+        use crate::commands::execution::collaboration as protocol;
+        let conn = permission_fixture("platform:full");
+        conn.execute_batch("CREATE TABLE cli_sdk(id TEXT PRIMARY KEY,enabled INTEGER); INSERT INTO cli_sdk VALUES('codex',1);
+            CREATE TABLE collaboration_binding(id TEXT,projectId TEXT,traceId TEXT,sourceKind TEXT,bindingJson TEXT);
+            CREATE TABLE collaboration_request(projectId TEXT,bindingId TEXT,phase TEXT);").unwrap();
+        save_permission(&conn, "codex", "full");
+        let parent = ParentPermissionSnapshot::capture(&conn, "parent", None).unwrap();
+        let source = collaboration::Source {
+            parent_session_id: "parent".into(),
+            parent_turn_id: "t".into(),
+            agent_id: "a".into(),
+            generation: 1,
+            cli: "codex".into(),
+            permission: "full".into(),
+        };
+        let authority = collaboration::digest(&("parent", "t", "codex", "full", &parent)).unwrap();
+        let binding = protocol::Binding {
+            schema_version: 1,
+            id: "b".into(),
+            project_id: "p".into(),
+            trace_id: "trace".into(),
+            source_kind: protocol::SourceKind::ChatSubagent,
+            source_id: serde_json::to_string(&source).unwrap(),
+            source_attempt: "1".into(),
+            parent_binding_id: None,
+            feature_id: None,
+            work_package_ref: None,
+            execution: None,
+            authorization_ref: format!("chat-authority-{authority}"),
+            input_manifest_hash: collaboration::digest(&"input").unwrap(),
+            plan_revision: 1,
+            retention: protocol::RetentionMode::AuthorizedArtifacts,
+            created_at: 0,
+        };
+        recheck_contract_authority(&conn, "parent", &binding, &parent).unwrap();
+        conn.execute("UPDATE cli_sdk SET enabled=0 WHERE id='codex'", [])
+            .unwrap();
+        assert!(recheck_contract_authority(&conn, "parent", &binding, &parent).is_err());
+        conn.execute("UPDATE cli_sdk SET enabled=1 WHERE id='codex'", [])
+            .unwrap();
+        save_permission(&conn, "codex", "default");
+        assert!(recheck_contract_authority(&conn, "parent", &binding, &parent).is_err());
+        save_permission(&conn, "codex", "full");
+        conn.execute(
+            "UPDATE session SET permissionMode='platform:readonly' WHERE id='parent'",
+            [],
+        )
+        .unwrap();
+        assert!(recheck_contract_authority(&conn, "parent", &binding, &parent).is_err());
     }
 
     #[test]
@@ -3708,11 +4404,15 @@ mod tests {
         entry.resume_ref = Some("native-thread".into());
         entry.queue.push_back(QueuedMessage {
             text: "limited continuation".into(),
+            parent_abort: None,
+            collaboration: None,
             parent_turn_id: Some("limited-turn".into()),
             parent_permission: Some(limited.clone()),
         });
         entry.queue.push_back(QueuedMessage {
             text: "full continuation".into(),
+            parent_abort: None,
+            collaboration: None,
             parent_turn_id: Some("full-turn".into()),
             parent_permission: Some(full.clone()),
         });
@@ -3777,6 +4477,8 @@ mod tests {
         let parent = ParentPermissionSnapshot::from_values("platform", None, Some("full")).unwrap();
         entry.queue.push_back(QueuedMessage {
             text: "continue".into(),
+            parent_abort: None,
+            collaboration: None,
             parent_turn_id: Some("new-turn".into()),
             parent_permission: Some(parent.clone()),
         });
@@ -3964,6 +4666,7 @@ mod tests {
             parent_tool_call_id: Some("call-a".into()),
             generation: 1,
             host_dispatch: false,
+            collaboration: None,
         };
         let mut sequence = 0;
         emit(
@@ -4264,6 +4967,7 @@ mod tests {
             effort: String::new(),
             permission: "agent".into(),
             host_dispatch: false,
+            collaboration: None,
             status: AgentStatus::Running,
             output: String::new(),
             tokens: None,

@@ -36,7 +36,9 @@ pub(crate) fn require_approval_epoch(session: &str, expected: u64) -> Result<(),
     }
 }
 pub(crate) fn with_external_mcp_approval_epoch<T>(
-    session: &str, expected: u64, claim: impl FnOnce() -> Result<T, String>,
+    session: &str,
+    expected: u64,
+    claim: impl FnOnce() -> Result<T, String>,
 ) -> Result<T, String> {
     policy::with_approval_epoch(session, expected, claim)
 }
@@ -80,12 +82,20 @@ pub(crate) fn external_mcp_operation_hash(tool: &str, args: &Value) -> String {
     policy::operation_hash(tool, args)
 }
 pub(crate) fn begin_external_mcp_operation(
-    conn: &rusqlite::Connection, session: &str, turn: &str, tool: &str, hash: &str,
+    conn: &rusqlite::Connection,
+    session: &str,
+    turn: &str,
+    tool: &str,
+    hash: &str,
 ) -> Result<(), String> {
     policy::begin(conn, session, turn, tool, hash)
 }
 pub(crate) fn finish_external_mcp_operation(
-    conn: &rusqlite::Connection, session: &str, turn: &str, hash: &str, state: &str,
+    conn: &rusqlite::Connection,
+    session: &str,
+    turn: &str,
+    hash: &str,
+    state: &str,
 ) -> Result<(), String> {
     policy::finish(conn, session, turn, hash, state)
 }
@@ -940,7 +950,12 @@ fn platform_tool_visible(mode: policy::Permission, name: &str) -> bool {
 fn platform_subagent_tool(name: &str) -> bool {
     matches!(
         name,
-        "subagent" | "wait_subagent" | "list_subagents" | "stop_subagent" | "send_message"
+        "subagent"
+            | "wait_subagent"
+            | "list_subagents"
+            | "stop_subagent"
+            | "send_message"
+            | "subagent_handoff"
     )
 }
 
@@ -959,7 +974,12 @@ fn platform_tool_enabled(conn: &rusqlite::Connection, name: &str) -> bool {
     business_tools_enabled(conn)
         && (matches!(
             name,
-            "subagent" | "wait_subagent" | "list_subagents" | "stop_subagent" | "send_message"
+            "subagent"
+                | "wait_subagent"
+                | "list_subagents"
+                | "stop_subagent"
+                | "send_message"
+                | "subagent_handoff"
         ) || crate::commands::ai_tools::workbench_tools()
             .into_iter()
             .find(|tool| tool.name == name)
@@ -1022,6 +1042,7 @@ fn platform_tool_defs_inner(
     defs.push(list_subagents_tool_def());
     defs.push(stop_subagent_tool_def());
     defs.push(send_message_tool_def());
+    defs.push(subagent_handoff_tool_def());
     defs
 }
 
@@ -1169,6 +1190,9 @@ pub(crate) fn subagent_tool_def_for(cli_ids: &[&str]) -> PlatformTool {
                 "task": {"type": "string", "description": "自包含任务说明（最多 16000 字符）；子代理看不到本会话上下文"},
                 "taskName": {"type": "string", "maxLength": 80, "description": "具体任务短名称，建议2～40字，如「检查登录回归」；完整任务仍放task中"},
                 "model": {"type": "string", "description": "可选：仅在用户点名模型时指定平台配置中的模型 ID 或供应商ID/模型ID。省略则按该 CLI 的任务模型槽和兜底模型选择，端点与密钥由平台注入。"},
+                "collaboration": {"type":"object","additionalProperties":false,
+                    "description":"可选：显式启用新协作合同；省略保持临时旧模式。metadata_only仅在新增协作账本保存宿主关联及哈希，不在该账本保存任务或输出正文；既有父聊天及工具历史沿用原留存策略；authorized_artifacts允许另用subagent_handoff显式发布/回读父轮和CLI已授权的项目文件，不自动继承历史、引用或知识。",
+                    "properties":{"retentionMode":{"type":"string","enum":["metadata_only","authorized_artifacts"]}},"required":["retentionMode"]},
                 "permission": {"type": "string", "enum": ["default", "plan", "agent", "auto", "full"], "description": "用户未明确指定权限或进一步限制时必须省略 permission 键。省略时继承该 CLI 已保存的权限策略，并受本轮父权限上限约束；省略不等于显式 default，禁止用 default、agent 或 full 充当默认值。显式值保留限制含义，不能超过用户已保存授权或父上限；拒绝后不得自行提权重放。各 CLI 实际支持的权限档以该 CLI 配置为准。"}
             },
             "required": ["cli", "task"],
@@ -1213,6 +1237,28 @@ pub(crate) fn stop_subagent_tool_def() -> PlatformTool {
             },
             "required": ["agentId"]
         }),
+    }
+}
+
+/// CR-231：当前会话子任务的显式交接；不接受模型授权或跨项目来源。
+pub(crate) fn subagent_handoff_tool_def() -> PlatformTool {
+    PlatformTool {
+        name: "subagent_handoff".into(),
+        description: "查询已启用新合同子任务的公共trace，或显式发布、精确回读、撤销当前会话的授权项目产物。metadata_only不能发布产物。重启后trace只报告最后观测，不推断进程存活或自动重放。publish需要bindingId/producerRevision/artifacts；read需要handoffId/artifactId/offset/length（字节范围，至多16000）；trace需要traceId，返回hasMoreBindings/nextBindingCursor，分页时继续传bindingCursor；事件仅返回最近256条并声明earlierEventsOmitted；revoke需要bindingId。新增协作账本不自动保存任务正文或复制父历史/知识授权，已有父聊天及工具历史沿用原策略。".into(),
+        schema: json!({"type":"object","additionalProperties":false,"properties":{
+            "action":{"type":"string","enum":["trace","publish","read","revoke"]},
+            "traceId":{"type":"string"},"bindingCursor":{"type":"string"},"bindingId":{"type":"string"},
+            "producerRevision":{"type":"integer","minimum":1},
+            "handoffId":{"type":"string"},"artifactId":{"type":"string"},
+            "offset":{"type":"integer","minimum":0},"length":{"type":"integer","minimum":1,"maximum":16000},
+            "artifacts":{"type":"array","minItems":1,"maxItems":32,"items":{
+                "type":"object","additionalProperties":false,"properties":{
+                    "path":{"type":"string","description":"项目根内相对路径，不接受私密应用目录、绝对路径或链接"},
+                    "sha256":{"type":"string","description":"精确文件SHA-256，64位小写十六进制"},
+                    "byteLength":{"type":"integer","minimum":0},
+                    "mediaType":{"type":"string","enum":["text/plain","application/json"]}
+                },"required":["path","sha256","byteLength","mediaType"]}}
+        },"required":["action"]}),
     }
 }
 
@@ -1306,6 +1352,7 @@ fn platform_tool_defs_scoped(
         list_subagents_tool_def(),
         stop_subagent_tool_def(),
         send_message_tool_def(),
+        subagent_handoff_tool_def(),
     ]);
     defs
 }
@@ -3326,13 +3373,21 @@ async fn run_subagent_tool(
             )
             .map(|snapshot| {
                 json!({
-                    "status":"async_launched", "agentId":snapshot.id, "cli":snapshot.cli,
+                    "status":if args.get("collaboration").is_some() { "accepted_or_existing" } else { "async_launched" },
+                    "state":snapshot.status, "agentId":snapshot.id, "cli":snapshot.cli,
                     "task":snapshot.task, "taskName":snapshot.task,
                     "fullTask":args.get("task").and_then(Value::as_str),
                     "parentToolCallId":call.id, "turnId":turn_id,
-                    "requestedCli":snapshot.cli, "generation":snapshot.generation
+                    "requestedCli":snapshot.cli, "generation":snapshot.generation,
+                    "collaboration":subagent::collaboration_for_agent(session, &snapshot.id)
                 })
             })
+        }
+        "subagent_handoff" => {
+            let Some(parent) = parent else {
+                return ToolOutcome::error("子任务交接缺少可信父轮权限，未执行");
+            };
+            subagent::collaboration_tool(ctx, session, args, parent)
         }
         "wait_subagent" => {
             let ids: Option<Vec<String>> =
@@ -3369,7 +3424,7 @@ async fn run_subagent_tool(
                 .and_then(Value::as_str)
                 .unwrap_or("")
                 .trim();
-            subagent::send_subagent_message_for_turn(ctx,session,turn_id,agent_id,message,channel,abort,app,parent)
+            subagent::send_subagent_message_for_turn(ctx,session,turn_id,&call.id,agent_id,message,channel,abort,app,parent)
                 .map(|(snapshot,delivery)| json!({
                     "status":"success", "agentId":snapshot.id, "delivery":delivery, "state":snapshot.status
                 }))
@@ -4007,9 +4062,7 @@ mod tests {
         assert!(!explicit_delegation_requested(
             "解释四个不同 CLI 的调用方式"
         ));
-        assert!(!explicit_delegation_requested(
-            "生成四张不同构图的图片"
-        ));
+        assert!(!explicit_delegation_requested("生成四张不同构图的图片"));
         assert!(!explicit_delegation_requested(
             "不要调用 CLI 分别生成四种图片"
         ));

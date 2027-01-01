@@ -1,0 +1,9 @@
+const $=id=>document.getElementById(id);
+if(new URLSearchParams(location.search).get('theme')==='dark')document.documentElement.classList.add('dark');
+$('enabled').onchange=()=>{$('settings').hidden=!$('enabled').checked};
+$('history').innerHTML=Array.from({length:12},(_,i)=>'<div class="cr231-row"><div>验证分支 '+(i+1)+'<small>尝试 1 · text/plain:v1 · 生产版本 1</small><small>原件 hash 已校验 · 未决问题 0</small></div><span>'+(i===0?'已交付，未证明读取':'已发布交接')+'</span></div>').join('');
+$('diff').textContent=Array.from({length:20},(_,i)=>'+ 验证步骤 '+(i+1)+'：限定原特性与只读 CLI；输入来自已封存交接。').join('\n');
+const notes={ready:'',loading:'正在读取协作记录…',error:'协作记录读取失败，点击刷新重试。',expired:'计划已更新，本提案过期；请重新生成。',forbidden:'当前没有该项目的操作权限。',blocked:'恢复阻塞：旧进程停止状态或外部效果未知。请先核对。',legacy:'此运行使用旧合同，按原方式显式继续；未自动升级。'};
+function scene(){const value=$('scene').value;$('notice').textContent=notes[value];$('detail').hidden=['loading','error','legacy'].includes(value);for(const id of ['approve','reject'])$(id).disabled=['loading','error','expired','forbidden','blocked','legacy'].includes(value);$('decision').textContent='尚未批准，不会派发新增节点。';$('revision').textContent='计划 r1'}
+$('scene').onchange=scene;$('refresh').onclick=()=>{$('scene').value='ready';scene()};$('approve').onclick=()=>{$('decision').textContent='已批准并应用 · 计划 r2；原计划及历史尝试保留。';$('revision').textContent='计划 r2';$('approve').disabled=$('reject').disabled=true};$('reject').onclick=()=>{$('decision').textContent='已拒绝；保留原计划 r1。';$('approve').disabled=$('reject').disabled=true};
+const timers=new Map();document.addEventListener('scroll',event=>{const el=event.target===document?document.scrollingElement:event.target;if(!(el instanceof Element)||el.scrollHeight<=el.clientHeight&&el.scrollWidth<=el.clientWidth)return;clearTimeout(timers.get(el));el.classList.add('scrollbar-active');timers.set(el,setTimeout(()=>el.classList.remove('scrollbar-active'),700))},{capture:true,passive:true});scene();

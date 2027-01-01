@@ -141,6 +141,9 @@ pub fn recover(conn: &Connection) -> Result<(), String> {
                 && super::review::get(conn, &pid, &node.id)?
                     .is_some_and(|session| !session.pending_calls.is_empty());
             if node.status == "running" || review_waiting_for_slot {
+                if super::collaboration::recover_node(conn, &detail, node)? {
+                    continue;
+                }
                 if node.kind == "review" {
                     review_cancel(conn, &pid, &node.id)?;
                 }
@@ -205,7 +208,7 @@ pub fn recover(conn: &Connection) -> Result<(), String> {
             run::advance(conn, &pid, &id)?;
         }
         if super::refactor_report::applies(&detail.definition) {
-            super::refactor_report::schedule_settlement(&pid,&id);
+            super::refactor_report::schedule_settlement(&pid, &id);
         }
     }
     Ok(())

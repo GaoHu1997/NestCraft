@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { ModelCandidate, SdkState } from "@/api";
 import { CronEditor } from "./CronEditor";
+import { CollaborationSettings } from "./CollaborationSettings";
 import { DeliverableEditor, DeliverableManifest } from "./Deliverables.tsx";
 import { isDeliverableResultNode } from "./deliverables.ts";
 import { NodeTerminalConfig } from "./NodeTerminalConfig";
@@ -194,6 +195,8 @@ export function NodeInspector({ projectId, node, edge, definition, onChange, onE
     </select>{invalidReverseMode ? <span className="orch-error" role="alert">当前逆向目标缺失或不受支持；请选择后再运行。</span> : <><span className="orch-hint">{reverseMode === "source-only" ? "仅冻结源码作为输入；不读平台需求基线、不生成增补计划。" : "启动时冻结已有史诗／特性／用户故事／AC及资料基线；优先复用，确认遗漏才新增。"}</span>
       <p className="orch-note">保留用户原件与历史运行；更改仅影响新run。</p></>}</div>}
     {node.type === "start" && (templateMode ? <p className="orch-note orch228-template-note">仅编辑模板草稿，不创建任务、不运行流程、不启用定时。</p> : <CronEditor value={config} onChange={value => onChange({ ...node, config: value })} disabled={disabled} />)}
+    {node.type === "start" && <CollaborationSettings config={config} onChange={patch} />}
+    {node.type === "exec" && definition.nodes.some(item => item.type === "start" && (item.config.collaboration as Record<string, unknown> | undefined)?.dynamic === true) && <div className="orch-field"><label className="orch-check"><input type="checkbox" checked={config.coordinationRole === "planner"} onChange={event => patch({ coordinationRole: event.target.checked ? "planner" : null })} />协调后续计划</label><span className="orch-hint">只提出局部计划；保留人工门，CLI 与模型继承已授权节点。</span></div>}
     {node.type === "join" && <div className="orch-field"><label htmlFor="orch-join-mode">汇聚方式</label><select id="orch-join-mode" value={String(config.mode ?? "local")} onChange={event => patch({ mode: event.target.value })}><option value="local">等待全部上游完成</option><option value="model">模型汇总</option></select><span className="orch-hint">等待全部被激活的上游完成，再继续执行下游。</span></div>}
     {executionNode && <>
       <div className="orch-fields-row orch-executor-fields">

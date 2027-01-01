@@ -277,6 +277,8 @@ pub fn ensure_schema(conn: &Connection) -> Result<(), String> {
     "#,
     )
     .map_err(|e| e.to_string())?;
+    super::collaboration::ensure_schema(conn)?;
+    super::plan_patch::ensure_schema(conn)?;
     super::review::ensure_schema(conn)
 }
 pub fn project(conn: &Connection, id: &str, scope: Option<&str>) -> Result<String, String> {

@@ -20,6 +20,8 @@ pub mod delivery;
 // here for the existing nested FEAT-019 modules without compiling a second
 // copy (which would duplicate Tauri command macros and split its DTO types).
 pub(crate) use crate::commands::execution_artifact_publications;
+#[path = "execution_collaboration.rs"]
+pub mod collaboration;
 #[path = "execution_dispatch_preparation.rs"]
 pub mod dispatch_preparation;
 #[path = "execution_evidence.rs"]
@@ -411,7 +413,8 @@ pub fn ensure_schema(conn: &Connection) -> Result<(), String> {
                 .map_err(|e| e.to_string())?;
         }
     }
-    worker::ensure_schema(conn)
+    worker::ensure_schema(conn)?;
+    collaboration::ensure_schema(conn)
 }
 
 // ---------------- 请求/响应类型 ----------------
@@ -3484,6 +3487,32 @@ fn safe_task_slug(task_id: &str) -> Result<String, String> {
         return Err("任务 ID 不能用于 worktree 路径".into());
     }
     Ok(slug)
+}
+
+/// 为任务创建独立分支与 worktree；不修改主工作区。
+pub fn prepare_collaboration_worktree(
+    conn: &Connection,
+    project: &str,
+    repo_root: &std::path::Path,
+    worktree_root: &std::path::Path,
+    binding_id: &str,
+    baseline: &str,
+) -> Result<collaboration::workspace::Workspace, String> {
+    collaboration::workspace::prepare(
+        conn,
+        project,
+        repo_root,
+        worktree_root,
+        binding_id,
+        baseline,
+        |repo, root, id, revision| {
+            let info = prepare_task_worktree_at(repo, root, id, revision)?;
+            Ok(collaboration::workspace::CreatedWorkspace {
+                path: info.path,
+                branch: info.branch,
+            })
+        },
+    )
 }
 
 /// 为任务创建独立分支与 worktree；不修改主工作区。

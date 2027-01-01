@@ -6,6 +6,7 @@ import { NodeSession, useNodeMessages } from "./NodeSession";
 import { NodeToolApprovalPanel, pendingApprovalsForRunNode, useNodeToolApprovals } from "./NodeToolApprovals";
 import { RunNodePopover, RunStatusBadge } from "./RunNodePopover";
 import { RunRetryDialog, type RetryTargetRow } from "./RunRetryDialog";
+import { CollaborationRunPanel } from "./CollaborationRunPanel";
 import { ReverseReviewHost } from "./ReverseReviewHost";
 import * as api from "./api";
 import type { FlowSummary, NodeExecutorOverride, NodeRun, OrchestrationExecutor, RunDetail, RunSummary } from "./types";
@@ -473,6 +474,7 @@ export function RunView({ projectId, flows, initialFlowId, initialRunId, initial
           {reverseV5 && <button ref={reverseReviewButton} type="button" className="orch-btn cr151-review-open" aria-pressed={reverseReviewOpen} onClick={() => setReverseReviewOpen(true)}>逆向结果审核</button>}
         </div>
       </div>}
+      {currentRun?.definition.nodes.some(node => node.type === "start" && !!node.config.collaboration) && <CollaborationRunPanel projectId={projectId} run={currentRun} authorized={authorized} readOnly={readOnly} active={active} onChanged={() => setDetailReload(value => value + 1)} />}
       {currentRun ? <div className="cr143-run-graph" aria-label="运行流程图"><FlowCanvas key={currentRun.id} ref={canvas} definition={currentRun.definition} selected={selected} onSelect={selectNode} onChange={() => undefined} runs={currentRun.nodes} readonly /></div> : !detailError && <div className="cr143-run-empty" role={loading || runId ? "status" : undefined}><h2>{runId ? "正在读取运行详情…" : loading ? "正在读取运行记录…" : "还没有运行记录"}</h2>{!loading && !runId && !error && <p>配置好流程后点击「运行」，或等待已启用的定时任务触发。</p>}</div>}
       {currentRun && <footer className="cr143-run-footer"><span>点击节点查看配置和会话</span><span>本次运行使用 v{currentRun.versionNo}</span></footer>}
       {popoverOpen && !session && snapshot && currentRun && <RunNodePopover key={`${currentRun.id}:${snapshot.id}`} run={currentRun} node={selectedAttempt} snapshot={snapshot} attempts={attempts} anchor={target} messages={messages} disabled={!authorized} readOnly={readOnly} busy={busy} detailState={selectedDetailState} detailError={selectedDetailError} onRetryDetail={retryNodeDetail} deliverableDetails={nodeDetails} onSelectSource={id => { selectNode(id); canvas.current?.focus(id); }} onRetrySource={id => { const item = currentRun.nodes.find(candidate => candidate.id === id); if (item) ensureNodeDetail(item, true); }} onClose={closePopover} onAttempt={setAttemptId} onSession={openSession}
