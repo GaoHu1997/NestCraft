@@ -1,0 +1,188 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'"
+    />
+    <title>流程设计器 · 栖造 NestCraft</title>
+    <link rel="stylesheet" href="styles.css" />
+    <link rel="stylesheet" href="inspector.css" />
+    <script defer src="io-model.js"></script>
+    <script defer src="core.js"></script>
+    <script defer src="panels.js"></script>
+    <script defer src="binding.js"></script>
+    <script defer src="app.js"></script>
+  </head>
+  <body>
+    <svg class="symbols" aria-hidden="true">
+      <defs>
+        <symbol id="i-flow" viewBox="0 0 24 24">
+          <rect x="3" y="3" width="6" height="6" rx="1.5" />
+          <rect x="15" y="15" width="6" height="6" rx="1.5" />
+          <path d="M6 9v9h9M9 6h9v9" />
+        </symbol>
+        <symbol id="i-task" viewBox="0 0 24 24">
+          <path d="M9 4h10v16H5V8M4 4l2 2 4-4M9 11h6M9 15h6" />
+        </symbol>
+        <symbol id="i-box" viewBox="0 0 24 24">
+          <rect x="4" y="4" width="16" height="16" rx="3" />
+          <path d="m12 7 5 5-5 5-5-5z" />
+        </symbol>
+        <symbol id="i-file" viewBox="0 0 24 24">
+          <path d="M13 3H5v18h14V9zM13 3v6h6M8 13h8M8 17h6" />
+        </symbol>
+        <symbol id="i-spark" viewBox="0 0 24 24">
+          <path d="m12 3 2.4 6.6L21 12l-6.6 2.4L12 21l-2.4-6.6L3 12l6.6-2.4zM20 2v4M18 4h4" />
+        </symbol>
+        <symbol id="i-gear" viewBox="0 0 24 24">
+          <path d="m9 3-1 3-3 1-2 3 2 2-1 3 3 2 1 4h5l1-3 3-1 2-3-2-2 1-3-3-2-1-4z" />
+          <circle cx="11" cy="12" r="3" />
+        </symbol>
+        <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12 4 4L19 6" /></symbol>
+        <symbol id="i-upload" viewBox="0 0 24 24"><path d="M12 16V3m-5 5 5-5 5 5M4 15v6h16v-6" /></symbol>
+        <symbol id="i-edit" viewBox="0 0 24 24"><path d="M4 20l4-1L21 6l-3-3L5 16zM15 6l3 3" /></symbol>
+        <symbol id="i-palette" viewBox="0 0 24 24"><path d="M3 4h18v16H3zM10 4v16" /></symbol>
+        <symbol id="i-right" viewBox="0 0 24 24"><path d="M3 4h18v16H3zM14 4v16" /></symbol>
+        <symbol id="i-redo" viewBox="0 0 24 24"><path d="M15 4l6 6-6 6M21 10H9a6 6 0 0 0-6 6v3" /></symbol>
+        <symbol id="i-undo" viewBox="0 0 24 24"><path d="M9 4l-6 6 6 6M3 10h12a6 6 0 0 1 6 6v3" /></symbol>
+        <symbol id="i-fit" viewBox="0 0 24 24">
+          <path d="M3 9V4h5M16 4h5v5M3 15v5h5M21 15v5h-5M9 9h6v6H9z" />
+        </symbol>
+        <symbol id="i-layers" viewBox="0 0 24 24">
+          <path d="m2 7 10-5 10 5-10 5zM2 12l10 5 10-5M2 17l10 5 10-5" />
+        </symbol>
+        <symbol id="i-json" viewBox="0 0 24 24">
+          <path
+            d="M9 3H7a2 2 0 0 0-2 2v4l-2 3 2 3v4a2 2 0 0 0 2 2h2M15 3h2a2 2 0 0 1 2 2v4l2 3-2 3v4a2 2 0 0 1-2 2h-2"
+          />
+        </symbol>
+        <symbol id="i-branch" viewBox="0 0 24 24">
+          <path d="M6 3v12a4 4 0 0 0 4 4h9M6 12a4 4 0 0 1 4-4h9m-3-3 3 3-3 3m0 5 3 3-3 3" />
+        </symbol>
+        <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M5 12h14m-6-6 6 6-6 6" /></symbol>
+        <symbol id="i-cycle" viewBox="0 0 24 24"><path d="M20 11A8 8 0 1 0 17 18M20 4v7h-7" /></symbol>
+        <symbol id="i-plus" viewBox="0 0 24 24"><path d="M5 12h14M12 5v14" /></symbol>
+        <symbol id="i-close" viewBox="0 0 24 24"><path d="M6 6l12 12M6 18 18 6" /></symbol>
+        <symbol id="i-delete" viewBox="0 0 24 24">
+          <path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7M14 10v7" />
+        </symbol>
+        <symbol id="i-down" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6" /></symbol>
+        <symbol id="i-prev" viewBox="0 0 24 24"><path d="M15 6l-6 6 6 6" /></symbol>
+        <symbol id="i-text" viewBox="0 0 24 24"><path d="M5 7V4h14v3M12 4v16M8 20h8" /></symbol>
+        <symbol id="i-scope" viewBox="0 0 24 24">
+          <path d="M12 2l8 3v6c0 4-3 8-8 11-5-3-8-7-8-11V5zM8 11l3 3 5-6" />
+        </symbol>
+        <symbol id="i-route" viewBox="0 0 24 24"><path d="M3 11h18M15 5l6 6-6 6" /></symbol>
+        <symbol id="i-link" viewBox="0 0 24 24">
+          <path d="M9 15l6-6M11 6l2-2a5 5 0 0 1 7 7l-3 3M13 18l-2 2a5 5 0 0 1-7-7l3-3" />
+        </symbol>
+        <symbol id="i-chevron" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6" /></symbol>
+        <symbol id="i-moon" viewBox="0 0 24 24">
+          <path d="M21 14a9 9 0 0 1-11-11 9.2 9.2 0 1 0 11 11z" />
+        </symbol>
+        <symbol id="i-zoom" viewBox="0 0 24 24"><path d="M15 15l6 6M11 4a7 7 0 1 0 .01 0" /></symbol>
+        <symbol id="i-grid" viewBox="0 0 24 24">
+          <path d="M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z" />
+        </symbol>
+        <symbol id="i-search" viewBox="0 0 24 24">
+          <path d="M16 16l5 5M10.5 3a7.5 7.5 0 1 0 .01 0" />
+        </symbol>
+        <symbol id="i-save" viewBox="0 0 24 24">
+          <path d="M4 3h13l4 4v14H3V3zM8 3v6h8V3M8 21v-7h8v7" />
+        </symbol>
+        <symbol id="i-eye" viewBox="0 0 24 24">
+          <path d="M2 12q10-16 20 0-10 16-20 0zM12 9a3 3 0 1 0 .01 0" />
+        </symbol>
+      </defs>
+    </svg>
+    <header class="appbar">
+      <a class="brand" href="../../仿真原型UI.html" aria-label="返回工作台">
+        <img src="../../brand-assets-v2/logo-sail.png" alt="" width="29" height="29" />栖造
+      </a>
+      <span class="crumb"
+        >预约服务 <svg aria-hidden="true"><use href="#i-chevron" /></svg
+      ></span>
+      <span class="crumb"
+        >项目编排 <svg aria-hidden="true"><use href="#i-chevron" /></svg
+      ></span>
+      <strong class="flow-title">需求分析与交付</strong>
+      <span id="version" title="当前生效版本"></span>
+      <span class="grow"></span>
+      <span id="saveState" role="status"></span>
+      <button id="discard">放弃修改</button>
+      <button id="save" class="primary" title="保存并生效 Ctrl+S">
+        <svg aria-hidden="true"><use href="#i-save" /></svg>保存并生效
+      </button>
+      <button class="icon" id="theme" aria-label="切换主题" title="切换主题">
+        <svg aria-hidden="true"><use href="#i-moon" /></svg>
+      </button>
+    </header>
+    <main class="workspace">
+      <aside class="palette" aria-label="节点库">
+        <header>
+          <h2>节点库</h2>
+          <button class="icon" id="hidePalette" aria-label="收起节点库" title="收起节点库">
+            <svg aria-hidden="true"><use href="#i-palette" /></svg>
+          </button>
+        </header>
+        <div class="palette-body scroll">
+          <label class="search"
+            ><svg aria-hidden="true"><use href="#i-search" /></svg
+            ><input id="search" type="search" placeholder="搜索节点" aria-label="搜索节点"
+          /></label>
+          <div id="library"></div>
+          <p class="hint" id="noResults" hidden>未找到匹配节点</p>
+          <div class="palette-help">
+            <b>画布操作</b>
+            <p>拖入节点，悬停后从连接点拖线。</p>
+            <p>点击分支连线设置条件。</p>
+          </div>
+        </div>
+      </aside>
+      <section class="canvas" aria-label="流程画布">
+        <div class="canvas-tools">
+          <button class="icon" id="showPalette" aria-label="打开节点库" title="打开节点库">
+            <svg aria-hidden="true"><use href="#i-palette" /></svg>
+          </button>
+          <button class="icon" id="undo" aria-label="撤销 Ctrl+Z" title="撤销 Ctrl+Z">
+            <svg aria-hidden="true"><use href="#i-undo" /></svg>
+          </button>
+          <button class="icon" id="redo" aria-label="重做 Ctrl+Shift+Z" title="重做 Ctrl+Shift+Z">
+            <svg aria-hidden="true"><use href="#i-redo" /></svg>
+          </button>
+          <span class="divider"></span>
+          <button id="validate" class="flat">
+            <svg aria-hidden="true"><use href="#i-scope" /></svg><span>检查流程</span>
+          </button>
+          <span class="grow"></span>
+          <button id="zoomOut" class="icon" aria-label="缩小画布">−</button>
+          <button id="zoom" class="flat" title="恢复原始大小">100%</button>
+          <button id="zoomIn" class="icon" aria-label="放大画布">+</button>
+          <button class="icon" id="fit" aria-label="适应画布" title="适应画布">
+            <svg aria-hidden="true"><use href="#i-fit" /></svg>
+          </button>
+          <button class="icon" id="showInspector" aria-label="显示配置" title="显示配置">
+            <svg aria-hidden="true"><use href="#i-right" /></svg>
+          </button>
+        </div>
+        <div class="canvas-scroll scroll" id="canvasScroll">
+          <div id="world">
+            <svg id="edges" aria-label="流程连线"></svg>
+            <div id="nodes"></div>
+            <svg id="wireLayer" aria-hidden="true"><path id="wire" /></svg>
+          </div>
+        </div>
+        <footer class="canvas-status">
+          <span id="counts"></span><span class="grow"></span><span>设计预览 · 示例数据</span>
+        </footer>
+      </section>
+      <aside id="inspector" aria-label="配置面板"></aside>
+    </main>
+    <dialog id="modal" aria-labelledby="dialogTitle"></dialog>
+    <div id="toast" role="status" hidden></div>
+    <input type="file" id="filePicker" multiple hidden />
+  </body>
+</html>

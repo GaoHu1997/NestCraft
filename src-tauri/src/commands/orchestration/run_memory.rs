@@ -168,6 +168,72 @@ pub(super) fn record_output(
     Ok(format!("memory/{relative}"))
 }
 
+/// Persist one explicitly declared memory port below the selected layer.
+///
+/// The caller validates the layer against the frozen flow definition. This
+/// function owns the filename and index mutation so a model can never choose a
+/// path outside the run memory directory. A fresh filename keeps retries and
+/// multiple ports from overwriting one another.
+pub(super) fn record_named_output(
+    root: &Path,
+    run_id: &str,
+    node: &NodeRun,
+    layer: &str,
+    port_id: &str,
+    alias: &str,
+    text: &str,
+) -> Result<String, String> {
+    if !matches!(
+        layer,
+        "00-scan"
+            | "10-requirements"
+            | "20-review"
+            | "30-designs"
+            | "40-acceptance"
+            | "90-handoffs"
+    ) {
+        return Err("memory_path_invalid：运行记忆层不受支持".into());
+    }
+    component(&node.node_id)?;
+    component(port_id)?;
+    component(alias)?;
+    let _writer = writer()?;
+    let dir = ensure_locked(root, run_id)?;
+    let name = format!(
+        "{}-{}-{}-{}-{}.md",
+        node.node_id,
+        node.attempt,
+        alias,
+        port_id,
+        uuid::Uuid::new_v4().simple()
+    );
+    let relative = format!("{layer}/{name}");
+    write_atomic(&dir.join(&relative), text)?;
+    let hash = store::hash(text);
+    let mut index = index_value(root, run_id)?;
+    let layers = index["layers"]
+        .as_object_mut()
+        .ok_or("memory_index_invalid：layers 必须是对象")?;
+    let rows = layers
+        .entry(layer.to_string())
+        .or_insert_with(|| json!([]))
+        .as_array_mut()
+        .ok_or("memory_index_invalid：层必须是数组")?;
+    rows.push(json!({
+        "node":node.node_id,
+        "nodeRunId":node.id,
+        "attempt":node.attempt,
+        "path":relative,
+        "schema":"declared-memory-output:v1",
+        "hash":hash,
+        "layer":layer,
+        "portId":port_id,
+        "alias":alias
+    }));
+    write_atomic(&dir.join(INDEX), &index.to_string())?;
+    Ok(format!("{ROOT}/{run_id}/memory/{relative}"))
+}
+
 /// Write a review input body to the run memory and return its relative path.
 pub(super) fn write_review_input(
     root: &Path,

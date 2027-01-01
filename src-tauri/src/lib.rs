@@ -18,7 +18,7 @@ pub mod db;
 pub mod dbkit;
 pub mod http_pool;
 /* CR-163：临时 IPC 验证模块里硬编码了开发机路径（`D:\devlop\NestCraft_portable\data`），
-   且原本无条件编进 Release 二进制。改为只在 debug 构建可用，避免发布产物带后门与冗余代码。 */
+且原本无条件编进 Release 二进制。改为只在 debug 构建可用，避免发布产物带后门与冗余代码。 */
 #[cfg(debug_assertions)]
 #[doc(hidden)]
 #[path = "db_ipc_goal_temp.rs"]
@@ -38,7 +38,8 @@ pub fn run() {
     // CR-184：数据库管理工作台（移植自参考项目 NavKit，模块见 dbkit/）运行期状态。
     let dbkit_store = dbkit::storage::Store::load();
     let dbkit_datasource_sync = dbkit::datasource_sync::Service::new(&dbkit_store);
-    let dbkit_registry: std::sync::Arc<dbkit::db::DbRegistry> = std::sync::Arc::new(parking_lot::RwLock::new(std::collections::HashMap::new()));
+    let dbkit_registry: std::sync::Arc<dbkit::db::DbRegistry> =
+        std::sync::Arc::new(parking_lot::RwLock::new(std::collections::HashMap::new()));
     let dbkit_state = dbkit::commands::AppState {
         store: dbkit_store,
         registry: dbkit_registry,
@@ -318,6 +319,7 @@ pub fn run() {
             commands::orchestration::orchestration_flow_get,
             commands::orchestration::orchestration_flow_validate,
             commands::orchestration::orchestration_flow_save,
+            commands::orchestration::orchestration_flow_save_and_activate,
             commands::orchestration::orchestration_flow_publish,
             commands::orchestration::orchestration_flow_schedule,
             // CR-213：任务模板管理、从模板创建任务与任务行操作
@@ -340,6 +342,8 @@ pub fn run() {
             commands::orchestration::orchestration_run_list,
             commands::orchestration::orchestration_run_get,
             commands::orchestration::orchestration_run_node_get,
+            commands::orchestration::orchestration_collaboration_get,
+            commands::orchestration::orchestration_plan_patch_decide,
             commands::orchestration::orchestration_assessment_report,
             commands::orchestration::orchestration_node_messages,
             commands::orchestration::orchestration_run_cancel,
@@ -348,6 +352,7 @@ pub fn run() {
             commands::orchestration::orchestration_review_decide,
             commands::orchestration::orchestration_end_decide,
             commands::orchestration::orchestration_files,
+            commands::orchestration::orchestration_designer_import_file,
             commands::orchestration::orchestration_artifacts,
             // CR-057：内置示例安装（setup 已自动执行；此命令供前端查询 / 手动补装，幂等）
             commands::examples_seed::seed_example_workspace,

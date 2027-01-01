@@ -1,8 +1,13 @@
 use super::{cron::Cron, store, types::*};
 use crate::models::{new_id, now_ms};
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+#[path = "designer_routes.rs"]
+mod designer_routes;
+pub(crate) use designer_routes::{
+    select_edge_condition, select_edge_condition_at, uses_edge_conditions, validate_edge_conditions,
+};
 
 pub(super) fn result_action_blocker(config: &Value) -> Option<&'static str> {
     match config.get("resultAction").and_then(Value::as_str) {
@@ -24,10 +29,25 @@ pub fn validate(def: &FlowDefinition) -> Vec<ValidationIssue> {
     if def.schema_version != 1 {
         add("SCHEMA", "流程版本格式不受支持".into(), None);
     }
+    if let Err(error) = super::collaboration::contract(def) {
+        add(
+            "COLLABORATION_CONFIG",
+            error,
+            def.nodes
+                .iter()
+                .find(|n| n.kind == "start")
+                .map(|n| n.id.clone()),
+        );
+    }
     if def.reverse_template_version() == Some(9)
-        && (!def.uses_reverse_quality_contract() || start_config(def)["reverseTransport"] != "frozen-facts-v1")
+        && (!def.uses_reverse_quality_contract()
+            || start_config(def)["reverseTransport"] != "frozen-facts-v1")
     {
-        add("REVERSE_QUALITY_CONTRACT", "reverse@9必须使用动作质量合同及冻结事实传输".into(), Some("start".into()));
+        add(
+            "REVERSE_QUALITY_CONTRACT",
+            "reverse@9必须使用动作质量合同及冻结事实传输".into(),
+            Some("start".into()),
+        );
     }
     if !matches!(def.direction.as_str(), "forward" | "reverse") {
         add("DIRECTION", "编排方向必须是正向或逆向".into(), None);
@@ -164,6 +184,7 @@ pub fn validate(def: &FlowDefinition) -> Vec<ValidationIssue> {
                     add("BRANCH_MODE", "分流方式无效".into(), Some(n.id.clone()));
                 }
                 if !n.is_parallel_branch()
+                    && !uses_edge_conditions(def, n)
                     && parse_expression(cfg_str(&n.config, "expression", "")).is_err()
                 {
                     add(
@@ -199,7 +220,10 @@ pub fn validate(def: &FlowDefinition) -> Vec<ValidationIssue> {
                         add("RETURN_TARGETS", "责任节点白名单必须是本阶段退回入口之后、评审之前的上游执行节点，且不能重复".into(), Some(n.id.clone()));
                     }
                 }
-                if !n.is_parallel_branch() && cfg_str(&n.config, "source", "").is_empty() {
+                if !n.is_parallel_branch()
+                    && !uses_edge_conditions(def, n)
+                    && cfg_str(&n.config, "source", "").is_empty()
+                {
                     add("SOURCE", "请选择条件来源节点".into(), Some(n.id.clone()));
                 }
             }
@@ -256,9 +280,14 @@ pub fn validate(def: &FlowDefinition) -> Vec<ValidationIssue> {
         }
         if e.is_return() {
             let source = nodes[&e.from];
+            let typed = e
+                .condition
+                .as_deref()
+                .is_some_and(|text| text.trim_start().starts_with('{'))
+                && uses_edge_conditions(def, source);
             if source.kind != "branch"
                 || source.is_parallel_branch()
-                || e.condition.as_deref() != Some("false")
+                || (e.condition.as_deref() != Some("false") && !typed)
             {
                 add(
                     "RETURN_SOURCE",
@@ -372,6 +401,52 @@ pub fn validate(def: &FlowDefinition) -> Vec<ValidationIssue> {
                 }
                 continue;
             }
+            if uses_edge_conditions(def, n) {
+                for (focus, message) in validate_edge_conditions(def, n) {
+                    add("EDGE_CONDITION", message, Some(focus));
+                }
+                let source = cfg_str(&n.config, "source", "");
+                for edge in def
+                    .edges
+                    .iter()
+                    .filter(|edge| edge.from == n.id && edge.is_return())
+                {
+                    if !reachable(vec![n.id.clone()], &reverse).contains(&edge.to) {
+                        add(
+                            "RETURN_TARGET",
+                            "退回目标必须在当前判断的上游".into(),
+                            Some(edge.id.clone()),
+                        );
+                    }
+                    if nodes.get(source).is_none_or(|source| {
+                        source.kind != "review"
+                            && !super::refactor_report::supplement_branch(def, n, source, edge)
+                    }) {
+                        add(
+                            "RETURN_REVIEW",
+                            "退回判断必须使用上游评审或宿主评分结论".into(),
+                            Some(n.id.clone()),
+                        );
+                    } else if !reachable(vec![edge.to.clone()], &adj).contains(source) {
+                        add(
+                            "RETURN_REVIEW_SCOPE",
+                            "退回目标必须能够重新执行本次判断所用的判断来源".into(),
+                            Some(edge.id.clone()),
+                        );
+                    }
+                    if n.config
+                        .get("maxReturns")
+                        .is_some_and(|value| value.as_u64().is_none())
+                    {
+                        add(
+                            "RETURN_LIMIT",
+                            "返工次数必须为非负整数".into(),
+                            Some(n.id.clone()),
+                        );
+                    }
+                }
+                continue;
+            }
             if conditions.len() != 2
                 || !conditions.contains(&"true")
                 || !conditions.contains(&"false")
@@ -402,10 +477,10 @@ pub fn validate(def: &FlowDefinition) -> Vec<ValidationIssue> {
                         Some(edge.id.clone()),
                     );
                 }
-                if nodes
-                    .get(source)
-                    .is_none_or(|source| source.kind != "review" && !super::refactor_report::supplement_branch(def,n,source,edge))
-                {
+                if nodes.get(source).is_none_or(|source| {
+                    source.kind != "review"
+                        && !super::refactor_report::supplement_branch(def, n, source, edge)
+                }) {
                     add(
                         "RETURN_REVIEW",
                         "退回判断必须使用上游评审结论".into(),
@@ -432,6 +507,7 @@ pub fn validate(def: &FlowDefinition) -> Vec<ValidationIssue> {
         }
     }
     out.extend(super::reverse_default::validate_definition(def));
+    out.extend(super::designer_io::validate(def));
     out
 }
 /// 责任节点必须位于同一返回入口与本次评审之间；配置白名单不能授予跨阶段入口。
@@ -556,6 +632,64 @@ pub fn save(conn: &Connection, input: &SaveFlowInput) -> Result<FlowDetail, Stri
         id
     };
     get(conn, &input.project_id, &id)
+}
+
+/// CR-232：编辑器的唯一生效入口。校验、CAS、保存和版本冻结共用一个事务。
+/// 保存本身不授权运行；启用定时的流程必须由用户显式确认暂停影响。
+pub fn save_and_activate(
+    conn: &Connection,
+    input: &SaveFlowInput,
+    confirm_pause: bool,
+) -> Result<FlowDetail, String> {
+    let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)
+        .map_err(|error| error.to_string())?;
+    store::project(&tx, &input.project_id, Some(&input.scope))?;
+    if let Some(id) = &input.id {
+        let current = get(&tx, &input.project_id, id)?;
+        if current.summary.scope != input.scope || current.summary.revision != input.revision {
+            return Err("REVISION_CONFLICT：草稿已更新或不属于本项目，请重新载入".into());
+        }
+        let same_definition = serde_json::to_value(&current.definition)
+            .map_err(|error| error.to_string())?
+            == serde_json::to_value(&input.definition).map_err(|error| error.to_string())?;
+        let published_matches = current
+            .published_definition
+            .as_ref()
+            .is_some_and(|published| {
+                serde_json::to_value(published).ok() == serde_json::to_value(&input.definition).ok()
+            });
+        if same_definition
+            && published_matches
+            && current.summary.name == input.name.trim()
+            && current.summary.description == input.description
+        {
+            let issues = validate(&input.definition);
+            if !issues.is_empty() {
+                return Err(serde_json::to_string(&issues).map_err(|error| error.to_string())?);
+            }
+            tx.commit().map_err(|error| error.to_string())?;
+            return Ok(current);
+        }
+        if current.summary.enabled && !confirm_pause {
+            return Err(
+                "SCHEDULE_PAUSE_CONFIRM_REQUIRED：保存新版本会暂停定时执行，请先确认".into(),
+            );
+        }
+    }
+    let issues = validate(&input.definition);
+    if !issues.is_empty() {
+        return Err(serde_json::to_string(&issues).map_err(|error| error.to_string())?);
+    }
+    let saved = save(&tx, input)?;
+    let mut active = freeze_current(
+        &tx,
+        &input.project_id,
+        &saved.summary.id,
+        saved.summary.revision,
+    )?;
+    active.summary.next_runs.clear();
+    tx.commit().map_err(|error| error.to_string())?;
+    Ok(active)
 }
 pub fn get(conn: &Connection, pid: &str, id: &str) -> Result<FlowDetail, String> {
     store::project(conn, pid, None)?;
@@ -876,16 +1010,28 @@ mod refactor_assessment_tests {
         // CR-214 开始节点带 templateId=refactor-assessment@1；完整运行前校验不得把它
         // 误判为默认逆向模板（REVERSE_TEMPLATE_CONTRACT）。
         let mut def = assessment();
-        let start = def.nodes.iter_mut().find(|node| node.id == "start").unwrap();
+        let start = def
+            .nodes
+            .iter_mut()
+            .find(|node| node.id == "start")
+            .unwrap();
         start.config["templateRef"] = json!("refactor-assessment");
         start.config["templateId"] = json!("refactor-assessment@1");
         start.config["templateVersion"] = json!(1);
-        let baseline = def.nodes.iter_mut().find(|node| node.id == "baseline").unwrap();
+        let baseline = def
+            .nodes
+            .iter_mut()
+            .find(|node| node.id == "baseline")
+            .unwrap();
         baseline.config["permission"] = json!("plan");
         baseline.config["sourceScope"] = json!("project-source");
         baseline.config["outputDraft"] = json!(false);
         baseline.config["trustedPrograms"] = json!([]);
-        let review = def.nodes.iter_mut().find(|node| node.id == "review").unwrap();
+        let review = def
+            .nodes
+            .iter_mut()
+            .find(|node| node.id == "review")
+            .unwrap();
         review.config["members"] = json!([
             {"id":"r1","cli":"claude","providerId":"p","model":"m","role":"独立复核设计边界","permission":"plan"},
             {"id":"r2","cli":"claude","providerId":"p","model":"m","role":"独立复核缺陷证据","permission":"plan"}
@@ -895,7 +1041,9 @@ mod refactor_assessment_tests {
         review.config["trustedPrograms"] = json!([]);
         let issues = validate(&def);
         assert!(
-            !issues.iter().any(|issue| issue.code == "REVERSE_TEMPLATE_CONTRACT"),
+            !issues
+                .iter()
+                .any(|issue| issue.code == "REVERSE_TEMPLATE_CONTRACT"),
             "{issues:?}"
         );
         assert!(issues.is_empty(), "{issues:?}");

@@ -1,0 +1,12 @@
+.canvas-status button {height:26px;font-size:12px}
+.inspector-foot .text-link {white-space:nowrap}
+.inspector-foot {gap:8px}
+.inspector-foot .grow {min-width:0}
+.inspector-foot small {text-align:right}
+@media (max-width:500px){.inspector-foot small{display:none}}
+#modal .choice-row {display:flex;align-items:center;gap:10px;padding:13px 0;border-bottom:1px solid var(--line)}
+#modal .choice-row:last-child {border:0}
+#modal .choice-row input {flex-shrink:0}
+#modal .choice-row small {margin-left:auto}
+#modal .hint {font-size:13px}
+#modal .warning {line-height:1.8}

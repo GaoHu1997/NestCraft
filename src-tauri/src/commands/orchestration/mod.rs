@@ -1,39 +1,45 @@
 //! CR-121 / FEAT-031：应用存活期间的流程编排；不承诺关闭应用后的调度。
 #[cfg(test)]
 mod acceptance_tests;
-#[cfg(test)]
-mod template_tests;
+mod actions;
+pub(crate) mod collaboration;
 #[cfg(test)]
 mod reverse_v6_e2e_tests;
-mod actions;
+#[cfg(test)]
+mod template_tests;
 pub(super) use actions::capture_inputs;
 pub mod cron;
+mod designer_execution;
+pub(crate) mod designer_host_io;
+pub(crate) mod designer_io;
 pub mod engine;
-mod executors;
 mod execution_tools;
-pub(crate) mod model_output_json;
+mod executors;
 mod external_executor;
-mod tool_policy_gateway;
-mod tool_approvals;
+pub(crate) mod model_output_json;
 pub(crate) mod platform_tools;
+mod tool_approvals;
+mod tool_policy_gateway;
 /// File tools served by the node-scoped MCP adapter instead of the platform catalog.
-pub(super) const EXECUTION_FILE_TOOLS: [&str; 5] = ["fs_read", "fs_glob", "fs_grep", "fs_write", "fs_edit"];
+pub(super) const EXECUTION_FILE_TOOLS: [&str; 5] =
+    ["fs_read", "fs_glob", "fs_grep", "fs_write", "fs_edit"];
 pub mod files;
 pub mod flow;
 pub mod ledger;
+pub(crate) mod plan_patch;
 pub mod planner;
+mod refactor_report;
 pub mod repomap;
 mod reverse_augmentation;
-mod refactor_report;
 mod reverse_coverage;
 mod reverse_default;
 mod reverse_facts;
 pub(crate) mod reverse_reconcile;
 mod reverse_reconcile_store;
 // CR-208 / FEAT-005：逆向特性评分台账与来源台账（DB-CR208）；命令供宿主节点与需求树只读查询使用。
-pub mod reverse_score;
 mod reverse_scan_batches;
 mod reverse_scan_priority;
+pub mod reverse_score;
 mod reverse_synthesis;
 mod reverse_template;
 mod reverse_windows;
@@ -72,13 +78,21 @@ fn capabilities(conn: &Connection, pid: &str) -> Result<Value, String> {
     if !executors.iter().any(|executor| executor.available) {
         reasons.push("CLI未安装或全部停用；请到设置→SDK与CLI配置".into());
     }
-    let available = executors.iter().any(|executor| executor.available && !executor.models.is_empty());
+    let available = executors
+        .iter()
+        .any(|executor| executor.available && !executor.models.is_empty());
     if !available {
         reasons.push("没有可用模型；请到设置→模型管理配置供应商、密钥与模型".into());
     }
-    let review_clis: Vec<_> = executors.iter().filter(|executor| executor.available).map(|executor| executor.id.clone()).collect();
-    Ok(json!({"root":root,"scope":scope,"reasons":reasons,"executors":executors,"reviewClis":review_clis,
-        "note":"仅在应用运行期间触发；执行器与模型沿用 AI 会话配置，评审只读取本次指定资料；原生Office导出未接入"}))
+    let review_clis: Vec<_> = executors
+        .iter()
+        .filter(|executor| executor.available)
+        .map(|executor| executor.id.clone())
+        .collect();
+    Ok(
+        json!({"root":root,"scope":scope,"reasons":reasons,"executors":executors,"reviewClis":review_clis,
+        "note":"仅在应用运行期间触发；执行器与模型沿用 AI 会话配置，评审只读取本次指定资料；原生Office导出未接入"}),
+    )
 }
 /// CR-190：执行能力/流程列表/流程详情等只读查询移到后台线程，避免阻塞 WebView 主线程。
 #[tauri::command]
@@ -111,9 +125,18 @@ pub fn orchestration_tool_approval_decide(
     expected_args_hash: String,
     decision: String,
 ) -> Result<Value, String> {
-    let result = with_conn(|conn| serde_json::to_value(tool_approvals::decide(conn, &project_id, &run_id,
-        &approval_id, &expected_args_hash, &decision, crate::models::now_ms())?)
-        .map_err(|_| "节点审批决定无法编码".into()))?;
+    let result = with_conn(|conn| {
+        serde_json::to_value(tool_approvals::decide(
+            conn,
+            &project_id,
+            &run_id,
+            &approval_id,
+            &expected_args_hash,
+            &decision,
+            crate::models::now_ms(),
+        )?)
+        .map_err(|_| "节点审批决定无法编码".into())
+    })?;
     scheduler::notify();
     Ok(result)
 }
@@ -165,22 +188,18 @@ pub async fn orchestration_flow_list(
     project_id: String,
     scope: String,
 ) -> Result<Vec<FlowSummary>, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        with_conn(|c| flow::list(c, &project_id, &scope))
-    })
-    .await
-    .map_err(|error| format!("ORCHESTRATION_FLOW_LIST_WORKER_FAILED: {error}"))?
+    tauri::async_runtime::spawn_blocking(move || with_conn(|c| flow::list(c, &project_id, &scope)))
+        .await
+        .map_err(|error| format!("ORCHESTRATION_FLOW_LIST_WORKER_FAILED: {error}"))?
 }
 #[tauri::command]
 pub async fn orchestration_flow_get(
     project_id: String,
     flow_id: String,
 ) -> Result<FlowDetail, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        with_conn(|c| flow::get(c, &project_id, &flow_id))
-    })
-    .await
-    .map_err(|error| format!("ORCHESTRATION_FLOW_GET_WORKER_FAILED: {error}"))?
+    tauri::async_runtime::spawn_blocking(move || with_conn(|c| flow::get(c, &project_id, &flow_id)))
+        .await
+        .map_err(|error| format!("ORCHESTRATION_FLOW_GET_WORKER_FAILED: {error}"))?
 }
 #[tauri::command]
 pub fn orchestration_flow_validate(definition: FlowDefinition) -> Vec<ValidationIssue> {
@@ -189,6 +208,17 @@ pub fn orchestration_flow_validate(definition: FlowDefinition) -> Vec<Validation
 #[tauri::command]
 pub fn orchestration_flow_save(input: SaveFlowInput) -> Result<FlowDetail, String> {
     with_conn(|c| flow::save(c, &input))
+}
+#[tauri::command]
+pub fn orchestration_flow_save_and_activate(
+    input: SaveFlowInput,
+    confirm_pause: bool,
+) -> Result<FlowDetail, String> {
+    let detail = with_conn(|conn| flow::save_and_activate(conn, &input, confirm_pause))?;
+    if !detail.summary.enabled {
+        scheduler::notify();
+    }
+    Ok(detail)
 }
 #[tauri::command]
 pub fn orchestration_flow_publish(
@@ -242,7 +272,10 @@ pub fn orchestration_template_save(
     with_conn(|c| template::save(c, &input))
 }
 #[tauri::command]
-pub fn orchestration_template_delete(project_id: String, template_id: String) -> Result<(), String> {
+pub fn orchestration_template_delete(
+    project_id: String,
+    template_id: String,
+) -> Result<(), String> {
     with_conn(|c| template::delete(c, &project_id, &template_id))
 }
 #[tauri::command]
@@ -287,15 +320,38 @@ fn reverse_executor(
     restricted: bool,
 ) -> Result<(Value, Value), String> {
     let candidates = executors::snapshot(conn)?;
-    let active: Vec<_> = candidates.iter().filter(|executor|executor.available).collect();
-    let project_choice: Option<(String, String, String)> = conn.query_row(
-        "SELECT cliId,providerId,modelId FROM session WHERE projectId=?1 AND runner='cli'
+    let active: Vec<_> = candidates
+        .iter()
+        .filter(|executor| executor.available)
+        .collect();
+    let project_choice: Option<(String, String, String)> = conn
+        .query_row(
+            "SELECT cliId,providerId,modelId FROM session WHERE projectId=?1 AND runner='cli'
          AND coalesce(cliId,'')<>'' AND coalesce(providerId,'')<>'' AND coalesce(modelId,'')<>''
-         ORDER BY updatedAt DESC,id ASC LIMIT 1", [project_id],
-        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-    ).optional().map_err(|error| error.to_string())?;
-    let select_cli = |provider: &str, model: &str| active.iter().find(|executor|executor.models.iter().any(|candidate|candidate.provider_id == provider && candidate.model_id == model)).map(|executor|executor.id.clone());
-    let project_choice = project_choice.filter(|(cli,provider,model)|active.iter().any(|executor|executor.id == *cli && executor.models.iter().any(|candidate|candidate.provider_id == *provider && candidate.model_id == *model)));
+         ORDER BY updatedAt DESC,id ASC LIMIT 1",
+            [project_id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .optional()
+        .map_err(|error| error.to_string())?;
+    let select_cli = |provider: &str, model: &str| {
+        active
+            .iter()
+            .find(|executor| {
+                executor.models.iter().any(|candidate| {
+                    candidate.provider_id == provider && candidate.model_id == model
+                })
+            })
+            .map(|executor| executor.id.clone())
+    };
+    let project_choice = project_choice.filter(|(cli, provider, model)| {
+        active.iter().any(|executor| {
+            executor.id == *cli
+                && executor.models.iter().any(|candidate| {
+                    candidate.provider_id == *provider && candidate.model_id == *model
+                })
+        })
+    });
     let (cli, provider, model) = match project_choice {
         Some(choice) => choice,
         None => {
@@ -312,20 +368,47 @@ fn reverse_executor(
                 (cli, provider.to_string(), model.to_string())
             } else if let Some(executor) = active.first() {
                 let model = executor.models.first().ok_or("没有可用的编排模型")?;
-                (executor.id.clone(),model.provider_id.clone(),model.model_id.clone())
+                (
+                    executor.id.clone(),
+                    model.provider_id.clone(),
+                    model.model_id.clone(),
+                )
             } else {
-                (String::new(),String::new(),String::new())
+                (String::new(), String::new(), String::new())
             }
         }
     };
-    let permission = candidates.iter().find(|candidate|candidate.id == cli).map(|candidate|candidate.default_permission.as_str()).unwrap_or("default");
-    let effort = candidates.iter().find(|candidate|candidate.id == cli).and_then(|executor|
-        executor.models.iter().find(|candidate|candidate.provider_id == provider && candidate.model_id == model))
-        .and_then(|candidate|candidate.default_effort.as_deref().filter(|value|
-            crate::commands::chat::validate_execution_effort(candidate,Some(value)).is_ok())).unwrap_or("");
+    let permission = candidates
+        .iter()
+        .find(|candidate| candidate.id == cli)
+        .map(|candidate| candidate.default_permission.as_str())
+        .unwrap_or("default");
+    let effort = candidates
+        .iter()
+        .find(|candidate| candidate.id == cli)
+        .and_then(|executor| {
+            executor
+                .models
+                .iter()
+                .find(|candidate| candidate.provider_id == provider && candidate.model_id == model)
+        })
+        .and_then(|candidate| {
+            candidate.default_effort.as_deref().filter(|value| {
+                crate::commands::chat::validate_execution_effort(candidate, Some(value)).is_ok()
+            })
+        })
+        .unwrap_or("");
     let execution = json!({"cli":cli,"providerId":provider,"model":model,"permission":permission,"effort":effort,"timeoutSec":1800,"retries":0});
-    let reviewer = active.iter().find(|executor|executor.id != cli && executor.models.iter().any(|candidate|candidate.provider_id == provider && candidate.model_id == model))
-        .map(|executor|executor.id.clone()).unwrap_or_else(||cli.clone());
+    let reviewer = active
+        .iter()
+        .find(|executor| {
+            executor.id != cli
+                && executor.models.iter().any(|candidate| {
+                    candidate.provider_id == provider && candidate.model_id == model
+                })
+        })
+        .map(|executor| executor.id.clone())
+        .unwrap_or_else(|| cli.clone());
     let members = if reviewer.is_empty() {
         json!([])
     } else {
@@ -815,6 +898,43 @@ pub async fn orchestration_run_get(
 }
 /// CR-227：节点输出正文、产物与评审会话按节点尝试按需读取（轻量首屏不携带大字段）。
 #[tauri::command]
+pub async fn orchestration_collaboration_get(
+    project_id: String,
+    run_id: String,
+) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::db::with_read_conn(|c| plan_patch::view(c, &project_id, &run_id))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+#[tauri::command]
+pub async fn orchestration_plan_patch_decide(
+    project_id: String,
+    run_id: String,
+    proposal_id: String,
+    expected_revision: u64,
+    approve: bool,
+) -> Result<Value, String> {
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        with_conn(|c| {
+            plan_patch::decide(
+                c,
+                &project_id,
+                &run_id,
+                &proposal_id,
+                expected_revision,
+                approve,
+            )
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    scheduler::notify();
+    Ok(result)
+}
+/// CR-227：节点输出正文、产物与评审会话按节点尝试按需读取（轻量首屏不携带大字段）。
+#[tauri::command]
 pub async fn orchestration_run_node_get(
     project_id: String,
     run_id: String,
@@ -829,15 +949,20 @@ pub async fn orchestration_run_node_get(
 
 #[tauri::command]
 pub async fn orchestration_assessment_report(
-    project_id:String,
-    run_id:String,
-    node_run_id:String,
-    save:bool,
-) -> Result<NodeRun,String> {
+    project_id: String,
+    run_id: String,
+    node_run_id: String,
+    save: bool,
+) -> Result<NodeRun, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        if save { refactor_report::publish(&project_id,&run_id,Some(&node_run_id),true) }
-        else { refactor_report::load(&project_id,&run_id,&node_run_id) }
-    }).await.map_err(|error|error.to_string())?
+        if save {
+            refactor_report::publish(&project_id, &run_id, Some(&node_run_id), true)
+        } else {
+            refactor_report::load(&project_id, &run_id, &node_run_id)
+        }
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 #[tauri::command]
 pub fn orchestration_reverse_candidates(
@@ -1133,6 +1258,15 @@ pub async fn orchestration_files(project_id: String) -> Result<Value, String> {
     tauri::async_runtime::spawn_blocking(move || files::list(&root))
         .await
         .map_err(|_| "文件读取任务中断")?
+}
+#[tauri::command]
+pub async fn orchestration_designer_import_file(
+    app: tauri::AppHandle,
+    project_id: String,
+) -> Result<Option<designer_io::ImportedFile>, String> {
+    tauri::async_runtime::spawn_blocking(move || designer_io::import_file(&app, &project_id))
+        .await
+        .map_err(|_| "本机文件导入任务中断".to_string())?
 }
 #[tauri::command]
 pub fn orchestration_artifacts(project_id: String) -> Result<Vec<Value>, String> {

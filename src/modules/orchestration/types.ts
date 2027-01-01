@@ -20,7 +20,13 @@ export function reverseModeFor(config: Record<string, unknown>): ReverseMode | u
 }
 export interface FlowNode { id: string; type: NodeKind; title: string; x: number; y: number; config: Record<string, unknown> }
 export interface FlowEdge { id: string; from: string; to: string; condition?: string | null; kind?: "normal" | "return" }
-export interface FlowDefinition { schemaVersion: number; direction?: FlowDirection; origin?: FlowOrigin; nodes: FlowNode[]; edges: FlowEdge[] }
+export interface FlowDefinition {
+  schemaVersion: number;
+  direction?: FlowDirection;
+  origin?: FlowOrigin;
+  nodes: FlowNode[];
+  edges: FlowEdge[];
+}
 export interface ReverseDefaultDraft {
   definition: FlowDefinition;
   profile: Record<string, unknown>;
@@ -48,6 +54,7 @@ export interface FlowSummary {
 }
 export interface FlowDetail extends FlowSummary { definition: FlowDefinition; publishedDefinition: FlowDefinition | null; draftPlanHash: string; publishedPlanHash: string | null }
 export interface SaveFlowInput { projectId: string; scope: "code" | "work"; id: string | null; name: string; description: string; revision: number; definition: FlowDefinition }
+export interface DesignerImportedFile { path: string; name: string; size: number }
 export interface ValidationIssue { code: string; message: string; focus: string | null }
 export interface ExecutorPermission { id: string; name: string; description: string }
 /** 编排能力接口的同源执行器投影；模型与权限必须来自该执行器，不在前端按 CLI 猜测。 */
@@ -413,6 +420,8 @@ export interface SaveTemplateInput {
   name: string;
   description?: string;
   definition?: FlowDefinition;
+  /** 编辑既有模板时的乐观锁；缺省只用于兼容旧调用。 */
+  expectedUpdatedAt?: number | null;
 }
 /** CR-220：既有全局模板（正向开发/逆向整理/重构前重大问题分析）的一次性初始化输入。 */
 export interface DefaultTemplateInput {

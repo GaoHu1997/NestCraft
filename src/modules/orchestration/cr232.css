@@ -1,0 +1,69 @@
+/* CR-232 / UI-CR232-v4.1：工作台显式保存与三栏设计器嵌入。 */
+.orch-cr143 .orch143-canvas-shell > .flow-designer {
+  flex: 1;
+  min-height: 0;
+  height: auto;
+}
+
+.orch-cr143 .orch143-views > .orch232-discard,
+.orch-cr143 .orch143-views > .orch232-save {
+  height: 30px;
+  padding: 5px 10px;
+  border: 1px solid var(--or-line);
+  border-radius: 7px;
+  background: var(--or-panel);
+  color: var(--or-text);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.orch-cr143 .orch143-views > .orch232-save {
+  border-color: var(--or-accent);
+  background: var(--or-accent);
+  color: white;
+  font-weight: 600;
+}
+
+.orch-cr143 .orch143-views > .orch232-save:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--or-accent) 88%, black);
+}
+
+.orch-cr143 .orch143-views > .orch232-discard:hover:not(:disabled) {
+  background: var(--or-bg);
+}
+
+.orch-cr143 .orch143-views > .orch232-discard:disabled,
+.orch-cr143 .orch143-views > .orch232-save:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.orch-cr143 .orch143-views > .orch143-save {
+  margin-left: 4px;
+  white-space: nowrap;
+}
+
+.orch-cr143 .orch-blocked-run {
+  display: inline-flex;
+  align-items: center;
+  color: var(--or-sub);
+  font-size: 11px;
+}
+
+@media (max-width: 720px) {
+  .orch-cr143 .orch143-views {
+    gap: 12px;
+  }
+
+  .orch-cr143 .orch143-views > .orch232-discard,
+  .orch-cr143 .orch143-views > .orch232-save {
+    height: 28px;
+    padding: 4px 7px;
+    font-size: 11px;
+  }
+
+  .orch-cr143 .orch143-views > .orch232-save svg {
+    display: none;
+  }
+}
+

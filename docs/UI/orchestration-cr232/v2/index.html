@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>流程设计器 · 栖造 NestCraft</title>
+  <link rel="stylesheet" href="styles.css"><link rel="stylesheet" href="io.css"><script defer src="io-model.js"></script><script defer src="core.js"></script><script defer src="panels.js"></script><script defer src="app.js"></script>
+</head>
+<body>
+  <svg class="symbols" aria-hidden="true"><defs>
+    <symbol id="i-flow" viewBox="0 0 24 24"><rect x="3" y="3" width="6" height="6" rx="1.5"/><rect x="15" y="15" width="6" height="6" rx="1.5"/><path d="M6 9v9h9M9 6h9v9"/></symbol>
+    <symbol id="i-task" viewBox="0 0 24 24"><path d="M9 4h10v16H5V8M4 4l2 2 4-4M9 11h6M9 15h6"/></symbol>
+    <symbol id="i-box" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="m12 7 5 5-5 5-5-5z"/></symbol>
+    <symbol id="i-file" viewBox="0 0 24 24"><path d="M13 3H5v18h14V9zM13 3v6h6M8 13h8M8 17h6"/></symbol>
+    <symbol id="i-spark" viewBox="0 0 24 24"><path d="m12 3 2.4 6.6L21 12l-6.6 2.4L12 21l-2.4-6.6L3 12l6.6-2.4zM20 2v4M18 4h4"/></symbol>
+    <symbol id="i-gear" viewBox="0 0 24 24"><path d="m9 3-1 3-3 1-2 3 2 2-1 3 3 2 1 4h5l1-3 3-1 2-3-2-2 1-3-3-2-1-4z"/><circle cx="11" cy="12" r="3"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12 4 4L19 6"/></symbol>
+    <symbol id="i-upload" viewBox="0 0 24 24"><path d="M12 16V3m-5 5 5-5 5 5M4 15v6h16v-6"/></symbol>
+  </defs></svg>
+  <header class="appbar"><a class="brand" href="../../仿真原型UI.html" aria-label="返回工作台"><span class="sail">◭</span><b>栖造</b></a><span class="divider"></span><span>预约服务</span><span class="chevron">›</span><span>项目编排</span><span class="chevron">›</span><strong>流程设计器</strong><span class="grow"></span><span class="design-label">设计 v2 · 合成样例</span><button class="iconbtn" id="theme" aria-label="切换主题">◐</button><span class="avatar">G</span></header>
+  <nav class="rail" aria-label="项目导航"><button aria-label="需求"><svg><use href="#i-file"/></svg></button><button aria-label="任务"><svg><use href="#i-task"/></svg></button><button class="active" aria-label="项目编排"><svg><use href="#i-flow"/></svg></button><button aria-label="模板管理"><svg><use href="#i-box"/></svg></button><span class="grow"></span><button aria-label="流程设置" id="settings"><svg><use href="#i-gear"/></svg></button></nav>
+  <main>
+    <header class="flowbar"><div class="flow-title"><span class="flow-symbol"><svg><use href="#i-flow"/></svg></span><div><div class="title-row"><h1>需求分析与交付</h1><span class="pill neutral">编辑草稿</span></div><p>资料、分层记忆与中间文档沿流程交接，按结果分流交付</p></div></div><span class="grow"></span><span class="save-state" id="saveState" role="status">● 有未保存的修改</span><button id="discard">放弃修改</button><button class="primary" id="save"><svg><use href="#i-check"/></svg>保存并生效</button></header>
+    <div class="workspace">
+      <aside class="palette scroll" aria-label="节点库"><div class="palette-title"><h2>节点库</h2><span class="key">拖入画布</span></div><div class="search">⌕ <input id="search" placeholder="搜索节点" aria-label="搜索节点"></div><h3>任务节点</h3>
+        <button class="palette-node" draggable="true" data-kind="task"><span class="node-icon teal">✦</span><span><b>AI 执行</b><small>理解、分析与生成</small></span><span class="grip">⠿</span></button>
+        <button class="palette-node" draggable="true" data-kind="review"><span class="node-icon blue">✓</span><span><b>评审</b><small>独立复核与反馈</small></span><span class="grip">⠿</span></button>
+        <button class="palette-node" draggable="true" data-kind="output"><span class="node-icon indigo"><svg><use href="#i-file"/></svg></span><span><b>产出</b><small>文档与结构化数据</small></span><span class="grip">⠿</span></button>
+        <h3>流程控制</h3><button class="palette-node" draggable="true" data-kind="gateway"><span class="mini-diamond amber"><span>×</span></span><span><b>条件网关</b><small>按连线条件分流</small></span><span class="grip">⠿</span></button><button class="palette-node" draggable="true" data-kind="parallel"><span class="mini-diamond blue"><span>＋</span></span><span><b>并行网关</b><small>同时展开多个分支</small></span><span class="grip">⠿</span></button><button class="palette-node" draggable="true" data-kind="join"><span class="mini-diamond slate"><span>＋</span></span><span><b>汇聚网关</b><small>等待已激活的上游</small></span><span class="grip">⠿</span></button>
+        <h3>事件</h3><button class="palette-node" draggable="true" data-kind="start"><span class="mini-circle">▷</span><span><b>开始</b><small>流程唯一入口</small></span><span class="grip">⠿</span></button><button class="palette-node" draggable="true" data-kind="end"><span class="mini-circle end">■</span><span><b>结束</b><small>汇总本次交付</small></span><span class="grip">⠿</span></button><div class="palette-help"><span class="help-title">画布操作</span><p>拖入节点，自由编排</p><p>悬浮节点，从连接点拖线</p><p>点击连线，设置分支条件</p><kbd>Ctrl Z</kbd> 撤销 <kbd>Ctrl S</kbd> 保存</div>
+      </aside>
+      <section class="canvas-panel" aria-label="流程编辑器"><div class="canvas-toolbar"><span class="tab-active">流程设计</span><span class="version" id="version">生效版本 v12</span><span class="grow"></span><button class="iconbtn" id="undo" aria-label="撤销" title="撤销 Ctrl+Z">↶</button><button class="iconbtn" id="redo" aria-label="重做" title="重做 Ctrl+Shift+Z">↷</button><span class="divider"></span><button class="textbtn" id="validate">✓ 检查流程</button></div>
+        <div class="canvas-scroll scroll" id="canvasScroll"><div class="world" id="world"><svg id="edges" class="edges" aria-label="流程连线"></svg><div id="nodes"></div><svg class="wire-layer" id="wireLayer"><path id="wire"/></svg></div></div>
+        <div class="canvas-caption"><span class="dot teal-dot"></span>连线控制执行顺序 · 节点输入明确绑定所需资料</div><div class="canvas-controls"><button id="zoomOut" aria-label="缩小画布">−</button><span id="zoom">100%</span><button id="zoomIn" aria-label="放大画布">＋</button><span class="divider"></span><button id="fit" aria-label="适应画布">⛶</button></div>
+        <footer class="canvas-footer"><span id="counts">8 个节点 · 8 条连线</span><span class="grow"></span><span><i class="legend-circle"></i>事件</span><span><i class="legend-rect"></i>任务</span><span><i class="legend-diamond"></i>网关</span></footer>
+      </section>
+      <aside class="inspector" id="inspector" aria-label="配置面板"></aside>
+    </div>
+  </main><dialog id="modal"></dialog><div id="toast" class="toast" role="status" hidden></div><input type="file" id="filePicker" multiple hidden>
+</body></html>

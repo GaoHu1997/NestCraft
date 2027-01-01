@@ -113,6 +113,15 @@ pub(super) fn is_return_entry(def: &FlowDefinition, node: &NodeRun) -> bool {
 }
 
 pub fn advance(def: &FlowDefinition, nodes: &[NodeRun], snapshots: &Value) -> Vec<Move> {
+    advance_at(std::path::Path::new("."), def, nodes, snapshots)
+}
+
+pub fn advance_at(
+    root: &std::path::Path,
+    def: &FlowDefinition,
+    nodes: &[NodeRun],
+    snapshots: &Value,
+) -> Vec<Move> {
     let edges = edge_states(def, nodes);
     let mut moves = vec![];
     for node in nodes
@@ -192,6 +201,16 @@ pub fn advance(def: &FlowDefinition, nodes: &[NodeRun], snapshots: &Value) -> Ve
                 Some("{}".into()),
             ),
             "branch" if spec.is_parallel_branch() => ("succeeded".into(), None, Some("{}".into())),
+            "branch" if flow::uses_edge_conditions(def, spec) => {
+                match flow::select_edge_condition_at(root, def, spec, nodes) {
+                    Ok(edge_id) => (
+                        "succeeded".into(),
+                        None,
+                        Some(json!({"selectedEdgeId":edge_id,"conditionMode":"edges"}).to_string()),
+                    ),
+                    Err(error) => ("failed".into(), Some(error), None),
+                }
+            }
             "branch" => {
                 let source = cfg_str(&spec.config, "source", "");
                 let value = nodes

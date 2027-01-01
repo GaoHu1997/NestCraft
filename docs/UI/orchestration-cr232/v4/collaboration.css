@@ -1,0 +1,203 @@
+/* CR-232 v4 · 沿用设计器的主题、原生输入与滚动规则 */
+.co-source,
+.co-heading,
+.co-heading > div,
+.co-toggle,
+.co-impacts > div,
+.co-foot {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.co-source {
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  box-shadow: var(--shadow);
+}
+.co-source code,
+.co-source small {
+  display: block;
+  margin-top: 3px;
+}
+.co-block {
+  margin-top: 22px;
+  padding-top: 22px;
+  border-top: 1px solid var(--line);
+}
+.co-heading {
+  justify-content: space-between;
+}
+.co-heading svg,
+.co-foot svg {
+  color: var(--teal);
+}
+.co-toggle,
+.co-rule {
+  cursor: pointer;
+}
+.co-toggle {
+  color: var(--muted);
+  gap: 7px;
+}
+.co-toggle input[type='checkbox'] {
+  appearance: none;
+  margin: 0;
+  cursor: pointer;
+  border: 0;
+  border-radius: 100px;
+  width: 35px;
+  height: 20px;
+  background: var(--edge);
+  padding: 3px;
+  display: block;
+}
+.co-toggle input[type='checkbox']:checked {
+  background: var(--teal);
+}
+.co-toggle input:before {
+  content: '';
+  display: block;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--bg);
+}
+.co-toggle input:checked:before {
+  transform: translateX(15px);
+}
+.co-fields {
+  margin-top: 16px;
+}
+.co-rule {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  font-weight: 400;
+  padding: 15px 0;
+  border-bottom: 1px solid var(--line);
+  font-size: 13px;
+  color: var(--text);
+}
+.co-rule input[type='checkbox'] {
+  margin: 3px 0 0;
+  flex-shrink: 0;
+}
+.co-rule small {
+  display: block;
+  margin-top: 4px;
+  line-height: 1.65;
+}
+.co-list .heading {
+  justify-content: flex-start;
+  gap: 8px;
+  margin-top: 16px;
+}
+.co-list .contract + .contract {
+  margin-top: 6px;
+}
+.co-foot {
+  background: var(--surface);
+  line-height: 1.7;
+  font-size: 12px;
+  color: var(--secondary);
+  align-items: flex-start;
+  border-radius: 9px;
+  padding: 13px;
+  margin: 18px 0 10px;
+}
+.co-foot svg {
+  margin-top: 2px;
+  flex-shrink: 0;
+}
+.co-role {
+  padding: 0 13px;
+  background: var(--surface);
+  border-radius: 10px;
+  margin: 18px 0 12px;
+}
+.co-role .co-rule {
+  border: 0;
+  padding: 12px 0;
+}
+.co-role.selected,
+.co-proposal,
+.type-icon.coord-icon {
+  background: var(--lilac);
+  color: var(--purple);
+}
+.co-role.selected b {
+  color: var(--purple);
+}
+.co-proposal {
+  border-radius: 10px;
+  padding: 15px;
+}
+.co-proposal .co-source {
+  padding: 0;
+  border: 0;
+  box-shadow: none;
+}
+.co-proposal .type-icon {
+  background: var(--bg);
+}
+.co-proposal p {
+  margin-top: 10px;
+  color: var(--secondary);
+  line-height: 1.65;
+}
+.co-grid {
+  display: grid;
+  grid-template-columns: 85px 1fr;
+  gap: 12px 8px;
+  margin: 0;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+.co-grid dt {
+  color: var(--muted);
+}
+.co-grid dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.co-permission .hint {
+  margin: 4px 0 12px;
+}
+.co-impacts {
+  margin: 15px 0;
+  display: grid;
+  gap: 8px;
+}
+.co-impacts > div {
+  background: var(--surface);
+  border-radius: 8px;
+  padding: 10px;
+  font-size: 13px;
+}
+.co-impacts b {
+  flex: 1;
+  overflow-wrap: anywhere;
+}
+.co-impacts small {
+  white-space: nowrap;
+}
+.co-impacts .contract span {
+  overflow-wrap: anywhere;
+  flex: 1;
+}
+@media (max-width: 480px) {
+  .co-grid {
+    grid-template-columns: 64px minmax(0, 1fr);
+  }
+  .co-heading {
+    gap: 5px;
+  }
+  .co-heading > div {
+    gap: 5px;
+  }
+  .co-fields {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
